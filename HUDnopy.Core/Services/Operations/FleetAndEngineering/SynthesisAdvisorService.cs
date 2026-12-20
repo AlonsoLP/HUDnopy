@@ -11,7 +11,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using HUDnopy.Localization;
 using HUDnopy.Models;
 
@@ -34,14 +33,16 @@ public static class SynthesisAdvisorService
     [
         new("fsd-basic", "FSD", "FSD Injection (+25%)", "Basic",
         [
-            new("vanadium", "Vanadium", 2),
+            new("carbon", "Carbon", 1),
+            new("vanadium", "Vanadium", 1),
             new("germanium", "Germanium", 1)
         ]),
         new("fsd-standard", "FSD", "FSD Injection (+50%)", "Standard",
         [
+            new("carbon", "Carbon", 1),
             new("vanadium", "Vanadium", 1),
             new("germanium", "Germanium", 1),
-            new("cadmium", "Cadmium", 2),
+            new("cadmium", "Cadmium", 1),
             new("niobium", "Niobium", 1)
         ]),
         new("fsd-premium", "FSD", "FSD Injection (+100%)", "Premium",
@@ -175,15 +176,18 @@ public static class SynthesisAdvisorService
 
         var counts = BuildMaterialCounts(materials);
         var rows = new List<SynthesisRecipeRow>(Catalog.Length);
+        int fsdBasic = 0, fsdStd = 0, fsdPrem = 0, afmu = 0, o2 = 0, srvRep = 0, craftable = 0;
 
         foreach (var def in Catalog)
         {
             int minCharges = int.MaxValue;
             SynthesisIngredient limiting = def.Ingredients[0];
             int limitingAvail = 0;
+            var ingParts = new string[def.Ingredients.Length];
 
-            foreach (var ing in def.Ingredients)
+            for (int idx = 0; idx < def.Ingredients.Length; idx++)
             {
+                var ing = def.Ingredients[idx];
                 counts.TryGetValue(ing.MaterialKey, out int have);
                 if (have == 0 && !string.Equals(ing.DisplayName, ing.MaterialKey, StringComparison.OrdinalIgnoreCase))
                     counts.TryGetValue(ing.DisplayName, out have);
@@ -194,18 +198,23 @@ public static class SynthesisAdvisorService
                     limiting = ing;
                     limitingAvail = have;
                 }
+                ingParts[idx] = string.Create(CultureInfo.InvariantCulture, $"{ing.DisplayName} {have}/{ing.Required}");
             }
 
             if (minCharges == int.MaxValue)
                 minCharges = 0;
+            if (minCharges > 0)
+                craftable++;
 
-            string ingDisplay = string.Join(", ", def.Ingredients.Select(i =>
+            switch (def.Id)
             {
-                counts.TryGetValue(i.MaterialKey, out int avail);
-                if (avail == 0 && !string.Equals(i.DisplayName, i.MaterialKey, StringComparison.OrdinalIgnoreCase))
-                    counts.TryGetValue(i.DisplayName, out avail);
-                return $"{i.DisplayName} {avail}/{i.Required}";
-            }));
+                case "fsd-basic": fsdBasic = minCharges; break;
+                case "fsd-standard": fsdStd = minCharges; break;
+                case "fsd-premium": fsdPrem = minCharges; break;
+                case "afmu-basic": afmu = minCharges; break;
+                case "o2-basic": o2 = minCharges; break;
+                case "srv-repair": srvRep = minCharges; break;
+            }
 
             bool lowWarn = minCharges == 0 || (def.Category == "FSD" && minCharges <= 2);
             rows.Add(new SynthesisRecipeRow(
@@ -214,27 +223,22 @@ public static class SynthesisAdvisorService
                 def.Name,
                 def.Tier,
                 minCharges,
-                $"×{minCharges}",
+                string.Create(CultureInfo.InvariantCulture, $"×{minCharges}"),
                 limiting.DisplayName,
                 limitingAvail,
                 limiting.Required,
-                ingDisplay,
+                string.Join(", ", ingParts),
                 lowWarn));
         }
 
-        int fsdBasic = rows.First(static r => r.Id == "fsd-basic").CraftableCharges;
-        int fsdStd = rows.First(static r => r.Id == "fsd-standard").CraftableCharges;
-        int fsdPrem = rows.First(static r => r.Id == "fsd-premium").CraftableCharges;
-        int afmu = rows.First(static r => r.Id == "afmu-basic").CraftableCharges;
-        int o2 = rows.First(static r => r.Id == "o2-basic").CraftableCharges;
-        int srvRep = rows.First(static r => r.Id == "srv-repair").CraftableCharges;
-        int craftable = rows.Count(static r => r.CraftableCharges > 0);
-
         double distFromSol = 0;
         double absY = 0;
-        if (state?.StarPos is { Length: >= 3 } pos)
+        if (state?.StarPos is { Length: >= 3 } pos &&
+            double.IsFinite(pos[0]) && double.IsFinite(pos[1]) && double.IsFinite(pos[2]))
         {
-            distFromSol = Math.Sqrt(pos[0] * pos[0] + pos[1] * pos[1] + pos[2] * pos[2]);
+            double dist = Math.Sqrt(pos[0] * pos[0] + pos[1] * pos[1] + pos[2] * pos[2]);
+            if (double.IsFinite(dist))
+                distFromSol = dist;
             absY = Math.Abs(pos[1]);
         }
 
@@ -283,15 +287,14 @@ public static class SynthesisAdvisorService
         var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var m in inventory)
         {
-            if (m.Count <= 0)
+            if (m is null || m.Count <= 0)
                 continue;
-            if (!string.IsNullOrWhiteSpace(m.Name))
-                counts[m.Name] = counts.TryGetValue(m.Name, out int c1) ? c1 + m.Count : m.Count;
-            if (!string.IsNullOrWhiteSpace(m.DisplayName) &&
-                !string.Equals(m.DisplayName, m.Name, StringComparison.OrdinalIgnoreCase))
-            {
-                counts[m.DisplayName] = counts.TryGetValue(m.DisplayName, out int c2) ? c2 + m.Count : m.Count;
-            }
+            string name = (m.Name ?? "").Trim();
+            string disp = (m.DisplayName ?? "").Trim();
+            if (!string.IsNullOrEmpty(name))
+                counts[name] = counts.TryGetValue(name, out int c1) ? c1 + m.Count : m.Count;
+            if (!string.IsNullOrEmpty(disp) && !string.Equals(disp, name, StringComparison.OrdinalIgnoreCase))
+                counts[disp] = counts.TryGetValue(disp, out int c2) ? c2 + m.Count : m.Count;
         }
         return counts;
     }

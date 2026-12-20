@@ -10,7 +10,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.Net.WebSockets;
+using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -78,11 +78,12 @@ public partial class WebServerService
                     await WriteJsonAsync(context, new { success = false, count = 0, items = Array.Empty<object>() }, camelCase: true);
                     return;
                 }
+                var (_, _, hideLoc, _, hideTargets, _, _) = GetWebPrivacyFlags();
                 await WriteJsonAsync(context, new
                 {
                     success = true,
                     count = _tacticalEncounters.Count,
-                    items = _tacticalEncounters.GetRecent(50)
+                    items = _tacticalEncounters.GetRecent(50, hideLoc, hideTargets)
                 }, camelCase: true);
             });
 
@@ -105,16 +106,18 @@ public partial class WebServerService
                 string? notes = JsonElementExtensions.GetStr(doc.RootElement, "notes");
                 bool ok = _tacticalEncounters.SetWatchlistTag(pilot, tag, notes);
                 _ = BroadcastStateAsync();
+                var (_, _, hideLoc, _, hideTargets, _, _) = GetWebPrivacyFlags();
                 await WriteJsonAsync(context, new
                 {
                     success = ok,
-                    record = _tacticalEncounters.Lookup(pilot)
+                    record = _tacticalEncounters.Lookup(pilot, hideLoc, hideTargets)
                 }, camelCase: true);
             });
 
             app.MapGet("/api/tactical/encounters/export", async (HttpContext context) =>
             {
-                string csv = _tacticalEncounters?.ExportCsv() ?? "Pilot,Role,Ship,Faction,System,TimesSeen,Interdictions,Kills,WatchlistTag,Notes,LastSeenUtc\n";
+                var (_, _, hideLoc, _, hideTargets, _, _) = GetWebPrivacyFlags();
+                string csv = _tacticalEncounters?.ExportCsv(hideLoc, hideTargets) ?? "Pilot,Role,Ship,Faction,System,TimesSeen,Interdictions,Kills,WatchlistTag,Notes,LastSeenUtc\n";
                 context.Response.ContentType = "text/csv; charset=utf-8";
                 context.Response.Headers.ContentDisposition = "attachment; filename=\"hudnopy-tactical-encounters.csv\"";
                 await context.Response.WriteAsync(csv, Encoding.UTF8, context.RequestAborted);
@@ -122,10 +125,11 @@ public partial class WebServerService
 
             app.MapGet("/api/session/ledger", async (HttpContext context) =>
             {
+                var (_, _, _, _, _, hideCredits, _) = GetWebPrivacyFlags();
                 await WriteJsonAsync(context, new
                 {
                     success = _sessionLedger is not null,
-                    ledger = _sessionLedger?.GetSnapshot()
+                    ledger = _sessionLedger?.GetSnapshot(hideCredits)
                 }, camelCase: true);
             });
 
@@ -138,26 +142,28 @@ public partial class WebServerService
                 }
                 bool archived = _sessionLedger.ArchiveAndResetSession();
                 _ = BroadcastStateAsync();
+                var (_, _, _, _, _, hideCredits, _) = GetWebPrivacyFlags();
                 await WriteJsonAsync(context, new
                 {
                     success = true,
                     archived,
-                    ledger = _sessionLedger.GetSnapshot()
+                    ledger = _sessionLedger.GetSnapshot(hideCredits)
                 }, camelCase: true);
             });
 
             app.MapGet("/api/session/ledger/export", async (HttpContext context) =>
             {
+                var (_, _, _, _, _, hideCredits, _) = GetWebPrivacyFlags();
                 string format = context.Request.Query["format"].ToString().Trim().ToLowerInvariant();
                 if (format == "md" || format == "markdown")
                 {
-                    string md = _sessionLedger?.ExportMarkdown() ?? "# HUDnopy Session Profitability Ledger\n";
+                    string md = _sessionLedger?.ExportMarkdown(hideCredits) ?? "# HUDnopy Session Profitability Ledger\n";
                     context.Response.ContentType = "text/markdown; charset=utf-8";
                     context.Response.Headers.ContentDisposition = "attachment; filename=\"hudnopy-session-ledger.md\"";
                     await context.Response.WriteAsync(md, Encoding.UTF8, context.RequestAborted);
                     return;
                 }
-                string csv = _sessionLedger?.ExportCsv() ?? "Scope,ActivityOrSession,NetCredits,CreditsPerHour,EventCount,RareMaterials,DurationMinutes\n";
+                string csv = _sessionLedger?.ExportCsv(hideCredits) ?? "Scope,ActivityOrSession,NetCredits,CreditsPerHour,EventCount,RareMaterials,DurationMinutes\n";
                 context.Response.ContentType = "text/csv; charset=utf-8";
                 context.Response.Headers.ContentDisposition = "attachment; filename=\"hudnopy-session-ledger.csv\"";
                 await context.Response.WriteAsync(csv, Encoding.UTF8, context.RequestAborted);
@@ -165,10 +171,14 @@ public partial class WebServerService
 
             app.MapGet("/api/recorder/status", async (HttpContext context) =>
             {
+                var (ps, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
+                var status = _flightRecorder?.GetStatus() is { } rec
+                    ? MaskFlightRecorder(rec, _fileWatcher.State, ps, hideLoc)
+                    : null;
                 await WriteJsonAsync(context, new
                 {
                     success = _flightRecorder is not null,
-                    status = _flightRecorder?.GetStatus()
+                    status
                 }, camelCase: true);
             });
 
@@ -195,11 +205,13 @@ public partial class WebServerService
                     msg = startMsg;
                 }
                 _ = BroadcastStateAsync();
+                var (ps, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
+                string safeMsg = hideLoc ? StreamerPrivacyService.RedactFreeText(msg, _fileWatcher.State, ps, "web") : msg;
                 await WriteJsonAsync(context, new
                 {
                     success = ok,
-                    message = msg,
-                    status = _flightRecorder.GetStatus()
+                    message = safeMsg,
+                    status = MaskFlightRecorder(_flightRecorder.GetStatus(), _fileWatcher.State, ps, hideLoc)
                 }, camelCase: true);
             });
 
@@ -230,21 +242,27 @@ public partial class WebServerService
                     _flightRecorder.SetReplaySpeed(speed);
                 }
                 _ = BroadcastStateAsync();
-                await WriteJsonAsync(context, new { success = true, status = _flightRecorder.GetStatus() }, camelCase: true);
+                var (ps, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
+                await WriteJsonAsync(context, new { success = true, status = MaskFlightRecorder(_flightRecorder.GetStatus(), _fileWatcher.State, ps, hideLoc) }, camelCase: true);
             });
 
             app.MapGet("/api/plugins", async (HttpContext context) =>
             {
                 if (_declarativePlugins is null)
                 {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
                     await WriteJsonAsync(context, new { success = false, plugins = Array.Empty<object>(), widgets = Array.Empty<object>() }, camelCase: true);
                     return;
                 }
+                var (privacySettings, privacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
+                var safeState = privacyActive && _streamerPrivacy is not null
+                    ? _streamerPrivacy.CreateSanitizedSnapshot(_fileWatcher.State, privacySettings, "web")
+                    : _fileWatcher.State;
                 await WriteJsonAsync(context, new
                 {
                     success = true,
                     plugins = _declarativePlugins.GetPluginSummaries(),
-                    widgets = _declarativePlugins.GetRenderedWidgets(_fileWatcher.State)
+                    widgets = _declarativePlugins.GetRenderedWidgets(safeState)
                 }, camelCase: true);
             });
 
@@ -252,6 +270,7 @@ public partial class WebServerService
             {
                 if (_declarativePlugins is null)
                 {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
                     await WriteJsonAsync(context, new { success = false, message = "Plugin engine unavailable." }, camelCase: true);
                     return;
                 }
@@ -272,7 +291,6 @@ public partial class WebServerService
                 }
                 bool enabled = en.ValueKind == JsonValueKind.True;
                 bool ok = _declarativePlugins.SetPluginEnabled(id, enabled);
-                _ = BroadcastStateAsync();
                 await WriteJsonAsync(context, new
                 {
                     success = ok,
@@ -287,7 +305,11 @@ public partial class WebServerService
                     context.Response.StatusCode = StatusCodes.Status404NotFound;
                     return;
                 }
-                var dto = HardwareTelemetrySnapshotBuilder.Build(_fileWatcher.State, _configService.Current);
+                var (privacySettings, privacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
+                var safeState = privacyActive && _streamerPrivacy is not null
+                    ? _streamerPrivacy.CreateSanitizedSnapshot(_fileWatcher.State, privacySettings, "web")
+                    : _fileWatcher.State;
+                var dto = HardwareTelemetrySnapshotBuilder.Build(safeState, _configService.Current);
                 await WriteJsonAsync(context, dto, camelCase: true);
             });
 
@@ -298,7 +320,11 @@ public partial class WebServerService
                     context.Response.StatusCode = StatusCodes.Status404NotFound;
                     return;
                 }
-                var dto = HardwareTelemetrySnapshotBuilder.Build(_fileWatcher.State, _configService.Current);
+                var (privacySettings, privacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
+                var safeState = privacyActive && _streamerPrivacy is not null
+                    ? _streamerPrivacy.CreateSanitizedSnapshot(_fileWatcher.State, privacySettings, "web")
+                    : _fileWatcher.State;
+                var dto = HardwareTelemetrySnapshotBuilder.Build(safeState, _configService.Current);
                 string svg = HardwareTelemetrySnapshotBuilder.BuildSvgIcon(key, dto);
                 context.Response.ContentType = "image/svg+xml; charset=utf-8";
                 context.Response.Headers.CacheControl = "no-store";
@@ -307,24 +333,15 @@ public partial class WebServerService
 
             app.MapGet("/api/powerplay/tactical", async (HttpContext context) =>
             {
-                var pp = PowerplayTactical?.Current ?? PowerplayTacticalSnapshot.Empty;
+                var (_, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
+                var pp = PowerplayTactical?.GetSnapshot(hideLoc) ?? PowerplayTacticalSnapshot.Empty;
                 await WriteJsonAsync(context, new { success = true, powerplay = pp }, camelCase: true);
-            });
-
-            app.MapGet("/api/bgs/watchlist", async (HttpContext context) =>
-            {
-                await WriteJsonAsync(context, new
-                {
-                    success = true,
-                    items = _fileWatcher.State.WatchedBgsFactions,
-                    recentChanges = _eliteBgsWatchlist?.RecentChanges ?? Array.Empty<BgsWatchChangeEvent>(),
-                    lastTickUtc = _galaxyStatus.Current.LastBgsTickUtc
-                }, camelCase: true);
             });
 
             app.MapGet("/api/wing/status", async (HttpContext context) =>
             {
-                var wing = WingSync?.Current ?? WingSyncSnapshot.Empty;
+                var (_, _, hideLoc, _, hideTargets, _, _) = GetWebPrivacyFlags();
+                var wing = WingSync?.GetSnapshot(hideLoc, hideTargets) ?? WingSyncSnapshot.Empty;
                 await WriteJsonAsync(context, new { success = true, wing }, camelCase: true);
             });
 
@@ -351,8 +368,10 @@ public partial class WebServerService
 
             app.MapGet("/api/emergency/status", async (HttpContext context) =>
             {
-                var canopy = CanopyBreach?.Current ?? CanopyBreachSnapshot.Empty;
-                var rescue = EmergencyRescueService.BuildSnapshot(_fileWatcher.State, canopy);
+                var (ps, privacyActive, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
+                var canopy = CanopyBreach?.GetSnapshot(hideLoc) ?? CanopyBreachSnapshot.Empty;
+                var safeState = privacyActive && _streamerPrivacy is not null ? _streamerPrivacy.CreateSanitizedSnapshot(_fileWatcher.State, ps, "web") : _fileWatcher.State;
+                var rescue = EmergencyRescueService.BuildSnapshot(safeState, canopy);
                 await WriteJsonAsync(context, new { success = true, rescue, canopy }, camelCase: true);
             });
 
@@ -366,12 +385,14 @@ public partial class WebServerService
                 }
 
                 await CanopyBreach.RefreshNearestRepairStationAsync(context.RequestAborted).ConfigureAwait(false);
-                await WriteJsonAsync(context, new { ok = true, canopy = CanopyBreach.Current }, camelCase: true);
+                var (_, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
+                await WriteJsonAsync(context, new { ok = true, canopy = CanopyBreach.GetSnapshot(hideLoc) }, camelCase: true);
             });
 
             app.MapGet("/api/gcz/status", async (HttpContext context) =>
             {
-                var gcz = GroundCz?.Current ?? GroundConflictZoneSnapshot.Empty;
+                var (_, _, hideLoc, _, _, hideCredits, _) = GetWebPrivacyFlags();
+                var gcz = GroundCz?.GetSnapshot(hideLoc, hideCredits) ?? GroundConflictZoneSnapshot.Empty;
                 await WriteJsonAsync(context, new { success = true, gcz }, camelCase: true);
             });
 
@@ -384,16 +405,33 @@ public partial class WebServerService
                     return;
                 }
 
-                using var doc = await TryReadJsonBodyAsync(context);
-                string outcome = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "outcome") ?? "") : "";
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                string outcome;
+                using (doc)
+                {
+                    if (!isValidBody)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, message = "Invalid JSON object payload." }, camelCase: true);
+                        return;
+                    }
+                    outcome = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "outcome") ?? "") : "";
+                }
                 if (string.Equals(outcome, "win", StringComparison.OrdinalIgnoreCase))
                     GroundCz.RecordRoundOutcome(won: true);
                 else if (string.Equals(outcome, "loss", StringComparison.OrdinalIgnoreCase))
                     GroundCz.RecordRoundOutcome(won: false);
                 else if (string.Equals(outcome, "reset", StringComparison.OrdinalIgnoreCase))
                     GroundCz.ResetSession();
+                else
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { ok = false, message = "Unknown outcome. Expected win, loss, or reset." }, camelCase: true);
+                    return;
+                }
 
-                await WriteJsonAsync(context, new { ok = true, gcz = GroundCz.Current }, camelCase: true);
+                var (_, _, hideLoc, _, _, hideCredits, _) = GetWebPrivacyFlags();
+                await WriteJsonAsync(context, new { ok = true, gcz = GroundCz.GetSnapshot(hideLoc, hideCredits) }, camelCase: true);
             });
 
             app.MapGet("/api/system/health", async (HttpContext context) =>
@@ -415,9 +453,24 @@ public partial class WebServerService
                 await WriteJsonAsync(context, new { ok = true, health = snap }, camelCase: true);
             });
 
+            static string Basename(string? p) =>
+                string.IsNullOrWhiteSpace(p) ? "" : Path.GetFileName(p.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+
+            static BindsBackupEntry? RedactBackupEntry(BindsBackupEntry? e) =>
+                e is null ? null : e with { BackupDirectory = Basename(e.BackupDirectory) };
+
+            static BindsLauncherSnapshot RedactVaultPaths(BindsLauncherSnapshot snap) => snap with
+            {
+                BindingsFolder = Basename(snap.BindingsFolder),
+                CustomLauncherPath = Basename(snap.CustomLauncherPath),
+                Backups = snap.Backups is { Count: > 0 }
+                    ? snap.Backups.Select(static b => b is null ? b! : b with { BackupDirectory = Basename(b.BackupDirectory) }).ToList()
+                    : snap.Backups
+            };
+
             app.MapGet("/api/binds/vault", async (HttpContext context) =>
             {
-                var snap = BindsLauncher?.Current ?? BindsLauncherSnapshot.Empty;
+                var snap = RedactVaultPaths(BindsLauncher?.Current ?? BindsLauncherSnapshot.Empty);
                 await WriteJsonAsync(context, new { success = true, vault = snap }, camelCase: true);
             });
 
@@ -430,28 +483,40 @@ public partial class WebServerService
                     return;
                 }
 
-                using var doc = await TryReadJsonBodyAsync(context);
-                string reason = (doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "reason") ?? "web") : "web")
-                    .Replace("\r", " ", StringComparison.Ordinal)
-                    .Replace("\n", " ", StringComparison.Ordinal)
-                    .Trim();
-                if (reason.Length > 80)
-                    reason = reason[..80];
-                else if (reason.Length == 0)
-                    reason = "web";
-                bool force = doc is not null &&
-                             doc.RootElement.TryGetProperty("force", out var forceProp) &&
-                             forceProp.ValueKind == JsonValueKind.True;
-                var (created, msg, entry) = BindsLauncher.CreateBackupIfChanged(reason, force);
-                await WriteJsonAsync(context, new { ok = true, created, message = msg, entry, vault = BindsLauncher.Current }, camelCase: true);
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                string reason;
+                bool force;
+                using (doc)
+                {
+                    if (!isValidBody)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, message = "Invalid JSON object payload." }, camelCase: true);
+                        return;
+                    }
+                    reason = (doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "reason") ?? "web") : "web")
+                        .Replace("\r", " ", StringComparison.Ordinal)
+                        .Replace("\n", " ", StringComparison.Ordinal)
+                        .Trim();
+                    reason = TruncateSafe(reason, 80);
+                    if (reason.Length == 0)
+                        reason = "web";
+                    force = doc is not null &&
+                            doc.RootElement.TryGetProperty("force", out var forceProp) &&
+                            forceProp.ValueKind == JsonValueKind.True;
+                }
+                var (created, msg, entry) = await Task.Run(() => BindsLauncher.CreateBackupIfChanged(reason, force), context.RequestAborted).ConfigureAwait(false);
+                await WriteJsonAsync(context, new { ok = true, created, message = msg, entry = RedactBackupEntry(entry), vault = RedactVaultPaths(BindsLauncher.Current) }, camelCase: true);
             });
 
             app.MapGet("/api/tactical/ax", async (HttpContext context) =>
             {
+                var (_, _, _, _, _, hideCredits, _) = GetWebPrivacyFlags();
+                var ax = MaskAntiXeno(AntiXenoTactical?.CurrentSnapshot ?? AntiXenoTacticalSnapshot.Empty, hideCredits);
                 await WriteJsonAsync(context, new
                 {
                     success = true,
-                    antiXeno = AntiXenoTactical?.CurrentSnapshot ?? AntiXenoTacticalSnapshot.Empty
+                    antiXeno = ax
                 }, camelCase: true);
             });
 
@@ -464,20 +529,32 @@ public partial class WebServerService
                     return;
                 }
 
-                using var doc = await TryReadJsonBodyAsync(context);
-                string action = doc is not null && doc.RootElement.TryGetProperty("action", out var a) && a.ValueKind == JsonValueKind.String
-                    ? a.GetString() ?? ""
-                    : "";
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                string action;
+                using (doc)
+                {
+                    if (!isValidBody)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, message = "Invalid JSON object payload." }, camelCase: true);
+                        return;
+                    }
+                    action = doc is not null && doc.RootElement.TryGetProperty("action", out var a) && a.ValueKind == JsonValueKind.String
+                        ? a.GetString() ?? ""
+                        : "";
+                }
 
                 if (string.Equals(action, "reset", StringComparison.OrdinalIgnoreCase))
                     AntiXenoTactical.ResetSession();
                 else
                     AntiXenoTactical.ClearCaustic();
 
+                var (_, _, _, _, _, hideCredits, _) = GetWebPrivacyFlags();
+                var ax = MaskAntiXeno(AntiXenoTactical.CurrentSnapshot, hideCredits);
                 await WriteJsonAsync(context, new
                 {
                     ok = true,
-                    antiXeno = AntiXenoTactical.CurrentSnapshot
+                    antiXeno = ax
                 }, camelCase: true);
             });
 
@@ -501,8 +578,15 @@ public partial class WebServerService
                 bool toggle = false;
                 bool? enabled = null;
                 double? fuelPct = null;
-                using (var doc = await TryReadJsonBodyAsync(context))
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                using (doc)
                 {
+                    if (!isValidBody)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, success = false, message = "Invalid JSON object payload." }, camelCase: true);
+                        return;
+                    }
                     if (doc is not null && doc.RootElement.ValueKind == JsonValueKind.Object)
                     {
                         var root = doc.RootElement;
@@ -513,8 +597,7 @@ public partial class WebServerService
                         if (root.TryGetProperty("enabled", out var en) &&
                             (en.ValueKind == JsonValueKind.True || en.ValueKind == JsonValueKind.False))
                             enabled = en.GetBoolean();
-                        if (root.TryGetProperty("fuelThresholdPercent", out var ft) && ft.TryGetDouble(out double fv))
-                            fuelPct = fv;
+                        fuelPct = JsonElementExtensions.GetDouble(root, "fuelThresholdPercent");
                     }
                 }
 
@@ -584,11 +667,12 @@ public partial class WebServerService
                     return;
                 }
 
-                var snap = await svc.AuditHistoricalJournalsAsync(
+                _ = await svc.AuditHistoricalJournalsAsync(
                     _configService.Current.JournalFolderPath,
                     CommanderProfiles?.ActiveFid,
                     ct: context.RequestAborted).ConfigureAwait(false);
-                await WriteJsonAsync(context, new { success = true, slfCrew = snap }, camelCase: true);
+                var (_, _, _, _, _, hideCredits, _) = GetWebPrivacyFlags();
+                await WriteJsonAsync(context, new { success = true, slfCrew = svc.GetSnapshot(_configService.Current.InterfaceLanguage, hideCredits) }, camelCase: true);
             });
 
             app.MapPost("/api/combat/post-mortem/clear", async (HttpContext context) =>
@@ -600,14 +684,10 @@ public partial class WebServerService
                     return;
                 }
 
-                var privacy = _streamerPrivacy;
-                bool privacyActive = privacy?.IsActiveForSurface("web") == true;
-                var privacySettings = privacy?.GetSettings();
-                bool hideLoc = privacyActive && privacySettings?.HideLocation == true;
-                bool hideTargets = privacyActive && privacySettings?.HideTargetsAndCmdr == true;
+                var (_, _, hideLoc, _, hideTargets, hideCredits, _) = GetWebPrivacyFlags();
 
                 _ = CombatPostMortem.ClearHistory();
-                var snap = CombatPostMortem.GetSnapshot(hideLoc, _configService.Current.InterfaceLanguage, hideTargets);
+                var snap = CombatPostMortem.GetSnapshot(hideLoc, _configService.Current.InterfaceLanguage, hideTargets, hideCredits);
                 OnBroadcastRequested();
                 await WriteJsonAsync(context, new { success = true, ok = true, combatPostMortem = snap }, camelCase: true);
             });
@@ -621,10 +701,15 @@ public partial class WebServerService
                     return;
                 }
 
-                var snap = await CqcTracker.AuditHistoricalCqcAsync(
+                string? activeFid = !string.IsNullOrWhiteSpace(CommanderProfiles?.ActiveFid)
+                    ? CommanderProfiles.ActiveFid
+                    : _fileWatcher.State.CommanderFid;
+                _ = await CqcTracker.AuditHistoricalCqcAsync(
                     _configService.Current.JournalFolderPath,
-                    _fileWatcher.State.CommanderFid,
+                    activeFid,
                     context.RequestAborted).ConfigureAwait(false);
+                var (_, _, _, _, _, hideCredits, _) = GetWebPrivacyFlags();
+                var snap = CqcTracker.GetSnapshot(_configService.Current.InterfaceLanguage, hideCredits);
                 OnBroadcastRequested();
                 await WriteJsonAsync(context, new { success = true, ok = true, cqcTracker = snap }, camelCase: true);
             });
@@ -647,13 +732,17 @@ public partial class WebServerService
                 }
 
                 var r = doc.RootElement;
-                string mode = JsonElementExtensions.GetStr(r, "mode") ?? "Deathmatch";
-                string map = JsonElementExtensions.GetStr(r, "map") ?? "Unknown Arena";
-                int kills = JsonElementExtensions.GetInt(r, "kills") ?? 0;
-                int deaths = JsonElementExtensions.GetInt(r, "deaths") ?? 0;
+                string mode = TruncateSafe((JsonElementExtensions.GetStr(r, "mode") ?? "Deathmatch").Trim(), 48);
+                if (mode.Length == 0) mode = "Deathmatch";
+                string map = TruncateSafe((JsonElementExtensions.GetStr(r, "map") ?? "Unknown Arena").Trim(), 80);
+                if (map.Length == 0) map = "Unknown Arena";
+                int kills = Math.Clamp(JsonElementExtensions.GetInt(r, "kills") ?? 0, 0, 999);
+                int deaths = Math.Clamp(JsonElementExtensions.GetInt(r, "deaths") ?? 0, 0, 999);
                 bool won = r.TryGetProperty("won", out var w) && w.ValueKind == JsonValueKind.True;
 
-                var snap = CqcTracker.AddManualMatch(mode, map, kills, deaths, won);
+                _ = CqcTracker.AddManualMatch(mode, map, kills, deaths, won);
+                var (_, _, _, _, _, hideCredits, _) = GetWebPrivacyFlags();
+                var snap = CqcTracker.GetSnapshot(_configService.Current.InterfaceLanguage, hideCredits);
                 OnBroadcastRequested();
                 await WriteJsonAsync(context, new { success = true, ok = true, cqcTracker = snap }, camelCase: true);
             });

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/GalpediaService.cs
+// File:        Services/Integrations/GalpediaService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -196,7 +196,8 @@ public sealed partial class GalpediaService : IDisposable
             foreach (string suffix in StationSuffixes)
             {
                 if (subject.Length > suffix.Length + 2 &&
-                    subject.EndsWith(" " + suffix, StringComparison.OrdinalIgnoreCase))
+                    subject[subject.Length - suffix.Length - 1] == ' ' &&
+                    subject.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
                 {
                     subject = subject[..^(suffix.Length + 1)].Trim();
                     stripped = true;
@@ -317,7 +318,7 @@ public sealed partial class GalpediaService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(cleanStation))
         {
             var empty = new GalpediaEntry("", "", "", "", "", "", "", inaraUrl, "", language, false);
-            SetCurrentEntry(empty, false, lookupSeq);
+            SetCurrentEntry(empty, lookupSeq);
             return empty;
         }
 
@@ -338,7 +339,7 @@ public sealed partial class GalpediaService : IDisposable
                 true);
             _cache[$"{wikiLang}|{cleanStation}"] = loreEntry;
             _negativeCacheUntilUtc.TryRemove($"{wikiLang}|{cleanStation}", out _);
-            SetCurrentEntry(loreEntry, false, lookupSeq);
+            SetCurrentEntry(loreEntry, lookupSeq);
             return loreEntry;
         }
 
@@ -348,7 +349,7 @@ public sealed partial class GalpediaService : IDisposable
             if (cached.Found ||
                 (_negativeCacheUntilUtc.TryGetValue(cacheKey, out var exp) && DateTimeOffset.UtcNow < exp))
             {
-                SetCurrentEntry(cached, false, lookupSeq);
+                SetCurrentEntry(cached, lookupSeq);
                 return cached;
             }
             _cache.TryRemove(cacheKey, out _);
@@ -358,7 +359,7 @@ public sealed partial class GalpediaService : IDisposable
         if (!_isEnabled())
         {
             var disabledEntry = new GalpediaEntry(cleanStation, "", cleanStation, "", "", "", "", inaraUrl, "", language, false);
-            SetCurrentEntry(disabledEntry, false, lookupSeq);
+            SetCurrentEntry(disabledEntry, lookupSeq);
             return disabledEntry;
         }
 
@@ -366,7 +367,7 @@ public sealed partial class GalpediaService : IDisposable
         if (string.IsNullOrWhiteSpace(subject))
         {
             var notFound = new GalpediaEntry(cleanStation, "", cleanStation, "", "", "", "", inaraUrl, "", language, false);
-            SetCurrentEntry(notFound, false, lookupSeq);
+            SetCurrentEntry(notFound, lookupSeq);
             return notFound;
         }
 
@@ -399,7 +400,7 @@ public sealed partial class GalpediaService : IDisposable
             if (!transientError && Volatile.Read(ref _disposed) == 0)
                 SaveToCache(cacheKey, resolved);
             if (Volatile.Read(ref _lookupSequence) == lookupSeq && Volatile.Read(ref _disposed) == 0)
-                SetCurrentEntry(resolved, false, lookupSeq);
+                SetCurrentEntry(resolved, lookupSeq);
             return resolved;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -424,7 +425,7 @@ public sealed partial class GalpediaService : IDisposable
         {
             var failed = new GalpediaEntry(cleanStation, subject, cleanStation, "", "", "", "", inaraUrl, "", language, false);
             if (Volatile.Read(ref _lookupSequence) == lookupSeq && Volatile.Read(ref _disposed) == 0)
-                SetCurrentEntry(failed, false, lookupSeq);
+                SetCurrentEntry(failed, lookupSeq);
             else if (Volatile.Read(ref _lookupSequence) == lookupSeq)
                 ForceClearLoading();
             return failed;
@@ -465,7 +466,7 @@ public sealed partial class GalpediaService : IDisposable
         // Step B: Search API fallback (prioritizing historical/scientific/astronomy figures for single-word names)
         bool isSingleWord = !subject.Contains(' ', StringComparison.Ordinal);
         string searchQuery = isSingleWord
-            ? $"{subject} astronomer OR scientist OR astronaut OR explorer OR author"
+            ? $"{subject} {GetDisambiguationTerms(wikiLang)}"
             : subject;
 
         string searchUrl = $"https://{wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch={Uri.EscapeDataString(searchQuery)}&srlimit=3&format=json";
@@ -628,16 +629,29 @@ public sealed partial class GalpediaService : IDisposable
         return uri.AbsoluteUri;
     }
 
+    private static string GetDisambiguationTerms(string wikiLang) => wikiLang switch
+    {
+        "es" => "astrónomo OR científico OR astronauta OR explorador OR escritor",
+        "fr" => "astronome OR scientifique OR astronaute OR explorateur OR écrivain",
+        "de" => "Astronom OR Wissenschaftler OR Astronaut OR Entdecker OR Schriftsteller",
+        "ru" => "астроном OR учёный OR космонавт OR исследователь OR писатель",
+        "pt" => "astrônomo OR cientista OR astronauta OR explorador OR escritor",
+        _ => "astronomer OR scientist OR astronaut OR explorer OR author"
+    };
+
     private static string TrimSummary(string text, int maxChars)
     {
         string clean = MultiSpaceRegex().Replace(text.Trim(), " ");
         if (clean.Length <= maxChars)
             return clean;
 
-        int cut = clean.LastIndexOf('.', maxChars);
+        int cut = clean.LastIndexOf('.', maxChars - 1);
         if (cut >= maxChars / 2)
             return clean[..(cut + 1)];
-        return clean[..maxChars].TrimEnd() + "…";
+        int limit = Math.Max(0, maxChars);
+        if (limit > 0 && char.IsHighSurrogate(clean[limit - 1]))
+            limit--;
+        return clean[..limit].TrimEnd() + "…";
     }
 
     private static string NormalizeWikiLanguage(string? language)
@@ -649,15 +663,15 @@ public sealed partial class GalpediaService : IDisposable
         return code is "es" or "en" or "fr" or "de" or "ru" or "pt" ? code : "en";
     }
 
-    private void SetCurrentEntry(GalpediaEntry entry, bool loading, long? expectedSeq = null)
+    private void SetCurrentEntry(GalpediaEntry entry, long expectedSeq)
     {
         lock (_stateLock)
         {
-            if (expectedSeq.HasValue && Volatile.Read(ref _lookupSequence) != expectedSeq.Value)
+            if (Volatile.Read(ref _lookupSequence) != expectedSeq)
                 return;
             if (Volatile.Read(ref _disposed) == 0)
                 _currentEntry = entry;
-            _isLoading = Volatile.Read(ref _disposed) == 0 && loading;
+            _isLoading = false;
         }
         RaiseEntryUpdated();
     }
@@ -708,10 +722,18 @@ public sealed partial class GalpediaService : IDisposable
         int excess = _cache.Count - MaxCacheEntries;
         if (excess > 0)
         {
-            foreach (string oldKey in _cache.Keys.Where(k => !string.Equals(k, key, StringComparison.OrdinalIgnoreCase)).Take(excess))
+            int removed = 0;
+            foreach (var kv in _cache)
             {
-                _cache.TryRemove(oldKey, out _);
-                _negativeCacheUntilUtc.TryRemove(oldKey, out _);
+                if (removed >= excess)
+                    break;
+                if (string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (_cache.TryRemove(kv))
+                {
+                    _negativeCacheUntilUtc.TryRemove(kv.Key, out _);
+                    removed++;
+                }
             }
         }
 

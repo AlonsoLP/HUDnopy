@@ -68,7 +68,7 @@ internal static partial class AiTextUtilities
     [GeneratedRegex(@"(?:[\uD83C-\uDBFF][\uDC00-\uDFFF]\uFE0F?|[⚡⚠✨⏹➤•·—|])")]
     private static partial Regex RxSpeechSymbols();
 
-    [GeneratedRegex(@"(?<!(?:LAT|LON):?\s+-?\d+)(?<=[1-9]\d{0,2}),(?=\d{3}(?!\d))|(?<=\d)\.(?=\d{3}(?:\.\d{3})+(?!\d))|(?<=\d(?:\.\d{3})+)\.(?=\d{3}(?!\d))", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?<!(?:LAT|LON):?\s+-?\d+)(?:(?<=[1-9]\d{0,2}),(?=\d{3}(?!\d))|(?<=\d(?:,\d{3})+),(?=\d{3}(?!\d)))|(?<=\d)\.(?=\d{3}(?:\.\d{3})+(?!\d))|(?<=\d(?:\.\d{3})+)\.(?=\d{3}(?!\d))", RegexOptions.IgnoreCase)]
     private static partial Regex RxSpeechThousandsSep();
 
     // In comma-decimal European locales, strip multi-group thousands (1,250,000 or 1.250.000) or credits (500,000 CR / 500.000 CR)
@@ -210,8 +210,17 @@ internal static partial class AiTextUtilities
         return s;
     }
 
-    internal static string Truncate(string s, int max) =>
-        string.IsNullOrWhiteSpace(s) ? "" : (s.Length <= max ? s : s[..max] + "...");
+    internal static string Truncate(string s, int max)
+    {
+        if (string.IsNullOrWhiteSpace(s) || max <= 0)
+            return "";
+        if (s.Length <= max)
+            return s;
+        int take = max;
+        if (char.IsHighSurrogate(s[take - 1]))
+            take--;
+        return s[..take] + "...";
+    }
 
     internal static string NormalizeVoiceMatchText(string text, string? wakeWord) =>
         NormalizeVoiceMatchCore(text, wakeWord, stripFillers: true);
@@ -282,7 +291,9 @@ internal static partial class AiTextUtilities
                     cleaned = "";
                     stripped = true;
                 }
-                else if (cleaned.StartsWith(normWake + " ", StringComparison.Ordinal))
+                else if (cleaned.Length > normWake.Length &&
+                         cleaned.StartsWith(normWake, StringComparison.Ordinal) &&
+                         cleaned[normWake.Length] == ' ')
                 {
                     cleaned = cleaned[(normWake.Length + 1)..].TrimStart();
                     stripped = true;
@@ -418,10 +429,13 @@ internal static partial class AiTextUtilities
             return true;
 
         // When no wakeWord was passed explicitly, still accept "<single-prefix-word> <silence-phrase>" (e.g. "COVAS arrête")
-        // without misclassifying full questions like "COVAS where is the nearest pit stop?".
-        int firstSpace = lower.IndexOf(' ');
-        if (firstSpace > 0)
-            return IsExactSilencePhrase(lower[(firstSpace + 1)..]);
+        // without misclassifying full questions like "COVAS where is the nearest pit stop?" or commands like "COVAS radio stop".
+        if (string.IsNullOrWhiteSpace(wakeWord))
+        {
+            int firstSpace = lower.IndexOf(' ');
+            if (firstSpace > 0)
+                return IsExactSilencePhrase(lower[(firstSpace + 1)..]);
+        }
 
         return false;
     }
@@ -498,7 +512,7 @@ internal static partial class AiTextUtilities
             || lower.Contains("camarero", StringComparison.Ordinal);
     }
 
-    internal static bool ContainsAny(string text, params string[] terms)
+    internal static bool ContainsAny(string text, params ReadOnlySpan<string> terms)
     {
         foreach (string t in terms)
         {
@@ -684,15 +698,17 @@ internal static partial class AiTextUtilities
                 continue;
 
             string raw = txtProp.GetString() ?? "";
-            string text = preserveWhitespace ? raw : raw.Trim();
-            if (!string.IsNullOrEmpty(text))
-                sb.Append(text);
+            if (!string.IsNullOrEmpty(raw))
+                sb.Append(raw);
         }
 
         if (sb.Length == 0)
             return null;
 
         string joined = sb.ToString();
-        return preserveWhitespace ? joined : joined.Trim();
+        if (preserveWhitespace)
+            return joined;
+        string trimmed = joined.Trim();
+        return string.IsNullOrEmpty(trimmed) ? null : trimmed;
     }
 }

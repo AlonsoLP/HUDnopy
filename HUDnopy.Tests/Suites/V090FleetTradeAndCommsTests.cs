@@ -282,6 +282,52 @@ internal static partial class Program
         Assert(shortRedacted == "Solar flare over [HIDDEN] near [HIDDEN]",
             $"RedactFreeText must replace longest tokens first and avoid corrupting substrings of short tokens: '{shortRedacted}'.");
 
+        // RedactFreeText + extended destination/carrier location tokens + isolated PrivacyChanged event
+        var extLocState = new ShipState
+        {
+            DestinationName = "Hutton Orbital",
+            DestinationBody = "Proxima Centauri",
+            AssignedLandingStation = "Jameson Dock",
+            Carrier = new CarrierState { System = "Colonia", Body = "Colonia 4" }
+        };
+        string extRedacted = privacySvc.RedactFreeText(
+            "Heading to Hutton Orbital at Proxima Centauri (dock Jameson Dock), FC in Colonia orbiting Colonia 4",
+            extLocState,
+            "alert");
+        Assert(!extRedacted.Contains("Hutton Orbital", StringComparison.OrdinalIgnoreCase) &&
+               !extRedacted.Contains("Proxima Centauri", StringComparison.OrdinalIgnoreCase) &&
+               !extRedacted.Contains("Jameson Dock", StringComparison.OrdinalIgnoreCase) &&
+               !extRedacted.Contains("Colonia 4", StringComparison.OrdinalIgnoreCase) &&
+               !extRedacted.Contains("Colonia", StringComparison.OrdinalIgnoreCase),
+            $"RedactFreeText missed extended location tokens: '{extRedacted}'.");
+
+        int privacyHits = 0;
+        Action throwPriv = () => throw new InvalidOperationException("Simulated privacy listener error");
+        Action okPriv = () => privacyHits++;
+        privacySvc.PrivacyChanged += throwPriv;
+        privacySvc.PrivacyChanged += okPriv;
+        privacySvc.SetPrivacy(enabled: true);
+        privacySvc.PrivacyChanged -= throwPriv;
+        privacySvc.PrivacyChanged -= okPriv;
+        Assert(privacyHits == 1, "StreamerPrivacyService.PrivacyChanged must isolate throwing subscribers.");
+
+        // InputSimulatorService.SanitizeCommsMessage must not leave a trailing lone high surrogate at 160-char cap
+        string emojiTail = new string('a', 159) + "🚀";
+        string sanitizedEmoji = InputSimulatorService.SanitizeCommsMessage(emojiTail);
+        Assert(sanitizedEmoji.Length == 159 && !char.IsHighSurrogate(sanitizedEmoji[^1]),
+            $"SanitizeCommsMessage left a lone high surrogate (len={sanitizedEmoji.Length}).");
+
+        // AppDiagnosticsLogger.RedactSecrets must redact standalone hostname without corrupting substrings inside words
+        if (!string.IsNullOrWhiteSpace(Environment.MachineName) && Environment.MachineName.Length >= 3)
+        {
+            string host = Environment.MachineName;
+            string hostSample = $"Connected to {host} while reading prefix{host}suffix";
+            string hostRedacted = AppDiagnosticsLogger.RedactSecrets(hostSample);
+            Assert(hostRedacted.Contains("[HOST]", StringComparison.Ordinal) &&
+                   hostRedacted.Contains($"prefix{host}suffix", StringComparison.OrdinalIgnoreCase),
+                $"RedactSecrets hostname word-boundary check failed: '{hostRedacted}'.");
+        }
+
         // RedactFreeText + AlertSpeechService.TextSanitizer
         string redactedAlert = privacySvc.RedactFreeText("Arrived at Jameson System near Shadow Carrier", rawState, "alert");
         Assert(!redactedAlert.Contains("Jameson System", StringComparison.OrdinalIgnoreCase) &&
@@ -369,6 +415,12 @@ internal static partial class Program
             $"EliteFileWatcherService.LoadHistoricalJournal failed for archived ZIP entry (count={loadedHist.Count}).");
 
         string webFilesJson = await webScope.Http.GetStringAsync($"{webScope.BaseUrl}/api/journal/files");
+        string webEventsMaskedJson = await webScope.Http.GetStringAsync($"{webScope.BaseUrl}/api/journal/events?file=Journal.2025-01-10T100000.01.log");
+        Assert(webEventsMaskedJson.Contains("[HIDDEN]", StringComparison.Ordinal) &&
+               !webEventsMaskedJson.Contains("Raxxla Prime", StringComparison.Ordinal),
+            $"Web /api/journal/events must redact archived ZIP entries while Streamer Privacy is active: {webEventsMaskedJson}");
+
+        privacySvc.SetPrivacy(enabled: false);
         string webEventsJson = await webScope.Http.GetStringAsync($"{webScope.BaseUrl}/api/journal/events?file=Journal.2025-01-10T100000.01.log");
         Assert(webFilesJson.Contains("[ZIP]", StringComparison.Ordinal) &&
                webEventsJson.Contains("Raxxla Prime", StringComparison.Ordinal),
@@ -845,10 +897,172 @@ internal static partial class Program
                 Assert(maskedSender == StreamerPrivacyService.RedactedTag,
                     $"StreamerPrivacy must mask commsHub Sender, got '{maskedSender}'.");
             }
+
+            // 5. Block 7 regression checks (Operations, Fleet, Trade, Mining, Comms)
+            VerifyBlock7OperationsRegressions(tempDir, webScope.Stack.Config, webScope.Stack.Hub, webScope.Stack.InputSim, commsHub);
         }
         finally
         {
             commsHub?.Dispose();
         }
+    }
+
+    private static void VerifyBlock7OperationsRegressions(
+        string tempDir,
+        ConfigService cfg,
+        GameEventHub hub,
+        InputSimulatorService inputSim,
+        CommsHubService commsHub)
+    {
+        // PassengerAdvisorService: matches int_passengercabin_* and survives non-finite StarPos
+        var paxState = new ShipState
+        {
+            StarPos = [double.NaN, 0.0, 0.0],
+            ShipModules = [new ShipModuleItem { Slot = "Slot03_Size5", Item = "int_passengercabin_size5_class1" }],
+            ActiveMissions =
+            [
+                new MissionItem { Name = "Sightseeing Tour", DestinationSystem = "Epsilon Eridani", Expiry = DateTimeOffset.UtcNow.AddHours(2) }
+            ]
+        };
+        var paxSnap = PassengerAdvisorService.Evaluate(paxState);
+        Assert(paxSnap.CabinCount == 1 && paxSnap.TotalSeats > 0,
+            $"PassengerAdvisorService must detect int_passengercabin_size5_class1 (cabins={paxSnap.CabinCount}, seats={paxSnap.TotalSeats}).");
+
+        // BulkSalesTaxEvaluator: split Cargo stacks aggregated, stale Market mismatch skipped, location redacted
+        var bulkState = new ShipState
+        {
+            RawFlags = (uint)EliteStatusFlags.Docked,
+            StationName = "Jameson Memorial",
+            CurrentSystem = "Shinrarta Dezhra",
+            CargoInventory =
+            [
+                new CargoItem { Name = "gold", DisplayName = "Gold", Count = 30 },
+                new CargoItem { Name = "gold", DisplayName = "Gold", Count = 30 }
+            ],
+            Market = new MarketSnapshot
+            {
+                StationName = "Jameson Memorial",
+                StarSystem = "Shinrarta Dezhra",
+                Items = [new MarketCommodityItem { Name = "gold", DisplayName = "Gold", Demand = 100, SellPrice = 50000 }]
+            }
+        };
+        var bulkMasked = BulkSalesTaxEvaluator.Evaluate(bulkState, hideSensitiveLocation: true);
+        Assert(bulkMasked.HasWarnings && bulkMasked.Items[0].CargoCount == 60 &&
+               bulkMasked.StationName == StreamerPrivacyService.RedactedTag &&
+               !bulkMasked.Summary.Contains("Jameson Memorial", StringComparison.OrdinalIgnoreCase),
+            $"BulkSalesTaxEvaluator must aggregate split stacks and redact location (count={bulkMasked.Items.FirstOrDefault()?.CargoCount}, station='{bulkMasked.StationName}').");
+
+        bulkState.Market.StationName = "Other Station";
+        var bulkStale = BulkSalesTaxEvaluator.Evaluate(bulkState);
+        Assert(!bulkStale.HasWarnings, "BulkSalesTaxEvaluator must ignore stale Market.json from a different station.");
+
+        // ShipIntegrityService: [null] JSON safe + ShipId == 0 tracked + sub-500ms wear accumulation
+        string integrityDir = Path.Combine(tempDir, "b7-integrity");
+        Directory.CreateDirectory(integrityDir);
+        string integrityPath = Path.Combine(integrityDir, "ship-integrity.json");
+        File.WriteAllText(integrityPath, "[null]");
+        var iHub = new GameEventHub();
+        using (var iWatcher = new EliteFileWatcherService(cfg, inputSim, iHub, autoStart: false))
+        using (var iSvc = new ShipIntegrityService(iWatcher, iHub, integrityPath))
+        {
+            iWatcher.ApplyCapiEnrichment(s =>
+            {
+                s.ShipTypeInternal = "asp";
+                s.ShipId = 0;
+                s.RawFlags |= (uint)EliteStatusFlags.Supercruise;
+            });
+            iSvc.ApplySupercruiseWear(0.05);
+            iSvc.ApplySupercruiseWear(0.05);
+            Assert(iSvc.Current.AccumulatedSupercruiseMinutes >= 0.09,
+                $"ShipIntegrityService must accumulate wear across short intervals (got {iSvc.Current.AccumulatedSupercruiseMinutes}).");
+            Assert(iSvc.Current.ShipKey.EndsWith(":0", StringComparison.Ordinal),
+                $"ShipIntegrityService must preserve ShipId == 0 in ShipKey (got '{iSvc.Current.ShipKey}').");
+        }
+
+        // ShipAutonomyService: non-finite inputs guarded & boosted TotalRangeLy >= SingleJumpLy
+        var badAutoState = new ShipState
+        {
+            HasFuelTelemetry = true,
+            FuelMain = double.NaN,
+            FuelMax = double.PositiveInfinity,
+            FuelReservoir = double.NaN,
+            MaxJumpRangeLy = 50.0,
+            ShipModules = [new ShipModuleItem { Slot = "FrameShiftDrive", Item = "int_hyperdrive_size5_class5" }]
+        };
+        var sandbox = ShipAutonomyService.BuildJumpSandboxTelemetry(badAutoState);
+        Assert(double.IsFinite(sandbox.FuelMainTons) && double.IsFinite(sandbox.FuelMaxTons) && double.IsFinite(sandbox.FuelReserveTons),
+            "BuildJumpSandboxTelemetry must sanitize non-finite fuel telemetry.");
+        var boostedSim = ShipAutonomyService.SimulateJumpSandbox(
+            new JumpSandboxTelemetrySnapshot(400, 50, 20, 32, 0.5, 5.0, 10.5, 0, 64, 0),
+            simulatedCargoTons: 0,
+            simulatedFuelTons: 20,
+            boostMode: "neutron");
+        Assert(boostedSim.TotalRangeLy >= boostedSim.SingleJumpLy,
+            $"Boosted TotalRangeLy ({boostedSim.TotalRangeLy}) must be >= SingleJumpLy ({boostedSim.SingleJumpLy}).");
+
+        // StoredModulesOptimizerService: same-system remote module with TransferCost > 0 is NOT "Here"; [HIDDEN] not "Here"; redacted query safe
+        var storedState = new ShipState
+        {
+            CurrentSystem = "Sol",
+            RawFlags = (uint)EliteStatusFlags.Docked,
+            StationName = "Abraham Lincoln",
+            StoredModules =
+            [
+                new StoredModuleItem { Name = "int_hyperdrive_size5_class5", DisplayName = "5A FSD", StarSystem = "Sol", StationName = "Galileo", TransferCost = 12000, TransferTimeSeconds = 300 },
+                new StoredModuleItem { Name = "int_shieldgenerator_size5_class5", DisplayName = "5A Shield", StarSystem = StreamerPrivacyService.RedactedTag, StationName = "", TransferCost = 0, TransferTimeSeconds = 0 }
+            ]
+        };
+        var storedAnalysis = StoredModulesOptimizerService.Analyze(storedState, query: "Galileo", hideSensitiveLocation: true);
+        Assert(storedAnalysis.FilteredRows.Count == 0,
+            "StoredModulesOptimizerService must not leak redacted station/system names through search queries.");
+        var storedFull = StoredModulesOptimizerService.Analyze(storedState, hideSensitiveLocation: false);
+        Assert(storedFull.FilteredRows.All(r => !string.Equals(r.TransferDisplay, "Here", StringComparison.OrdinalIgnoreCase)),
+            "StoredModulesOptimizerService must not label remote same-system or [HIDDEN] modules as 'Here'.");
+
+        // AsteroidRespawnService: [null] JSON safe & core-crack drop does not emit bogus 2h laser cooldown
+        string respawnDir = Path.Combine(tempDir, "b7-respawn");
+        Directory.CreateDirectory(respawnDir);
+        File.WriteAllText(Path.Combine(respawnDir, AsteroidRespawnService.FileName), "[null]");
+        var rHub = new GameEventHub();
+        using (var rWatcher = new EliteFileWatcherService(cfg, inputSim, rHub, autoStart: false))
+        using (var rSvc = new AsteroidRespawnService(respawnDir, () => rWatcher.State, rHub))
+        {
+            rWatcher.ApplyCapiEnrichment(s => { s.CurrentSystem = "Delkar"; s.BodyName = "Delkar 7 A Ring"; });
+            using (var crackDoc = JsonDocument.Parse("""{"event":"AsteroidCracked","Body":"Delkar 7 A Ring"}"""))
+                rHub.Publish(new GameJournalEvent("AsteroidCracked", DateTimeOffset.UtcNow, crackDoc.RootElement.Clone(), IsHistorical: false));
+            using (var scDoc = JsonDocument.Parse("""{"event":"SupercruiseEntry","StarSystem":"Delkar"}"""))
+                rHub.Publish(new GameJournalEvent("SupercruiseEntry", DateTimeOffset.UtcNow.AddSeconds(1), scDoc.RootElement.Clone(), IsHistorical: false));
+            Assert(!rSvc.GetSnapshot(language: "en-GB").Entries.Any(e => e.Mode == "laser"),
+                "AsteroidRespawnService must not add a bogus 2h laser cooldown after a core-crack drop.");
+        }
+
+        // FlightChecklistService: [null] JSON safe & replay gated
+        string checkDir = Path.Combine(tempDir, "b7-check");
+        Directory.CreateDirectory(checkDir);
+        File.WriteAllText(Path.Combine(checkDir, "flight-checklist.json"), "[null]");
+        var cHub = new GameEventHub();
+        using (var cWatcher = new EliteFileWatcherService(cfg, inputSim, cHub, autoStart: false))
+        using (var cSvc = new FlightChecklistService(cWatcher, cHub, checkDir))
+        {
+            Assert(cSvc.Current is not null, "FlightChecklistService must tolerate [null] JSON cleanly.");
+        }
+
+        // SessionLedgerService: default timestamp safe & hideCredits zeroes credits
+        string ledgerPath = Path.Combine(tempDir, "b7-ledger.json");
+        var lHub = new GameEventHub();
+        using (var lSvc = new SessionLedgerService(lHub, ledgerPath))
+        {
+            using (var bDoc = JsonDocument.Parse("""{"event":"Bounty","TotalReward":250000,"VictimFaction":"Pirates"}"""))
+                lHub.Publish(new GameJournalEvent("Bounty", default, bDoc.RootElement.Clone(), IsHistorical: false));
+            var rawSnap = lSvc.GetSnapshot(hideCredits: false);
+            var maskedSnap = lSvc.GetSnapshot(hideCredits: true);
+            Assert(rawSnap.TotalNetCredits == 250000 && maskedSnap.TotalNetCredits == 0,
+                $"SessionLedgerService must handle default timestamp and zero credits when masked (raw={rawSnap.TotalNetCredits}, masked={maskedSnap.TotalNetCredits}).");
+        }
+
+        // CommsHubService: default presets work and Streamer Privacy redacts body/sender
+        var maskedComms = commsHub.GetSnapshot(maskTargetsAndCmdr: true, new ShipState { CurrentSystem = "Sol", CommanderName = "CMDR Alpha" });
+        Assert(maskedComms.QuickReplies.Count > 0 && maskedComms.Messages.All(m => m.Sender == StreamerPrivacyService.RedactedTag),
+            "CommsHubService must expose presets and redact senders under Streamer Privacy.");
     }
 }

@@ -47,19 +47,30 @@ function fmtCredits(val) {
   return `${Math.round(num).toLocaleString()} CR`;
 }
 
+let _lastObsAccent = '';
+let _lastObsSecondary = '';
 function applySnapshot(d) {
   if (!d || typeof d !== 'object') return;
-  if (isValidHex(d.accentHex)) rootStyle.setProperty('--obs-accent', d.accentHex);
-  if (isValidHex(d.secondaryHex)) rootStyle.setProperty('--obs-secondary', d.secondaryHex);
+  if (isValidHex(d.accentHex) && d.accentHex !== _lastObsAccent) {
+    _lastObsAccent = d.accentHex;
+    rootStyle.setProperty('--obs-accent', d.accentHex);
+  }
+  if (isValidHex(d.secondaryHex) && d.secondaryHex !== _lastObsSecondary) {
+    _lastObsSecondary = d.secondaryHex;
+    rootStyle.setProperty('--obs-secondary', d.secondaryHex);
+  }
 
-  const cleanShipType = (d.shipType || '').trim();
-  const shipTitle = d.shipName && d.shipName !== 'SIN SEÑAL'
-    ? (cleanShipType ? `${d.shipName} (${cleanShipType})` : d.shipName)
+  const rawShipName = String(d.shipName || '').trim();
+  const isStandbyName = !rawShipName || rawShipName === 'SIN SEÑAL' || rawShipName === 'NO SIGNAL' || rawShipName === '---';
+  const cleanShipType = String(d.shipType || '').trim();
+  const shipTitle = !isStandbyName
+    ? (cleanShipType ? `${rawShipName} (${cleanShipType})` : rawShipName)
     : (cleanShipType || '---');
   setText('obsShipMain', shipTitle);
   const hull = typeof d.hullPercent === 'number' && Number.isFinite(d.hullPercent) && d.hullPercent >= 0 ? `${d.hullPercent}%` : '---';
   const fuel = typeof d.fuelPercent === 'number' && Number.isFinite(d.fuelPercent) && d.fuelPercent >= 0 ? `${d.fuelPercent}%` : '---';
-  setText('obsShipSub', `HULL ${hull} · FUEL ${fuel} · SHD ${d.shieldsUp ? 'UP' : 'DOWN'}`);
+  const shdLabel = (!d.isGameDetected && hull === '---') ? '---' : (d.shieldsUp ? 'UP' : 'DOWN');
+  setText('obsShipSub', `HULL ${hull} · FUEL ${fuel} · SHD ${shdLabel}`);
 
   setText('obsSystemMain', d.privacyActive ? `🕶 ${d.currentSystem || '[HIDDEN]'}` : (d.currentSystem || '---'));
   setText('obsSystemSub', d.stationName || d.bodyName || (d.isGameDetected ? 'Deep Space' : 'Standby'));
@@ -70,7 +81,8 @@ function applySnapshot(d) {
   const net = Number(d.sessionNetCredits || 0);
   const prefix = net > 0 ? '+' : '';
   setText('obsSessionMain', `${prefix}${fmtCredits(net)}`);
-  setText('obsSessionSub', `Systems: ${Number(d.sessionSystemsVisited || 0)}`);
+  const sysVisited = Number(d.sessionSystemsVisited);
+  setText('obsSessionSub', `Systems: ${Number.isFinite(sysVisited) ? Math.max(0, Math.round(sysVisited)) : 0}`);
 
   setText('obsRadioMain', d.radioStation || 'Standby');
   setText('obsRadioSub', d.radioNowPlaying || '---');
@@ -85,8 +97,21 @@ function setText(id, text) {
 }
 
 let pollDelayMs = 1500;
+let _pollTimer = null;
+let _pollAbort = null;
+let _disposed = false;
+
+function scheduleNextPoll(delayMs) {
+  if (_disposed || document.hidden) return;
+  if (_pollTimer !== null) window.clearTimeout(_pollTimer);
+  _pollTimer = window.setTimeout(pollLoop, delayMs);
+}
+
 async function pollLoop() {
-  const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  if (_disposed || document.hidden) return;
+  _pollTimer = null;
+  _pollAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const ac = _pollAbort;
   const timeout = ac ? window.setTimeout(() => ac.abort(), 4000) : null;
   try {
     const res = await fetch('/api/obs-state', { cache: 'no-store', signal: ac ? ac.signal : undefined });
@@ -101,8 +126,25 @@ async function pollLoop() {
     pollDelayMs = Math.min(6000, pollDelayMs * 2);
   } finally {
     if (timeout !== null) window.clearTimeout(timeout);
+    if (_pollAbort === ac) _pollAbort = null;
   }
-  window.setTimeout(pollLoop, pollDelayMs);
+  scheduleNextPoll(pollDelayMs);
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if (_pollTimer !== null) { window.clearTimeout(_pollTimer); _pollTimer = null; }
+    if (_pollAbort) { try { _pollAbort.abort(); } catch {} _pollAbort = null; }
+  } else if (!_disposed && _pollTimer === null) {
+    pollDelayMs = 1500;
+    pollLoop();
+  }
+});
+
+window.addEventListener('pagehide', () => {
+  _disposed = true;
+  if (_pollTimer !== null) { window.clearTimeout(_pollTimer); _pollTimer = null; }
+  if (_pollAbort) { try { _pollAbort.abort(); } catch {} _pollAbort = null; }
+});
 
 pollLoop();

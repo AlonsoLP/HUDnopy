@@ -133,7 +133,7 @@ public partial class MainWindow
             }
 
             string url = $"https://localhost:{_webServer.CurrentPort}";
-            Process.Start(new ProcessStartInfo
+            using var _ = Process.Start(new ProcessStartInfo
             {
                 FileName = url,
                 UseShellExecute = true
@@ -147,9 +147,9 @@ public partial class MainWindow
         if (!string.IsNullOrEmpty(url))
         {
             if (TrySetClipboardText(url))
-                SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["urlCopied"], url)}");
+                SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["urlCopied"], url)}", mirrorToWeb: false);
             else
-                SetStatusBarMessage($"⚠ {DetailPopupTranslations.ForLanguage(_uiLanguage)["detailCopyFailed"]}");
+                SetStatusBarMessage($"⚠ {DetailPopupTranslations.ForLanguage(_uiLanguage)["detailCopyFailed"]}", mirrorToWeb: false);
         }
     }
 
@@ -188,7 +188,8 @@ public partial class MainWindow
                 if (!string.IsNullOrEmpty(newCode))
                 {
                     RefreshWebServerUi();
-                    SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webCodeRegenerated"], newCode)}");
+                    string shownCode = GetDesktopPrivacyFlags().Active ? StreamerPrivacyService.RedactedTag : newCode;
+                    SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webCodeRegenerated"], shownCode)}", mirrorToWeb: false);
                 }
             }
             finally
@@ -558,8 +559,10 @@ public partial class MainWindow
 
             return true;
         };
+        int totalMaterials = (ViewInventory.GridMaterials.ItemsSource as ICollection<MaterialItem>)?.Count
+            ?? _fileWatcher.State.MaterialsInventory.Count;
         ViewInventory.TxtMaterialFilterStatus.Text = string.Format(UiCulture,
-            MaterialTranslations.ForLanguage(_uiLanguage)["filtered"], ViewInventory.GridMaterials.Items.Count, _fileWatcher.State.MaterialsInventory.Count);
+            MaterialTranslations.ForLanguage(_uiLanguage)["filtered"], ViewInventory.GridMaterials.Items.Count, totalMaterials);
     }
 
     private sealed record AlertPreferenceTag(string AlertId, string Channel);

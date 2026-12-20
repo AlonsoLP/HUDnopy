@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/TacticalEncounterService.cs
+// File:        Services/TacticalAndSurvival/TacticalEncounterService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -27,7 +27,7 @@ namespace HUDnopy.Services;
 public sealed class TacticalEncounterService : ICommanderScopedService, IDisposable
 {
     public const int MaxEntries = 5000;
-    public const int MaxCsvImportRows = 2000;
+    private const long MaxFileBytes = 2L * 1024 * 1024;
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private readonly GameEventHub _gameEvents;
@@ -41,6 +41,7 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
     private string _activeTargetPilotKey = "";
     private string _lastLockedPilotKey = "";
     private DateTimeOffset _lastLockedUtc = DateTimeOffset.MinValue;
+    private TacticalEncounterRecord[]? _cachedRecentTop20;
     private bool _dirty;
     private int _disposed;
 
@@ -78,36 +79,36 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
         if (string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
             return;
 
-        FlushPendingSave();
-
-        string? jsonToAdopt = null;
         lock (_ioLock)
         {
-            List<TacticalEncounterRecord>? loaded = File.Exists(targetPath) ? ReadFromDiskFile(targetPath) : null;
+            try { _saveTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch (ObjectDisposedException) { }
+            FlushPendingSaveLocked();
+
+            bool exists = File.Exists(targetPath);
+            List<TacticalEncounterRecord>? loaded = exists ? ReadFromDiskFile(targetPath) : null;
+            string? jsonToAdopt = null;
             lock (_syncLock)
             {
+                if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                    return;
+
                 _storagePath = targetPath;
                 _activeTargetPilotKey = "";
                 _lastLockedPilotKey = "";
                 _lastLockedUtc = DateTimeOffset.MinValue;
+                _cachedRecentTop20 = null;
                 _dirty = false;
 
                 if (loaded is not null)
                 {
-                    _records.Clear();
-                    foreach (var rec in loaded.Take(MaxEntries))
-                    {
-                        string key = NormalizePilotKey(rec.PilotName);
-                        if (!string.IsNullOrEmpty(key))
-                            _records[key] = rec;
-                    }
+                    AddSanitizedRecordsLocked(loaded);
                 }
-                else if (isInitialAdoption && _records.Count > 0)
+                else if (isInitialAdoption && !exists && _records.Count > 0)
                 {
                     var snapshot = _records.Values.OrderByDescending(static r => r.LastSeenUtc).Select(static r => r.Snapshot()).ToList();
                     jsonToAdopt = JsonSerializer.Serialize(snapshot, JsonOptions);
                 }
-                else if (!isInitialAdoption)
+                else if (!isInitialAdoption && !exists)
                 {
                     _records.Clear();
                 }
@@ -126,8 +127,7 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
             }
         }
 
-        if (Volatile.Read(ref _disposed) == 0)
-            EncountersChanged?.Invoke();
+        PublishEncountersChanged();
     }
 
     /// <summary>
@@ -148,23 +148,14 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
             lock (_syncLock)
             {
                 _dirty = false;
+                _cachedRecentTop20 = null;
                 _records.Clear();
                 if (loaded is not null)
-                {
-                    foreach (var rec in loaded.Take(MaxEntries))
-                    {
-                        if (rec is null)
-                            continue;
-                        string key = NormalizePilotKey(rec.PilotName);
-                        if (!string.IsNullOrEmpty(key))
-                            _records[key] = rec;
-                    }
-                }
+                    AddSanitizedRecordsLocked(loaded);
             }
         }
 
-        if (Volatile.Read(ref _disposed) == 0)
-            EncountersChanged?.Invoke();
+        PublishEncountersChanged();
     }
 
     public int Count
@@ -176,28 +167,76 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
         }
     }
 
-    public TacticalEncounterRecord? Lookup(string? pilotName)
+    public TacticalEncounterRecord? Lookup(string? pilotName) => Lookup(pilotName, hideLocation: false, hideTargetsAndCmdr: false);
+
+    public TacticalEncounterRecord? Lookup(string? pilotName, bool hideLocation, bool hideTargetsAndCmdr)
     {
         string key = NormalizePilotKey(pilotName);
         if (string.IsNullOrEmpty(key))
             return null;
 
         lock (_syncLock)
-            return _records.TryGetValue(key, out var rec) ? rec.Snapshot() : null;
+        {
+            if (!_records.TryGetValue(key, out var rec))
+                return null;
+            return RedactRecord(rec.Snapshot(), hideLocation, hideTargetsAndCmdr);
+        }
     }
 
-    public IReadOnlyList<TacticalEncounterRecord> GetRecent(int limit = 25)
+    public IReadOnlyList<TacticalEncounterRecord> GetRecent(int limit = 25) =>
+        GetRecent(limit, hideLocation: false, hideTargetsAndCmdr: false);
+
+    public IReadOnlyList<TacticalEncounterRecord> GetRecent(int limit, bool hideLocation, bool hideTargetsAndCmdr)
     {
         int capped = Math.Clamp(limit, 1, 500);
+        TacticalEncounterRecord[] raw;
         lock (_syncLock)
         {
-            return _records.Values
-                .OrderByDescending(static r => !string.IsNullOrEmpty(r.WatchlistTag))
-                .ThenByDescending(static r => r.LastSeenUtc)
-                .Take(capped)
-                .Select(static r => r.Snapshot())
-                .ToArray();
+            if (capped <= 20)
+            {
+                _cachedRecentTop20 ??= _records.Values
+                    .OrderByDescending(static r => !string.IsNullOrEmpty(r.WatchlistTag))
+                    .ThenByDescending(static r => r.LastSeenUtc)
+                    .Take(20)
+                    .Select(static r => r.Snapshot())
+                    .ToArray();
+                raw = capped == _cachedRecentTop20.Length || _cachedRecentTop20.Length <= capped
+                    ? _cachedRecentTop20
+                    : _cachedRecentTop20[..capped];
+            }
+            else
+            {
+                raw = _records.Values
+                    .OrderByDescending(static r => !string.IsNullOrEmpty(r.WatchlistTag))
+                    .ThenByDescending(static r => r.LastSeenUtc)
+                    .Take(capped)
+                    .Select(static r => r.Snapshot())
+                    .ToArray();
+            }
         }
+
+        if (!hideLocation && !hideTargetsAndCmdr)
+            return raw;
+
+        var masked = new TacticalEncounterRecord[raw.Length];
+        for (int i = 0; i < raw.Length; i++)
+            masked[i] = RedactRecord(raw[i], hideLocation, hideTargetsAndCmdr);
+        return masked;
+    }
+
+    private static TacticalEncounterRecord RedactRecord(TacticalEncounterRecord r, bool hideLocation, bool hideTargetsAndCmdr)
+    {
+        if (!hideLocation && !hideTargetsAndCmdr)
+            return r;
+        var copy = r.Snapshot();
+        if (hideLocation && !string.IsNullOrWhiteSpace(copy.LastSystem))
+            copy.LastSystem = StreamerPrivacyService.RedactedTag;
+        if (hideTargetsAndCmdr)
+        {
+            copy.PilotName = StreamerPrivacyService.RedactedTag;
+            copy.WatchlistNotes = "";
+        }
+        return copy;
     }
 
     public static string NormalizeWatchlistTag(string? tag) =>
@@ -243,49 +282,24 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
             if (notes is not null)
                 rec.WatchlistNotes = cleanNotes;
             rec.LastSeenUtc = now;
+            _cachedRecentTop20 = null;
             _dirty = true;
         }
 
         FlushPendingSave();
         if (Volatile.Read(ref _disposed) == 0)
-            EncountersChanged?.Invoke();
+            PublishEncountersChanged();
         return true;
     }
 
-    public bool RemoveEntry(string? pilotName)
-    {
-        if (Volatile.Read(ref _disposed) != 0)
-            return false;
-
-        string key = NormalizePilotKey(pilotName);
-        if (string.IsNullOrEmpty(key))
-            return false;
-
-        bool removed;
-        lock (_syncLock)
-        {
-            removed = _records.Remove(key);
-            if (removed)
-                _dirty = true;
-        }
-
-        if (removed)
-        {
-            FlushPendingSave();
-            if (Volatile.Read(ref _disposed) == 0)
-                EncountersChanged?.Invoke();
-        }
-        return removed;
-    }
-
-    public string ExportCsv()
+    public string ExportCsv(bool hideLocation = false, bool hideTargetsAndCmdr = false)
     {
         List<TacticalEncounterRecord> snapshot;
         lock (_syncLock)
         {
             snapshot = _records.Values
                 .OrderByDescending(static r => r.LastSeenUtc)
-                .Select(static r => r.Snapshot())
+                .Select(r => RedactRecord(r.Snapshot(), hideLocation, hideTargetsAndCmdr))
                 .ToList();
         }
 
@@ -308,75 +322,6 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
         return sb.ToString();
     }
 
-    public int ImportWatchlistCsv(string csvText)
-    {
-        if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(csvText))
-            return 0;
-
-        int imported = 0;
-        DateTimeOffset now = DateTimeOffset.UtcNow;
-
-        lock (_syncLock)
-        {
-            using var reader = new StringReader(csvText);
-            string? line;
-            int rowsRead = 0;
-            while ((line = reader.ReadLine()) is not null && rowsRead < MaxCsvImportRows)
-            {
-                if (string.IsNullOrWhiteSpace(line))
-                    continue;
-
-                string[] cols = SplitCsvLine(line);
-                if (cols.Length < 2)
-                    continue;
-
-                if (rowsRead == 0 && cols[0].Equals("Pilot", StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                rowsRead++;
-                string pilot = UnescapeCsvPrefix(cols[0]);
-                string key = NormalizePilotKey(pilot);
-                if (string.IsNullOrEmpty(key))
-                    continue;
-
-                // Supports compact 3-col ("Pilot,Tag,Notes") or full ExportCsv 11-col format
-                string rawTag = cols.Length >= 9 ? cols[8] : cols[1];
-                string rawNotes = cols.Length >= 10 ? cols[9] : (cols.Length >= 3 ? cols[2] : "");
-                string tag = NormalizeWatchlistTag(UnescapeCsvPrefix(rawTag));
-                string notes = TrimBounded(UnescapeCsvPrefix(rawNotes), 240);
-
-                if (!_records.TryGetValue(key, out var rec))
-                {
-                    rec = new TacticalEncounterRecord
-                    {
-                        PilotName = pilot,
-                        IsCommander = pilot.StartsWith("CMDR ", StringComparison.OrdinalIgnoreCase),
-                        FirstSeenUtc = now,
-                        LastSeenUtc = now
-                    };
-                    _records[key] = rec;
-                    EnforceCapacityLocked();
-                }
-
-                rec.WatchlistTag = tag;
-                if (!string.IsNullOrWhiteSpace(notes))
-                    rec.WatchlistNotes = notes;
-                imported++;
-            }
-
-            if (imported > 0)
-                _dirty = true;
-        }
-
-        if (imported > 0)
-        {
-            FlushPendingSave();
-            if (Volatile.Read(ref _disposed) == 0)
-                EncountersChanged?.Invoke();
-        }
-        return imported;
-    }
-
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
         if (Volatile.Read(ref _disposed) != 0 ||
@@ -389,8 +334,10 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
 
         bool changed = false;
         var data = gameEvent.Data;
+        if (data.ValueKind != JsonValueKind.Object)
+            return;
         string system = _fileWatcher.State.CurrentSystem ?? "";
-        DateTimeOffset ts = gameEvent.Timestamp.ToUniversalTime();
+        DateTimeOffset ts = gameEvent.Timestamp == default ? DateTimeOffset.UtcNow : gameEvent.Timestamp.ToUniversalTime();
 
         switch (gameEvent.EventType)
         {
@@ -493,7 +440,7 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
                     lock (_syncLock)
                     {
                         if (!string.IsNullOrEmpty(_lastLockedPilotKey) &&
-                            (ts - _lastLockedUtc).TotalSeconds <= 60 &&
+                            (ts - _lastLockedUtc).TotalSeconds is >= -5.0 and <= 60.0 &&
                             _records.TryGetValue(_lastLockedPilotKey, out var rec))
                         {
                             rec.KillsOfPilot++;
@@ -511,33 +458,70 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
 
         if (changed)
         {
+            lock (_syncLock)
+                _cachedRecentTop20 = null;
             ScheduleSave();
-            if (Volatile.Read(ref _disposed) == 0)
-                EncountersChanged?.Invoke();
+            PublishEncountersChanged();
         }
     }
 
     private void EnforceCapacityLocked()
     {
-        if (_records.Count <= MaxEntries)
-            return;
-
-        int toRemove = _records.Count - MaxEntries;
-        var candidates = _records
-            .Where(static kv => string.IsNullOrEmpty(kv.Value.WatchlistTag))
-            .OrderBy(static kv => kv.Value.LastSeenUtc)
-            .Take(toRemove)
-            .Select(static kv => kv.Key)
-            .ToArray();
-
-        foreach (string k in candidates)
-            _records.Remove(k);
-
-        if (_records.Count > MaxEntries)
+        while (_records.Count > MaxEntries)
         {
-            foreach (string k in _records.OrderBy(static kv => kv.Value.LastSeenUtc).Take(_records.Count - MaxEntries).Select(static kv => kv.Key).ToArray())
-                _records.Remove(k);
+            string? oldestKey = null;
+            DateTimeOffset oldestTs = DateTimeOffset.MaxValue;
+            foreach (var kv in _records)
+            {
+                if (!string.IsNullOrEmpty(kv.Value.WatchlistTag))
+                    continue;
+                if (oldestKey is null || kv.Value.LastSeenUtc < oldestTs)
+                {
+                    oldestKey = kv.Key;
+                    oldestTs = kv.Value.LastSeenUtc;
+                }
+            }
+
+            if (oldestKey is null)
+            {
+                foreach (var kv in _records)
+                {
+                    if (oldestKey is null || kv.Value.LastSeenUtc < oldestTs)
+                    {
+                        oldestKey = kv.Key;
+                        oldestTs = kv.Value.LastSeenUtc;
+                    }
+                }
+            }
+
+            if (oldestKey is null)
+                break;
+            _records.Remove(oldestKey);
         }
+    }
+
+    private void AddSanitizedRecordsLocked(List<TacticalEncounterRecord> loaded)
+    {
+        _records.Clear();
+        foreach (var rec in loaded.Take(MaxEntries))
+        {
+            if (rec is null)
+                continue;
+            string key = NormalizePilotKey(rec.PilotName);
+            if (string.IsNullOrEmpty(key))
+                continue;
+            rec.PilotName = rec.PilotName.Trim();
+            rec.LastShip ??= "";
+            rec.LastFaction ??= "";
+            rec.LastSystem ??= "";
+            rec.WatchlistTag = NormalizeWatchlistTag(rec.WatchlistTag);
+            rec.WatchlistNotes ??= "";
+            rec.TimesSeen = Math.Max(0, rec.TimesSeen);
+            rec.InterdictionsByPilot = Math.Max(0, rec.InterdictionsByPilot);
+            rec.KillsOfPilot = Math.Max(0, rec.KillsOfPilot);
+            _records[key] = rec;
+        }
+        _cachedRecentTop20 = null;
     }
 
     private void LoadFromDisk()
@@ -547,17 +531,7 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
             return;
 
         lock (_syncLock)
-        {
-            _records.Clear();
-            foreach (var rec in list.Take(MaxEntries))
-            {
-                if (rec is null)
-                    continue;
-                string key = NormalizePilotKey(rec.PilotName);
-                if (!string.IsNullOrEmpty(key))
-                    _records[key] = rec;
-            }
-        }
+            AddSanitizedRecordsLocked(list);
     }
 
     private static List<TacticalEncounterRecord>? ReadFromDiskFile(string path)
@@ -565,6 +539,9 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
         try
         {
             if (!File.Exists(path))
+                return null;
+            var info = new FileInfo(path);
+            if (info.Length <= 0 || info.Length > MaxFileBytes)
                 return null;
 
             string json = File.ReadAllText(path, Encoding.UTF8);
@@ -587,32 +564,46 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
     private void FlushPendingSave()
     {
         lock (_ioLock)
-        {
-            string targetPath;
-            List<TacticalEncounterRecord>? snapshot;
-            lock (_syncLock)
-            {
-                if (!_dirty)
-                    return;
-                targetPath = _storagePath;
-                snapshot = _records.Values
-                    .OrderByDescending(static r => r.LastSeenUtc)
-                    .Select(static r => r.Snapshot())
-                    .ToList();
-                _dirty = false;
-            }
+            FlushPendingSaveLocked();
+    }
 
-            try
-            {
-                string json = JsonSerializer.Serialize(snapshot, JsonOptions);
-                JournalEventHelpers.AtomicWriteUtf8File(targetPath, json);
-            }
-            catch (Exception ex)
-            {
-                lock (_syncLock)
-                    _dirty = true;
-                AppDiagnosticsLogger.Warn("TacticalEncounters", $"Failed saving encounter store: {ex.Message}");
-            }
+    private void FlushPendingSaveLocked()
+    {
+        string targetPath;
+        List<TacticalEncounterRecord>? snapshot;
+        lock (_syncLock)
+        {
+            if (!_dirty)
+                return;
+            targetPath = _storagePath;
+            snapshot = _records.Values
+                .OrderByDescending(static r => r.LastSeenUtc)
+                .Select(static r => r.Snapshot())
+                .ToList();
+            _dirty = false;
+        }
+
+        try
+        {
+            string json = JsonSerializer.Serialize(snapshot, JsonOptions);
+            JournalEventHelpers.AtomicWriteUtf8File(targetPath, json);
+        }
+        catch (Exception ex)
+        {
+            lock (_syncLock)
+                _dirty = true;
+            AppDiagnosticsLogger.Warn("TacticalEncounters", $"Failed saving encounter store: {ex.Message}");
+        }
+    }
+
+    private void PublishEncountersChanged()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        foreach (var handler in Delegate.EnumerateInvocationList(EncountersChanged))
+        {
+            try { handler(); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("TacticalEncounters", $"EncountersChanged subscriber failed: {ex.Message}"); }
         }
     }
 
@@ -628,61 +619,12 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
         if (string.IsNullOrWhiteSpace(text))
             return "";
         string t = text.Trim();
-        return t.Length > maxLen ? t[..maxLen] : t;
-    }
-
-    private static string UnescapeCsvPrefix(string cell)
-    {
-        string trimmed = cell.Trim();
-        if (trimmed.StartsWith("'", StringComparison.Ordinal) &&
-            trimmed.Length >= 2 &&
-            trimmed[1] is '=' or '+' or '-' or '@')
-        {
-            return trimmed[1..];
-        }
-        return trimmed;
-    }
-
-    private static string[] SplitCsvLine(string line)
-    {
-        var result = new List<string>();
-        var current = new StringBuilder();
-        bool inQuotes = false;
-        for (int i = 0; i < line.Length; i++)
-        {
-            char c = line[i];
-            if (inQuotes)
-            {
-                if (c == '"' && i + 1 < line.Length && line[i + 1] == '"')
-                {
-                    current.Append('"');
-                    i++;
-                }
-                else if (c == '"')
-                {
-                    inQuotes = false;
-                }
-                else
-                {
-                    current.Append(c);
-                }
-            }
-            else if (c == '"')
-            {
-                inQuotes = true;
-            }
-            else if (c == ',')
-            {
-                result.Add(current.ToString());
-                current.Clear();
-            }
-            else
-            {
-                current.Append(c);
-            }
-        }
-        result.Add(current.ToString());
-        return result.ToArray();
+        if (t.Length <= maxLen)
+            return t;
+        int end = maxLen;
+        if (end > 0 && char.IsHighSurrogate(t[end - 1]))
+            end--;
+        return end > 0 ? t[..end] : "";
     }
 
     public void Dispose()

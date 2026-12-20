@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow.AiCopilot.cs
+// File:        UI/MainWindow/MainWindow.AiCopilot.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -362,8 +362,17 @@ public partial class MainWindow
 
     private async Task RunTestMacroAsync(string cmd)
     {
-        var (ok, msg) = await _inputSimulator.ExecuteActionAsync(cmd, _windowLifetimeCts.Token);
-        SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+        try
+        {
+            var (ok, msg) = await _inputSimulator.ExecuteActionAsync(cmd, _windowLifetimeCts.Token);
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
+            SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled on shutdown
+        }
     }
 
     internal void BtnStopActiveMacro_Click(object sender, RoutedEventArgs e)
@@ -699,31 +708,34 @@ public partial class MainWindow
     private void SaveAiFieldsToConfig()
     {
         if (_settingsView is not { } sv) return;
-        var cfg = _configService.Current;
-        cfg.EnableAiCopilot = sv.ChkEnableAiCopilot.IsChecked == true;
-        cfg.AiActiveProvider = sv.CmbAiActiveProvider.SelectedValue as string ?? "ollama";
-        cfg.AiPersonality = sv.CmbAiPersonality.SelectedValue as string ?? "covas";
-        cfg.AiOllamaEndpoint = sv.TxtAiOllamaEndpoint.Text.Trim();
-        cfg.AiOllamaModel = (sv.CmbAiOllamaModel.SelectedItem as string ?? cfg.AiOllamaModel).Trim();
-        cfg.AiGeminiApiKey = sv.TxtAiGeminiApiKey.Text.Trim();
-        cfg.AiGeminiModel = (sv.CmbAiGeminiModel.SelectedItem as string ?? cfg.AiGeminiModel).Trim();
-        cfg.AiOpenAiEndpoint = sv.TxtAiOpenAiEndpoint.Text.Trim();
-        cfg.AiOpenAiApiKey = sv.TxtAiOpenAiApiKey.Text.Trim();
-        cfg.AiOpenAiModel = (sv.CmbAiOpenAiModel.SelectedItem as string ?? cfg.AiOpenAiModel).Trim();
-        cfg.AiSpeakReplies = sv.ChkAiSpeakReplies.IsChecked == true;
-        cfg.AiAllowActions = sv.ChkAiAllowActions.IsChecked == true;
-        if (sv.TxtAiDynamicCooldown is not null && int.TryParse(sv.TxtAiDynamicCooldown.Text.Trim(), out int cooldown))
+        lock (ConfigService.StateSyncRoot)
         {
-            cfg.AiDynamicEventCooldownSeconds = Math.Clamp(cooldown, 10, 300);
-            sv.TxtAiDynamicCooldown.Text = cfg.AiDynamicEventCooldownSeconds.ToString();
+            var cfg = _configService.Current;
+            cfg.EnableAiCopilot = sv.ChkEnableAiCopilot.IsChecked == true;
+            cfg.AiActiveProvider = sv.CmbAiActiveProvider.SelectedValue as string ?? "ollama";
+            cfg.AiPersonality = sv.CmbAiPersonality.SelectedValue as string ?? "covas";
+            cfg.AiOllamaEndpoint = sv.TxtAiOllamaEndpoint.Text.Trim();
+            cfg.AiOllamaModel = (sv.CmbAiOllamaModel.SelectedItem as string ?? cfg.AiOllamaModel).Trim();
+            cfg.AiGeminiApiKey = sv.TxtAiGeminiApiKey.Text.Trim();
+            cfg.AiGeminiModel = (sv.CmbAiGeminiModel.SelectedItem as string ?? cfg.AiGeminiModel).Trim();
+            cfg.AiOpenAiEndpoint = sv.TxtAiOpenAiEndpoint.Text.Trim();
+            cfg.AiOpenAiApiKey = sv.TxtAiOpenAiApiKey.Text.Trim();
+            cfg.AiOpenAiModel = (sv.CmbAiOpenAiModel.SelectedItem as string ?? cfg.AiOpenAiModel).Trim();
+            cfg.AiSpeakReplies = sv.ChkAiSpeakReplies.IsChecked == true;
+            cfg.AiAllowActions = sv.ChkAiAllowActions.IsChecked == true;
+            if (sv.TxtAiDynamicCooldown is not null && int.TryParse(sv.TxtAiDynamicCooldown.Text.Trim(), out int cooldown))
+            {
+                cfg.AiDynamicEventCooldownSeconds = Math.Clamp(cooldown, 10, 300);
+                sv.TxtAiDynamicCooldown.Text = cfg.AiDynamicEventCooldownSeconds.ToString();
+            }
+            cfg.AiVerbosity = sv.CmbAiVerbosity?.SelectedValue as string ?? "normal";
+            cfg.AiThinkingMode = sv.CmbAiThinkingMode?.SelectedValue as string ?? "auto";
+            cfg.AiCustomPersonality = (sv.TxtAiCustomPersonality?.Text ?? "").Trim();
+            cfg.AiRequireWakeWord = sv.ChkAiRequireWakeWord?.IsChecked == true;
+            cfg.AiWakeWord = string.IsNullOrWhiteSpace(sv.TxtAiWakeWord?.Text) ? "COVAS" : sv.TxtAiWakeWord.Text.Trim();
+            if (sv.ChkAiAutoDisableWhenNoMic is not null)
+                cfg.AiAutoDisableWhenNoMic = sv.ChkAiAutoDisableWhenNoMic.IsChecked == true;
         }
-        cfg.AiVerbosity = sv.CmbAiVerbosity?.SelectedValue as string ?? "normal";
-        cfg.AiThinkingMode = sv.CmbAiThinkingMode?.SelectedValue as string ?? "auto";
-        cfg.AiCustomPersonality = (sv.TxtAiCustomPersonality?.Text ?? "").Trim();
-        cfg.AiRequireWakeWord = sv.ChkAiRequireWakeWord?.IsChecked == true;
-        cfg.AiWakeWord = string.IsNullOrWhiteSpace(sv.TxtAiWakeWord?.Text) ? "COVAS" : sv.TxtAiWakeWord.Text.Trim();
-        if (sv.ChkAiAutoDisableWhenNoMic is not null)
-            cfg.AiAutoDisableWhenNoMic = sv.ChkAiAutoDisableWhenNoMic.IsChecked == true;
         TrySaveConfig("AI Settings");
         RefreshMicrophoneAvailabilityUi();
         UpdateAiConfigVisibility();
@@ -841,7 +853,7 @@ public partial class MainWindow
             }
             finally
             {
-                if (sv.BtnTestAiConfig is not null)
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && sv.BtnTestAiConfig is not null)
                     sv.BtnTestAiConfig.IsEnabled = true;
             }
         });
@@ -929,13 +941,15 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             AppDiagnosticsLogger.Error("AI", "Unexpected error running COVAS quick action.", ex);
             SetStatusBarMessage($"⚠ COVAS: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
         finally
         {
             ClearLinkedAiTurnCts(turnCts);
-            if (_aiTurnGeneration == turnGen)
+            if (_aiTurnGeneration == turnGen && !_isExplicitExit && !Dispatcher.HasShutdownStarted)
                 SetAiBusy(false);
         }
     }
@@ -1004,13 +1018,15 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             AppDiagnosticsLogger.Error("AI", "Unexpected error sending COVAS text prompt.", ex);
             SetStatusBarMessage($"⚠ COVAS: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
         finally
         {
             ClearLinkedAiTurnCts(turnCts);
-            if (_aiTurnGeneration == turnGen)
+            if (_aiTurnGeneration == turnGen && !_isExplicitExit && !Dispatcher.HasShutdownStarted)
                 SetAiBusy(false);
         }
     }
@@ -1432,6 +1448,8 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             AppDiagnosticsLogger.Error("AI.Voice", "Unexpected error processing COVAS PTT voice input.", ex);
             SetStatusBarMessage($"⚠ COVAS: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
@@ -1439,7 +1457,7 @@ public partial class MainWindow
         {
             ClearLinkedAiTurnCts(turnCts);
             _pendingVoiceCmdrBubble = false;
-            if (_aiTurnGeneration == turnGen)
+            if (_aiTurnGeneration == turnGen && !_isExplicitExit && !Dispatcher.HasShutdownStarted)
                 SetAiBusy(false);
         }
     }
@@ -1872,6 +1890,8 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             AppDiagnosticsLogger.Error("AI.HandsFree", "Unexpected error processing hands-free VAD voice utterance.", ex);
             SetStatusBarMessage($"⚠ COVAS: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
@@ -1883,7 +1903,7 @@ public partial class MainWindow
                 turnCts.Dispose();
             }
             _pendingVoiceCmdrBubble = false;
-            if (turnGen > 0 && _aiTurnGeneration == turnGen)
+            if (turnGen > 0 && _aiTurnGeneration == turnGen && !_isExplicitExit && !Dispatcher.HasShutdownStarted)
                 SetAiBusy(false);
             if (sessionGen == Volatile.Read(ref _vadSessionGeneration))
             {
@@ -2015,15 +2035,6 @@ public partial class MainWindow
     }
 
     private const int MaxAiChatBubbles = 150;
-    private static readonly System.Windows.Media.SolidColorBrush UserBubbleBrush = CreateFrozenBrush(0x18, 0x22, 0x32);
-    private static readonly System.Windows.Media.SolidColorBrush CovasBubbleBrush = CreateFrozenBrush(0x10, 0x15, 0x1E);
-
-    private static System.Windows.Media.SolidColorBrush CreateFrozenBrush(byte r, byte g, byte b)
-    {
-        var brush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(r, g, b));
-        brush.Freeze();
-        return brush;
-    }
 
     private readonly List<string> _aiChatExportLines = new();
     private System.Windows.Controls.Border? _activeStreamBubble;
@@ -2096,10 +2107,10 @@ public partial class MainWindow
             Padding = new Thickness(10, 6, 10, 6),
             HorizontalAlignment = isUser ? System.Windows.HorizontalAlignment.Right : System.Windows.HorizontalAlignment.Left,
             Margin = isUser ? new Thickness(48, 0, 0, 5) : new Thickness(0, 0, 48, 5),
-            Background = isUser ? UserBubbleBrush : CovasBubbleBrush,
             BorderThickness = isUser ? new Thickness(1, 1, 2.5, 1) : new Thickness(2.5, 1, 1, 1),
             Child = stack
         };
+        bubble.SetResourceReference(Border.BackgroundProperty, isUser ? "HudPanelAltBrush" : "HudPanelBrush");
         bubble.SetResourceReference(Border.BorderBrushProperty, isUser ? "HudAccentBrush" : "HudBorderBrush");
 
         long lastTapTick = 0;
@@ -2385,7 +2396,7 @@ public partial class MainWindow
             {
                 ViewNavigation.TxtTargetLat.Text = parts[0];
                 ViewNavigation.TxtTargetLon.Text = parts[1];
-                UpdateSurfaceGuidance(_fileWatcher.State);
+                UpdateSurfaceGuidance(GetDesktopSanitizedState());
             }
             return;
         }
@@ -2409,7 +2420,7 @@ public partial class MainWindow
         {
             ViewNavigation.TxtTargetLat.Text = match.Latitude.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture);
             ViewNavigation.TxtTargetLon.Text = match.Longitude.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture);
-            UpdateSurfaceGuidance(_fileWatcher.State);
+            UpdateSurfaceGuidance(GetDesktopSanitizedState());
         }
     }
 
@@ -2864,7 +2875,7 @@ public partial class MainWindow
     {
         try
         {
-            Process.Start(new ProcessStartInfo { FileName = "https://inara.cz/elite/cmdr-logbook/", UseShellExecute = true });
+            using var _ = Process.Start(new ProcessStartInfo { FileName = "https://inara.cz/elite/cmdr-logbook/", UseShellExecute = true });
         }
         catch (Exception ex)
         {
@@ -2896,10 +2907,14 @@ public partial class MainWindow
     internal void RefreshLogbookEntriesUi(string? selectId = null)
     {
         if (_commanderLogbook is null || ViewActivity.CmbLogbookSavedEntries is null) return;
+        var privacy = GetDesktopPrivacyFlags();
+        bool redactLogbook = privacy.HideLocation || privacy.HideTargetsAndCmdr;
         var entries = _commanderLogbook.GetEntries();
-        var options = entries.Select(e => new FilterOption(
+        var options = entries.Select((e, idx) => new FilterOption(
             e.Id,
-            $"{e.CreatedUtc.ToLocalTime():yyyy-MM-dd HH:mm} · {(e.IsAiNarrative ? "✨ " : "")}{e.Title}")).ToList();
+            redactLogbook
+                ? $"{e.CreatedUtc.ToLocalTime():yyyy-MM-dd HH:mm} · {StreamerPrivacyService.RedactedTag} #{idx + 1}"
+                : $"{e.CreatedUtc.ToLocalTime():yyyy-MM-dd HH:mm} · {(e.IsAiNarrative ? "✨ " : "")}{e.Title}")).ToList();
 
         string targetId = !string.IsNullOrWhiteSpace(selectId)
             ? selectId
@@ -2923,31 +2938,34 @@ public partial class MainWindow
 
     private void UpdateLogbookPreviewFromSelection()
     {
+        var privacy = GetDesktopPrivacyFlags();
+        bool redactLogbook = privacy.HideLocation || privacy.HideTargetsAndCmdr;
         var entry = GetSelectedLogbookEntry();
         if (ViewActivity.TxtLogbookPreview is not null)
-            ViewActivity.TxtLogbookPreview.Text = entry?.Markdown ?? "";
-        if (ViewActivity.BtnCopyLogbookMd is not null) ViewActivity.BtnCopyLogbookMd.IsEnabled = entry is not null;
-        if (ViewActivity.BtnCopyLogbookInara is not null) ViewActivity.BtnCopyLogbookInara.IsEnabled = entry is not null;
-        if (ViewActivity.BtnExportLogbookMd is not null) ViewActivity.BtnExportLogbookMd.IsEnabled = entry is not null;
+            ViewActivity.TxtLogbookPreview.Text = entry is null ? "" : (redactLogbook ? StreamerPrivacyService.RedactedTag : entry.Markdown);
+        if (ViewActivity.BtnCopyLogbookMd is not null) ViewActivity.BtnCopyLogbookMd.IsEnabled = entry is not null && !redactLogbook;
+        if (ViewActivity.BtnCopyLogbookInara is not null) ViewActivity.BtnCopyLogbookInara.IsEnabled = entry is not null && !redactLogbook;
+        if (ViewActivity.BtnExportLogbookMd is not null) ViewActivity.BtnExportLogbookMd.IsEnabled = entry is not null && !redactLogbook;
         if (ViewActivity.BtnDeleteLogbookEntry is not null) ViewActivity.BtnDeleteLogbookEntry.IsEnabled = entry is not null;
     }
 
     internal void RefreshRecentScreenshotsUi()
     {
         if (_screenshotManager is null || ViewActivity.GridRecentScreenshots is null) return;
+        bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
         var recent = _screenshotManager.GetRecentScreenshots();
         var ops = OperationsTranslations.ForLanguage(_uiLanguage);
-        var rows = recent.Select(s => new ScreenshotGridRow(
+        var rows = recent.Select((s, idx) => new ScreenshotGridRow(
             s.TimestampUtc.ToLocalTime().ToString("HH:mm:ss", UiCulture),
-            string.IsNullOrWhiteSpace(s.BodyName) ? s.SystemName : $"{s.SystemName} / {s.BodyName}",
-            s.OutputFileName,
+            hideLocation ? StreamerPrivacyService.RedactedTag : (string.IsNullOrWhiteSpace(s.BodyName) ? s.SystemName : $"{s.SystemName} / {s.BodyName}"),
+            hideLocation ? $"screenshot-{idx + 1} {StreamerPrivacyService.RedactedTag}" : s.OutputFileName,
             $"{s.ConvertedBytes / 1024} KB (-{s.SavedPercent}%)")).ToList();
         ViewActivity.GridRecentScreenshots.ItemsSource = rows;
         if (ViewActivity.TxtScreenshotsStatus is not null)
         {
             ViewActivity.TxtScreenshotsStatus.Text = rows.Count == 0
                 ? ops["screenshotsEmptyStatus"]
-                : $"{rows.Count} · {recent[0].OutputPath}";
+                : (hideLocation ? $"{rows.Count} · {StreamerPrivacyService.RedactedTag}" : $"{rows.Count} · {recent[0].OutputPath}");
         }
     }
 
@@ -2960,7 +2978,9 @@ public partial class MainWindow
         try
         {
             if (Directory.Exists(dir))
-                Process.Start(new ProcessStartInfo { FileName = dir, UseShellExecute = true });
+            {
+                using var _ = Process.Start(new ProcessStartInfo { FileName = dir, UseShellExecute = true });
+            }
         }
         catch (Exception ex)
         {
@@ -3107,17 +3127,20 @@ public partial class MainWindow
         if (_isExplicitExit || Dispatcher.HasShutdownStarted)
             return;
 
+        bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
         var missionScan = _specializedVision.LastMissionScan;
         if (missionScan is { Missions.Count: > 0 })
         {
             ViewActivity.MissionBoardVisionPanel.Visibility = Visibility.Visible;
-            ViewActivity.TxtMissionBoardSummary.Text = missionScan.Summary;
-            ViewActivity.GridMissionBoardScan.ItemsSource = missionScan.Missions;
+            ViewActivity.TxtMissionBoardSummary.Text = hideLocation ? StreamerPrivacyService.RedactedTag : missionScan.Summary;
+            ViewActivity.GridMissionBoardScan.ItemsSource = hideLocation
+                ? Array.Empty<MissionBoardEntry>()
+                : missionScan.Missions;
         }
         else if (missionScan is not null && !string.IsNullOrWhiteSpace(missionScan.Summary))
         {
             ViewActivity.MissionBoardVisionPanel.Visibility = Visibility.Visible;
-            ViewActivity.TxtMissionBoardSummary.Text = missionScan.Summary;
+            ViewActivity.TxtMissionBoardSummary.Text = hideLocation ? StreamerPrivacyService.RedactedTag : missionScan.Summary;
             ViewActivity.GridMissionBoardScan.ItemsSource = Array.Empty<MissionBoardEntry>();
         }
         else
@@ -3130,8 +3153,10 @@ public partial class MainWindow
         if (finds.Count > 0 || lastPioneer is not null)
         {
             ViewActivity.PioneerFindsPanel.Visibility = Visibility.Visible;
-            ViewActivity.TxtPioneerSummary.Text = lastPioneer?.Summary ?? $"{finds.Count} item(s)";
-            ViewActivity.GridPioneerFinds.ItemsSource = finds;
+            ViewActivity.TxtPioneerSummary.Text = hideLocation ? StreamerPrivacyService.RedactedTag : (lastPioneer?.Summary ?? $"{finds.Count} item(s)");
+            ViewActivity.GridPioneerFinds.ItemsSource = hideLocation
+                ? finds.Select(static f => f with { StarSystem = StreamerPrivacyService.RedactedTag, StationName = StreamerPrivacyService.RedactedTag }).ToList()
+                : finds;
         }
         else
         {

@@ -58,6 +58,24 @@ public sealed class ArdentMarketService : IDisposable
 
         _lifetimeToken = _disposeCts.Token;
         _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(15), allowAutoRedirect: false);
+        _configService.ConfigChanged += OnConfigChanged;
+    }
+
+    private void OnConfigChanged(AppConfig cfg)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || cfg.EnableArdentMarketApi)
+            return;
+
+        _offerCache.Clear();
+        Interlocked.Increment(ref _shipStateUpdateSeq);
+        if (!_fileWatcher.IsReplayMode)
+        {
+            _fileWatcher.ApplyCapiEnrichment(s =>
+            {
+                if (!_fileWatcher.IsReplayMode && !_configService.Current.EnableArdentMarketApi)
+                    s.ArdentMarketOffers = new List<ArdentMarketOfferItem>();
+            });
+        }
     }
 
     internal static bool IsSafePathToken(string token)
@@ -117,12 +135,13 @@ public sealed class ArdentMarketService : IDisposable
         {
             var filteredCached = FilterOffersByMinDemand(cached.Offers, isSellMode, minDemand);
             long cachedSeq = updateShipState ? Interlocked.Increment(ref _shipStateUpdateSeq) : 0;
-            if (updateShipState && cachedSeq > 0)
+            if (updateShipState && cachedSeq > 0 && !_fileWatcher.IsReplayMode)
             {
                 var copyForState = new List<ArdentMarketOfferItem>(filteredCached);
                 _fileWatcher.ApplyCapiEnrichment(s =>
                 {
                     if (Volatile.Read(ref _disposed) == 0 &&
+                        !_fileWatcher.IsReplayMode &&
                         _configService.Current.EnableArdentMarketApi &&
                         Interlocked.Read(ref _shipStateUpdateSeq) == cachedSeq)
                     {
@@ -156,7 +175,7 @@ public sealed class ArdentMarketService : IDisposable
             {
                 TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2))
                     ?? TimeSpan.FromSeconds(10);
-                Interlocked.Exchange(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+                CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
                 LastStatus = $"Ardent API HTTP {(int)resp.StatusCode}";
                 return (false, new List<ArdentMarketOfferItem>(), LastStatus);
             }
@@ -164,6 +183,12 @@ public sealed class ArdentMarketService : IDisposable
             if (resp.StatusCode == HttpStatusCode.NotFound &&
                 !string.Equals(normalizedCommodity, cleanCommodity, StringComparison.OrdinalIgnoreCase))
             {
+                if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableArdentMarketApi)
+                {
+                    LastStatus = "Ardent Insight Market API is disabled.";
+                    return (false, new List<ArdentMarketOfferItem>(), LastStatus);
+                }
+
                 // Retry with raw escaped commodity name only when whitespace stripping altered the token
                 string fallbackUrl = $"{ArdentBaseUrl}/system/name/{Uri.EscapeDataString(system)}/commodity/name/{Uri.EscapeDataString(cleanCommodity)}/{direction}?maxDistance=150&fleetCarriers={(includeCarriers ? "1" : "0")}";
                 using var retryResp = await _httpClient.GetAsync(fallbackUrl, HttpCompletionOption.ResponseHeadersRead, effectiveCt).ConfigureAwait(false);
@@ -172,7 +197,7 @@ public sealed class ArdentMarketService : IDisposable
                 {
                     TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(retryResp, TimeSpan.FromMinutes(2))
                         ?? TimeSpan.FromSeconds(10);
-                    Interlocked.Exchange(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+                    CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
                 }
                 if (!retryResp.IsSuccessStatusCode)
                 {
@@ -240,19 +265,42 @@ public sealed class ArdentMarketService : IDisposable
             return (false, new List<ArdentMarketOfferItem>(), LastStatus);
         }
 
+        DateTimeOffset now = DateTimeOffset.UtcNow;
         if (_offerCache.Count >= MaxOfferCacheEntries)
-            _offerCache.Clear();
-        _offerCache[cacheKey] = new CachedArdentOffers(new List<ArdentMarketOfferItem>(offers), DateTimeOffset.UtcNow);
+        {
+            foreach (var kv in _offerCache)
+            {
+                if (now - kv.Value.CachedAtUtc >= OfferCacheTtl)
+                    _offerCache.TryRemove(kv);
+            }
+            if (_offerCache.Count >= MaxOfferCacheEntries)
+            {
+                string? oldestKey = null;
+                DateTimeOffset oldestTs = DateTimeOffset.MaxValue;
+                foreach (var kv in _offerCache)
+                {
+                    if (kv.Value.CachedAtUtc < oldestTs)
+                    {
+                        oldestTs = kv.Value.CachedAtUtc;
+                        oldestKey = kv.Key;
+                    }
+                }
+                if (oldestKey is not null)
+                    _offerCache.TryRemove(oldestKey, out _);
+            }
+        }
+        _offerCache[cacheKey] = new CachedArdentOffers(new List<ArdentMarketOfferItem>(offers), now);
 
         bool isSellMode = !string.Equals(mode, "buy", StringComparison.OrdinalIgnoreCase);
         var filteredOffers = FilterOffersByMinDemand(offers, isSellMode, minDemand);
 
-        if (updateShipState && requestSeq > 0)
+        if (updateShipState && requestSeq > 0 && !_fileWatcher.IsReplayMode)
         {
             var copyForState = new List<ArdentMarketOfferItem>(filteredOffers);
             _fileWatcher.ApplyCapiEnrichment(state =>
             {
                 if (Volatile.Read(ref _disposed) == 0 &&
+                    !_fileWatcher.IsReplayMode &&
                     _configService.Current.EnableArdentMarketApi &&
                     Interlocked.Read(ref _shipStateUpdateSeq) == requestSeq)
                 {
@@ -322,9 +370,9 @@ public sealed class ArdentMarketService : IDisposable
                 long price = isSell
                     ? (GetLong(item, "sellPrice") ?? GetLong(item, "price") ?? 0)
                     : (GetLong(item, "buyPrice") ?? GetLong(item, "price") ?? 0);
-                long qty = isSell
+                long qty = Math.Max(0L, isSell
                     ? (GetLong(item, "demand") ?? GetLong(item, "stock") ?? 0)
-                    : (GetLong(item, "stock") ?? GetLong(item, "supply") ?? 0);
+                    : (GetLong(item, "stock") ?? GetLong(item, "supply") ?? 0));
                 string pad = GetStr(item, "maxLandingPadSize") ?? GetStr(item, "landingPad") ?? "—";
                 string updatedRaw = GetStr(item, "updatedAt") ?? "";
                 string updatedDisp = DateTimeOffset.TryParse(updatedRaw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dt)
@@ -373,6 +421,7 @@ public sealed class ArdentMarketService : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
+        _configService.ConfigChanged -= OnConfigChanged;
         _offerCache.Clear();
         try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { }
         try { _disposeCts.Dispose(); } catch { }

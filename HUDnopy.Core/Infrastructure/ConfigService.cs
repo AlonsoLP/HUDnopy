@@ -212,24 +212,56 @@ public class ConfigService
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
         }
-        cfg.AlertSoundDirectories ??= new List<string>();
+        cfg.AlertSoundDirectories = (cfg.AlertSoundDirectories ?? new List<string>())
+            .Where(static s => !string.IsNullOrWhiteSpace(s))
+            .ToList();
         cfg.AlertPreferences ??= AlertDefinitions.CreateDefaultPreferences();
-        cfg.DashboardCardOrder ??= new List<string>();
-        cfg.DashboardHiddenCards ??= new List<string>();
-        cfg.CommsQuickReplies ??= CommsQuickReplyPreset.CreateDefaults();
+        cfg.DashboardCardOrder = (cfg.DashboardCardOrder ?? new List<string>())
+            .Where(static s => !string.IsNullOrWhiteSpace(s))
+            .ToList();
+        cfg.DashboardHiddenCards = (cfg.DashboardHiddenCards ?? new List<string>())
+            .Where(static s => !string.IsNullOrWhiteSpace(s))
+            .ToList();
+        if (cfg.DashboardWideCards is not null)
+        {
+            cfg.DashboardWideCards = cfg.DashboardWideCards
+                .Where(static s => !string.IsNullOrWhiteSpace(s))
+                .ToList();
+        }
+        cfg.CommsQuickReplies = (cfg.CommsQuickReplies ?? CommsQuickReplyPreset.CreateDefaults())
+            .Where(static r => r is not null)
+            .ToList();
         cfg.ShipRoleCovasProfiles ??= ShipCovasProfile.CreateDefaultRoleProfiles();
         cfg.ShipSpecificCovasProfiles ??= new Dictionary<string, ShipCovasProfile>(StringComparer.OrdinalIgnoreCase);
-        cfg.SurfaceBookmarks ??= new List<SurfaceBookmarkItem>();
-        cfg.EngineeringWishlistBlueprints ??= new List<string>();
+        cfg.SurfaceBookmarks = (cfg.SurfaceBookmarks ?? new List<SurfaceBookmarkItem>())
+            .Where(static b => b is not null)
+            .ToList();
+        cfg.EngineeringWishlistBlueprints = (cfg.EngineeringWishlistBlueprints ?? new List<string>())
+            .Where(static s => !string.IsNullOrWhiteSpace(s))
+            .ToList();
         cfg.SystemNotes ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         cfg.MaterialWishlist ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        cfg.AiCommanderMemory ??= new List<string>();
-        cfg.CustomRadioStations ??= new List<RadioStationItem>();
-        cfg.RadioFavoriteIds ??= new List<string>();
-        cfg.CustomMacros ??= new List<DeckMacroDefinition>();
-        cfg.AiVoiceMacros ??= VoiceMacroDefinition.CreateDefaults();
-        cfg.DeckTabs ??= new List<DeckTabDefinition>();
-        cfg.EnabledPluginIds ??= new List<string>();
+        cfg.AiCommanderMemory = (cfg.AiCommanderMemory ?? new List<string>())
+            .Where(static s => !string.IsNullOrWhiteSpace(s))
+            .ToList();
+        cfg.CustomRadioStations = (cfg.CustomRadioStations ?? new List<RadioStationItem>())
+            .Where(static r => r is not null)
+            .ToList();
+        cfg.RadioFavoriteIds = (cfg.RadioFavoriteIds ?? new List<string>())
+            .Where(static s => !string.IsNullOrWhiteSpace(s))
+            .ToList();
+        cfg.CustomMacros = (cfg.CustomMacros ?? new List<DeckMacroDefinition>())
+            .Where(static m => m is not null)
+            .ToList();
+        cfg.AiVoiceMacros = (cfg.AiVoiceMacros ?? VoiceMacroDefinition.CreateDefaults())
+            .Where(static m => m is not null)
+            .ToList();
+        cfg.DeckTabs = (cfg.DeckTabs ?? new List<DeckTabDefinition>())
+            .Where(static t => t is not null)
+            .ToList();
+        cfg.EnabledPluginIds = (cfg.EnabledPluginIds ?? new List<string>())
+            .Where(static s => !string.IsNullOrWhiteSpace(s))
+            .ToList();
         cfg.SettingsExpandedPanels ??= new Dictionary<string, string>(StringComparer.Ordinal);
 
         cfg.AlertPreferences = EnsureOrdinalIgnoreCase(cfg.AlertPreferences);
@@ -407,15 +439,11 @@ public class ConfigService
 
     private void RaiseConfigChanged()
     {
-        var handlers = ConfigChanged;
-        if (handlers is null)
-            return;
-
-        foreach (Delegate d in handlers.GetInvocationList())
+        foreach (var handler in Delegate.EnumerateInvocationList(ConfigChanged))
         {
             try
             {
-                ((Action<AppConfig>)d)(Current);
+                handler(Current);
             }
             catch (Exception ex)
             {

@@ -11,7 +11,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -106,13 +106,19 @@ public static class ExplorationAnomalyEngine
         }
 
         // 3. Giant ring system
-        if (body.Rings is { Count: > 0 } &&
-            body.Rings.Any(static r => r is not null && r.OuterRadiusMeters is double orad && double.IsFinite(orad) && orad >= 500_000_000))
+        if (body.Rings is { Count: > 0 })
         {
-            hits.Add(new BodyAnomalyHit(
-                "giant-ring",
-                isEs ? "Anillo gigante" : "Giant Ring",
-                IsCritical: false));
+            foreach (var r in body.Rings)
+            {
+                if (r is not null && r.OuterRadiusMeters is double orad && double.IsFinite(orad) && orad >= 500_000_000)
+                {
+                    hits.Add(new BodyAnomalyHit(
+                        "giant-ring",
+                        isEs ? "Anillo gigante" : "Giant Ring",
+                        IsCritical: false));
+                    break;
+                }
+            }
         }
 
         // 4. Ultra-fast orbital period (<= 8 hours)
@@ -176,11 +182,18 @@ public static class ExplorationAnomalyEngine
                     bool matchedShepherd = false;
                     if (checkShepherd)
                     {
-                        bool insideOrShepherd = parent.Rings.Any(r =>
-                            r is not null &&
-                            r.InnerRadiusMeters is double ir && double.IsFinite(ir) &&
-                            r.OuterRadiusMeters is double orad && double.IsFinite(orad) &&
-                            orad > ir && sma >= ir * 0.88 && sma <= orad * 1.15);
+                        bool insideOrShepherd = false;
+                        foreach (var r in parent.Rings)
+                        {
+                            if (r is not null &&
+                                r.InnerRadiusMeters is double ir && double.IsFinite(ir) && ir >= 0 &&
+                                r.OuterRadiusMeters is double orad && double.IsFinite(orad) && orad > 0 &&
+                                orad > ir && sma / 0.88 >= ir && sma / 1.15 <= orad)
+                            {
+                                insideOrShepherd = true;
+                                break;
+                            }
+                        }
                         if (insideOrShepherd)
                         {
                             matchedShepherd = true;
@@ -200,7 +213,7 @@ public static class ExplorationAnomalyEngine
                                 maxOuter = orad;
                         }
                         double incDeg = body.OrbitalInclination is double incVal && double.IsFinite(incVal) ? incVal : 0.0;
-                        if (maxOuter > 0 && periapsis <= maxOuter * 1.30 && Math.Abs(incDeg) <= 5.0)
+                        if (maxOuter > 0 && double.IsFinite(periapsis) && periapsis / 1.30 <= maxOuter && Math.Abs(incDeg) <= 5.0)
                         {
                             hits.Add(new BodyAnomalyHit(
                                 "ring-grazing",
@@ -209,7 +222,8 @@ public static class ExplorationAnomalyEngine
                         }
                     }
                 }
-                else if (checkGrazing && parent.RadiusMeters is double pRad && double.IsFinite(pRad) && pRad > 0 && periapsis <= pRad * 2.5)
+                else if (checkGrazing && parent.RadiusMeters is double pRad && double.IsFinite(pRad) && pRad > 0 &&
+                         double.IsFinite(periapsis) && periapsis / 2.5 <= pRad)
                 {
                     hits.Add(new BodyAnomalyHit(
                         "close-parent-orbit",
@@ -224,12 +238,17 @@ public static class ExplorationAnomalyEngine
             (body.PlanetClass?.Contains("gas giant", StringComparison.OrdinalIgnoreCase) ?? false) &&
             body.AtmosphereComposition is { Count: > 0 })
         {
-            double hePct = body.AtmosphereComposition
-                .Where(static a => a is not null &&
-                                   (string.Equals(a.Name, "Helium", StringComparison.OrdinalIgnoreCase) ||
-                                    string.Equals(a.Name, "Helio", StringComparison.OrdinalIgnoreCase)))
-                .Select(static a => a.Percent)
-                .FirstOrDefault();
+            double hePct = 0.0;
+            foreach (var a in body.AtmosphereComposition)
+            {
+                if (a is not null &&
+                    (string.Equals(a.Name, "Helium", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(a.Name, "Helio", StringComparison.OrdinalIgnoreCase)))
+                {
+                    hePct = a.Percent;
+                    break;
+                }
+            }
             if (double.IsFinite(hePct) && hePct >= HeliumRichBoxelThresholdPercent)
             {
                 hits.Add(new BodyAnomalyHit(
@@ -291,9 +310,10 @@ public static class ExplorationAnomalyEngine
             return null;
 
         string stateLabel = string.IsNullOrEmpty(st) ? "None" : st;
+        string context = string.IsNullOrEmpty(all) ? stateLabel : $"{all} · {stateLabel}";
         string summary = isEs
-            ? $"HGE probable ({all} · {stateLabel}): {mat}"
-            : $"Likely HGE ({all} · {stateLabel}): {mat}";
+            ? $"HGE probable ({context}): {mat}"
+            : $"Likely HGE ({context}): {mat}";
         return new HgeCandidateResult(mat, stateLabel, all, summary);
     }
 
@@ -301,17 +321,24 @@ public static class ExplorationAnomalyEngine
         ExplorationBodyItem body,
         IReadOnlyList<ExplorationBodyItem> systemBodies)
     {
+        // Only fall back to ParentPlanetBodyId when DirectParentBodyId is unset; a Null barycentre ID
+        // must not redirect binary moons to a grandparent planet and trigger false ring alerts.
         if (body.DirectParentBodyId is int directId)
         {
-            var direct = systemBodies.FirstOrDefault(b => b.BodyId == directId && !ReferenceEquals(b, body));
-            if (direct is not null)
-                return direct;
+            foreach (var b in systemBodies)
+            {
+                if (b is not null && b.BodyId == directId && !ReferenceEquals(b, body))
+                    return b;
+            }
+            return null;
         }
         if (body.ParentPlanetBodyId is int planetId)
         {
-            var parentPlanet = systemBodies.FirstOrDefault(b => b.BodyId == planetId && !ReferenceEquals(b, body));
-            if (parentPlanet is not null)
-                return parentPlanet;
+            foreach (var b in systemBodies)
+            {
+                if (b is not null && b.BodyId == planetId && !ReferenceEquals(b, body))
+                    return b;
+            }
         }
         return null;
     }
@@ -331,15 +358,6 @@ public static class ExplorationAnomalyEngine
         !string.IsNullOrWhiteSpace(language) &&
         language.StartsWith("es", StringComparison.OrdinalIgnoreCase);
 
-    private static CultureInfo ResolveCulture(string? language)
-    {
-        try
-        {
-            return CultureInfo.GetCultureInfo(string.IsNullOrWhiteSpace(language) ? "en-GB" : language);
-        }
-        catch
-        {
-            return CultureInfo.InvariantCulture;
-        }
-    }
+    private static CultureInfo ResolveCulture(string? language) =>
+        LanguageCatalog.GetCulture(language);
 }

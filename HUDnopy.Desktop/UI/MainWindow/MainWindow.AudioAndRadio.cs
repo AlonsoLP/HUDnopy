@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow.AudioAndRadio.cs
+// File:        UI/MainWindow/MainWindow.AudioAndRadio.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -221,29 +221,43 @@ public partial class MainWindow
         var cfg = _configService.Current;
         var sv = _settingsView;
         int val = Math.Clamp((int)Math.Round(e.NewValue), 0, 100);
+        lock (ConfigService.StateSyncRoot)
+        {
+            switch (channel)
+            {
+                case "master":
+                    if (cfg.AudioMasterMuted) return;
+                    cfg.AudioMasterVolumePercent = val;
+                    break;
+                case "radio":
+                    if (cfg.AudioRadioMuted) return;
+                    _lastRadioVolumeAdjustTick = Environment.TickCount64;
+                    break;
+                case "voice":
+                    if (cfg.AudioVoiceMuted) return;
+                    cfg.AudioVoiceVolumePercent = val;
+                    break;
+                case "alerts":
+                    if (cfg.AudioAlertsMuted) return;
+                    cfg.AlertSoundVolumePercent = val;
+                    break;
+            }
+        }
         switch (channel)
         {
             case "master":
-                if (cfg.AudioMasterMuted) return;
-                cfg.AudioMasterVolumePercent = val;
                 if (sv is not null) sv.TxtMixerMasterVal.Text = $"{val} %";
                 _cockpitRadio?.RefreshMixerGain();
                 break;
             case "radio":
-                if (cfg.AudioRadioMuted) return;
-                _lastRadioVolumeAdjustTick = Environment.TickCount64;
                 if (sv is not null) sv.TxtMixerRadioVal.Text = $"{val} %";
                 if (ViewActivity.TxtRadioVolumeVal is not null) ViewActivity.TxtRadioVolumeVal.Text = $"{val} %";
                 _cockpitRadio?.SetVolumePercent(val);
                 break;
             case "voice":
-                if (cfg.AudioVoiceMuted) return;
-                cfg.AudioVoiceVolumePercent = val;
                 if (sv is not null) sv.TxtMixerVoiceVal.Text = $"{val} %";
                 break;
             case "alerts":
-                if (cfg.AudioAlertsMuted) return;
-                cfg.AlertSoundVolumePercent = val;
                 bool prevAlertsSuppress = _suppressEvents;
                 _suppressEvents = true;
                 try
@@ -272,13 +286,16 @@ public partial class MainWindow
     {
         if (_configService is null || sender is not FrameworkElement el || el.Tag is not string channel)
             return;
-        var cfg = _configService.Current;
-        switch (channel)
+        lock (ConfigService.StateSyncRoot)
         {
-            case "master": cfg.AudioMasterMuted = !cfg.AudioMasterMuted; break;
-            case "radio": cfg.AudioRadioMuted = !cfg.AudioRadioMuted; break;
-            case "voice": cfg.AudioVoiceMuted = !cfg.AudioVoiceMuted; break;
-            case "alerts": cfg.AudioAlertsMuted = !cfg.AudioAlertsMuted; break;
+            var cfg = _configService.Current;
+            switch (channel)
+            {
+                case "master": cfg.AudioMasterMuted = !cfg.AudioMasterMuted; break;
+                case "radio": cfg.AudioRadioMuted = !cfg.AudioRadioMuted; break;
+                case "voice": cfg.AudioVoiceMuted = !cfg.AudioVoiceMuted; break;
+                case "alerts": cfg.AudioAlertsMuted = !cfg.AudioAlertsMuted; break;
+            }
         }
         TrySaveConfig("Audio Mute Channel");
         _cockpitRadio?.RefreshMixerGain();
@@ -290,7 +307,8 @@ public partial class MainWindow
     {
         if (_suppressEvents || _configService is null || _settingsView is not { } sv || sv.CmbVoiceDspMode.SelectedValue is not string mode)
             return;
-        _configService.Current.AudioVoiceDspMode = AudioPlaybackHelper.NormalizeVoiceDspMode(mode);
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.AudioVoiceDspMode = AudioPlaybackHelper.NormalizeVoiceDspMode(mode);
         TrySaveConfig("Voice DSP Mode");
         ObserveBackgroundTask("Voice DSP Broadcast", _webServer.BroadcastStateAsync());
     }
@@ -299,8 +317,11 @@ public partial class MainWindow
     {
         if (_suppressEvents || _configService is null || _settingsView is not { } sv)
             return;
-        _configService.Current.AudioRogerBeepEnabled = sv.ChkAudioRogerBeep.IsChecked == true;
-        _configService.Current.AudioDeckClickEnabled = sv.ChkAudioDeckClick.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.AudioRogerBeepEnabled = sv.ChkAudioRogerBeep.IsChecked == true;
+            _configService.Current.AudioDeckClickEnabled = sv.ChkAudioDeckClick.IsChecked == true;
+        }
         TrySaveConfig("Audio SFX Options");
         ObserveBackgroundTask("Audio SFX Broadcast", _webServer.BroadcastStateAsync());
     }
@@ -310,12 +331,15 @@ public partial class MainWindow
         if (_suppressEvents || _configService is null || sender is not System.Windows.Controls.ComboBox cmb || cmb.Tag is not string channel)
             return;
         string devId = cmb.SelectedValue as string ?? "";
-        switch (channel)
+        lock (ConfigService.StateSyncRoot)
         {
-            case "radio": _configService.Current.AudioRadioOutputDeviceId = devId; break;
-            case "voice": _configService.Current.AudioVoiceOutputDeviceId = devId; break;
-            case "alerts": _configService.Current.AudioAlertsOutputDeviceId = devId; break;
-            case "haptics": _configService.Current.HapticOutputDeviceId = devId; break;
+            switch (channel)
+            {
+                case "radio": _configService.Current.AudioRadioOutputDeviceId = devId; break;
+                case "voice": _configService.Current.AudioVoiceOutputDeviceId = devId; break;
+                case "alerts": _configService.Current.AudioAlertsOutputDeviceId = devId; break;
+                case "haptics": _configService.Current.HapticOutputDeviceId = devId; break;
+            }
         }
         TrySaveConfig("Audio Output Device");
         ObserveBackgroundTask("Audio Device Broadcast", _webServer.BroadcastStateAsync());
@@ -508,10 +532,14 @@ public partial class MainWindow
             double hullPct = s.HasHullTelemetry && double.IsFinite(s.HullHealth)
                 ? Math.Clamp(s.HullHealth, 0, 100)
                 : 0;
-            double fuelPct = s.FuelMax > 0 ? Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100) : 0;
+            double fuelPct = double.IsFinite(s.FuelMain) && double.IsFinite(s.FuelMax) && s.FuelMax > 0
+                ? Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100)
+                : 0;
             double cargoPct = s.CargoCapacity > 0 ? Math.Clamp(s.CargoUsed / (double)s.CargoCapacity * 100.0, 0, 100) : 0;
             string modeTag = s.InSRV ? "SRV" : (s.OnFoot ? "FOOT" : "SHIP");
-            string fuelLbl = s.FuelMax > 0 ? $"{s.FuelMain:0.#}/{s.FuelMax:0.#}t" : "---";
+            string fuelLbl = double.IsFinite(s.FuelMain) && double.IsFinite(s.FuelMax) && s.FuelMax > 0
+                ? $"{s.FuelMain.ToString("0.#", UiCulture)}/{s.FuelMax.ToString("0.#", UiCulture)}t"
+                : "---";
             string cargoLbl = s.CargoCapacity > 0 ? $"{s.CargoUsed}/{s.CargoCapacity}t" : $"{s.CargoUsed}t";
 
             DashVitalsGauge?.Update(hullPct, s.ShieldsUp, fuelPct, cargoPct, modeTag, fuelLbl, cargoLbl, fl);
@@ -665,7 +693,7 @@ public partial class MainWindow
         if (_suppressEvents || _cockpitRadio is null || _configService.Current.AudioRadioMuted)
             return;
         _lastRadioVolumeAdjustTick = Environment.TickCount64;
-        int vol = (int)Math.Round(e.NewValue);
+        int vol = Math.Clamp((int)Math.Round(e.NewValue), 0, 100);
         if (ViewActivity.TxtRadioVolumeVal is not null) ViewActivity.TxtRadioVolumeVal.Text = $"{vol} %";
         if (_settingsView is { } sv) sv.TxtMixerRadioVal.Text = $"{vol} %";
         _cockpitRadio.SetVolumePercent(vol);
@@ -691,7 +719,8 @@ public partial class MainWindow
     {
         if (_suppressEvents || _configService is null || ViewActivity.ChkRadioAutoDuck is null)
             return;
-        _configService.Current.RadioAutoDuckEnabled = ViewActivity.ChkRadioAutoDuck.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.RadioAutoDuckEnabled = ViewActivity.ChkRadioAutoDuck.IsChecked == true;
         TrySaveConfig("Radio Auto-Duck");
         _cockpitRadio?.RefreshDuckingState();
         ObserveBackgroundTask("Radio Auto-Duck Broadcast", _webServer.BroadcastStateAsync());
@@ -701,9 +730,12 @@ public partial class MainWindow
     {
         if (_suppressEvents || _configService is null)
             return;
-        if (ViewActivity.ChkRadioSquelch is not null) _configService.Current.RadioSquelchEnabled = ViewActivity.ChkRadioSquelch.IsChecked == true;
-        if (ViewActivity.ChkRadioCombatDuck is not null) _configService.Current.RadioCombatDuckEnabled = ViewActivity.ChkRadioCombatDuck.IsChecked == true;
-        if (ViewActivity.ChkRadioWitchspaceStatic is not null) _configService.Current.RadioWitchspaceStaticEnabled = ViewActivity.ChkRadioWitchspaceStatic.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+        {
+            if (ViewActivity.ChkRadioSquelch is not null) _configService.Current.RadioSquelchEnabled = ViewActivity.ChkRadioSquelch.IsChecked == true;
+            if (ViewActivity.ChkRadioCombatDuck is not null) _configService.Current.RadioCombatDuckEnabled = ViewActivity.ChkRadioCombatDuck.IsChecked == true;
+            if (ViewActivity.ChkRadioWitchspaceStatic is not null) _configService.Current.RadioWitchspaceStaticEnabled = ViewActivity.ChkRadioWitchspaceStatic.IsChecked == true;
+        }
         TrySaveConfig("Radio Options");
         _cockpitRadio?.RefreshDuckingState();
         ObserveBackgroundTask("Radio Options Broadcast", _webServer.BroadcastStateAsync());

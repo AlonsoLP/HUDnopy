@@ -24,7 +24,6 @@ namespace HUDnopy.UI.Controls;
 /// </summary>
 public sealed class SurfaceSiteSchematicControl : Border
 {
-    private static readonly SolidColorBrush BgBrush = CreateFrozenBrush(255, 7, 10, 15);
     private static readonly SolidColorBrush GridBrush = CreateFrozenBrush(28, 255, 255, 255);
     private static readonly SolidColorBrush DoneBrush = CreateFrozenBrush(255, 34, 197, 94);
     private static readonly SolidColorBrush PylonBrush = CreateFrozenBrush(255, 56, 189, 248);
@@ -35,7 +34,6 @@ public sealed class SurfaceSiteSchematicControl : Border
     private static readonly SolidColorBrush CmdBrush = CreateFrozenBrush(255, 239, 68, 68);
     private static readonly SolidColorBrush SecBrush = CreateFrozenBrush(255, 234, 179, 8);
     private static readonly SolidColorBrush LootBrush = CreateFrozenBrush(255, 45, 212, 191);
-    private static readonly SolidColorBrush TextBrush = CreateFrozenBrush(235, 241, 245, 249);
     private static readonly System.Windows.Media.FontFamily MonoFont = new("Consolas");
 
     private readonly Canvas _canvas;
@@ -51,7 +49,7 @@ public sealed class SurfaceSiteSchematicControl : Border
 
     public SurfaceSiteSchematicControl()
     {
-        Background = BgBrush;
+        SetResourceReference(BackgroundProperty, "HudBgBrush");
         BorderThickness = new Thickness(1);
         SetResourceReference(BorderBrushProperty, "HudBorderBrush");
         Padding = new Thickness(6);
@@ -107,28 +105,33 @@ public sealed class SurfaceSiteSchematicControl : Border
             bool done = _completedNodes.Contains(node.Id);
             var fill = done ? DoneBrush : ResolveKindBrush(node.Kind);
 
+            var nodeLabel = new TextBlock
+            {
+                Text = done ? $"✓ {node.Label}" : node.Label,
+                FontFamily = MonoFont,
+                FontSize = 10.5,
+                FontWeight = FontWeights.Bold,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            if (done)
+                nodeLabel.Foreground = DoneBrush;
+            else
+                nodeLabel.SetResourceReference(TextBlock.ForegroundProperty, "HudTextBrush");
+
             var badge = new Border
             {
                 MinWidth = 38,
                 MinHeight = 38,
-                Background = BgBrush,
                 BorderBrush = fill,
                 BorderThickness = new Thickness(done ? 2.2 : 1.5),
                 CornerRadius = node.Kind is "pylon" or "terminal" or "relic" ? new CornerRadius(19) : new CornerRadius(5),
                 Padding = new Thickness(6, 3, 6, 3),
                 Cursor = System.Windows.Input.Cursors.Hand,
                 ToolTip = node.Details,
-                Child = new TextBlock
-                {
-                    Text = done ? $"✓ {node.Label}" : node.Label,
-                    Foreground = done ? DoneBrush : TextBrush,
-                    FontFamily = MonoFont,
-                    FontSize = 10.5,
-                    FontWeight = FontWeights.Bold,
-                    HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center
-                }
+                Child = nodeLabel
             };
+            badge.SetResourceReference(Border.BackgroundProperty, "HudBgBrush");
             string nodeId = node.Id;
             badge.MouseLeftButtonUp += (_, e) =>
             {
@@ -139,8 +142,10 @@ public sealed class SurfaceSiteSchematicControl : Border
             };
 
             badge.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
-            Canvas.SetLeft(badge, px - badge.DesiredSize.Width * 0.5);
-            Canvas.SetTop(badge, py - badge.DesiredSize.Height * 0.5);
+            double left = Math.Clamp(px - badge.DesiredSize.Width * 0.5, 4.0, Math.Max(4.0, w - badge.DesiredSize.Width - 4.0));
+            double top = Math.Clamp(py - badge.DesiredSize.Height * 0.5, 4.0, Math.Max(4.0, h - badge.DesiredSize.Height - 4.0));
+            Canvas.SetLeft(badge, left);
+            Canvas.SetTop(badge, top);
             _canvas.Children.Add(badge);
         }
     }

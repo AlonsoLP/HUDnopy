@@ -28,6 +28,7 @@ namespace HUDnopy.Services;
 public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
 {
     public const string FileName = "cqc-tracker.json";
+    private const long MaxFileBytes = 2L * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     private static readonly string[] CqcRankNames =
@@ -76,6 +77,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
     private int _currentKillStreak;
     private int _bestKillStreak;
     private int _auditFilesScanned;
+    private long _commanderGeneration;
     private int _disposed;
 
     public event Action? Changed;
@@ -103,27 +105,33 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
             return;
 
         string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), FileName);
-        string currentPath;
-        lock (_syncLock) currentPath = _storagePath;
-        if (string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
-            return;
+        lock (_syncLock)
+        {
+            if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                return;
+        }
 
-        string? jsonToAdopt = null;
         lock (_ioLock)
         {
-            var loaded = File.Exists(targetPath) ? ReadFromDisk(targetPath) : null;
+            bool exists = File.Exists(targetPath);
+            var loaded = exists ? ReadFromDiskLocked(targetPath) : null;
+            string? jsonToAdopt = null;
             lock (_syncLock)
             {
+                if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                    return;
+
                 _storagePath = targetPath;
+                _commanderGeneration++;
                 if (loaded is not null)
                 {
                     ApplyPersistedLocked(loaded);
                 }
-                else if (isInitialAdoption && (_totalKills > 0 || _creditsEarned > 0 || _recentMatches.Count > 0))
+                else if (isInitialAdoption && !exists && (_totalKills > 0 || _creditsEarned > 0 || _recentMatches.Count > 0))
                 {
                     jsonToAdopt = SerializeLocked();
                 }
-                else if (!isInitialAdoption)
+                else if (!isInitialAdoption && !exists)
                 {
                     ResetAllLocked();
                 }
@@ -136,11 +144,14 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
             }
         }
 
-        Changed?.Invoke();
+        PublishChanged();
     }
 
     public CqcTrackerSnapshot AddManualMatch(string modeName, string mapName, int kills, int deaths, bool won)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return GetSnapshot();
+
         string mode = string.IsNullOrWhiteSpace(modeName) ? "Deathmatch" : modeName.Trim();
         string map = string.IsNullOrWhiteSpace(mapName) ? "Unknown Arena" : mapName.Trim();
         var entry = new CqcManualMatchEntry(
@@ -151,29 +162,40 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
             Math.Max(0, deaths),
             won);
 
-        string path;
-        string json;
-        lock (_syncLock)
+        lock (_ioLock)
         {
-            _recentMatches.Insert(0, entry);
-            if (_recentMatches.Count > 30)
-                _recentMatches.RemoveRange(30, _recentMatches.Count - 30);
-            path = _storagePath;
-            json = SerializeLocked();
+            string path;
+            string json;
+            lock (_syncLock)
+            {
+                _recentMatches.Insert(0, entry);
+                if (_recentMatches.Count > 30)
+                    _recentMatches.RemoveRange(30, _recentMatches.Count - 30);
+                path = _storagePath;
+                json = SerializeLocked();
+            }
+            WriteToDiskLocked(path, json);
         }
 
-        WriteToDisk(path, json);
-        Changed?.Invoke();
+        PublishChanged();
         return GetSnapshot();
     }
 
-    public async Task<CqcTrackerSnapshot> AuditHistoricalCqcAsync(string? journalFolderPath, string? commanderFid, CancellationToken ct = default)
+    public async Task<CqcTrackerSnapshot> AuditHistoricalCqcAsync(string? journalFolderPath, string? commanderFid, CancellationToken ct = default, int maxFiles = 500)
     {
         if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(journalFolderPath))
             return GetSnapshot();
 
-        var refs = JournalArchiverService.EnumerateAllJournals(journalFolderPath);
-        string fidNorm = (commanderFid ?? "").Trim();
+        long gen;
+        string expectedPath;
+        lock (_syncLock)
+        {
+            gen = _commanderGeneration;
+            expectedPath = _storagePath;
+        }
+
+        string fidNorm = CommanderProfileService.SanitizeFid(commanderFid ?? "");
+        int cappedMaxFiles = Math.Clamp(maxFiles, 1, 1000);
 
         int filesScanned = 0;
         int bestRank = -1;
@@ -186,91 +208,160 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
 
         await Task.Run(() =>
         {
-            foreach (var jref in refs.OrderBy(static r => r.LastWriteUtc))
+            var refs = JournalArchiverService.EnumerateAllJournals(journalFolderPath, includeArchives: true)
+                .Take(cappedMaxFiles)
+                .OrderBy(static r => r.LastWriteUtc)
+                .ThenBy(static r => r.FileName, Comparer<string>.Create(EliteFileWatcherService.CompareJournalFileRecency))
+                .ToList();
+
+            var sessionFids = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var jref in refs)
             {
                 ct.ThrowIfCancellationRequested();
-                bool matchFid = string.IsNullOrEmpty(fidNorm);
-                if (!matchFid && JournalArchiverService.TryReadJournalHeader(jref, out string headerFid, out _, out _, out _) &&
-                    string.Equals(headerFid, fidNorm, StringComparison.OrdinalIgnoreCase))
-                {
-                    matchFid = true;
-                }
-                if (!matchFid && string.IsNullOrEmpty(fidNorm))
-                    matchFid = true;
-                if (!matchFid)
-                    continue;
+                string sessionPrefix = GetJournalSessionPrefix(jref.FileName);
+                bool fidChecked = string.IsNullOrEmpty(fidNorm);
+                bool fidMatches = fidChecked;
+                bool counted = false;
 
-                filesScanned++;
-                foreach (string line in JournalArchiverService.ReadJournalLines(jref))
+                if (!fidChecked && sessionFids.TryGetValue(sessionPrefix, out string? inheritedFid))
                 {
-                    ct.ThrowIfCancellationRequested();
-                    if (string.IsNullOrWhiteSpace(line) || !line.Contains("CQC", StringComparison.OrdinalIgnoreCase))
+                    fidChecked = true;
+                    fidMatches = string.Equals(inheritedFid, fidNorm, StringComparison.OrdinalIgnoreCase);
+                    if (!fidMatches)
                         continue;
+                }
 
-                    try
+                try
+                {
+                    foreach (string line in JournalArchiverService.ReadJournalLines(jref, ct))
                     {
-                        using var doc = JsonDocument.Parse(line);
-                        var root = doc.RootElement;
-                        if (root.ValueKind != JsonValueKind.Object)
+                        ct.ThrowIfCancellationRequested();
+                        if (string.IsNullOrWhiteSpace(line))
                             continue;
-                        string? evType = JsonElementExtensions.GetStr(root, "event");
-                        if (string.Equals(evType, "Rank", StringComparison.OrdinalIgnoreCase) &&
-                            root.TryGetProperty("CQC", out var rProp) && rProp.TryGetInt32(out int rk))
+
+                        bool hasFidMarker = !fidChecked &&
+                                            (line.Contains("\"Commander\"", StringComparison.Ordinal) ||
+                                             line.Contains("\"LoadGame\"", StringComparison.Ordinal));
+                        bool hasCqc = line.Contains("CQC", StringComparison.OrdinalIgnoreCase);
+                        if (!hasFidMarker && !hasCqc)
+                            continue;
+
+                        try
                         {
-                            bestRank = Math.Max(bestRank, rk);
+                            using var doc = JsonDocument.Parse(line);
+                            var root = doc.RootElement;
+                            if (root.ValueKind != JsonValueKind.Object)
+                                continue;
+                            string? evType = JsonElementExtensions.GetStr(root, "event");
+
+                            if (string.Equals(evType, "Commander", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(evType, "LoadGame", StringComparison.OrdinalIgnoreCase))
+                            {
+                                string rawFid = JsonElementExtensions.GetStr(root, "FID") ?? "";
+                                string norm = CommanderProfileService.SanitizeFid(rawFid);
+                                if (!string.IsNullOrEmpty(norm))
+                                {
+                                    sessionFids[sessionPrefix] = norm;
+                                    if (!string.IsNullOrEmpty(fidNorm))
+                                    {
+                                        fidChecked = true;
+                                        fidMatches = string.Equals(norm, fidNorm, StringComparison.OrdinalIgnoreCase);
+                                        if (!fidMatches)
+                                            break;
+                                    }
+                                }
+                                continue;
+                            }
+
+                            if (!string.IsNullOrEmpty(fidNorm) && !fidMatches)
+                                continue;
+
+                            if (!counted)
+                            {
+                                filesScanned++;
+                                counted = true;
+                            }
+
+                            if (string.Equals(evType, "Rank", StringComparison.OrdinalIgnoreCase) &&
+                                root.TryGetProperty("CQC", out var rProp) && rProp.ValueKind == JsonValueKind.Number && rProp.TryGetInt32(out int rk))
+                            {
+                                bestRank = Math.Max(bestRank, rk);
+                            }
+                            else if (string.Equals(evType, "Progress", StringComparison.OrdinalIgnoreCase) &&
+                                     root.TryGetProperty("CQC", out var pProp) && pProp.ValueKind == JsonValueKind.Number && pProp.TryGetInt32(out int pr))
+                            {
+                                latestProgress = Math.Clamp(pr, 0, 100);
+                            }
+                            else if (string.Equals(evType, "Promotion", StringComparison.OrdinalIgnoreCase) &&
+                                     root.TryGetProperty("CQC", out var pmProp) && pmProp.ValueKind == JsonValueKind.Number && pmProp.TryGetInt32(out int pm))
+                            {
+                                if (pm > bestRank)
+                                    latestProgress = 0;
+                                bestRank = Math.Max(bestRank, pm);
+                            }
+                            else if (string.Equals(evType, "Statistics", StringComparison.OrdinalIgnoreCase) &&
+                                     root.TryGetProperty("CQC", out var cqcObj) && cqcObj.ValueKind == JsonValueKind.Object)
+                            {
+                                if (JsonElementExtensions.GetLong(cqcObj, "CQC_Kills") is long k && k >= 0) bestKills = Math.Max(bestKills, k);
+                                if (JsonElementExtensions.GetLong(cqcObj, "CQC_Credits_Earned") is long cr && cr >= 0) bestCredits = Math.Max(bestCredits, cr);
+                                if (JsonElementExtensions.GetLong(cqcObj, "CQC_Time_Played") is long tm && tm >= 0) bestTime = Math.Max(bestTime, Math.Clamp(tm, 0L, (long)TimeSpan.MaxValue.TotalSeconds - 1L));
+                                if (JsonElementExtensions.GetDouble(cqcObj, "CQC_KD") is double kd && double.IsFinite(kd) && kd >= 0) latestKd = kd;
+                                if (JsonElementExtensions.GetDouble(cqcObj, "CQC_WL") is double wl && double.IsFinite(wl) && wl >= 0) latestWl = wl;
+                            }
                         }
-                        else if (string.Equals(evType, "Progress", StringComparison.OrdinalIgnoreCase) &&
-                                 root.TryGetProperty("CQC", out var pProp) && pProp.TryGetInt32(out int pr))
+                        catch (JsonException)
                         {
-                            latestProgress = Math.Clamp(pr, 0, 100);
-                        }
-                        else if (string.Equals(evType, "Promotion", StringComparison.OrdinalIgnoreCase) &&
-                                 root.TryGetProperty("CQC", out var pmProp) && pmProp.TryGetInt32(out int pm))
-                        {
-                            if (pm > bestRank)
-                                latestProgress = 0;
-                            bestRank = Math.Max(bestRank, pm);
-                        }
-                        else if (string.Equals(evType, "Statistics", StringComparison.OrdinalIgnoreCase) &&
-                                 root.TryGetProperty("CQC", out var cqcObj) && cqcObj.ValueKind == JsonValueKind.Object)
-                        {
-                            if (TryReadLong(cqcObj, "CQC_Kills", out long k)) bestKills = Math.Max(bestKills, k);
-                            if (TryReadLong(cqcObj, "CQC_Credits_Earned", out long cr)) bestCredits = Math.Max(bestCredits, cr);
-                            if (TryReadLong(cqcObj, "CQC_Time_Played", out long tm)) bestTime = Math.Max(bestTime, tm);
-                            if (TryReadDouble(cqcObj, "CQC_KD", out double kd)) latestKd = kd;
-                            if (TryReadDouble(cqcObj, "CQC_WL", out double wl)) latestWl = wl;
+                            // Skip malformed historical line
                         }
                     }
-                    catch (JsonException)
-                    {
-                        // Skip malformed historical line
-                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    AppDiagnosticsLogger.Warn("CqcTracker", $"Skipped unreadable journal '{jref.FileName}': {ex.Message}");
                 }
             }
         }, ct).ConfigureAwait(false);
 
-        string path;
-        string json;
-        lock (_syncLock)
+        bool committed = false;
+        lock (_ioLock)
         {
-            _auditFilesScanned = Math.Max(_auditFilesScanned, filesScanned);
-            if (bestRank >= 0) _rankLevel = Math.Max(_rankLevel, Math.Clamp(bestRank, 0, CqcRankNames.Length - 1));
-            if (latestProgress >= 0) _rankProgressPercent = latestProgress;
-            _totalKills = Math.Max(_totalKills, bestKills);
-            _creditsEarned = Math.Max(_creditsEarned, bestCredits);
-            _timePlayedSeconds = Math.Max(_timePlayedSeconds, bestTime);
-            if (latestKd > 0) _kdRatio = latestKd;
-            if (latestWl > 0) _winLossRatio = latestWl;
-            path = _storagePath;
-            json = SerializeLocked();
+            string path;
+            string json;
+            lock (_syncLock)
+            {
+                if (gen != _commanderGeneration || !string.Equals(_storagePath, expectedPath, StringComparison.OrdinalIgnoreCase) || Volatile.Read(ref _disposed) != 0)
+                    return GetSnapshot();
+
+                _auditFilesScanned = Math.Max(_auditFilesScanned, filesScanned);
+                if (bestRank >= 0) _rankLevel = Math.Max(_rankLevel, Math.Clamp(bestRank, 0, CqcRankNames.Length - 1));
+                if (latestProgress >= 0) _rankProgressPercent = latestProgress;
+                _totalKills = Math.Max(_totalKills, bestKills);
+                _creditsEarned = Math.Max(_creditsEarned, bestCredits);
+                _timePlayedSeconds = Math.Max(_timePlayedSeconds, bestTime);
+                if (latestKd > 0) _kdRatio = latestKd;
+                if (latestWl > 0) _winLossRatio = latestWl;
+                path = _storagePath;
+                json = SerializeLocked();
+                committed = true;
+            }
+            WriteToDiskLocked(path, json);
         }
 
-        WriteToDisk(path, json);
-        Changed?.Invoke();
+        if (committed)
+            PublishChanged();
         return GetSnapshot();
     }
 
-    public CqcTrackerSnapshot GetSnapshot(string? language = null)
+    private static string GetJournalSessionPrefix(string fileName)
+    {
+        int dotIdx = fileName.LastIndexOf('.');
+        if (dotIdx <= 0) return fileName;
+        int prevDot = fileName.LastIndexOf('.', dotIdx - 1);
+        return prevDot > 0 ? fileName[..prevDot] : fileName;
+    }
+
+    public CqcTrackerSnapshot GetSnapshot(string? language = null, bool hideCredits = false)
     {
         string lang = !string.IsNullOrWhiteSpace(language) ? language : (_getLanguage?.Invoke() ?? "en-GB");
         var ops = OperationsTranslations.ForLanguage(lang);
@@ -309,9 +400,10 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
         }
 
         string rankName = CqcRankNames[Math.Clamp(rank, 0, CqcRankNames.Length - 1)];
-        string rankProgDisp = $"{rankName} ({prog}%)";
-        TimeSpan played = TimeSpan.FromSeconds(Math.Max(0, timeSec));
-        string playedDisp = $"{(int)played.TotalHours}h {played.Minutes:D2}m";
+        string rankProgDisp = string.Create(CultureInfo.InvariantCulture, $"{rankName} ({prog}%)");
+        long clampedSec = Math.Clamp(timeSec, 0L, (long)TimeSpan.MaxValue.TotalSeconds - 1L);
+        TimeSpan played = TimeSpan.FromSeconds(clampedSec);
+        string playedDisp = string.Create(CultureInfo.InvariantCulture, $"{(int)played.TotalHours}h {played.Minutes:D2}m");
 
         string fmt = ops.TryGetValue("cqcSummaryFmt", out var sf)
             ? sf
@@ -332,7 +424,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
             RankProgressPercent: prog,
             InCqcSessionNow: inCqc,
             TotalKills: kills,
-            CreditsEarned: credits,
+            CreditsEarned: hideCredits ? 0 : credits,
             TimePlayedSeconds: timeSec,
             TimePlayedDisplay: playedDisp,
             KdRatio: Math.Round(kd, 2),
@@ -349,13 +441,22 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
 
     private void OnJournalEventReceived(GameJournalEvent ev)
     {
-        if (Volatile.Read(ref _disposed) != 0 || ev.IsHistorical || ev.IsReplay || _fileWatcher.IsReplayMode)
+        if (Volatile.Read(ref _disposed) != 0 || ev.IsReplay || _fileWatcher.IsReplayMode || ev.Data.ValueKind != JsonValueKind.Object)
             return;
+
+        if (ev.IsHistorical)
+        {
+            if (string.Equals(ev.EventType, "LoadGame", StringComparison.OrdinalIgnoreCase))
+            {
+                string mode = JsonElementExtensions.GetStr(ev.Data, "GameMode") ?? "";
+                lock (_syncLock)
+                    _inCqcSessionNow = string.Equals(mode, "CQC", StringComparison.OrdinalIgnoreCase);
+            }
+            return;
+        }
 
         bool changed = false;
         bool shouldSave = false;
-        string? pathToSave = null;
-        string? jsonToSave = null;
 
         switch (ev.EventType)
         {
@@ -382,30 +483,29 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
             case "Rank":
             case "Promotion":
             {
-                if (ev.Data.TryGetProperty("CQC", out var rProp) && rProp.TryGetInt32(out int rk))
+                if (ev.Data.TryGetProperty("CQC", out var rProp) && rProp.ValueKind == JsonValueKind.Number && rProp.TryGetInt32(out int rk))
                 {
                     lock (_syncLock)
                     {
-                        _rankLevel = Math.Clamp(rk, 0, CqcRankNames.Length - 1);
+                        int clampedRank = Math.Clamp(rk, 0, CqcRankNames.Length - 1);
+                        if (string.Equals(ev.EventType, "Promotion", StringComparison.OrdinalIgnoreCase) && clampedRank > _rankLevel)
+                            _rankProgressPercent = 0;
+                        _rankLevel = clampedRank;
                         changed = true;
                         shouldSave = true;
-                        pathToSave = _storagePath;
-                        jsonToSave = SerializeLocked();
                     }
                 }
                 break;
             }
             case "Progress":
             {
-                if (ev.Data.TryGetProperty("CQC", out var pProp) && pProp.TryGetInt32(out int pr))
+                if (ev.Data.TryGetProperty("CQC", out var pProp) && pProp.ValueKind == JsonValueKind.Number && pProp.TryGetInt32(out int pr))
                 {
                     lock (_syncLock)
                     {
                         _rankProgressPercent = Math.Clamp(pr, 0, 100);
                         changed = true;
                         shouldSave = true;
-                        pathToSave = _storagePath;
-                        jsonToSave = SerializeLocked();
                     }
                 }
                 break;
@@ -416,15 +516,13 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
                 {
                     lock (_syncLock)
                     {
-                        if (TryReadLong(cqcObj, "CQC_Kills", out long k)) _totalKills = k;
-                        if (TryReadLong(cqcObj, "CQC_Credits_Earned", out long cr)) _creditsEarned = cr;
-                        if (TryReadLong(cqcObj, "CQC_Time_Played", out long tm)) _timePlayedSeconds = tm;
-                        if (TryReadDouble(cqcObj, "CQC_KD", out double kd)) _kdRatio = kd;
-                        if (TryReadDouble(cqcObj, "CQC_WL", out double wl)) _winLossRatio = wl;
+                        if (JsonElementExtensions.GetLong(cqcObj, "CQC_Kills") is long k) _totalKills = Math.Max(0, k);
+                        if (JsonElementExtensions.GetLong(cqcObj, "CQC_Credits_Earned") is long cr) _creditsEarned = Math.Max(0, cr);
+                        if (JsonElementExtensions.GetLong(cqcObj, "CQC_Time_Played") is long tm) _timePlayedSeconds = Math.Clamp(tm, 0L, (long)TimeSpan.MaxValue.TotalSeconds - 1L);
+                        if (JsonElementExtensions.GetDouble(cqcObj, "CQC_KD") is double kd && double.IsFinite(kd)) _kdRatio = Math.Max(0, kd);
+                        if (JsonElementExtensions.GetDouble(cqcObj, "CQC_WL") is double wl && double.IsFinite(wl)) _winLossRatio = Math.Max(0, wl);
                         changed = true;
                         shouldSave = true;
-                        pathToSave = _storagePath;
-                        jsonToSave = SerializeLocked();
                     }
                 }
                 break;
@@ -441,8 +539,6 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
                         _bestKillStreak = Math.Max(_bestKillStreak, _currentKillStreak);
                         changed = true;
                         shouldSave = true;
-                        pathToSave = _storagePath;
-                        jsonToSave = SerializeLocked();
                     }
                 }
                 break;
@@ -462,22 +558,25 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
             }
         }
 
-        if (shouldSave && pathToSave is not null && jsonToSave is not null)
-            WriteToDisk(pathToSave, jsonToSave);
+        if (shouldSave)
+            SaveCurrentState();
         if (changed)
-            Changed?.Invoke();
+            PublishChanged();
     }
 
-    private static bool TryReadLong(JsonElement obj, string prop, out long value)
+    private void SaveCurrentState()
     {
-        value = 0;
-        return obj.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out value);
-    }
-
-    private static bool TryReadDouble(JsonElement obj, string prop, out double value)
-    {
-        value = 0;
-        return obj.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out value) && double.IsFinite(value);
+        lock (_ioLock)
+        {
+            string path;
+            string json;
+            lock (_syncLock)
+            {
+                path = _storagePath;
+                json = SerializeLocked();
+            }
+            WriteToDiskLocked(path, json);
+        }
     }
 
     private string SerializeLocked() => JsonSerializer.Serialize(
@@ -500,14 +599,27 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
         _rankProgressPercent = Math.Clamp(s.RankProgressPercent, 0, 100);
         _totalKills = Math.Max(0, s.TotalKills);
         _creditsEarned = Math.Max(0, s.CreditsEarned);
-        _timePlayedSeconds = Math.Max(0, s.TimePlayedSeconds);
-        _kdRatio = Math.Max(0, s.KdRatio);
-        _winLossRatio = Math.Max(0, s.WinLossRatio);
+        _timePlayedSeconds = Math.Clamp(s.TimePlayedSeconds, 0L, (long)TimeSpan.MaxValue.TotalSeconds - 1L);
+        _kdRatio = double.IsFinite(s.KdRatio) ? Math.Max(0, s.KdRatio) : 0;
+        _winLossRatio = double.IsFinite(s.WinLossRatio) ? Math.Max(0, s.WinLossRatio) : 0;
         _bestKillStreak = Math.Max(0, s.BestKillStreak);
         _auditFilesScanned = Math.Max(0, s.AuditFilesScanned);
         _recentMatches.Clear();
         if (s.RecentMatches is not null)
-            _recentMatches.AddRange(s.RecentMatches.Take(30));
+        {
+            foreach (var m in s.RecentMatches)
+            {
+                if (m is null || _recentMatches.Count >= 30)
+                    continue;
+                _recentMatches.Add(new CqcManualMatchEntry(
+                    m.TimestampUtc == default ? DateTimeOffset.UtcNow : m.TimestampUtc.ToUniversalTime(),
+                    string.IsNullOrWhiteSpace(m.ModeName) ? "Deathmatch" : m.ModeName.Trim(),
+                    string.IsNullOrWhiteSpace(m.MapName) ? "Unknown Arena" : m.MapName.Trim(),
+                    Math.Max(0, m.Kills),
+                    Math.Max(0, m.Deaths),
+                    m.Won));
+            }
+        }
     }
 
     private void ResetAllLocked()
@@ -530,36 +642,46 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
 
     private void LoadFromDisk()
     {
-        string path;
-        lock (_syncLock) path = _storagePath;
-        var loaded = ReadFromDisk(path);
-        if (loaded is null) return;
-        lock (_syncLock) ApplyPersistedLocked(loaded);
-    }
-
-    private CqcPersistedState? ReadFromDisk(string path)
-    {
         lock (_ioLock)
         {
-            try
-            {
-                if (!File.Exists(path)) return null;
-                return JsonSerializer.Deserialize<CqcPersistedState>(File.ReadAllText(path), JsonOptions);
-            }
-            catch (Exception ex)
-            {
-                AppDiagnosticsLogger.Warn("CqcTracker", $"Failed reading '{path}': {ex.Message}");
-                return null;
-            }
+            string path;
+            lock (_syncLock) path = _storagePath;
+            var loaded = ReadFromDiskLocked(path);
+            if (loaded is null) return;
+            lock (_syncLock) ApplyPersistedLocked(loaded);
         }
     }
 
-    private void WriteToDisk(string path, string json)
+    private static CqcPersistedState? ReadFromDiskLocked(string path)
     {
-        lock (_ioLock)
+        try
         {
-            try { JournalEventHelpers.AtomicWriteUtf8File(path, json); }
-            catch (Exception ex) { AppDiagnosticsLogger.Warn("CqcTracker", $"Failed saving '{path}': {ex.Message}"); }
+            if (!File.Exists(path)) return null;
+            var info = new FileInfo(path);
+            if (info.Length <= 0 || info.Length > MaxFileBytes) return null;
+            return JsonSerializer.Deserialize<CqcPersistedState>(File.ReadAllText(path), JsonOptions);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("CqcTracker", $"Failed reading '{path}': {ex.Message}");
+            return null;
+        }
+    }
+
+    private static void WriteToDiskLocked(string path, string json)
+    {
+        try { JournalEventHelpers.AtomicWriteUtf8File(path, json); }
+        catch (Exception ex) { AppDiagnosticsLogger.Warn("CqcTracker", $"Failed saving '{path}': {ex.Message}"); }
+    }
+
+    private void PublishChanged()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        foreach (var handler in Delegate.EnumerateInvocationList(Changed))
+        {
+            try { handler(); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("CqcTracker", $"Changed subscriber failed: {ex.Message}"); }
         }
     }
 

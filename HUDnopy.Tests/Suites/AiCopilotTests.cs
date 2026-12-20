@@ -1238,6 +1238,121 @@ internal static partial class Program
             {
                 fx.Ai.ConfigProposalApplied -= b4ThrowingApplied;
             }
+
+            // Block 4 second-pass audit regression checks:
+            // 1. Hands-free repeat suffix bypass (*N)
+            Assert(AiCopilotService.IsDangerousHandsFreeAction(cfg.Current, "Seq:EjectAllCargo*1") &&
+                   AiCopilotService.IsDangerousHandsFreeAction(cfg.Current, "SilentRunning*2"),
+                "IsDangerousHandsFreeAction must block dangerous bindings with *N repeat suffixes.");
+
+            // 2. English round millions/billions TTS thousands-separator normalization
+            string normMil = AiTextUtilities.NormalizeTextForSpeech("1,000,000 CR", "en-GB");
+            string normBil = AiTextUtilities.NormalizeTextForSpeech("5,000,000,000 CR", "en-GB");
+            Assert(normMil.Contains("1000000", StringComparison.Ordinal) && !normMil.Contains(',') &&
+                   normBil.Contains("5000000000", StringComparison.Ordinal) && !normBil.Contains(','),
+                $"Expected comma-free million/billion normalization, got '{normMil}' / '{normBil}'.");
+
+            // 3. IsSilenceVoiceCommand must not hijack 2-word commands when wakeWord is supplied
+            Assert(!AiTextUtilities.IsSilenceVoiceCommand("COVAS radio stop", "COVAS") &&
+                   AiTextUtilities.IsSilenceVoiceCommand("COVAS stop", "COVAS") &&
+                   AiTextUtilities.IsSilenceVoiceCommand("COVAS stop", null),
+                "IsSilenceVoiceCommand must reject 'COVAS radio stop' when wakeWord is supplied.");
+
+            // 4. SentenceStreamSpeaker unclosed <think attr=...> holdback & whitespace-padded [[ IGNORE ]]
+            var b4StreamOut = new List<string>();
+            var b4Speaker = new SentenceStreamSpeaker(speech, "en-GB", speakEnabled: false, s => b4StreamOut.Add(s));
+            b4Speaker.Append("Status: <think\nmode=\"a\">");
+            b4Speaker.Append("secret reasoning</think> Nominal.");
+            b4Speaker.FlushRemaining();
+            string b4StreamJoined = string.Concat(b4StreamOut);
+            Assert(!b4StreamJoined.Contains("think", StringComparison.OrdinalIgnoreCase) &&
+                   !b4StreamJoined.Contains("secret", StringComparison.OrdinalIgnoreCase) &&
+                   b4StreamJoined.Contains("Status:", StringComparison.Ordinal) &&
+                   b4StreamJoined.Contains("Nominal.", StringComparison.Ordinal),
+                $"SentenceStreamSpeaker leaked unclosed <think> attribute block: '{b4StreamJoined}'.");
+
+            b4StreamOut.Clear();
+            b4Speaker.Reset();
+            b4Speaker.Append("[[ IGNORE ]] secret");
+            b4Speaker.FlushRemaining();
+            Assert(b4StreamOut.Count == 0,
+                $"Whitespace-padded [[ IGNORE ]] must suppress trailing prose, got '{string.Concat(b4StreamOut)}'.");
+
+            // 5. Negative word+digit parsing in AiConfigProposalManager
+            Assert(AiConfigProposalManager.TryParseFlexibleInt("menos 3", out int negInt) && negInt == -3,
+                $"Expected TryParseFlexibleInt('menos 3') == -3, got {negInt}.");
+            Assert(AiConfigProposalManager.TryParseFlexibleDouble("minus 1.5", out double negDbl) && Math.Abs(negDbl + 1.5) < 0.001,
+                $"Expected TryParseFlexibleDouble('minus 1.5') == -1.5, got {negDbl}.");
+
+            // 6. UTF-16 surrogate-safe Truncate & multi-part Gemini text spacing preservation
+            string b4EmojiSrc = new string('X', 9) + "🚀" + "tail";
+            string b4Truncated = AiTextUtilities.Truncate(b4EmojiSrc, 10);
+            Assert(!b4Truncated.Any(char.IsSurrogate),
+                $"Truncate must not split UTF-16 surrogate pairs, got '{b4Truncated}'.");
+            using (var gMultiDoc = JsonDocument.Parse("""{"candidates":[{"content":{"parts":[{"text":"Hello "},{"text":"Commander."}]}}]}"""))
+            {
+                string? gJoined = AiTextUtilities.ExtractGeminiReplyText(gMultiDoc.RootElement, preserveWhitespace: false);
+                Assert(gJoined == "Hello Commander.",
+                    $"ExtractGeminiReplyText must preserve inter-part spaces, got '{gJoined}'.");
+            }
+
+            // 7. CadetTutorService unknown milestone filtering & _lowFuelNotifiedThisFlight reset on CMDR switch
+            string cadetDirA = Path.Combine(dir, "cadet-a");
+            string cadetDirB = Path.Combine(dir, "cadet-b");
+            Directory.CreateDirectory(cadetDirA);
+            Directory.CreateDirectory(cadetDirB);
+            await File.WriteAllTextAsync(
+                Path.Combine(cadetDirA, CadetTutorService.FileName),
+                """{"CompletedIds":["first-undock","bogus-unknown-id"],"RecentTips":[{"MilestoneId":"bogus-unknown-id","Title":"Bad","Explanation":"Bad","TimestampUtc":"2026-12-20T00:00:00Z"}]}""");
+            using (var cadet = new CadetTutorService(cfg, fx.Watcher, fx.Hub, cadetDirA))
+            {
+                var cSnapA = cadet.GetSnapshot();
+                Assert(cSnapA.CompletedCount == 1 && cSnapA.RecentTips.Count == 0,
+                    $"CadetTutorService must discard unknown milestone IDs (got count={cSnapA.CompletedCount}, tips={cSnapA.RecentTips.Count}).");
+
+                cfg.Current.EnableCadetTutorMode = true;
+                fx.Watcher.ApplyCapiEnrichment(s =>
+                {
+                    s.HasStatusTelemetry = true;
+                    s.RawFlags = (uint)EliteStatusFlags.InMainShip;
+                    s.HasFuelTelemetry = true;
+                    s.HasFuelCapacity = true;
+                    s.FuelMax = 32;
+                    s.FuelMain = 4;
+                    s.FuelReservoir = 0;
+                });
+                cadet.SwitchCommanderDirectory(cadetDirB, isInitialAdoption: false);
+                var triggeredForB = new List<string>();
+                cadet.TipTriggered += t => triggeredForB.Add(t.MilestoneId);
+                fx.Watcher.ApplyCapiEnrichment(s => { s.FuelMain = 3; });
+                Assert(triggeredForB.Contains("first-low-fuel"),
+                    "CadetTutorService must reset _lowFuelNotifiedThisFlight when switching commanders.");
+                cfg.Current.EnableCadetTutorMode = false;
+            }
+
+            // 8. SpecializedVisionService commander scoping, negative RewardCredits & grade overflow clamping
+            string visDirA = Path.Combine(dir, "vision-a");
+            string visDirB = Path.Combine(dir, "vision-b");
+            Directory.CreateDirectory(visDirA);
+            Directory.CreateDirectory(visDirB);
+            await File.WriteAllTextAsync(
+                Path.Combine(visDirA, "pioneer-finds.json"),
+                """[{"Id":"f1","ShopKind":"pioneer","ItemName":"Maverick Suit","Grade":3,"Modifications":"","PriceCredits":100,"StarSystem":"Sol","StationName":"Galileo","DiscoveredAtUtc":"2026-12-20T00:00:00Z"}]""");
+            var visSvc = new SpecializedVisionService(cfg, fx.Watcher, fx.Ai, storageDirectoryOverride: visDirA);
+            Assert(visSvc.SavedPioneerFinds.Count == 1, "Expected 1 saved find for commander A.");
+            visSvc.SwitchCommanderDirectory(visDirB, isInitialAdoption: false);
+            Assert(visSvc.SavedPioneerFinds.Count == 0 && visSvc.LastMissionScan is null && visSvc.LastPioneerScan is null,
+                "SpecializedVisionService must isolate finds and clear scans on commander switch.");
+            var clampedMission = SpecializedVisionService.ParseMissionBoardResponse(
+                """{"summary":"ok","missions":[{"faction":"A","targetFaction":"B","title":"T","rewardType":"CR","engineeringMaterials":"","rewardCredits":-500,"distanceLy":1.0,"note":""}]}""",
+                fx.State, [], []);
+            Assert(clampedMission.Missions.Count == 1 && clampedMission.Missions[0].RewardCredits == 0,
+                $"Negative mission rewardCredits must clamp to 0 (got {clampedMission.Missions.FirstOrDefault()?.RewardCredits}).");
+            var clampedPioneer = SpecializedVisionService.ParsePioneerResponse(
+                """{"shopKind":"pioneer","summary":"ok","items":[{"itemName":"Tormentor","grade":3000000000,"modifications":"","priceCredits":1000}]}""",
+                fx.State);
+            Assert(clampedPioneer.Items.Count == 1 && clampedPioneer.Items[0].Grade == 5,
+                $"Overflow grade 3000000000 must clamp to 5 (got {clampedPioneer.Items.FirstOrDefault()?.Grade}).");
         }
     }
 }

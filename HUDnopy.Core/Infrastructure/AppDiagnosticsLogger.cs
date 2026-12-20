@@ -52,6 +52,11 @@ public static partial class AppDiagnosticsLogger
     private const int MaxDedupEntries = 16;
     private static readonly TimeSpan DedupWindow = TimeSpan.FromSeconds(10);
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private static readonly Regex? HostNameRegex = !string.IsNullOrWhiteSpace(Environment.MachineName) && Environment.MachineName.Length >= 3
+        ? new Regex(
+            $"(?<![A-Za-z0-9]){Regex.Escape(Environment.MachineName)}(?![A-Za-z0-9])",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled)
+        : null;
 
     private static readonly Lock MemoryLock = new();
     private static readonly Lock FileIoLock = new();
@@ -194,8 +199,8 @@ public static partial class AppDiagnosticsLogger
                 redacted = redacted.Replace($"/{escUser}/", "/[USER]/", StringComparison.OrdinalIgnoreCase);
         }
         redacted = WindowsUserPathRegex().Replace(redacted, "$1[USER]");
-        if (!string.IsNullOrWhiteSpace(Environment.MachineName) && Environment.MachineName.Length >= 3)
-            redacted = redacted.Replace(Environment.MachineName, "[HOST]", StringComparison.OrdinalIgnoreCase);
+        if (HostNameRegex is not null)
+            redacted = HostNameRegex.Replace(redacted, "[HOST]");
         return redacted;
     }
 
@@ -526,13 +531,9 @@ public static partial class AppDiagnosticsLogger
 
     private static void RaiseRecentIssuesChanged()
     {
-        var handlers = RecentIssuesChanged;
-        if (handlers is null)
-            return;
-
-        foreach (Delegate d in handlers.GetInvocationList())
+        foreach (var handler in Delegate.EnumerateInvocationList(RecentIssuesChanged))
         {
-            try { ((Action)d)(); } catch { }
+            try { handler(); } catch { }
         }
     }
 
@@ -554,7 +555,6 @@ public static partial class AppDiagnosticsLogger
                 if (RecentDedupKeys.TryGetValue(dedupKey, out var seen) && (nowUtc - seen.LastSeenUtc) < DedupWindow)
                 {
                     _suppressedDuplicates++;
-                    RecentDedupKeys[dedupKey] = (seen.LastSeenUtc, seen.LastIssueIndex);
                     if (level is "WARN" or "ERROR" &&
                         seen.LastIssueIndex >= 0 &&
                         seen.LastIssueIndex < RecentIssues.Count)

@@ -51,29 +51,9 @@ public sealed record ShoppingTripPlan(
 /// </summary>
 public static class EngineeringShoppingPlannerService
 {
-    private static readonly HashSet<string> LargeShipTypes = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "anaconda", "cutter", "imperial cutter", "corvette", "federal corvette",
-        "type9", "type-9", "type-9 heavy", "type10", "type-10", "type-10 defender",
-        "belugaliner", "beluga liner", "clipper", "imperial clipper",
-        "orca", "type7", "type-7", "type-7 transporter", "panthermkii", "panther clipper"
-    };
-
-    public static bool IsLargeShip(string? shipType)
-    {
-        if (string.IsNullOrWhiteSpace(shipType))
-            return false;
-        string clean = shipType.Trim();
-        return LargeShipTypes.Contains(clean) ||
-               clean.Contains("Anaconda", StringComparison.OrdinalIgnoreCase) ||
-               clean.Contains("Cutter", StringComparison.OrdinalIgnoreCase) ||
-               clean.Contains("Corvette", StringComparison.OrdinalIgnoreCase) ||
-               clean.Contains("Type-9", StringComparison.OrdinalIgnoreCase) ||
-               clean.Contains("Type-10", StringComparison.OrdinalIgnoreCase) ||
-               clean.Contains("Beluga", StringComparison.OrdinalIgnoreCase) ||
-               clean.Contains("Clipper", StringComparison.OrdinalIgnoreCase) ||
-               clean.Contains("Type-7", StringComparison.OrdinalIgnoreCase);
-    }
+    public static bool IsLargeShip(string? shipType) =>
+        !string.IsNullOrWhiteSpace(shipType) &&
+        string.Equals(ShipPadSizeCatalog.ResolveShipPadSize(shipType, shipType), "L", StringComparison.Ordinal);
 
     public static async Task<ShoppingTripPlan> PlanShoppingTripAsync(
         IEnumerable<string> selectedBlueprintIds,
@@ -81,6 +61,8 @@ public static class EngineeringShoppingPlannerService
         SpanshSystemDataService spansh,
         CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(state);
+        ArgumentNullException.ThrowIfNull(spansh);
         var bpIds = (selectedBlueprintIds ?? Array.Empty<string>())
             .Where(static id => !string.IsNullOrWhiteSpace(id))
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -121,7 +103,7 @@ public static class EngineeringShoppingPlannerService
         var neededQueries = neededTraderTypes.Where(t => missingByTraderCat.ContainsKey(t.Item1)).ToList();
         if (neededQueries.Count > 0)
         {
-            if (!spansh.IsEnabled || string.IsNullOrWhiteSpace(state.CurrentSystem) || state.CurrentSystem == "---")
+            if (!spansh.IsEnabled || !HttpClientHeaderDefaults.IsValidSystemName(state.CurrentSystem))
             {
                 spanshSkip = !spansh.IsEnabled
                     ? "Spansh is disabled — skipped Material Trader station lookups (engineers routed offline)."
@@ -152,9 +134,8 @@ public static class EngineeringShoppingPlannerService
                             requireLargePad: largePad).ConfigureAwait(false);
                     }
 
-                    if (ok && stations.Count > 0)
+                    if (ok && stations.Count > 0 && stations[0] is { } best)
                     {
-                        var best = stations[0];
                         var items = string.Join(", ", missingByTraderCat[cat].Take(4).Select(static m => $"{m.MaterialName} (-{m.Missing})"));
                         candidateStops.Add((label, best.SystemName, $"{best.StationName} [{best.LandingPad}]", items, best.X, best.Y, best.Z));
                     }
@@ -192,7 +173,10 @@ public static class EngineeringShoppingPlannerService
                     if (sep > 0 && ex.Details.StartsWith(extra[..sep], StringComparison.OrdinalIgnoreCase))
                         extra = extra[(sep + 3)..];
                 }
-                deduped[existingIdx] = (ex.Role, ex.SystemName, ex.Base, $"{ex.Details}; {extra}", ex.X ?? stop.X, ex.Y ?? stop.Y, ex.Z ?? stop.Z);
+                string mergedRole = string.Equals(ex.Role, stop.Role, StringComparison.OrdinalIgnoreCase)
+                    ? ex.Role
+                    : $"{ex.Role} + {stop.Role}";
+                deduped[existingIdx] = (mergedRole, ex.SystemName, ex.Base, $"{ex.Details}; {extra}", ex.X ?? stop.X, ex.Y ?? stop.Y, ex.Z ?? stop.Z);
             }
             else
             {
@@ -236,13 +220,13 @@ public static class EngineeringShoppingPlannerService
                 hasCur = true;
             }
 
-            string distDisp = legLy > 0 ? $"{legLy.ToString("0.0", CultureInfo.InvariantCulture)} AL" : "—";
+            string distDisp = legLy > 0 ? $"{legLy.ToString("0.0", CultureInfo.InvariantCulture)} LY" : "—";
             finalStops.Add(new ShoppingTripStop(i + 1, s.Role, s.SystemName, s.Base, legLy, $"{s.Role} @ {s.Base} · {s.Details}", s.X, s.Y, s.Z));
             waypoints.Add(new SpanshRouteWaypoint(i + 1, s.SystemName, distDisp, $"{s.Role} ({s.Base}) · {s.Details}", IsNeutron: false, Completed: false, X: s.X, Y: s.Y, Z: s.Z));
         }
 
         totalLy = Math.Round(totalLy, 1);
-        string summary = $"{finalStops.Count} stops · ~{totalLy.ToString("0.0", CultureInfo.InvariantCulture)} AL{(largePad ? " · Pad L" : "")}";
+        string summary = $"{finalStops.Count} stops · ~{totalLy.ToString("0.0", CultureInfo.InvariantCulture)} LY{(largePad ? " · Pad L" : "")}";
         return new ShoppingTripPlan(true, summary, finalStops, waypoints, totalLy, largePad, odysseyWarn, spanshSkip);
     }
 
@@ -251,6 +235,36 @@ public static class EngineeringShoppingPlannerService
     /// Traders precede Engineers when no coordinates exist so missing mats are picked up first.
     /// </summary>
     internal static List<(string Role, string SystemName, string Base, string Details, double? X, double? Y, double? Z)> OptimizeStopOrder(
+        double[] startPos,
+        List<(string Role, string SystemName, string Base, string Details, double? X, double? Y, double? Z)> stops)
+    {
+        if (stops.Count <= 1)
+            return new List<(string, string, string, string, double?, double?, double?)>(stops);
+
+        // Always route Material Traders before Engineers so missing materials are acquired prior to engineering.
+        var traders = stops.Where(static s => s.Role.StartsWith("Material Trader", StringComparison.Ordinal)).ToList();
+        var engineers = stops.Where(static s => !s.Role.StartsWith("Material Trader", StringComparison.Ordinal)).ToList();
+
+        var ordered = new List<(string Role, string SystemName, string Base, string Details, double? X, double? Y, double? Z)>(stops.Count);
+        double[] cursor = startPos;
+        if (traders.Count > 0)
+        {
+            var tRoute = OptimizeSegmentOrder(cursor, traders);
+            ordered.AddRange(tRoute);
+            var last = tRoute[^1];
+            if (last.X is double lx && double.IsFinite(lx) &&
+                last.Y is double ly && double.IsFinite(ly) &&
+                last.Z is double lz && double.IsFinite(lz))
+            {
+                cursor = [lx, ly, lz];
+            }
+        }
+        if (engineers.Count > 0)
+            ordered.AddRange(OptimizeSegmentOrder(cursor, engineers));
+        return ordered;
+    }
+
+    private static List<(string Role, string SystemName, string Base, string Details, double? X, double? Y, double? Z)> OptimizeSegmentOrder(
         double[] startPos,
         List<(string Role, string SystemName, string Base, string Details, double? X, double? Y, double? Z)> stops)
     {
@@ -268,12 +282,11 @@ public static class EngineeringShoppingPlannerService
             for (int i = 0; i < remaining.Count; i++)
             {
                 var c = remaining[i];
-                double d = (c.X is double cx && c.Y is double cy && c.Z is double cz)
+                double d = (c.X is double cx && double.IsFinite(cx) &&
+                            c.Y is double cy && double.IsFinite(cy) &&
+                            c.Z is double cz && double.IsFinite(cz))
                     ? Distance3D(curX, curY, curZ, cx, cy, cz)
                     : 50_000 + i;
-                // Slight preference for Traders before Engineers at similar distances
-                if (c.Role.StartsWith("Material Trader", StringComparison.Ordinal))
-                    d *= 0.85;
                 if (d < bestDist)
                 {
                     bestDist = d;
@@ -284,13 +297,15 @@ public static class EngineeringShoppingPlannerService
             var chosen = remaining[bestIdx];
             remaining.RemoveAt(bestIdx);
             route.Add(chosen);
-            if (chosen.X is double nx && chosen.Y is double ny && chosen.Z is double nz)
+            if (chosen.X is double nx && double.IsFinite(nx) &&
+                chosen.Y is double ny && double.IsFinite(ny) &&
+                chosen.Z is double nz && double.IsFinite(nz))
             {
                 curX = nx; curY = ny; curZ = nz;
             }
         }
 
-        // 2-opt pass on stops with known 3D coordinates (including first leg from startPos via i = -1)
+        // 2-opt pass within the precedence segment
         bool improved = true;
         int guard = 0;
         while (improved && guard++ < 32)

@@ -100,7 +100,7 @@ internal static partial class Program
             // 1. SynthesisAdvisorService exact charges, limiting reagent & sparse-rim FSD warning
             var synSnap = SynthesisAdvisorService.Evaluate(rawState, "en-GB");
             var fsdPremRow = synSnap.Recipes.First(r => r.Id == "fsd-premium");
-            Assert(synSnap.FsdBasicCharges == 2 &&
+            Assert(synSnap.FsdBasicCharges == 3 &&
                    synSnap.FsdStandardCharges == 0 &&
                    synSnap.FsdPremiumCharges == 1 &&
                    synSnap.AfmuCharges == 1 &&
@@ -188,7 +188,7 @@ internal static partial class Program
             var (okSyn, repSyn) = await webScope.Stack.Ai.AskAsync("jumponium", speakOverride: false);
             var (okNot, repNot) = await webScope.Stack.Ai.AskAsync("notoriety", speakOverride: false);
             var (okCrew, repCrew) = await webScope.Stack.Ai.AskAsync("slf crew", speakOverride: false);
-            Assert(okSyn && repSyn.Contains("FSD +2/+0/+1", StringComparison.Ordinal) &&
+            Assert(okSyn && repSyn.Contains("FSD +3/+0/+1", StringComparison.Ordinal) &&
                    okNot && repNot.Contains("Interstellar Factors", StringComparison.Ordinal) &&
                    okCrew && repCrew.Contains("Kira Vance", StringComparison.Ordinal) &&
                    stubAi.TextCalls.Count == 0,
@@ -518,7 +518,7 @@ internal static partial class Program
                    fsdBoosterRow.MissingDisplay.Contains("HN Shock Mount", StringComparison.Ordinal),
                 $"UnlockRoadmapService mismatch: unlocked={road.UnlockedCount}, ready={road.ReadyToUnlockCount}, fsd={fsdBoosterRow.MissingDisplay}");
 
-            // Guard against 2x double-counting & verify real Journal keys (unknownfragment, shieldsoakanalysis, etc.)
+            // Guard against 2x double-counting & verify real Journal keys (unknownfragment, shielddensityreports, etc.)
             var antiDupState = webScope.Stack.Watcher.State.Snapshot();
             antiDupState.CargoInventory =
             [
@@ -528,7 +528,7 @@ internal static partial class Program
             antiDupState.MaterialsInventory =
             [
                 new MaterialItem { Name = "unknownfragment", DisplayName = "Sensor Fragments", Category = "Manufactured", Count = 25 },
-                new MaterialItem { Name = "shieldsoakanalysis", DisplayName = "Untypical Shield Scans", Category = "Encoded", Count = 18 }
+                new MaterialItem { Name = "shielddensityreports", DisplayName = "Untypical Shield Scans", Category = "Encoded", Count = 18 }
             ];
             var antiDupRoad = UnlockRoadmapService.Evaluate(antiDupState, "en-GB");
             var martuukSingle = antiDupRoad.Rows.First(static r => r.Id == "eng-martuuk");
@@ -790,12 +790,146 @@ internal static partial class Program
                    okPaint && repPaint.Contains("Paint Trophy Guard", StringComparison.Ordinal) &&
                    stubAi.TextCalls.Count == 0,
                 $"Zero-LLM Block D queries failed (llmCalls={stubAi.TextCalls.Count}): risk='{repRisk}', afk='{repAfk}', paint='{repPaint}'");
+
+            // 5. Block 7 regression checks (UnlockRoadmap, PadSizeGuard, Notoriety, AFK, CombatPostMortem, CQC, SLF)
+            await VerifyBlock7TacticalRegressionsAsync(tempDir, webScope.Stack.Config, webScope.Stack.InputSim);
         }
         finally
         {
             rebuySvc?.Dispose();
             afkSvc?.Dispose();
             integritySvc?.Dispose();
+        }
+    }
+
+    private static async Task VerifyBlock7TacticalRegressionsAsync(
+        string tempDir,
+        ConfigService cfg,
+        InputSimulatorService inputSim)
+    {
+        // UnlockRoadmapService: Tod 'The Blaster' McQuinn, Lei Cheung, shielddensityreports & >128-char compact input
+        var urState = new ShipState
+        {
+            Engineers =
+            [
+                new EngineerProgressItem { Name = "Tod 'The Blaster' McQuinn", Progress = "Unlocked", Rank = 5 },
+                new EngineerProgressItem { Name = "Lei Cheung", Progress = "Invited", Rank = 0 }
+            ],
+            MaterialsInventory =
+            [
+                new MaterialItem { Name = "shielddensityreports", DisplayName = "Untypical Shield Scans", Category = "Encoded", Count = 10 },
+                new MaterialItem { Name = new string('x', 200), DisplayName = new string('y', 200), Category = "Encoded", Count = 1 }
+            ]
+        };
+        var urSnap = UnlockRoadmapService.Evaluate(urState, "en-GB");
+        Assert(urSnap.Rows.Any(r => r.TargetName.Contains("McQuinn", StringComparison.OrdinalIgnoreCase) && r.IsUnlocked) &&
+               urSnap.Rows.Any(r => r.TargetName.Contains("Lei Cheung", StringComparison.OrdinalIgnoreCase)),
+            "UnlockRoadmapService must match Tod 'The Blaster' McQuinn and Lei Cheung safely with >128-char material names.");
+
+        // PadSizeGuardEvaluator: destination does not inherit AssignedLandingStationType & cross-system Spansh ignored
+        Assert(EngineeringShoppingPlannerService.IsLargeShip("empire_trader"),
+            "EngineeringShoppingPlannerService.IsLargeShip must classify empire_trader (Imperial Clipper) as Large.");
+        var padState = new ShipState
+        {
+            ShipTypeInternal = "anaconda",
+            CurrentSystem = "Sol",
+            AssignedLandingStation = "Abraham Lincoln",
+            AssignedLandingStationType = "Orbis",
+            DestinationSystem = "Alpha Centauri",
+            DestinationName = "Hutton Orbital"
+        };
+        var wrongSysSpansh = new SpanshSystemSnapshot
+        {
+            Name = "Other System",
+            Stations = [new SpanshStationSummary("Hutton Orbital", "Outpost", "", 100, "")],
+            FetchedAtUtc = DateTimeOffset.UtcNow
+        };
+        var padSnap = PadSizeGuardEvaluator.Evaluate(padState, "en-GB", wrongSysSpansh);
+        Assert(!padSnap.HasConflicts || padSnap.Conflicts.All(c => !c.StationType.Contains("Outpost", StringComparison.OrdinalIgnoreCase)),
+            "PadSizeGuardEvaluator must ignore Spansh stations from a different system.");
+
+        // NotorietyTrackerService: sub-500ms active-game ticks accumulate cleanly
+        string notDir = Path.Combine(tempDir, "b7-notoriety");
+        Directory.CreateDirectory(notDir);
+        var nHub = new GameEventHub();
+        using (var nWatcher = new EliteFileWatcherService(cfg, inputSim, nHub, autoStart: false))
+        using (var nSvc = new NotorietyTrackerService(notDir, nWatcher, nHub, () => "en-GB"))
+        {
+            PublishTestJournalEvent(nHub, "CommitCrime", DateTimeOffset.UtcNow, """{"CrimeType":"murder"}""");
+            for (int i = 0; i < 10; i++)
+                nSvc.AdvanceActiveGameSeconds(0.2, isGameActive: true);
+            var nSnap = nSvc.GetSnapshot("en-GB", isGameActiveOverride: true);
+            Assert(nSnap.RemainingCurrentPointSeconds <= 7198.5,
+                $"NotorietyTrackerService must accumulate sub-500ms active-game ticks (rem={nSnap.RemainingCurrentPointSeconds}).");
+        }
+
+        // AfkGuardianService: ignores SLF HullDamage(Fighter:true)
+        var aHub = new GameEventHub();
+        using (var aWatcher = new EliteFileWatcherService(cfg, inputSim, aHub, autoStart: false))
+        using (var aSvc = new AfkGuardianService(aWatcher, aHub, () => "en-GB"))
+        {
+            aSvc.SetEnabled(true);
+            PublishTestJournalEvent(aHub, "HullDamage", DateTimeOffset.UtcNow, """{"Health":0.2,"PlayerPilot":false,"Fighter":true}""");
+            Assert(!aSvc.GetSnapshot("en-GB").AlarmActive,
+                "AfkGuardianService must ignore SLF fighter HullDamage events.");
+        }
+
+        // CombatPostMortemService: [null] JSON safe, 0-100 HullHealth fallback, timelineTarget redacted in Summary
+        string pmDir = Path.Combine(tempDir, "b7-postmortem");
+        Directory.CreateDirectory(pmDir);
+        File.WriteAllText(Path.Combine(pmDir, CombatPostMortemService.FileName), "[null]");
+        var pmHub = new GameEventHub();
+        using (var pmWatcher = new EliteFileWatcherService(cfg, inputSim, pmHub, autoStart: false))
+        using (var pmSvc = new CombatPostMortemService(pmDir, pmWatcher, pmHub, () => "en-GB"))
+        {
+            pmWatcher.ApplyCapiEnrichment(s => { s.HasHullTelemetry = true; s.HullHealth = 42.0; s.RawFlags |= (uint)EliteStatusFlags.IsInDanger; });
+            PublishTestJournalEvent(pmHub, "UnderAttack", DateTimeOffset.UtcNow, """{"Target":"CMDR SecretHostile"}""");
+            PublishTestJournalEvent(pmHub, "Died", DateTimeOffset.UtcNow.AddSeconds(1), """{"KillerName":"CMDR SecretHostile","KillerShip":"ferdelance","KillerRank":"Elite"}""");
+            var pmSnap = pmSvc.GetSnapshot(hideSensitiveLocation: true, language: "en-GB", hideTargetsAndCmdr: true);
+            Assert(pmSnap.HasReport &&
+                   pmSnap.LatestReport is not null &&
+                   pmSnap.LatestReport.Timeline.All(t => !t.Summary.Contains("SecretHostile", StringComparison.OrdinalIgnoreCase)),
+                "CombatPostMortemService must redact target names inside timeline Summary.");
+        }
+
+        // CqcTrackerService & SlfCrewTrackerService: [null] JSON safe + split .02.log FID inheritance + non-duplication on re-audit
+        string cqcDir = Path.Combine(tempDir, "b7-cqc");
+        Directory.CreateDirectory(cqcDir);
+        File.WriteAllText(Path.Combine(cqcDir, CqcTrackerService.FileName), "[null]");
+        var cqHub = new GameEventHub();
+        using (var cqWatcher = new EliteFileWatcherService(cfg, inputSim, cqHub, autoStart: false))
+        using (var cqSvc = new CqcTrackerService(cqcDir, cqWatcher, cqHub, () => "en-GB"))
+        {
+            Assert(cqSvc.GetSnapshot("en-GB") is not null, "CqcTrackerService must tolerate [null] JSON cleanly.");
+        }
+
+        string slfDir = Path.Combine(tempDir, "b7-slf");
+        string slfLogDir = Path.Combine(tempDir, "b7-slf-logs");
+        Directory.CreateDirectory(slfDir);
+        Directory.CreateDirectory(slfLogDir);
+        File.WriteAllText(Path.Combine(slfDir, SlfCrewTrackerService.FileName), "[null]");
+        File.WriteAllLines(Path.Combine(slfLogDir, "Journal.2026-12-10T100000.01.log"),
+        [
+            """{"timestamp":"2026-12-10T10:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""",
+            """{"timestamp":"2026-12-10T10:00:01Z","event":"Commander","FID":"F777000","Name":"SplitCmdr"}""",
+            """{"timestamp":"2026-12-10T10:01:00Z","event":"CrewHire","Name":"Dana Vance","CrewID":555,"Faction":"Test","Cost":150000,"CombatRank":3}""",
+            """{"timestamp":"2026-12-10T10:02:00Z","event":"CrewAssign","Name":"Dana Vance","CrewID":555,"Role":"Active"}"""
+        ]);
+        File.WriteAllLines(Path.Combine(slfLogDir, "Journal.2026-12-10T100000.02.log"),
+        [
+            """{"timestamp":"2026-12-10T10:10:00Z","event":"Fileheader","part":2,"language":"English/UK"}""",
+            """{"timestamp":"2026-12-10T10:11:00Z","event":"LaunchFighter","Loadout":"three","PlayerControlled":false,"ID":10}"""
+        ]);
+        var sHub = new GameEventHub();
+        using (var sWatcher = new EliteFileWatcherService(cfg, inputSim, sHub, autoStart: false))
+        using (var sSvc = new SlfCrewTrackerService(slfDir, sWatcher, sHub, () => "en-GB"))
+        {
+            var first = await sSvc.AuditHistoricalJournalsAsync(slfLogDir, "F777000", maxFiles: 10);
+            var second = await sSvc.AuditHistoricalJournalsAsync(slfLogDir, "F777000", maxFiles: 10);
+            int launches1 = first.CrewMembers.Sum(static c => c.FighterLaunches);
+            int launches2 = second.CrewMembers.Sum(static c => c.FighterLaunches);
+            Assert(launches1 == 1 && launches2 == 1,
+                $"SlfCrewTrackerService must inherit .02.log FID and avoid duplicate launch counts on re-audit (1st={launches1}, 2nd={launches2}).");
         }
     }
 }

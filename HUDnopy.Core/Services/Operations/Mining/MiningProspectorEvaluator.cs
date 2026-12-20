@@ -96,6 +96,8 @@ public static class MiningProspectorEvaluator
     public static MiningEvaluationResult Evaluate(JsonElement data, AppConfig cfg)
     {
         ArgumentNullException.ThrowIfNull(cfg);
+        if (data.ValueKind != JsonValueKind.Object)
+            return new MiningEvaluationResult(false, false, null, Array.Empty<MiningMaterialMatch>(), "SKIP");
         double remaining = data.TryGetProperty("Remaining", out var remProp) &&
                            remProp.ValueKind == JsonValueKind.Number &&
                            remProp.TryGetDouble(out double remVal) &&
@@ -132,10 +134,20 @@ public static class MiningProspectorEvaluator
         ArgumentNullException.ThrowIfNull(asteroid);
         ArgumentNullException.ThrowIfNull(cfg);
 
-        var materials = asteroid.Materials
-            .Select(static m => (m.Name, m.Name, m.Proportion));
+        double remaining = double.IsFinite(asteroid.Remaining) ? asteroid.Remaining : 100.0;
+        var materials = new List<(string RawName, string DisplayName, double Proportion)>();
+        if (asteroid.Materials is not null)
+        {
+            foreach (var m in asteroid.Materials)
+            {
+                if (m is null || !double.IsFinite(m.Proportion))
+                    continue;
+                string name = m.Name ?? "";
+                materials.Add((name, name, m.Proportion));
+            }
+        }
 
-        return EvaluateCore(asteroid.Remaining, asteroid.MotherlodeMaterial, asteroid.MotherlodeMaterial, materials, cfg);
+        return EvaluateCore(remaining, asteroid.MotherlodeMaterial, asteroid.MotherlodeMaterial, materials, cfg);
     }
 
     private static MiningEvaluationResult EvaluateCore(
@@ -145,11 +157,11 @@ public static class MiningProspectorEvaluator
         IEnumerable<(string RawName, string DisplayName, double Proportion)> materials,
         AppConfig cfg)
     {
-        if (remaining <= 0.01)
+        if (!double.IsFinite(remaining) || remaining <= 0.01)
             return new MiningEvaluationResult(false, true, null, Array.Empty<MiningMaterialMatch>(), "DEPLETED");
 
         string? displayCore = string.IsNullOrWhiteSpace(motherlodeLocalised) ? motherlodeRaw : motherlodeLocalised;
-        if (!string.IsNullOrWhiteSpace(displayCore) || !string.IsNullOrWhiteSpace(motherlodeRaw))
+        if (!string.IsNullOrWhiteSpace(displayCore))
         {
             string[] coreTargets = GetCoreTargets(cfg.MiningTargetCores);
             if (coreTargets.Length == 0 ||

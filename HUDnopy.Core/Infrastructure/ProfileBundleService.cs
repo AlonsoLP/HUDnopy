@@ -38,18 +38,24 @@ public static class ProfileBundleService
     ];
 
     public static string DefaultAppDataDir =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HUDnopy");
+        HttpClientHeaderDefaults.RoamingDataDirectory;
 
     public static (bool Success, string Message, int IncludedFiles) ExportBundleZip(
         string destinationZipPath,
         ConfigService configService,
-        string? appDataDir = null)
+        string? appDataDir = null,
+        string? localDataDir = null)
     {
         ArgumentNullException.ThrowIfNull(configService);
         if (string.IsNullOrWhiteSpace(destinationZipPath))
             return (false, "Destination ZIP path is required.", 0);
 
         string dataRoot = string.IsNullOrWhiteSpace(appDataDir) ? DefaultAppDataDir : appDataDir;
+        string logbookDir = !string.IsNullOrWhiteSpace(localDataDir)
+            ? Path.Combine(localDataDir, "Logbook")
+            : string.IsNullOrWhiteSpace(appDataDir)
+                ? HttpClientHeaderDefaults.GetLocalDataPath("Logbook")
+                : Path.Combine(dataRoot, "Logbook");
         string? outDir = Path.GetDirectoryName(destinationZipPath);
         if (!string.IsNullOrEmpty(outDir))
             Directory.CreateDirectory(outDir);
@@ -72,7 +78,7 @@ public static class ProfileBundleService
                     if (!File.Exists(src))
                         continue;
                     var info = new FileInfo(src);
-                    if (info.Length > MaxSingleFileBytes)
+                    if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length > MaxSingleFileBytes)
                         continue;
 
                     WriteUtf8Entry(archive, companion, File.ReadAllText(src, Encoding.UTF8));
@@ -80,14 +86,29 @@ public static class ProfileBundleService
                     fileCount++;
                 }
 
+                string logbookFile = Path.Combine(logbookDir, "logbook-entries.json");
+                if (Directory.Exists(logbookDir) &&
+                    (new DirectoryInfo(logbookDir).Attributes & FileAttributes.ReparsePoint) == 0 &&
+                    File.Exists(logbookFile))
+                {
+                    var logbookInfo = new FileInfo(logbookFile);
+                    if ((logbookInfo.Attributes & FileAttributes.ReparsePoint) == 0 && logbookInfo.Length <= MaxSingleFileBytes)
+                    {
+                        WriteUtf8Entry(archive, "Logbook/logbook-entries.json", File.ReadAllText(logbookFile, Encoding.UTF8));
+                        includedCompanions.Add("Logbook/logbook-entries.json");
+                        fileCount++;
+                    }
+                }
+
                 string pluginsDir = Path.Combine(dataRoot, "Plugins");
                 int pluginCount = 0;
-                if (Directory.Exists(pluginsDir))
+                if (Directory.Exists(pluginsDir) &&
+                    (new DirectoryInfo(pluginsDir).Attributes & FileAttributes.ReparsePoint) == 0)
                 {
                     foreach (string pluginFile in Directory.GetFiles(pluginsDir, "*.plugin.json").Take(50))
                     {
                         var info = new FileInfo(pluginFile);
-                        if (info.Length > MaxPluginFileBytes)
+                        if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length > MaxPluginFileBytes)
                             continue;
                         string safeName = Path.GetFileName(pluginFile);
                         WriteUtf8Entry(archive, $"Plugins/{safeName}", File.ReadAllText(pluginFile, Encoding.UTF8));
@@ -126,7 +147,8 @@ public static class ProfileBundleService
     public static (bool Success, string Message, int ImportedFiles) ImportBundleZip(
         string sourceZipPath,
         ConfigService configService,
-        string? appDataDir = null)
+        string? appDataDir = null,
+        string? localDataDir = null)
     {
         ArgumentNullException.ThrowIfNull(configService);
         if (string.IsNullOrWhiteSpace(sourceZipPath) || !File.Exists(sourceZipPath))
@@ -137,6 +159,15 @@ public static class ProfileBundleService
         string dataRootPrefix = Path.TrimEndingDirectorySeparator(fullDataRoot) + Path.DirectorySeparatorChar;
         Directory.CreateDirectory(fullDataRoot);
 
+        string logbookRoot = !string.IsNullOrWhiteSpace(localDataDir)
+            ? Path.Combine(localDataDir, "Logbook")
+            : string.IsNullOrWhiteSpace(appDataDir)
+                ? HttpClientHeaderDefaults.GetLocalDataPath("Logbook")
+                : Path.Combine(fullDataRoot, "Logbook");
+        string fullLogbookRoot = Path.GetFullPath(logbookRoot);
+        string logbookRootParent = Path.GetFullPath(Path.GetDirectoryName(fullLogbookRoot) ?? fullDataRoot);
+        string logbookParentPrefix = Path.TrimEndingDirectorySeparator(logbookRootParent) + Path.DirectorySeparatorChar;
+
         try
         {
             using var archive = ZipFile.OpenRead(sourceZipPath);
@@ -145,6 +176,7 @@ public static class ProfileBundleService
 
             long totalBytes = 0;
             string? configJson = null;
+            string? logbookEntriesJson = null;
             var companionPayloads = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var pluginPayloads = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -161,12 +193,13 @@ public static class ProfileBundleService
                     continue;
 
                 bool isConfig = relPath.Equals("config.portable.json", StringComparison.OrdinalIgnoreCase);
-                bool isCompanion = !isConfig && CompanionFiles.Contains(relPath, StringComparer.OrdinalIgnoreCase);
-                bool isPlugin = !isConfig && !isCompanion &&
+                bool isLogbookEntries = !isConfig && relPath.Equals("Logbook/logbook-entries.json", StringComparison.OrdinalIgnoreCase);
+                bool isCompanion = !isConfig && !isLogbookEntries && CompanionFiles.Contains(relPath, StringComparer.OrdinalIgnoreCase);
+                bool isPlugin = !isConfig && !isLogbookEntries && !isCompanion &&
                                 relPath.StartsWith("Plugins/", StringComparison.OrdinalIgnoreCase) &&
                                 relPath.EndsWith(".plugin.json", StringComparison.OrdinalIgnoreCase);
 
-                if (!isConfig && !isCompanion && !isPlugin)
+                if (!isConfig && !isLogbookEntries && !isCompanion && !isPlugin)
                     continue;
 
                 string? pluginFileName = null;
@@ -186,6 +219,11 @@ public static class ProfileBundleService
                 if (isConfig)
                 {
                     configJson = content;
+                }
+                else if (isLogbookEntries)
+                {
+                    using var doc = JsonDocument.Parse(content);
+                    logbookEntriesJson = content;
                 }
                 else if (isCompanion)
                 {
@@ -216,6 +254,25 @@ public static class ProfileBundleService
                 imported++;
             }
 
+            if (logbookEntriesJson is not null &&
+                fullLogbookRoot.StartsWith(logbookParentPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!Directory.Exists(fullLogbookRoot))
+                    Directory.CreateDirectory(fullLogbookRoot);
+
+                if ((new DirectoryInfo(fullLogbookRoot).Attributes & FileAttributes.ReparsePoint) == 0)
+                {
+                    string logbookPrefix = Path.TrimEndingDirectorySeparator(fullLogbookRoot) + Path.DirectorySeparatorChar;
+                    string target = Path.GetFullPath(Path.Combine(fullLogbookRoot, "logbook-entries.json"));
+                    if (target.StartsWith(logbookPrefix, StringComparison.OrdinalIgnoreCase) &&
+                        (!File.Exists(target) || (File.GetAttributes(target) & FileAttributes.ReparsePoint) == 0))
+                    {
+                        JournalEventHelpers.AtomicWriteUtf8File(target, logbookEntriesJson);
+                        imported++;
+                    }
+                }
+            }
+
             if (pluginPayloads.Count > 0)
             {
                 string pluginsRoot = Path.GetFullPath(Path.Combine(fullDataRoot, "Plugins"));
@@ -223,13 +280,16 @@ public static class ProfileBundleService
                 if (pluginsRoot.StartsWith(dataRootPrefix, StringComparison.OrdinalIgnoreCase))
                 {
                     Directory.CreateDirectory(pluginsRoot);
-                    foreach (var (name, content) in pluginPayloads)
+                    if ((new DirectoryInfo(pluginsRoot).Attributes & FileAttributes.ReparsePoint) == 0)
                     {
-                        string target = Path.GetFullPath(Path.Combine(pluginsRoot, name));
-                        if (!target.StartsWith(pluginsPrefix, StringComparison.OrdinalIgnoreCase))
-                            continue;
-                        JournalEventHelpers.AtomicWriteUtf8File(target, content);
-                        imported++;
+                        foreach (var (name, content) in pluginPayloads)
+                        {
+                            string target = Path.GetFullPath(Path.Combine(pluginsRoot, name));
+                            if (!target.StartsWith(pluginsPrefix, StringComparison.OrdinalIgnoreCase))
+                                continue;
+                            JournalEventHelpers.AtomicWriteUtf8File(target, content);
+                            imported++;
+                        }
                     }
                 }
             }
@@ -244,7 +304,7 @@ public static class ProfileBundleService
 
     private static string ReadBoundedEntryUtf8(ZipArchiveEntry entry, long maxFileBytes, ref long totalRunningBytes)
     {
-        if (entry.Length > maxFileBytes)
+        if (entry.Length < 0 || entry.Length > maxFileBytes)
             throw new InvalidDataException($"Archive entry '{entry.FullName}' exceeds size limit.");
 
         using var stream = entry.Open();

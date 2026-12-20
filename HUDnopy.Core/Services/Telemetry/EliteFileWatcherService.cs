@@ -101,7 +101,7 @@ public partial class EliteFileWatcherService : IDisposable
     private int _cachedGameProcessId;
     private long _lastProcessCheckTick;
     private long _lastProcessScanTick;
-    private static readonly HttpClient EdsmShipyardHttp = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(10));
+    private static readonly HttpClient EdsmShipyardHttp = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(10), allowAutoRedirect: false);
     private string _lastEdsmShipyardLookupKey = "";
     private DateTime _lastHeartbeatPublishUtc = DateTime.MinValue;
     private int _isReplayMode;
@@ -721,83 +721,60 @@ public partial class EliteFileWatcherService : IDisposable
             Volatile.Write(ref _lastProcessScanTick, now);
         }
 
-        // Fast targeted probe for the standard 64-bit client before enumerating all OS processes.
-        try
+        // Targeted probe exclusively for Elite Dangerous process names (avoids enumerating all OS
+        // processes and prevents false positives when unrelated elevated/PPL processes deny access).
+        ReadOnlySpan<string> targetNames = ["EliteDangerous64", "EliteDangerous32", "EliteDangerous"];
+        foreach (string targetName in targetNames)
         {
-            var fastProbes = Process.GetProcessesByName("EliteDangerous64");
-            if (fastProbes.Length > 0)
+            Process[] matches;
+            try
             {
-                bool active = false;
-                foreach (var p in fastProbes)
+                matches = Process.GetProcessesByName(targetName);
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                continue;
+            }
+
+            if (matches.Length == 0)
+                continue;
+
+            bool active = false;
+            foreach (var p in matches)
+            {
+                using (p)
                 {
-                    using (p)
+                    if (active)
+                        continue;
+
+                    try
                     {
-                        try
-                        {
-                            if (!active && !p.HasExited)
-                            {
-                                active = true;
-                                Volatile.Write(ref _cachedGameProcessId, p.Id);
-                                Volatile.Write(ref _lastProcessCheckTick, now);
-                            }
-                        }
-                        catch (System.ComponentModel.Win32Exception)
+                        if (!p.HasExited)
                         {
                             active = true;
                             Volatile.Write(ref _cachedGameProcessId, p.Id);
                             Volatile.Write(ref _lastProcessCheckTick, now);
                         }
-                        catch (InvalidOperationException)
-                        {
-                        }
                     }
-                }
-                if (active)
-                    return true;
-            }
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
-            return true;
-        }
-
-        Process[] processes;
-        try
-        {
-            processes = Process.GetProcesses();
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
-            return true;
-        }
-
-        bool processFound = false;
-        bool scanIncomplete = false;
-        foreach (var process in processes)
-        {
-            using (process)
-            {
-                try
-                {
-                    if (!processFound && IsEliteProcessName(process.ProcessName))
+                    catch (System.ComponentModel.Win32Exception)
                     {
-                        processFound = true;
-                        Volatile.Write(ref _cachedGameProcessId, process.Id);
+                        // Name already matched an Elite process; access denial implies it is still running elevated.
+                        active = true;
+                        Volatile.Write(ref _cachedGameProcessId, p.Id);
                         Volatile.Write(ref _lastProcessCheckTick, now);
                     }
-                }
-                catch (InvalidOperationException)
-                {
-                    // Process exited while enumerating.
-                }
-                catch (System.ComponentModel.Win32Exception)
-                {
-                    scanIncomplete = true;
+                    catch (InvalidOperationException)
+                    {
+                        // Process exited while inspecting.
+                    }
                 }
             }
+
+            if (active)
+                return true;
         }
 
-        return processFound || scanIncomplete;
+        return false;
     }
 
     private void OnCommandExecuted(string actionId, string displayName)

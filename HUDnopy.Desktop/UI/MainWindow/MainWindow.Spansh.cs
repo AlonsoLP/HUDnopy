@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow.Spansh.cs
+// File:        UI/MainWindow/MainWindow.Spansh.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -220,7 +220,7 @@ public partial class MainWindow
                 ViewNavigation.TxtSpanshRouteRange.Text.Trim().Replace(',', '.'),
                 System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture,
-                out double r) && r > 0 ? r : 50.0;
+                out double r) && double.IsFinite(r) && r > 0 ? r : 50.0;
 
             var state = _fileWatcher.State;
             long carrierUsed = state.Carrier?.Capacity is long cap && state.Carrier?.FreeSpace is long free
@@ -286,7 +286,7 @@ public partial class MainWindow
             }
             finally
             {
-                if (importBtn is not null)
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && importBtn is not null)
                     importBtn.IsEnabled = true;
             }
         });
@@ -328,22 +328,27 @@ public partial class MainWindow
             ViewNavigation.ChkRouteFeederVoice.IsChecked = snap.VoiceAnnounceEnabled;
         }
 
+        bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
         if (ViewNavigation.GridSpanshRoute is not null)
         {
-            ViewNavigation.GridSpanshRoute.ItemsSource = _spanshRouteWaypoints;
+            ViewNavigation.GridSpanshRoute.ItemsSource = hideLocation
+                ? _spanshRouteWaypoints.Select(static (w, i) => w with { SystemName = $"Waypoint #{i + 1} {StreamerPrivacyService.RedactedTag}", X = null, Y = null, Z = null }).ToList()
+                : _spanshRouteWaypoints;
             ViewNavigation.GridSpanshRoute.Visibility = _spanshRouteWaypoints.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
         if (ViewNavigation.TxtSpanshRouteStatus is not null)
         {
-            ViewNavigation.TxtSpanshRouteStatus.Text = snap.TotalCount > 0
-                ? $"[{snap.CompletedCount}/{snap.TotalCount}] {snap.StatusMessage}" +
-                  (string.IsNullOrWhiteSpace(snap.NextDetails) ? "" : $" · {snap.NextDetails}")
-                : snap.StatusMessage;
+            ViewNavigation.TxtSpanshRouteStatus.Text = hideLocation && snap.TotalCount > 0
+                ? $"[{snap.CompletedCount}/{snap.TotalCount}] {StreamerPrivacyService.RedactedTag}"
+                : (snap.TotalCount > 0
+                    ? $"[{snap.CompletedCount}/{snap.TotalCount}] {snap.StatusMessage}" +
+                      (string.IsNullOrWhiteSpace(snap.NextDetails) ? "" : $" · {snap.NextDetails}")
+                    : snap.StatusMessage);
         }
 
         _webServer.SetActiveSpanshRoute(_spanshRouteWaypoints);
-        UpdateRouteStarMapUi(_fileWatcher.State);
+        UpdateRouteStarMapUi(GetDesktopSanitizedState());
     }
 
     private void HandleRouteFeederClipboardCopy(string systemName)
@@ -355,7 +360,8 @@ public partial class MainWindow
         if (TrySetClipboardText(systemName))
         {
             _lastSpanshRouteAutoCopied = systemName;
-            string msg = string.Format(FlightTranslations.ForLanguage(_uiLanguage)["spanshRouteNextCopied"], systemName);
+            string displaySys = GetDesktopPrivacyFlags().HideLocation ? StreamerPrivacyService.RedactedTag : systemName;
+            string msg = string.Format(FlightTranslations.ForLanguage(_uiLanguage)["spanshRouteNextCopied"], displaySys);
             if (ViewNavigation.TxtSpanshRouteStatus is not null)
                 ViewNavigation.TxtSpanshRouteStatus.Text = msg;
             SetStatusBarMessage(msg);
@@ -365,8 +371,7 @@ public partial class MainWindow
     internal void BtnPasteRouteList_Click(object sender, RoutedEventArgs e) =>
         RunUi("Paste Route List", () =>
         {
-            string raw = Clipboard.ContainsText() ? Clipboard.GetText() : "";
-            if (string.IsNullOrWhiteSpace(raw))
+            if (!TryGetClipboardText(out string raw) || string.IsNullOrWhiteSpace(raw))
             {
                 SetStatusBarMessage("⚠ Clipboard does not contain route text or CSV.");
                 return;
@@ -582,10 +587,13 @@ public partial class MainWindow
 
     private void CopySystemToClipboard(string systemName)
     {
-        if (string.IsNullOrWhiteSpace(systemName))
+        if (IsRedactedText(systemName))
             return;
         if (TrySetClipboardText(systemName))
-            SetStatusBarMessage(string.Format(FlightTranslations.ForLanguage(_uiLanguage)["systemCopied"], systemName));
+        {
+            string displaySys = GetDesktopPrivacyFlags().HideLocation ? StreamerPrivacyService.RedactedTag : systemName;
+            SetStatusBarMessage(string.Format(FlightTranslations.ForLanguage(_uiLanguage)["systemCopied"], displaySys));
+        }
     }
 
     /// <summary>
@@ -624,6 +632,7 @@ public partial class MainWindow
         var fl = FlightTranslations.ForLanguage(_uiLanguage);
         var entry = _galpedia.CurrentEntry;
 
+        bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
         if (_galpedia.IsLoading)
         {
             string target = !string.IsNullOrWhiteSpace(ViewNavigation.TxtGalpediaSearch?.Text)
@@ -633,7 +642,7 @@ public partial class MainWindow
             ViewNavigation.TxtGalpediaSummary.Text = string.Format(
                 System.Globalization.CultureInfo.CurrentCulture,
                 fl["galpediaLoading"],
-                string.IsNullOrWhiteSpace(target) ? "..." : target);
+                hideLocation ? StreamerPrivacyService.RedactedTag : (string.IsNullOrWhiteSpace(target) ? "..." : target));
             if (ViewNavigation.BtnOpenGalpediaWiki is not null)
                 ViewNavigation.BtnOpenGalpediaWiki.Visibility = Visibility.Collapsed;
             return;
@@ -643,6 +652,16 @@ public partial class MainWindow
         {
             ViewNavigation.TxtGalpediaHeading.Visibility = Visibility.Collapsed;
             ViewNavigation.TxtGalpediaSummary.Text = fl["galpediaEmpty"];
+            if (ViewNavigation.BtnOpenGalpediaWiki is not null)
+                ViewNavigation.BtnOpenGalpediaWiki.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (hideLocation)
+        {
+            ViewNavigation.TxtGalpediaHeading.Text = StreamerPrivacyService.RedactedTag;
+            ViewNavigation.TxtGalpediaHeading.Visibility = Visibility.Visible;
+            ViewNavigation.TxtGalpediaSummary.Text = StreamerPrivacyService.RedactedTag;
             if (ViewNavigation.BtnOpenGalpediaWiki is not null)
                 ViewNavigation.BtnOpenGalpediaWiki.Visibility = Visibility.Collapsed;
             return;
@@ -697,6 +716,8 @@ public partial class MainWindow
 
     internal void BtnSpeakGalpedia_Click(object sender, RoutedEventArgs e)
     {
+        if (GetDesktopPrivacyFlags().HideLocation)
+            return;
         var entry = _galpedia.CurrentEntry;
         if (entry is null || !entry.Found || string.IsNullOrWhiteSpace(entry.Summary))
             return;
@@ -708,32 +729,23 @@ public partial class MainWindow
 
     internal void BtnOpenGalpediaWiki_Click(object sender, RoutedEventArgs e)
     {
-        string url = _galpedia.CurrentEntry?.ArticleUrl ?? "";
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var wikiUri) ||
-            wikiUri.Scheme != Uri.UriSchemeHttps ||
-            !wikiUri.IsDefaultPort ||
-            !string.IsNullOrEmpty(wikiUri.UserInfo))
+        if (GetDesktopPrivacyFlags().HideLocation)
             return;
-        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(wikiUri.AbsoluteUri) { UseShellExecute = true }); }
-        catch (Exception ex)
-        {
-            AppDiagnosticsLogger.Warn("Galpedia", $"Failed to open Wikipedia URL '{url}': {ex.Message}");
-            SetStatusBarMessage($"⚠ {ex.Message}");
-        }
+        string url = _galpedia.CurrentEntry?.ArticleUrl ?? "";
+        OpenSafeExternalUrl(url);
     }
 
     internal void BtnOpenGalpediaInara_Click(object sender, RoutedEventArgs e)
     {
+        if (GetDesktopPrivacyFlags().HideLocation)
+            return;
         string station = !string.IsNullOrWhiteSpace(_galpedia.CurrentEntry?.StationName)
             ? _galpedia.CurrentEntry!.StationName
             : (!string.IsNullOrWhiteSpace(ViewNavigation.TxtGalpediaSearch?.Text) ? ViewNavigation.TxtGalpediaSearch.Text.Trim() : _fileWatcher.State.StationName);
+        if (IsRedactedText(station))
+            return;
         string url = GalpediaService.BuildInaraStationUrl(station);
-        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
-        catch (Exception ex)
-        {
-            AppDiagnosticsLogger.Warn("Galpedia", $"Failed to open Inara URL '{url}': {ex.Message}");
-            SetStatusBarMessage($"⚠ {ex.Message}");
-        }
+        OpenSafeExternalUrl(url);
     }
 
     // =========================================================================
@@ -745,9 +757,10 @@ public partial class MainWindow
 
     private void UpdateRouteStarMapUi(ShipState s)
     {
+        bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
         ViewNavigation.RouteStarMapControl?.UpdateData(
             s.NavRoute,
-            _spanshRouteWaypoints,
+            hideLocation ? Array.Empty<SpanshRouteWaypoint>() : _spanshRouteWaypoints,
             s.RecentVisitedSystems,
             s.NearestDssaCarriers,
             s.CurrentSystem);
@@ -830,11 +843,16 @@ public partial class MainWindow
             }
             var fl = FlightTranslations.ForLanguage(lang);
             _lastNextBoxelCandidate = next;
-            ViewNavigation.TxtBoxelSummary.Text = $"{info.BoxelPrefix} · Mass {char.ToUpperInvariant(info.MassCode)} ({info.CubeSizeLy} AL) · #{info.CurrentIndex}";
+            bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
+            ViewNavigation.TxtBoxelSummary.Text = hideLocation
+                ? $"{StreamerPrivacyService.RedactedTag} · Mass {char.ToUpperInvariant(info.MassCode)} ({info.CubeSizeLy} {DashboardTranslations.ForLanguage(lang)["lightYears"]})"
+                : $"{info.BoxelPrefix} · Mass {char.ToUpperInvariant(info.MassCode)} ({info.CubeSizeLy} {DashboardTranslations.ForLanguage(lang)["lightYears"]}) · #{info.CurrentIndex}";
             ViewNavigation.TxtBoxelProfile.Text = fl[info.ExpectedProfileKey];
             ViewNavigation.TxtBoxelHeliumBadge.Text = fl["boxelHeliumRich"];
             ViewNavigation.TxtBoxelHeliumBadge.Visibility = heliumRich ? Visibility.Visible : Visibility.Collapsed;
-            ViewNavigation.GridBoxelCandidates.ItemsSource = candidates;
+            ViewNavigation.GridBoxelCandidates.ItemsSource = hideLocation
+                ? candidates.Select(static c => c with { SystemName = StreamerPrivacyService.RedactedTag }).ToList()
+                : candidates;
             ViewNavigation.BoxelSurveyCard.Visibility = Visibility.Visible;
         });
     }
@@ -844,7 +862,10 @@ public partial class MainWindow
         if (string.IsNullOrWhiteSpace(_lastNextBoxelCandidate))
             return;
         if (TrySetClipboardText(_lastNextBoxelCandidate))
-            SetStatusBarMessage($"📋 {_lastNextBoxelCandidate}");
+        {
+            string display = GetDesktopPrivacyFlags().HideLocation ? StreamerPrivacyService.RedactedTag : _lastNextBoxelCandidate;
+            SetStatusBarMessage($"📋 {display}");
+        }
     }
 
     private long _boxelCheckSeq;
@@ -885,9 +906,15 @@ public partial class MainWindow
                 }
                 var (candidates, next) = BoxelSurveyService.BuildCandidates(info, visited, count: 12, extKnown);
                 _lastNextBoxelCandidate = next;
-                ViewNavigation.GridBoxelCandidates.ItemsSource = candidates;
+                bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
+                ViewNavigation.GridBoxelCandidates.ItemsSource = hideLocation
+                    ? candidates.Select(static c => c with { SystemName = StreamerPrivacyService.RedactedTag }).ToList()
+                    : candidates;
                 if (!string.IsNullOrWhiteSpace(next) && TrySetClipboardText(next))
-                    SetStatusBarMessage($"✓ Next unvisited: {next}");
+                {
+                    string display = hideLocation ? StreamerPrivacyService.RedactedTag : next;
+                    SetStatusBarMessage($"✓ Next unvisited: {display}");
+                }
             }
             catch (OperationCanceledException)
             {
@@ -910,8 +937,10 @@ public partial class MainWindow
         if (!string.Equals(recId, _lastAutoSurfaceSiteRec, StringComparison.Ordinal))
         {
             _lastAutoSurfaceSiteRec = recId;
+            object? prev = ViewNavigation.CmbSurfaceSiteLayout.SelectedValue;
             ViewNavigation.CmbSurfaceSiteLayout.SelectedValue = recId;
-            ApplySelectedSurfaceSiteProfile();
+            if (Equals(prev, ViewNavigation.CmbSurfaceSiteLayout.SelectedValue))
+                ApplySelectedSurfaceSiteProfile();
         }
     }
 

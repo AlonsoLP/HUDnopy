@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow.DetailInspector.cs
+// File:        UI/MainWindow/MainWindow.DetailInspector.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -144,7 +144,7 @@ public partial class MainWindow
             AddFieldIfNew(dp["destStation"], mission.DestinationStation);
             AddFieldIfNew(dp["expiry"], mission.ExpiryDisplay);
             if (mission.Reward is long rew && rew > 0) AddFieldIfNew(dp["reward"], $"{rew:N0} CR");
-            if (!string.IsNullOrWhiteSpace(mission.DestinationSystem))
+            if (!IsRedactedText(mission.DestinationSystem))
             {
                 string sys = mission.DestinationSystem.Trim();
                 contextActions.Add(($"📋 {sys}", () => CopyQuickDetailValue(sys)));
@@ -176,7 +176,7 @@ public partial class MainWindow
             if (bodyItem.WasDiscovered.HasValue)
                 AddFieldIfNew(dp["previouslyDiscovered"], bodyItem.WasDiscovered.Value ? dp["yes"] : dp["firstDiscovery"]);
             AddFieldIfNew(dp["dataSource"], bodyItem.DataSource);
-            if (!string.IsNullOrWhiteSpace(bodyItem.BodyName))
+            if (!IsRedactedText(bodyItem.BodyName))
             {
                 string bName = bodyItem.BodyName.Trim();
                 contextActions.Add(($"📋 {bName}", () => CopyQuickDetailValue(bName)));
@@ -216,29 +216,36 @@ public partial class MainWindow
             string eName = engItem.Name.Trim();
             contextActions.Add(($"📋 {eName}", () => CopyQuickDetailValue(eName)));
         }
-        if (item is StoredShipItem storedShip && !string.IsNullOrWhiteSpace(storedShip.StarSystem))
+        if (item is StoredShipItem storedShip && !IsRedactedText(storedShip.StarSystem))
         {
             string sSys = storedShip.StarSystem.Trim();
             contextActions.Add(($"📋 {sSys}", () => CopyQuickDetailValue(sSys)));
         }
-        if (item is StoredModuleItem storedMod && !string.IsNullOrWhiteSpace(storedMod.StarSystem))
+        if (item is StoredModuleItem storedMod && !IsRedactedText(storedMod.StarSystem))
         {
             string smSys = storedMod.StarSystem.Trim();
             contextActions.Add(($"📋 {smSys}", () => CopyQuickDetailValue(smSys)));
         }
-        if (item is CommunityGoalItem cgItem && !string.IsNullOrWhiteSpace(cgItem.StarSystem))
+        else if (item is StoredModuleRow storedModRow && !IsRedactedText(storedModRow.StarSystem))
+        {
+            string smSys = storedModRow.StarSystem.Trim();
+            contextActions.Add(($"📋 {smSys}", () => CopyQuickDetailValue(smSys)));
+        }
+        if (item is CommunityGoalItem cgItem && !IsRedactedText(cgItem.StarSystem))
         {
             string cgSys = cgItem.StarSystem.Trim();
             contextActions.Add(($"📋 {cgSys}", () => CopyQuickDetailValue(cgSys)));
         }
-        if (UnwrapStationName(item) is { } rawStationName && !string.IsNullOrWhiteSpace(rawStationName))
+        if (UnwrapStationName(item) is { } rawStationName && !IsRedactedText(rawStationName))
         {
             string stName = rawStationName.Trim();
             contextActions.Add(($"📋 {stName}", () => CopyQuickDetailValue(stName)));
         }
         if (item is UnhandledGameMessageItem unhandledItem && !string.IsNullOrWhiteSpace(unhandledItem.RawJson))
         {
-            string rawJson = unhandledItem.RawJson;
+            string rawJson = GetDesktopPrivacyFlags().Active
+                ? _streamerPrivacy.RedactFreeText(unhandledItem.RawJson, _fileWatcher.State, "desktop")
+                : unhandledItem.RawJson;
             contextActions.Add(("📋 JSON", () => CopyQuickDetailValue(rawJson)));
         }
         if (DetailGrid.GetKind(grid) == DetailGridKind.JournalEvent)
@@ -253,17 +260,14 @@ public partial class MainWindow
         List<string>? routeSources = null;
         List<(string Label, string Value)>? routeBaseFields = null;
 
-        if (item is RouteWaypoint routeWp)
+        if (item is RouteWaypoint routeWp && !IsRedactedText(routeWp.StarSystem))
         {
-            if (!string.IsNullOrWhiteSpace(routeWp.StarSystem))
-            {
-                string rSys = routeWp.StarSystem.Trim();
-                contextActions.Add(($"📋 {rSys}", () => CopyQuickDetailValue(rSys)));
-            }
+            string rSys = routeWp.StarSystem.Trim();
+            contextActions.Add(($"📋 {rSys}", () => CopyQuickDetailValue(rSys)));
             activeRouteWp = routeWp;
             var (localFields, localSources) = UnifiedDataMerger.BuildRouteSystemLocalFields(
                 routeWp.StarSystem,
-                _fileWatcher.State,
+                GetDesktopSanitizedState(),
                 _configService.Current,
                 _spanshRouteWaypoints);
             fields.AddRange(localFields);
@@ -465,8 +469,12 @@ public partial class MainWindow
             AppDiagnosticsLogger.Warn("RouteDetail", $"External route enrichment failed for '{systemName}': {ex.Message}");
             BeginUiDispatch(() =>
             {
-                if (ct.IsCancellationRequested || RowDetailOverlay?.Visibility != Visibility.Visible)
+                if (ct.IsCancellationRequested ||
+                    RowDetailOverlay?.Visibility != Visibility.Visible ||
+                    Volatile.Read(ref _rowDetailOverlaySeq) != overlaySeq)
+                {
                     return;
+                }
                 var fallbackFields = new List<(string Label, string Value)>(baseFields)
                 {
                     (dp["externalIntelLabel"], dp["externalIntelUnavailable"]),
@@ -583,33 +591,45 @@ public partial class MainWindow
         return current;
     }
 
-    private int _currentDashboardCardIndex = -1;
+    private string? _currentDashboardCardId;
     private static readonly string[] DashboardCardIds = ["commander", "location", "vitals", "session", "alerts", "route", "activity"];
+
+    private List<string> GetInspectableDashboardCardIds()
+    {
+        var visible = GetVisibleDesktopCardOrder()
+            .Where(id => DashboardCardIds.Contains(id, StringComparer.Ordinal))
+            .ToList();
+        return visible.Count > 0 ? visible : DashboardCardIds.ToList();
+    }
 
     internal void StepRowDetail(int delta)
     {
-        if (_currentDashboardCardIndex >= 0)
+        if (_currentDashboardCardId is not null)
         {
-            int nextDash = Math.Clamp(_currentDashboardCardIndex + delta, 0, DashboardCardIds.Length - 1);
-            if (nextDash != _currentDashboardCardIndex)
-                ShowDashboardCardDetail(nextDash);
+            var visibleIds = GetInspectableDashboardCardIds();
+            int curIdx = visibleIds.IndexOf(_currentDashboardCardId);
+            if (curIdx < 0)
+                curIdx = 0;
+            int nextIdx = Math.Clamp(curIdx + delta, 0, visibleIds.Count - 1);
+            if (nextIdx != curIdx)
+                ShowDashboardCardDetail(visibleIds[nextIdx]);
             return;
         }
         if (_currentRowDetailGrid is null || _currentRowDetailGrid.Items.Count == 0)
             return;
 
-        int nextIndex = Math.Clamp(_currentRowDetailIndex + delta, 0, _currentRowDetailGrid.Items.Count - 1);
-        if (nextIndex == _currentRowDetailIndex)
+        int targetIndex = _currentRowDetailIndex + delta;
+        if (targetIndex < 0 || targetIndex >= _currentRowDetailGrid.Items.Count)
             return;
 
-        object? nextItem = _currentRowDetailGrid.Items[nextIndex];
+        object? nextItem = _currentRowDetailGrid.Items[targetIndex];
         if (nextItem is null)
             return;
 
-        _currentRowDetailGrid.SelectedIndex = nextIndex;
+        _currentRowDetailGrid.SelectedIndex = targetIndex;
         if (DetailGrid.GetKind(_currentRowDetailGrid) != DetailGridKind.ExplorationBodies)
             _currentRowDetailGrid.ScrollIntoView(nextItem);
-        ShowDataGridRowDetailOverlay(_currentRowDetailGrid, nextItem, nextIndex);
+        ShowDataGridRowDetailOverlay(_currentRowDetailGrid, nextItem, targetIndex);
     }
 
     private void BtnPrevRowDetail_Click(object sender, RoutedEventArgs e) => StepRowDetail(-1);
@@ -627,7 +647,7 @@ public partial class MainWindow
             return "system";
         if (item is MissionItem or CommunityGoalItem)
             return "mission";
-        if (item is ShipModuleItem or EngineerProgressItem or StoredShipItem or StoredModuleItem)
+        if (item is ShipModuleItem or EngineerProgressItem or StoredShipItem or StoredModuleItem or StoredModuleRow)
             return "module";
         if (item is CargoItem or MaterialItem or MarketCommodityItem)
             return "cargo";
@@ -740,7 +760,7 @@ public partial class MainWindow
             {
                 FinishAiStreamOrAppend(GetCovasSpeakerLabel(), reply);
                 UpdateAiLatencyStatusBar();
-                _lastDetailCovasPrompt = _currentRowDetailCovasPrompt;
+                _lastDetailCovasPrompt = prompt;
                 _lastDetailCovasReply = reply;
                 if (TxtRowDetailCovasReply is not null &&
                     RowDetailOverlay?.Visibility == Visibility.Visible &&
@@ -764,6 +784,8 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             AppDiagnosticsLogger.Error("AI", "Unexpected error asking COVAS from touch detail popup.", ex);
             string safeMsg = AppDiagnosticsLogger.SanitizeText(ex.Message);
             if (TxtRowDetailCovasReply is not null &&
@@ -878,7 +900,7 @@ public partial class MainWindow
         _routeDetailEnrichCts = null;
         Interlocked.Increment(ref _rowDetailOverlaySeq);
         _currentRowDetailGrid = null;
-        _currentDashboardCardIndex = -1;
+        _currentDashboardCardId = null;
         _currentRowDetailArdentCommodity = "";
 
         if (BtnPrevRowDetail is not null) BtnPrevRowDetail.Visibility = Visibility.Collapsed;
@@ -917,7 +939,7 @@ public partial class MainWindow
 
         e.Handled = true;
         var dp = DetailPopupTranslations.ForLanguage(_uiLanguage);
-        var state = _fileWatcher.State;
+        var state = GetDesktopSanitizedState();
         var fields = new List<(string Label, string Value)>();
         var actions = new List<(string Label, Action OnClick)>();
         string title = string.IsNullOrWhiteSpace(module.Value) ? module.Label : module.Value;
@@ -934,7 +956,7 @@ public partial class MainWindow
                 fields.Add((dp["economy"], state.Economy));
                 fields.Add((dp["security"], state.SecurityLevel));
                 if (!string.IsNullOrWhiteSpace(state.CurrentSystemNote)) fields.Add((dp["note"], state.CurrentSystemNote));
-                if (!string.IsNullOrWhiteSpace(state.CurrentSystem) && state.CurrentSystem != "---")
+                if (!IsRedactedText(state.CurrentSystem))
                 {
                     string sys = state.CurrentSystem;
                     actions.Add(($"📋 {sys}", () => CopyQuickDetailValue(sys)));
@@ -953,7 +975,7 @@ public partial class MainWindow
                     fields.Add((dp["nextFuelStar"], fuelJumps.ToString()));
                 if (state.RouteHasNoFuelStar)
                     fields.Add((dp["fuelWarning"], dp["noFuelStarWarning"]));
-                if (!string.IsNullOrWhiteSpace(dest))
+                if (!IsRedactedText(dest))
                     actions.Add(($"📋 {dest}", () => CopyQuickDetailValue(dest)));
                 break;
 
@@ -1068,21 +1090,26 @@ public partial class MainWindow
                 return;
             src = GetParentSafe(src);
         }
-        int idx = Array.IndexOf(DashboardCardIds, cardId);
-        if (idx < 0)
+        if (!GetInspectableDashboardCardIds().Contains(cardId, StringComparer.Ordinal))
             return;
         e.Handled = true;
-        ShowDashboardCardDetail(idx);
+        ShowDashboardCardDetail(cardId);
     }
 
-    private void ShowDashboardCardDetail(int index)
+    private void ShowDashboardCardDetail(string cardId)
     {
         if (_fileWatcher is null || RowDetailOverlay is null || RowDetailFieldsPanel is null)
             return;
 
-        int clamped = Math.Clamp(index, 0, DashboardCardIds.Length - 1);
-        string cardId = DashboardCardIds[clamped];
-        var state = _fileWatcher.State;
+        var visibleIds = GetInspectableDashboardCardIds();
+        int idx = visibleIds.IndexOf(cardId);
+        if (idx < 0)
+        {
+            idx = 0;
+            cardId = visibleIds[0];
+        }
+        var privacy = GetDesktopPrivacyFlags();
+        var state = GetDesktopSanitizedState();
         var dp = DetailPopupTranslations.ForLanguage(_uiLanguage);
         var dash = DashboardTranslations.ForLanguage(_uiLanguage);
         var fl = FlightTranslations.ForLanguage(_uiLanguage);
@@ -1114,12 +1141,11 @@ public partial class MainWindow
                     string ranks = string.Join(Environment.NewLine, state.CommanderProfile.Take(8).Select(r => $"{r.Name}: {r.Value}"));
                     fields.Add((dp["summary"], ranks));
                 }
-                if (!string.IsNullOrWhiteSpace(state.LastLoadoutJson))
+                if (!privacy.HideTargetsAndCmdr && !string.IsNullOrWhiteSpace(state.LastLoadoutJson))
                 {
-                    string? edsyUrl = ShipLoadoutExportService.BuildEdsyUrl(state.LastLoadoutJson);
+                    var (edsyUrl, coriolisUrl) = ShipLoadoutExportService.BuildExportUrls(state.LastLoadoutJson);
                     if (!string.IsNullOrWhiteSpace(edsyUrl))
                         actions.Add((fl["exportEdsy"], () => OpenExternalLoadoutUrl(edsyUrl)));
-                    string? coriolisUrl = ShipLoadoutExportService.BuildCoriolisUrl(state.LastLoadoutJson);
                     if (!string.IsNullOrWhiteSpace(coriolisUrl))
                         actions.Add((fl["exportCoriolis"], () => OpenExternalLoadoutUrl(coriolisUrl)));
                 }
@@ -1144,7 +1170,7 @@ public partial class MainWindow
                 }
                 if (!string.IsNullOrWhiteSpace(state.CurrentSystemNote))
                     fields.Add((dp["note"], state.CurrentSystemNote));
-                if (title != "—")
+                if (!IsRedactedText(title))
                 {
                     string sys = title;
                     actions.Add(($"📋 {sys}", () => CopyQuickDetailValue(sys)));
@@ -1185,11 +1211,17 @@ public partial class MainWindow
             case "alerts":
                 category = dash["visualAlerts"].ToUpper(UiCulture);
                 var activeAlerts = _alertService.ActiveAlerts;
+                bool redactAlerts = privacy.HideLocation || privacy.HideTargetsAndCmdr || privacy.HideCarrier || privacy.RedactAlertsAndTts;
+                ShipState? rawAlertState = redactAlerts ? _fileWatcher.State : null;
                 title = activeAlerts.Count > 0 ? $"{activeAlerts.Count}" : "OK";
                 if (activeAlerts.Count > 0)
                 {
                     foreach (var al in activeAlerts.Take(8))
-                        fields.Add((al.Title, al.Message));
+                    {
+                        string alTitle = redactAlerts ? _streamerPrivacy.RedactFreeText(al.Title, rawAlertState, "desktop") : al.Title;
+                        string alMsg = redactAlerts ? _streamerPrivacy.RedactFreeText(al.Message, rawAlertState, "desktop") : al.Message;
+                        fields.Add((alTitle, alMsg));
+                    }
                     actions.Add((dp["detailClearAlerts"], () => { _alertService.DismissAllActiveAlerts(); CloseRowDetailOverlay(); }));
                 }
                 else
@@ -1213,11 +1245,9 @@ public partial class MainWindow
                     fields.Add((dp["fuelWarning"], dp["noFuelStarWarning"]));
                 if (!string.IsNullOrWhiteSpace(TxtDashboardRoute?.Text))
                     fields.Add((dp["details"], TxtDashboardRoute.Text));
-                if (title != "—")
-                {
-                    string copyTarget = !string.IsNullOrWhiteSpace(state.JumpTargetSystem) ? state.JumpTargetSystem : title;
+                string copyTarget = !string.IsNullOrWhiteSpace(state.JumpTargetSystem) ? state.JumpTargetSystem : title;
+                if (!IsRedactedText(copyTarget))
                     actions.Add(($"📋 {copyTarget}", () => CopyQuickDetailValue(copyTarget)));
-                }
                 break;
 
             default: // "activity"
@@ -1228,39 +1258,47 @@ public partial class MainWindow
         }
 
         ShowStandaloneDetailOverlay(category, title, fields, actions, covasKind);
-        _currentDashboardCardIndex = clamped;
+        _currentDashboardCardId = cardId;
         if (BtnPrevRowDetail is not null)
         {
             BtnPrevRowDetail.Visibility = Visibility.Visible;
-            BtnPrevRowDetail.IsEnabled = clamped > 0;
+            BtnPrevRowDetail.IsEnabled = idx > 0;
         }
         if (TxtRowDetailCounter is not null)
         {
             TxtRowDetailCounter.Visibility = Visibility.Visible;
-            TxtRowDetailCounter.Text = $"{clamped + 1} / {DashboardCardIds.Length}";
+            TxtRowDetailCounter.Text = $"{idx + 1} / {visibleIds.Count}";
         }
         if (BtnNextRowDetail is not null)
         {
             BtnNextRowDetail.Visibility = Visibility.Visible;
-            BtnNextRowDetail.IsEnabled = clamped < DashboardCardIds.Length - 1;
+            BtnNextRowDetail.IsEnabled = idx < visibleIds.Count - 1;
         }
     }
 
-    private static void OpenSafeExternalUrl(string url)
+    private void OpenSafeExternalUrl(string url)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
             uri.Scheme != Uri.UriSchemeHttps ||
             !uri.IsDefaultPort ||
             !string.IsNullOrEmpty(uri.UserInfo))
             return;
-        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); } catch { }
+        try
+        {
+            using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("UI.ExternalUrl", $"Failed to open URL '{uri.AbsoluteUri}': {ex.Message}");
+            SetStatusBarMessage($"⚠ {ex.Message}");
+        }
     }
 
     internal void CloseRowDetailOverlay()
     {
         Interlocked.Increment(ref _rowDetailOverlaySeq);
         _currentRowDetailGrid = null;
-        _currentDashboardCardIndex = -1;
+        _currentDashboardCardId = null;
         _rowDetailBackdropMouseDown = false;
         _lastRowDetailClosedTick = Environment.TickCount64;
         try { _routeDetailEnrichCts?.Cancel(); } catch { }
@@ -1291,7 +1329,7 @@ public partial class MainWindow
 
     private void TryHandleRowDetailHorizontalSwipe(System.Windows.Point endPoint)
     {
-        if (_rowDetailSwipeStart is not System.Windows.Point start || (_currentRowDetailGrid is null && _currentDashboardCardIndex < 0))
+        if (_rowDetailSwipeStart is not System.Windows.Point start || (_currentRowDetailGrid is null && _currentDashboardCardId is null))
         {
             _rowDetailSwipeStart = null;
             return;
@@ -1307,7 +1345,7 @@ public partial class MainWindow
 
     private void RowDetailCard_MouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
-        if (RowDetailCard is not null && (_currentRowDetailGrid is not null || _currentDashboardCardIndex >= 0))
+        if (RowDetailCard is not null && (_currentRowDetailGrid is not null || _currentDashboardCardId is not null))
             _rowDetailSwipeStart = e.GetPosition(RowDetailCard);
         e.Handled = true;
     }
@@ -1321,7 +1359,7 @@ public partial class MainWindow
 
     private void RowDetailCard_PreviewTouchDown(object sender, System.Windows.Input.TouchEventArgs e)
     {
-        if (RowDetailCard is not null && (_currentRowDetailGrid is not null || _currentDashboardCardIndex >= 0))
+        if (RowDetailCard is not null && (_currentRowDetailGrid is not null || _currentDashboardCardId is not null))
             _rowDetailSwipeStart = e.GetTouchPoint(RowDetailCard).Position;
     }
 

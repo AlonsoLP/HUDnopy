@@ -156,22 +156,22 @@
             <div>
               <h3><span data-flight-key="power">Distribución de Energía (Pips)</span></h3>
               <div class="pips-container">
-                <div class="pip-col" data-action="send-cmd" data-arg="IncreaseSystemsPower">
-                  <div data-flight-key="pipSystems" style="font-size:0.75rem;color:var(--hud-muted);">SIS</div>
-                  <div class="pip-val" id="pipSys">2.0</div>
-                </div>
-                <div class="pip-col" data-action="send-cmd" data-arg="IncreaseEnginesPower">
-                  <div data-flight-key="pipEngines" style="font-size:0.75rem;color:var(--hud-muted);">MOT</div>
-                  <div class="pip-val" id="pipEng">2.0</div>
-                </div>
-                <div class="pip-col" data-action="send-cmd" data-arg="IncreaseWeaponsPower">
-                  <div data-flight-key="pipWeapons" style="font-size:0.75rem;color:var(--hud-muted);">ARM</div>
-                  <div class="pip-val" id="pipWep">2.0</div>
-                </div>
-                <div class="pip-col" data-action="send-cmd" data-arg="ResetPowerDistribution">
-                  <div style="font-size:0.75rem;color:var(--hud-muted);">RST</div>
-                  <div class="pip-val">⚖</div>
-                </div>
+                <button type="button" class="pip-col" data-action="send-cmd" data-arg="IncreaseSystemsPower">
+                  <span data-flight-key="pipSystems" style="display:block;font-size:0.75rem;color:var(--hud-muted);">SIS</span>
+                  <span class="pip-val" style="display:block;" id="pipSys">2.0</span>
+                </button>
+                <button type="button" class="pip-col" data-action="send-cmd" data-arg="IncreaseEnginesPower">
+                  <span data-flight-key="pipEngines" style="display:block;font-size:0.75rem;color:var(--hud-muted);">MOT</span>
+                  <span class="pip-val" style="display:block;" id="pipEng">2.0</span>
+                </button>
+                <button type="button" class="pip-col" data-action="send-cmd" data-arg="IncreaseWeaponsPower">
+                  <span data-flight-key="pipWeapons" style="display:block;font-size:0.75rem;color:var(--hud-muted);">ARM</span>
+                  <span class="pip-val" style="display:block;" id="pipWep">2.0</span>
+                </button>
+                <button type="button" class="pip-col" data-action="send-cmd" data-arg="ResetPowerDistribution">
+                  <span style="display:block;font-size:0.75rem;color:var(--hud-muted);">RST</span>
+                  <span class="pip-val" style="display:block;">⚖</span>
+                </button>
               </div>
 
               <h3 style="margin-top:16px;"><span data-flight-key="copilotTacticalTitle">Copiloto táctico y seguridad</span></h3>
@@ -280,7 +280,7 @@
               </table></div>
             </div>
           </div>
-          <div style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+          <div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--hud-border);">
             <h4 style="color:var(--hud-accent);margin-bottom:8px;" data-operations-key="tacticalEncountersTitle">Historial Táctico y Watchlist</h4>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
               <input id="webWatchlistPilot" type="text" placeholder="CMDR / NPC..." style="min-height:38px;min-width:150px;flex:1;" />
@@ -299,7 +299,7 @@
               <tbody id="webTacticalEncountersBody"></tbody>
             </table></div>
           </div>
-          <div id="webGczCard" style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+          <div id="webGczCard" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--hud-border);">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
               <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="gczTitle">🪖 Frontline Solutions · Zonas de Conflicto Terrestres (GCZ)</h4>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -311,7 +311,7 @@
             <div id="webGczStatus" style="font-size:0.86rem;font-weight:700;color:var(--hud-secondary);margin-bottom:4px;">Standby</div>
             <div id="webGczStats" style="font-size:0.82rem;color:var(--hud-muted);"></div>
           </div>
-          <div id="webAntiXenoCard" style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+          <div id="webAntiXenoCard" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--hud-border);">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
               <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="axTacticalTitle">☣ Asistente Táctico Anti-Xeno (AX)</h4>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -326,7 +326,7 @@
               <tbody id="webAxKillsBody"></tbody>
             </table></div>
           </div>
-          <div id="webNotorietyCard" style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+          <div id="webNotorietyCard" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--hud-border);">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
               <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="notorietyTitle">⚖ Notoriety & Active Decay (2h/pt)</h4>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -339,7 +339,7 @@
             <div id="webNotorietySummary" style="font-size:0.86rem;font-weight:600;margin-bottom:4px;"></div>
             <div id="webNotorietyBadge" style="font-size:0.86rem;font-weight:700;color:var(--hud-secondary);"></div>
           </div>
-          <div id="webSlfCrewCard" style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+          <div id="webSlfCrewCard" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--hud-border);">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
               <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="slfCrewTitle">✈ SLF NPC Crew & Wage Auditor</h4>
               <button id="btnWebAuditSlfCrew" type="button" class="deck-button" style="min-height:38px;padding:4px 12px;" data-action="audit-slf-crew" data-operations-key="slfCrewAuditBtn">🔍 Auditar historial (incl. ZIP)</button>
@@ -351,7 +351,7 @@
               <tbody id="webSlfCrewTableBody"></tbody>
             </table></div>
           </div>
-          <div id="webCombatPostMortemCard" style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+          <div id="webCombatPostMortemCard" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--hud-border);">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
               <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="postMortemTitle">💀 Informe Post-Mortem de Combate</h4>
               <button id="btnWebClearPostMortem" type="button" class="deck-button" style="min-height:38px;padding:4px 12px;" data-action="clear-post-mortem" data-operations-key="postMortemClearBtn">🗑 Limpiar</button>
@@ -364,7 +364,7 @@
               <tbody id="webPostMortemTimelineBody"></tbody>
             </table></div>
           </div>
-          <div id="webAfkGuardianCard" style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+          <div id="webAfkGuardianCard" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--hud-border);">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="afkGuardianTitle">🚨 Modo Vigilancia AFK (AFK Guardian)</h4>
@@ -378,7 +378,7 @@
             <div id="webAfkGuardianSummary" style="font-size:0.86rem;font-weight:600;margin-bottom:4px;"></div>
             <div id="webAfkGuardianReasons" style="font-size:0.82rem;color:var(--hud-danger);font-weight:700;" hidden></div>
           </div>
-          <div id="webCqcTrackerCard" style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+          <div id="webCqcTrackerCard" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--hud-border);">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
               <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="cqcTrackerTitle">⚔ Rastreador Dedicado CQC / Arena</h4>
               <button id="btnWebAuditCqc" type="button" class="deck-button" style="min-height:38px;padding:4px 12px;" data-action="audit-cqc" data-operations-key="cqcAuditBtn">🔍 Auditar CQC (incl. ZIP)</button>
@@ -428,7 +428,7 @@
         </div>
         <div id="webTimedMacrosList" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;"></div>
         <details id="webTimedMacroEditorDetails">
-          <summary data-operations-key="webTimedMacrosEditorTitle" style="cursor:pointer;color:var(--hud-secondary);font-weight:700;font-size:0.86rem;padding:6px 0;">Editar Macros Temporizadas</summary>
+          <summary data-operations-key="webTimedMacrosEditorTitle" style="cursor:pointer;color:var(--hud-secondary);font-weight:700;font-size:0.86rem;padding:6px 0;min-height:38px;display:flex;align-items:center;">Editar Macros Temporizadas</summary>
           <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <input id="webMacroTriggerInput" type="text" placeholder="secuencia despegue, takeoff" style="flex:1;min-width:180px;min-height:38px;padding:6px 10px;background:#080A0E;color:var(--hud-text);border:1px solid var(--hud-border);" />
@@ -707,7 +707,7 @@
               </label>
               <label style="display:inline-flex;align-items:center;gap:6px;min-height:38px;">
                 <span data-flight-key="sandboxFuelLabel">Fuel:</span>
-                <input id="webJumpSandboxFuel" type="range" min="0" max="32" step="0.5" value="16" data-input-action="jump-sandbox-input" style="min-height:38px;" />
+                <input id="webJumpSandboxFuel" type="range" min="0" max="32" step="0.1" value="16" data-input-action="jump-sandbox-input" style="min-height:38px;" />
                 <span id="webJumpSandboxFuelVal" style="font-weight:700;min-width:52px;">16.0 t</span>
               </label>
               <select id="webJumpSandboxBoost" style="min-height:38px;" data-change-action="jump-sandbox-input">
@@ -822,7 +822,7 @@
                 <div id="webLoreSummary" style="color:var(--hud-secondary);font-size:0.82rem;font-weight:600;"></div>
               </div>
             </div>
-            <p id="webLoreAlertBanner" style="color:var(--hud-warn);font-weight:700;font-size:0.84rem;margin-bottom:6px;" hidden></p>
+            <p id="webLoreAlertBanner" style="color:var(--hud-secondary);font-weight:700;font-size:0.84rem;margin-bottom:6px;" hidden></p>
             <div class="table-scroll" style="max-height:175px;"><table class="hud-table">
               <thead><tr><th data-translation-key="loreCategoryCol">Categoría</th><th data-translation-key="loreSiteCol">Sitio</th><th data-translation-key="system">Sistema</th><th data-translation-key="distance">Dist.</th><th data-translation-key="status">Estado</th><th data-translation-key="details">Detalles</th></tr></thead>
               <tbody id="webLoreRadarTableBody"></tbody>
@@ -1003,7 +1003,7 @@
         <h3><span data-operations-key="missionsTitle">Misiones activas</span></h3>
         <p id="missionsStatus" style="color:var(--hud-muted);margin-bottom:6px;">Esperando misiones del Journal.</p>
         <p id="webMissionsGrouped" style="color:var(--hud-secondary);font-weight:600;margin-bottom:4px;" hidden></p>
-        <p id="webMissionsCargoWarning" style="color:#FFB020;font-weight:700;margin-bottom:8px;" hidden></p>
+        <p id="webMissionsCargoWarning" style="color:var(--hud-secondary);font-weight:700;margin-bottom:8px;" hidden></p>
         <div id="webCommunityGoalsSection" style="margin-bottom:14px;" hidden>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
             <h4 style="color:var(--hud-accent);margin:0;"><span data-operations-key="communityGoalsTitle">Objetivos comunitarios activos</span></h4>
@@ -1143,7 +1143,7 @@
             <thead><tr><th data-translation-key="commodity">Mercancía</th><th data-translation-key="quantity">Cantidad</th><th data-translation-key="status">Estado</th></tr></thead>
             <tbody id="cargoTableBody"></tbody>
           </table></div>
-        <div id="webSmugglingProtocolCard" style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+        <div id="webSmugglingProtocolCard" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--hud-border);">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
             <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="smugglingProtocolTitle">🕶 Protocolo de Contrabando y Carga Ilícita</h4>
             <span id="webSmugglingRiskBadge" style="font-weight:700;font-size:0.86rem;color:var(--hud-accent);">CLEAR</span>
@@ -1151,7 +1151,7 @@
           <div id="webSmugglingSummary" style="font-size:0.86rem;font-weight:700;color:var(--hud-secondary);margin-bottom:4px;">CLEAR · 0t stolen · 0 wanted pax · 0 heatsink ammo</div>
           <div id="webSmugglingAdvice" style="font-size:0.82rem;color:var(--hud-muted);">Hold and passenger cabins are clean.</div>
         </div>
-        <div id="webRareGoodsCard" style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+        <div id="webRareGoodsCard" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--hud-border);">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
             <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="rareGoodsTitle">🍷 Planificador de Rare Goods (~160 Ly)</h4>
             <button id="webClearRareGoodsBtn" type="button" class="deck-button" style="min-height:38px;padding:4px 10px;" data-action="rares-clear" data-operations-key="rareGoodsClear">🗑 Limpiar</button>
@@ -1193,7 +1193,7 @@
           <thead><tr><th data-translation-key="material">Material</th><th data-translation-key="category">Categoría</th><th data-translation-key="rarity">Rareza</th><th data-translation-key="current">Actual</th><th data-translation-key="wishlist">Seguimiento</th></tr></thead>
           <tbody id="materialsTableBody"></tbody>
         </table></div>
-        <div id="webMaterialCheatsheetCard" style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+        <div id="webMaterialCheatsheetCard" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--hud-border);">
           <h4 style="color:var(--hud-accent);margin-bottom:8px;" data-operations-key="materialCheatsheetTitle">🗺 Buscador Rápido de Farming de Materiales</h4>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
             <input id="webCheatsheetSearch" type="search" data-input-action="cheatsheet-filter" placeholder="Polonium, Imperial Shielding..." style="min-height:38px;min-width:170px;flex:1;" />
@@ -1209,7 +1209,7 @@
             <tbody id="webCheatsheetBody"></tbody>
           </table></div>
         </div>
-        <div id="webSynthesisAdvisorCard" style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+        <div id="webSynthesisAdvisorCard" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--hud-border);">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
             <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="synthesisAdvisorTitle">⚗ Gestor de Síntesis en Tiempo Real (Jumponium)</h4>
             <span id="webSynthesisSummary" style="font-size:0.84rem;color:var(--hud-secondary);font-weight:600;"></span>
@@ -1548,7 +1548,7 @@
             <div id="webRadioVizBars" class="audio-viz-bars"></div>
           </div>
           <audio id="webLocalRadioAudio" preload="none" style="display:none;"></audio>
-          <div id="webSoundboardCard" style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+          <div id="webSoundboardCard" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--hud-border);">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
               <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="soundboardTitle">🔔 Soundboard Acústico de Telemetría</h4>
               <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:0.84rem;min-height:38px;"><input id="webSoundboardToggle" type="checkbox" data-change-action="soundboard-toggle" /> <span data-operations-key="soundboardEnable">Activar alertas acústicas de cabina</span></label>
@@ -1655,7 +1655,7 @@
             <thead><tr><th data-translation-key="category">Categoría</th><th data-translation-key="field">Dato</th><th data-translation-key="value">Valor</th></tr></thead>
             <tbody id="commanderProfileTableBody"></tbody>
           </table></div>
-          <div id="webFieldNotesCard" style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+          <div id="webFieldNotesCard" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--hud-border);">
             <h4 style="color:var(--hud-accent);margin-bottom:8px;" data-operations-key="fieldNotesTitle">📌 Notas de Campo (Voice-to-Pin)</h4>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
               <input id="webFieldNoteInput" type="text" placeholder="Save note..." style="min-height:38px;min-width:190px;flex:1;" />

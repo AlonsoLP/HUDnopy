@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/WindowsScreenCaptureProvider.cs
+// File:        UI/Platform/WindowsScreenCaptureProvider.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -119,7 +119,8 @@ public sealed partial class WindowsScreenCaptureProvider : IScreenCaptureProvide
                 if (JpegCodec is not null)
                 {
                     using var ep = new System.Drawing.Imaging.EncoderParameters(1);
-                    ep.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, jpegQuality);
+                    using var qualityParam = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, jpegQuality);
+                    ep.Param[0] = qualityParam;
                     targetBmp.Save(ms, JpegCodec, ep);
                 }
                 else

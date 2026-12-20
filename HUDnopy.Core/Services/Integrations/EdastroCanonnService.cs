@@ -104,20 +104,23 @@ public sealed class EdastroCanonnService : IDisposable
             !starPos.All(double.IsFinite))
             return;
 
-        string dedupKey = BuildCanonnDedupKey(gameEvent, state);
-        lock (_dedupLock)
-        {
-            if (!_uploadedCanonnKeys.Add(dedupKey))
-                return;
-            _uploadedCanonnQueue.Enqueue(dedupKey);
-            while (_uploadedCanonnQueue.Count > 512)
-                _uploadedCanonnKeys.Remove(_uploadedCanonnQueue.Dequeue());
-        }
-
         if (Interlocked.Increment(ref _canonnPendingCount) > 20)
         {
             Interlocked.Decrement(ref _canonnPendingCount);
             return;
+        }
+
+        string dedupKey = BuildCanonnDedupKey(gameEvent, state);
+        lock (_dedupLock)
+        {
+            if (!_uploadedCanonnKeys.Add(dedupKey))
+            {
+                Interlocked.Decrement(ref _canonnPendingCount);
+                return;
+            }
+            _uploadedCanonnQueue.Enqueue(dedupKey);
+            while (_uploadedCanonnQueue.Count > 512)
+                _uploadedCanonnKeys.Remove(_uploadedCanonnQueue.Dequeue());
         }
 
         _ = Task.Run(() => UploadCanonnEventAsync(gameEvent, state));
@@ -125,6 +128,9 @@ public sealed class EdastroCanonnService : IDisposable
 
     private static bool IsScientificFssSignal(JsonElement data)
     {
+        if (data.ValueKind != JsonValueKind.Object)
+            return false;
+
         if (data.TryGetProperty("IsStation", out var st) && st.ValueKind == JsonValueKind.True)
             return false;
 
@@ -190,6 +196,11 @@ public sealed class EdastroCanonnService : IDisposable
 
         if (Volatile.Read(ref _disposed) != 0)
             return (false, new List<DssaCarrierItem>(), "Service disposed");
+        if (!_configService.Current.EnableEdastroDssa)
+        {
+            LastStatus = "EDAstro DSSA integration is disabled.";
+            return (false, new List<DssaCarrierItem>(), LastStatus);
+        }
 
         var snapshot = Volatile.Read(ref _cachedDssa);
         if (snapshot.Count == 0 && !string.IsNullOrWhiteSpace(fetchError))
@@ -207,7 +218,15 @@ public sealed class EdastroCanonnService : IDisposable
         double rz = double.IsFinite(rawPos[2]) ? rawPos[2] : 0.0;
 
         var sorted = SortByDistance(snapshot, rx, ry, rz, Math.Clamp(limit, 1, 50));
-        _fileWatcher.ApplyCapiEnrichment(state => state.NearestDssaCarriers = sorted);
+        if (starPos is null && !_fileWatcher.IsReplayMode && _configService.Current.EnableEdastroDssa && Volatile.Read(ref _disposed) == 0)
+        {
+            var copyForState = new List<DssaCarrierItem>(sorted);
+            _fileWatcher.ApplyCapiEnrichment(state =>
+            {
+                if (!_fileWatcher.IsReplayMode && _configService.Current.EnableEdastroDssa)
+                    state.NearestDssaCarriers = copyForState;
+            });
+        }
         LastStatus = $"DSSA: {sorted.Count} nearest carriers";
         RaiseStatusChanged();
         return (sorted.Count > 0, sorted, LastStatus);
@@ -242,6 +261,8 @@ public sealed class EdastroCanonnService : IDisposable
             long retryTicks = Interlocked.Read(ref _dssaRetryAfterUtcTicks);
             if (Volatile.Read(ref _disposed) != 0)
                 return "Service disposed";
+            if (!_configService.Current.EnableEdastroDssa)
+                return "EDAstro DSSA integration is disabled.";
             if (cached.Count > 0 && fetchedTicks > 0 && nowTicks - fetchedTicks < DssaCacheTtl.Ticks)
                 return null;
             if (nowTicks < retryTicks)
@@ -255,10 +276,12 @@ public sealed class EdastroCanonnService : IDisposable
             }
 
             string body = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 10 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
-            ReadOnlySpan<char> trimmed = body.AsSpan().TrimStart();
+            ReadOnlySpan<char> trimmed = body.AsSpan().TrimStart('\uFEFF').TrimStart();
             var parsed = trimmed.Length > 0 && (trimmed[0] == '[' || trimmed[0] == '{')
                 ? ParseDssaJson(body)
                 : ParseDssaPoiCsv(body);
+            if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableEdastroDssa)
+                return "EDAstro DSSA integration is disabled.";
             if (parsed.Count > 0)
             {
                 Volatile.Write(ref _cachedDssa, parsed);
@@ -275,6 +298,11 @@ public sealed class EdastroCanonnService : IDisposable
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
+        }
+        catch (OperationCanceledException) when (!_lifetimeToken.IsCancellationRequested)
+        {
+            Interlocked.Exchange(ref _dssaRetryAfterUtcTicks, DateTimeOffset.UtcNow.UtcTicks + DssaFailureCooldown.Ticks);
+            return "DSSA fetch timed out.";
         }
         catch (OperationCanceledException)
         {
@@ -343,7 +371,7 @@ public sealed class EdastroCanonnService : IDisposable
 
         var fields = new List<string>(8);
         var sb = new StringBuilder(128);
-        foreach (ReadOnlySpan<char> rawLine in csv.AsSpan().EnumerateLines())
+        foreach (ReadOnlySpan<char> rawLine in csv.AsSpan().TrimStart('\uFEFF').EnumerateLines())
         {
             ReadOnlySpan<char> line = rawLine.Trim();
             if (line.IsEmpty ||
@@ -529,7 +557,7 @@ public sealed class EdastroCanonnService : IDisposable
         {
             await _canonnGate.WaitAsync(_lifetimeToken).ConfigureAwait(false);
             gateAcquired = true;
-            if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableCanonnUpload)
+            if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode || !_configService.Current.EnableCanonnUpload)
                 return;
 
             if (Interlocked.Read(ref _canonnCooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
@@ -563,7 +591,7 @@ public sealed class EdastroCanonnService : IDisposable
             {
                 TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2))
                     ?? TimeSpan.FromSeconds(15);
-                Interlocked.Exchange(ref _canonnCooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+                CommunitySyncHelpers.ExtendCooldownUntil(ref _canonnCooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
                 return;
             }
             if (resp.IsSuccessStatusCode)

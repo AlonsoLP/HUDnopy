@@ -201,7 +201,10 @@ public sealed class ApplicationServices : IDisposable
             _onCadetTipTriggered = tip =>
             {
                 Alerts?.NotifyPluginAlert($"Cadet: {tip.Title}", tip.Explanation);
-                if (Configuration.Current.CadetTutorSpeakTts)
+                bool speakTts;
+                lock (ConfigService.StateSyncRoot)
+                    speakTts = Configuration.Current.CadetTutorSpeakTts;
+                if (speakTts)
                     AlertSpeech?.SpeakCustomText($"{tip.Title}. {tip.Explanation}");
             };
             CadetTutor.TipTriggered += _onCadetTipTriggered;
@@ -209,11 +212,13 @@ public sealed class ApplicationServices : IDisposable
             {
                 if (string.IsNullOrWhiteSpace(hit?.Name))
                     return;
-                bool hideLoc = (StreamerPrivacy?.IsActiveForSurface("alert") == true ||
-                                StreamerPrivacy?.IsActiveForSurface("desktop") == true) &&
-                               StreamerPrivacy.GetSettings().HideLocation;
+                var privacySettings = StreamerPrivacy?.GetSettingsSnapshot();
+                bool hideLoc = privacySettings is { HideLocation: true } ps &&
+                               (StreamerPrivacyService.ShouldRedact(ps, "alert") ||
+                                StreamerPrivacyService.ShouldRedact(ps, "desktop"));
+                string siteName = hideLoc ? StreamerPrivacyService.RedactedTag : hit.Name;
                 string sysName = hideLoc ? StreamerPrivacyService.RedactedTag : hit.SystemName;
-                Alerts?.NotifyPluginAlert($"Lore Radar: {hit.Name}", $"{sysName} ({hit.DistanceDisplay}) — {hit.LoreTeaser}");
+                Alerts?.NotifyPluginAlert($"Lore Radar: {siteName}", $"{sysName} ({hit.DistanceDisplay}) — {hit.LoreTeaser}");
             };
             LoreRadar.NearbyLoreDetected += _onNearbyLoreDetected;
             _onSpeakingStateChanged = isSpeaking => CockpitRadio?.SetDucked(isSpeaking);
@@ -296,6 +301,7 @@ public sealed class ApplicationServices : IDisposable
             {
                 foreach (var svc in commanderScopedServices)
                     svc.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
+                SpecializedVision?.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
                 if (!isInitialAdoption)
                 {
                     CarrierAnalytics.ResetForCommanderSwitch();
@@ -331,7 +337,6 @@ public sealed class ApplicationServices : IDisposable
                 GalnetPlayer = GalnetPlayer,
                 ShipIntegrity = ShipIntegrity,
                 AsteroidRespawns = AsteroidRespawns,
-                CommsHub = CommsHub,
                 NotorietyTracker = NotorietyTracker,
                 SlfCrewTracker = SlfCrewTracker,
                 CombatPostMortem = CombatPostMortem,
@@ -347,7 +352,12 @@ public sealed class ApplicationServices : IDisposable
             AiCopilot.Logbook = CommanderLogbook;
             CommsHub = new CommsHubService(Configuration, GameEvents, AiCopilot, InputSimulator, AlertSpeech, () => ShipState.State);
             AiCopilot.CommsHub = CommsHub;
-            SpecializedVision = new SpecializedVisionService(Configuration, ShipState, AiCopilot, Discord, AlertSpeech);
+            SpecializedVision = new SpecializedVisionService(Configuration, ShipState, AiCopilot, Discord, AlertSpeech)
+            {
+                StreamerPrivacy = StreamerPrivacy
+            };
+            if (!string.IsNullOrEmpty(CommanderProfiles.ActiveFid))
+                SpecializedVision.SwitchCommanderDirectory(CommanderProfiles.GetCommanderDirectory(CommanderProfiles.ActiveFid), isInitialAdoption: true);
             AiCopilot.SpecializedVision = SpecializedVision;
             RavenColonial = new RavenColonialService(Configuration, ShipState, GameEvents);
             MobilePush = new MobilePushNotificationService(Configuration, ShipState, GameEvents, EliteBgsWatchlist, AiCopilot, Discord);
@@ -388,7 +398,6 @@ public sealed class ApplicationServices : IDisposable
                 JournalArchiver = JournalArchiver,
                 ShipIntegrity = ShipIntegrity,
                 AsteroidRespawns = AsteroidRespawns,
-                CommsHub = CommsHub,
                 NotorietyTracker = NotorietyTracker,
                 SlfCrewTracker = SlfCrewTracker,
                 CombatPostMortem = CombatPostMortem,

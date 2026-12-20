@@ -51,11 +51,11 @@ public static class UnlockRoadmapService
         [
             new("credits500k", "500,000 CR", 1, ItemSource.Milestone)
         ]),
-        new("eng-mcquinn", "Engineer", "Tod McQuinn", "Wolf 397 (Bubble)", "Tod \"The Blaster\" McQuinn", "15 Bounties",
+        new("eng-mcquinn", "Engineer", "Tod McQuinn", "Wolf 397 (Bubble)", "Tod 'The Blaster' McQuinn", "15 Bounties",
         [
             new("bounty100k", "100,000 CR Bounties", 1, ItemSource.Milestone)
         ]),
-        new("eng-chung", "Engineer", "Lei Chung", "Laksak (Bubble)", "Lei Chung", "50 Markets (The Dweller G3+)",
+        new("eng-chung", "Engineer", "Lei Cheung", "Laksak (Bubble)", "Lei Cheung", "50 Markets (The Dweller G3+)",
         [
             new("gold", "Gold", 200, ItemSource.Cargo)
         ]),
@@ -83,7 +83,7 @@ public static class UnlockRoadmapService
         [
             new("unknownfragment", "Sensor Fragments", 25, ItemSource.Material)
         ]),
-        new("eng-ramtah", "Engineer", "Ram Tah", "Meene (Bubble)", "Ram Tah", "Lei Chung G3+",
+        new("eng-ramtah", "Engineer", "Ram Tah", "Meene (Bubble)", "Ram Tah", "Lei Cheung G3+",
         [
             new("scandatabanks", "Classified Scan Databanks", 50, ItemSource.Material)
         ]),
@@ -150,7 +150,7 @@ public static class UnlockRoadmapService
         [
             new("tungsten", "Tungsten", 16, ItemSource.Material),
             new("molybdenum", "Molybdenum", 16, ItemSource.Material),
-            new("shieldsoakanalysis", "Untypical Shield Scans", 18, ItemSource.Material),
+            new("shielddensityreports", "Untypical Shield Scans", 18, ItemSource.Material),
             new("thargoidcarapace", "Thargoid Carapace", 4, ItemSource.Cargo)
         ]),
         new("tb-corrosion-rack", "Human Tech", "Corrosion Resistant Cargo Rack (4E)", "Human Tech Broker", null, "Direct Unlock",
@@ -173,17 +173,23 @@ public static class UnlockRoadmapService
         string lang = !string.IsNullOrWhiteSpace(language) ? language : "en-GB";
         var ops = OperationsTranslations.ForLanguage(lang);
 
-        Dictionary<string, int> matCounts = SynthesisAdvisorService.BuildMaterialCounts(state.MaterialsInventory);
+        Dictionary<string, int> matCounts = BuildNamedCounts(
+            state.MaterialsInventory.Where(static m => m is not null).Select(static m => (m.Name, m.DisplayName, m.Count)));
         Dictionary<string, int> cargoCounts = BuildNamedCounts(
-            state.CargoInventory.Select(static c => (c.Name, c.DisplayName, c.Count)));
+            state.CargoInventory.Where(static c => c is not null).Select(static c => (c.Name, c.DisplayName, c.Count)));
         Dictionary<string, int> lockerCounts = BuildNamedCounts(
-            state.ShipLockerInventory.Select(static l => (l.Name, l.DisplayName, l.Count)));
+            state.ShipLockerInventory.Concat(state.BackpackInventory).Where(static l => l is not null).Select(static l => (l.Name, l.DisplayName, l.Count)));
 
         var engLookup = new Dictionary<string, EngineerProgressItem>(StringComparer.OrdinalIgnoreCase);
         foreach (var e in state.Engineers)
         {
-            if (!string.IsNullOrWhiteSpace(e.Name))
-                engLookup[e.Name.Trim()] = e;
+            if (e is null || string.IsNullOrWhiteSpace(e.Name))
+                continue;
+            string trimmed = e.Name.Trim();
+            engLookup[trimmed] = e;
+            string compact = NormalizeCompact(trimmed);
+            if (!string.IsNullOrEmpty(compact))
+                engLookup.TryAdd(compact, e);
         }
 
         string unlockedLabel = ops.TryGetValue("unlockStatusUnlocked", out var ul) ? ul : "Unlocked";
@@ -199,7 +205,10 @@ public static class UnlockRoadmapService
         {
             EngineerProgressItem? engProgress = null;
             if (!string.IsNullOrWhiteSpace(def.EngineerMatchName))
-                engLookup.TryGetValue(def.EngineerMatchName, out engProgress);
+            {
+                if (!engLookup.TryGetValue(def.EngineerMatchName, out engProgress))
+                    engLookup.TryGetValue(NormalizeCompact(def.EngineerMatchName), out engProgress);
+            }
 
             bool isUnlocked = engProgress is not null &&
                               (string.Equals(engProgress.Progress, "Unlocked", StringComparison.OrdinalIgnoreCase) ||
@@ -262,7 +271,7 @@ public static class UnlockRoadmapService
 
             string statusBadge = readyNow
                 ? readyLabel
-                : (!string.IsNullOrWhiteSpace(engProgress?.Progress) ? engProgress.Progress : $"{progressLabel} ({pct:0}%)");
+                : (!string.IsNullOrWhiteSpace(engProgress?.Progress) ? engProgress.Progress : string.Create(CultureInfo.InvariantCulture, $"{progressLabel} ({pct:0}%)"));
 
             rows.Add(new UnlockRoadmapRow(
                 def.Id,
@@ -290,7 +299,7 @@ public static class UnlockRoadmapService
             ? unlockedLabel
             : (topActionable.ReadyNow
                 ? $"{topActionable.TargetName} ({topActionable.RegionOrBroker}) — {readyLabel}"
-                : $"{topActionable.TargetName} ({topActionable.CompletionPercent:0}%): {topActionable.MissingDisplay}");
+                : string.Create(CultureInfo.InvariantCulture, $"{topActionable.TargetName} ({topActionable.CompletionPercent:0}%): {topActionable.MissingDisplay}"));
 
         string summaryFmt = ops.TryGetValue("unlockRoadmapSummaryFmt", out var sf)
             ? sf
@@ -316,12 +325,13 @@ public static class UnlockRoadmapService
     private static Dictionary<string, int> BuildNamedCounts(IEnumerable<(string Name, string DisplayName, int Count)> items)
     {
         var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var keysForItem = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, displayName, count) in items)
         {
             if (count <= 0)
                 continue;
 
-            var keysForItem = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            keysForItem.Clear();
             CollectNormalizedKeys(keysForItem, name);
             CollectNormalizedKeys(keysForItem, displayName);
             foreach (string k in keysForItem)
@@ -358,7 +368,7 @@ public static class UnlockRoadmapService
 
     private static string NormalizeCompact(string s)
     {
-        Span<char> buf = stackalloc char[s.Length];
+        Span<char> buf = s.Length <= 128 ? stackalloc char[s.Length] : new char[s.Length];
         int n = 0;
         foreach (char c in s)
         {

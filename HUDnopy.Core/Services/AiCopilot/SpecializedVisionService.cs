@@ -29,8 +29,9 @@ namespace HUDnopy.Services;
 /// (engineering materials, non-overlapping massacre stacking, BGS factions)
 /// and Pioneer Supplies / Bartender G2/G3 finds with persistent storage and opt-in sharing.
 /// </summary>
-public sealed class SpecializedVisionService
+public sealed class SpecializedVisionService : ICommanderScopedService
 {
+    private const string FindsFileName = "pioneer-finds.json";
     private const int MaxStoredFinds = 100;
 
     private static readonly string[] HighValueMaterials =
@@ -64,8 +65,8 @@ public sealed class SpecializedVisionService
     private readonly AiCopilotService _aiCopilot;
     private readonly DiscordIntegrationService? _discord;
     private readonly AlertSpeechService? _alertSpeech;
-    private readonly string _storageDir;
-    private readonly string _findsFilePath;
+    private string _storageDir;
+    private string _findsFilePath;
     private readonly object _sync = new();
     private readonly Lock _ioLock = new();
 
@@ -73,6 +74,7 @@ public sealed class SpecializedVisionService
     private PioneerShopScanResult? _lastPioneerScan;
     private IReadOnlyList<PioneerShopItem> _savedPioneerFinds;
 
+    public StreamerPrivacyService? StreamerPrivacy { get; set; }
     public MissionBoardScanResult? LastMissionScan => Volatile.Read(ref _lastMissionScan);
     public PioneerShopScanResult? LastPioneerScan => Volatile.Read(ref _lastPioneerScan);
     public IReadOnlyList<PioneerShopItem> SavedPioneerFinds => Volatile.Read(ref _savedPioneerFinds);
@@ -96,8 +98,60 @@ public sealed class SpecializedVisionService
         _storageDir = string.IsNullOrWhiteSpace(storageDirectoryOverride)
             ? HttpClientHeaderDefaults.GetLocalDataPath("Vision")
             : storageDirectoryOverride.Trim();
-        _findsFilePath = Path.Combine(_storageDir, "pioneer-finds.json");
-        _savedPioneerFinds = LoadFindsFromDisk();
+        _findsFilePath = Path.Combine(_storageDir, FindsFileName);
+        _savedPioneerFinds = LoadFindsFromDiskUnsafe(_findsFilePath);
+    }
+
+    public void SwitchCommanderDirectory(string? commanderDirectory, bool isInitialAdoption = false)
+    {
+        if (string.IsNullOrWhiteSpace(commanderDirectory))
+            return;
+
+        string targetDir = Path.GetFullPath(commanderDirectory.Trim());
+        string targetPath = Path.Combine(targetDir, FindsFileName);
+        lock (_ioLock)
+        {
+            string currentPath;
+            lock (_sync)
+                currentPath = _findsFilePath;
+            if (string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            IReadOnlyList<PioneerShopItem>? adoptItems = null;
+            bool exists = File.Exists(targetPath);
+            IReadOnlyList<PioneerShopItem> loaded = exists
+                ? LoadFindsFromDiskUnsafe(targetPath)
+                : Array.Empty<PioneerShopItem>();
+
+            lock (_sync)
+            {
+                _storageDir = targetDir;
+                _findsFilePath = targetPath;
+                if (!isInitialAdoption)
+                {
+                    Volatile.Write(ref _lastMissionScan, null);
+                    Volatile.Write(ref _lastPioneerScan, null);
+                }
+
+                if (exists)
+                {
+                    Volatile.Write(ref _savedPioneerFinds, loaded);
+                }
+                else if (isInitialAdoption && _savedPioneerFinds.Count > 0)
+                {
+                    adoptItems = _savedPioneerFinds;
+                }
+                else
+                {
+                    Volatile.Write(ref _savedPioneerFinds, Array.Empty<PioneerShopItem>());
+                }
+            }
+
+            if (adoptItems is not null)
+                WriteFindsUnsafe(targetDir, targetPath, adoptItems);
+        }
+
+        InvokeStateChangedSafe();
     }
 
     /// <summary>
@@ -108,16 +162,24 @@ public sealed class SpecializedVisionService
         bool speakSummary = false,
         CancellationToken ct = default)
     {
-        var cfg = _configService.Current;
-        var state = _fileWatcher.State;
-
+        bool aiEnabled;
+        bool speakReplies;
+        string interfaceLanguage;
         List<string> wishlistSnapshot;
         lock (ConfigService.StateSyncRoot)
         {
+            var cfg = _configService.Current;
+            aiEnabled = cfg.EnableAiCopilot;
+            speakReplies = cfg.AiSpeakReplies;
+            interfaceLanguage = cfg.InterfaceLanguage;
             wishlistSnapshot = cfg.EngineeringWishlistBlueprints is { Count: > 0 }
                 ? new List<string>(cfg.EngineeringWishlistBlueprints)
                 : new List<string>();
         }
+        if (!aiEnabled)
+            return (false, "COVAS AI is disabled in Settings.", null);
+
+        var state = _fileWatcher.State;
 
         var missingWishlist = EngineeringWishlistService
             .Evaluate(wishlistSnapshot, state)
@@ -160,8 +222,8 @@ public sealed class SpecializedVisionService
         Volatile.Write(ref _lastMissionScan, parsed);
         InvokeStateChangedSafe();
 
-        if (speakSummary && cfg.AiSpeakReplies && _alertSpeech is not null && !string.IsNullOrWhiteSpace(parsed.Summary))
-            _alertSpeech.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(parsed.Summary, cfg.InterfaceLanguage));
+        if (speakSummary && speakReplies && _alertSpeech is not null && !string.IsNullOrWhiteSpace(parsed.Summary))
+            SpeakVisionSummaryIfAllowed(parsed.Summary, state, interfaceLanguage);
 
         return (true, parsed.Summary, parsed);
     }
@@ -173,7 +235,19 @@ public sealed class SpecializedVisionService
         bool speakSummary = false,
         CancellationToken ct = default)
     {
-        var cfg = _configService.Current;
+        bool aiEnabled;
+        bool speakReplies;
+        string interfaceLanguage;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            aiEnabled = cfg.EnableAiCopilot;
+            speakReplies = cfg.AiSpeakReplies;
+            interfaceLanguage = cfg.InterfaceLanguage;
+        }
+        if (!aiEnabled)
+            return (false, "COVAS AI is disabled in Settings.", null);
+
         var state = _fileWatcher.State;
 
         string systemPrompt =
@@ -195,10 +269,32 @@ public sealed class SpecializedVisionService
         RecordPioneerScanResult(parsed);
         InvokeStateChangedSafe();
 
-        if (speakSummary && cfg.AiSpeakReplies && _alertSpeech is not null && !string.IsNullOrWhiteSpace(parsed.Summary))
-            _alertSpeech.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(parsed.Summary, cfg.InterfaceLanguage));
+        if (speakSummary && speakReplies && _alertSpeech is not null && !string.IsNullOrWhiteSpace(parsed.Summary))
+            SpeakVisionSummaryIfAllowed(parsed.Summary, state, interfaceLanguage);
 
         return (true, parsed.Summary, parsed);
+    }
+
+    private void SpeakVisionSummaryIfAllowed(string summary, ShipState state, string interfaceLanguage)
+    {
+        if (_alertSpeech is null)
+            return;
+
+        if (StreamerPrivacy?.GetSettingsSnapshot() is { } privacy &&
+            StreamerPrivacyService.ShouldRedact(privacy, "tts"))
+        {
+            if (privacy.HideLocation || privacy.HideCredits)
+                return;
+            string redacted = StreamerPrivacyService.RedactFreeText(summary, state, privacy, "tts");
+            string normRedacted = AiTextUtilities.NormalizeTextForSpeech(redacted, interfaceLanguage);
+            if (!string.IsNullOrWhiteSpace(normRedacted))
+                _alertSpeech.SpeakCustomText(normRedacted);
+            return;
+        }
+
+        string norm = AiTextUtilities.NormalizeTextForSpeech(summary, interfaceLanguage);
+        if (!string.IsNullOrWhiteSpace(norm))
+            _alertSpeech.SpeakCustomText(norm);
     }
 
     /// <summary>
@@ -231,8 +327,14 @@ public sealed class SpecializedVisionService
         if (_discord is null)
             return Task.FromResult((false, "Discord service unavailable."));
 
-        var cfg = _configService.Current;
-        if (!cfg.EnableDiscord || string.IsNullOrWhiteSpace(cfg.DiscordWebhookUrl))
+        bool discordEnabled;
+        bool hasWebhook;
+        lock (ConfigService.StateSyncRoot)
+        {
+            discordEnabled = _configService.Current.EnableDiscord;
+            hasWebhook = !string.IsNullOrWhiteSpace(_configService.Current.DiscordWebhookUrl);
+        }
+        if (!discordEnabled || !hasWebhook)
             return Task.FromResult((false, "Discord integration is disabled or Webhook URL is empty."));
 
         var found = SavedPioneerFinds.FirstOrDefault(i => string.Equals(i.Id, itemId.Trim(), StringComparison.OrdinalIgnoreCase));
@@ -252,7 +354,7 @@ public sealed class SpecializedVisionService
             Volatile.Write(ref _savedPioneerFinds, empty);
             Volatile.Write(ref _lastPioneerScan, null);
         }
-        PersistFinds(empty);
+        PersistLatestFinds();
         InvokeStateChangedSafe();
     }
 
@@ -361,7 +463,7 @@ public sealed class SpecializedVisionService
                 raw.Title,
                 raw.RewardType,
                 mats,
-                raw.Credits,
+                Math.Max(0, raw.Credits),
                 Math.Round(Math.Max(0, raw.DistanceLy), 2),
                 wishlistHit,
                 validStack,
@@ -503,35 +605,66 @@ public sealed class SpecializedVisionService
         }
 
         if (toPersist is not null)
-            PersistFinds(toPersist);
+            PersistLatestFinds();
     }
 
-    private IReadOnlyList<PioneerShopItem> LoadFindsFromDisk()
+    private static IReadOnlyList<PioneerShopItem> LoadFindsFromDiskUnsafe(string findsPath)
     {
-        lock (_ioLock)
+        try
         {
-            try
-            {
-                if (!File.Exists(_findsFilePath))
-                    return Array.Empty<PioneerShopItem>();
-
-                string json = File.ReadAllText(_findsFilePath, Encoding.UTF8);
-                var parsed = JsonSerializer.Deserialize<List<PioneerShopItem?>>(json, HttpClientHeaderDefaults.CaseInsensitiveJsonOptions);
-                if (parsed is not { Count: > 0 })
-                    return Array.Empty<PioneerShopItem>();
-
-                var clean = parsed.Where(static i => i is not null).Select(static i => i!).ToList();
-                return clean.Count > 0 ? clean : Array.Empty<PioneerShopItem>();
-            }
-            catch (Exception ex)
-            {
-                AppDiagnosticsLogger.Warn("SpecializedVision", $"Failed to load pioneer-finds.json: {ex.Message}");
+            if (!File.Exists(findsPath))
                 return Array.Empty<PioneerShopItem>();
+
+            string json = File.ReadAllText(findsPath, Encoding.UTF8);
+            var parsed = JsonSerializer.Deserialize<List<PioneerShopItem?>>(json, HttpClientHeaderDefaults.CaseInsensitiveJsonOptions);
+            if (parsed is not { Count: > 0 })
+                return Array.Empty<PioneerShopItem>();
+
+            var clean = new List<PioneerShopItem>(Math.Min(parsed.Count, MaxStoredFinds));
+            foreach (var raw in parsed)
+            {
+                if (raw is null)
+                    continue;
+                clean.Add(new PioneerShopItem(
+                    string.IsNullOrWhiteSpace(raw.Id) ? Guid.NewGuid().ToString("N")[..12] : raw.Id,
+                    string.IsNullOrWhiteSpace(raw.ShopKind) ? "pioneer" : raw.ShopKind,
+                    raw.ItemName ?? "",
+                    Math.Clamp(raw.Grade, 0, 5),
+                    raw.Modifications ?? "",
+                    Math.Max(0, raw.PriceCredits),
+                    raw.StarSystem ?? "",
+                    raw.StationName ?? "",
+                    raw.DiscoveredAtUtc));
+                if (clean.Count >= MaxStoredFinds)
+                    break;
             }
+            return clean.Count > 0 ? clean : Array.Empty<PioneerShopItem>();
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("SpecializedVision", $"Failed to load pioneer-finds.json: {ex.Message}");
+            return Array.Empty<PioneerShopItem>();
         }
     }
 
-    private void PersistFinds(IReadOnlyList<PioneerShopItem> items)
+    private void PersistLatestFinds()
+    {
+        lock (_ioLock)
+        {
+            string dir;
+            string path;
+            IReadOnlyList<PioneerShopItem> items;
+            lock (_sync)
+            {
+                dir = _storageDir;
+                path = _findsFilePath;
+                items = Volatile.Read(ref _savedPioneerFinds);
+            }
+            WriteFindsUnsafe(dir, path, items);
+        }
+    }
+
+    private static void WriteFindsUnsafe(string dir, string path, IReadOnlyList<PioneerShopItem> items)
     {
         string json;
         try
@@ -544,17 +677,14 @@ public sealed class SpecializedVisionService
             return;
         }
 
-        lock (_ioLock)
+        try
         {
-            try
-            {
-                Directory.CreateDirectory(_storageDir);
-                JournalEventHelpers.AtomicWriteUtf8File(_findsFilePath, json);
-            }
-            catch (Exception ex)
-            {
-                AppDiagnosticsLogger.Warn("SpecializedVision", $"Failed to save pioneer-finds.json: {ex.Message}");
-            }
+            Directory.CreateDirectory(dir);
+            JournalEventHelpers.AtomicWriteUtf8File(path, json);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("SpecializedVision", $"Failed to save pioneer-finds.json: {ex.Message}");
         }
     }
 
@@ -682,7 +812,7 @@ public sealed class SpecializedVisionService
             return 0;
 
         if (el.ValueKind == JsonValueKind.Number)
-            return Math.Clamp((int)ReadLong(obj, prop), 0, 5);
+            return (int)Math.Clamp(ReadLong(obj, prop), 0L, 5L);
 
         if (el.ValueKind == JsonValueKind.String)
         {

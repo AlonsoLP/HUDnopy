@@ -80,7 +80,7 @@ internal sealed partial class TelemetryStateEngine
             var updated = new Dictionary<string, MissionItem>(StringComparer.OrdinalIgnoreCase);
             DateTimeOffset snapshotTime = data.TryGetProperty("timestamp", out var timestamp) &&
                 timestamp.ValueKind == JsonValueKind.String &&
-                DateTimeOffset.TryParse(timestamp.GetString(), out var parsedTimestamp)
+                DateTimeOffset.TryParse(timestamp.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedTimestamp)
                     ? parsedTimestamp
                     : _timeProvider.GetUtcNow();
             foreach (var missionData in active.EnumerateArray())
@@ -179,7 +179,7 @@ internal sealed partial class TelemetryStateEngine
                 mission.Reward = reward;
             if (data.TryGetProperty("Expiry", out var expiryProperty) &&
                 expiryProperty.ValueKind == JsonValueKind.String &&
-                DateTimeOffset.TryParse(expiryProperty.GetString(), out var expiry))
+                DateTimeOffset.TryParse(expiryProperty.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var expiry))
                 mission.Expiry = expiry;
 
             _activeMissions[missionId] = mission;
@@ -568,6 +568,7 @@ internal sealed partial class TelemetryStateEngine
         {
             using var doc = JsonDocument.Parse(line);
             var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return;
             if (!root.TryGetProperty("event", out var evtProp) || evtProp.ValueKind != JsonValueKind.String) return;
 
             string evt = evtProp.GetString() ?? "";
@@ -582,7 +583,7 @@ internal sealed partial class TelemetryStateEngine
             string ts;
             if (root.TryGetProperty("timestamp", out var tsProp) &&
                 tsProp.ValueKind == JsonValueKind.String &&
-                DateTimeOffset.TryParse(tsProp.GetString(), out var parsedTimestamp))
+                DateTimeOffset.TryParse(tsProp.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedTimestamp))
             {
                 eventTimestamp = parsedTimestamp;
                 ts = parsedTimestamp.ToLocalTime().ToString("HH:mm:ss");
@@ -778,6 +779,7 @@ internal sealed partial class TelemetryStateEngine
 
                 case "Music":
                     if (root.TryGetProperty("MusicTrack", out var musicTrack) &&
+                        musicTrack.ValueKind == JsonValueKind.String &&
                         string.Equals(musicTrack.GetString(), "MainMenu", StringComparison.OrdinalIgnoreCase))
                     {
                         _journalSessionActive = false;
@@ -2489,11 +2491,25 @@ internal sealed partial class TelemetryStateEngine
             case "CarrierBankTransfer":
             case "CarrierDepositFuel":
             case "CarrierDockingPermission":
+            case "CarrierNameChange":
             case "CarrierNameChanged":
             case "CarrierDecommission":
             case "CarrierCancelDecommission":
             case "CarrierCrewServices":
             case "CarrierTradeOrder":
+            case "AsteroidCracked":
+            case "CrewAssign":
+            case "CrewFire":
+            case "CrewHire":
+            case "LaunchFighter":
+            case "FighterDestroyed":
+            case "Interdicted":
+            case "HeatWarning":
+            case "HeatDamage":
+            case "DockingRequested":
+            case "SupercruiseEntry":
+            case "FuelScoop":
+            case "StoredShips":
             case "RedeemVoucher":
             case "Bounty":
             case "FactionKillBond":
@@ -2531,17 +2547,23 @@ internal sealed partial class TelemetryStateEngine
                 return true;
 
             case "Music":
-                return root.TryGetProperty("MusicTrack", out var musicTrack) &&
+                return root.ValueKind == JsonValueKind.Object &&
+                    root.TryGetProperty("MusicTrack", out var musicTrack) &&
+                    musicTrack.ValueKind == JsonValueKind.String &&
                     musicTrack.GetString() is string mt &&
                     (string.Equals(mt, "MainMenu", StringComparison.OrdinalIgnoreCase) ||
                      mt.Contains("Thargoid", StringComparison.OrdinalIgnoreCase));
 
             case "StartJump":
-                return root.TryGetProperty("JumpType", out var jtProp) &&
+                return root.ValueKind == JsonValueKind.Object &&
+                    root.TryGetProperty("JumpType", out var jtProp) &&
+                    jtProp.ValueKind == JsonValueKind.String &&
                     string.Equals(jtProp.GetString(), "Hyperspace", StringComparison.OrdinalIgnoreCase);
 
             case "Repair":
                 {
+                    if (root.ValueKind != JsonValueKind.Object)
+                        return false;
                     if (JournalEventHelpers.IsLifeSupportRepair(root))
                         return true;
                     if (root.TryGetProperty("Items", out var rItems) && rItems.ValueKind == JsonValueKind.Array && rItems.GetArrayLength() > 0)

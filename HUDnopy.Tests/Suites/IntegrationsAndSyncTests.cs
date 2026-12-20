@@ -1134,7 +1134,7 @@ internal static partial class Program
             });
             using (var inaraHttp = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(5)))
             {
-                var inara = new InaraSyncClient(inaraHttp, cfg, watcher, () => false, () => CancellationToken.None, _ => { });
+                var inara = new InaraSyncClient(inaraHttp, cfg, watcher, () => false, () => CancellationToken.None);
                 var (profOk, thirdPartyProf, _) = await inara.FetchCommanderProfileAsync("OtherCmdr");
                 Assert(profOk && thirdPartyProf?.CommanderName == "OtherCmdr" && watcher.State.InaraProfile?.CommanderName == "AlonsoLP",
                     "FetchCommanderProfileAsync for a third-party commander must NOT overwrite active commander's InaraProfile.");
@@ -1148,6 +1148,26 @@ internal static partial class Program
                        inaraPostedBody.Contains("setCommanderRankEngineer", StringComparison.Ordinal) &&
                        inaraPostedBody.Contains("addCommanderTravelCarrierJump", StringComparison.Ordinal),
                     $"Inara flush must serialize flat live EngineerProgress and CarrierJump events, got body '{inaraPostedBody}'.");
+
+                inaraPostedBody = "";
+                using var locDoc = JsonDocument.Parse("""{"event":"Location","StarSystem":"Sol","StarPos":[0.0,0.0,0.0],"StationName":"Abraham Lincoln","MarketID":128666762}""");
+                inara.EnqueueEvents(new GameJournalEvent("Location", DateTimeOffset.UtcNow, locDoc.RootElement.Clone()), watcher.State);
+                string? locFlushStatus = await inara.FlushQueueAsync(cfg.Current, watcher.State, CancellationToken.None, allowDuringDispose: true);
+                Assert(!string.IsNullOrWhiteSpace(locFlushStatus) &&
+                       inaraPostedBody.Contains("\"eventName\":\"setCommanderTravelLocation\"", StringComparison.Ordinal) &&
+                       inaraPostedBody.Contains("\"stationName\":\"Abraham Lincoln\"", StringComparison.Ordinal) &&
+                       inaraPostedBody.Contains("\"marketID\":128666762", StringComparison.Ordinal) &&
+                       !inaraPostedBody.Contains("addCommanderTravelLocation", StringComparison.Ordinal),
+                    $"Inara Location event must serialize 'setCommanderTravelLocation' (not invalid 'addCommanderTravelLocation'), got body '{inaraPostedBody}'.");
+
+                inaraPostedBody = "";
+                var inaraSeed = new InaraSyncClient(inaraHttp, cfg, watcher, () => false, () => CancellationToken.None);
+                inaraSeed.EnsureManualSyncSeed(watcher.State);
+                string? seedFlushStatus = await inaraSeed.FlushQueueAsync(cfg.Current, watcher.State, CancellationToken.None);
+                Assert(!string.IsNullOrWhiteSpace(seedFlushStatus) &&
+                       inaraPostedBody.Contains("\"eventName\":\"setCommanderTravelLocation\"", StringComparison.Ordinal) &&
+                       !inaraPostedBody.Contains("addCommanderTravelLocation", StringComparison.Ordinal),
+                    $"Inara EnsureManualSyncSeed must serialize 'setCommanderTravelLocation', got body '{inaraPostedBody}'.");
             }
 
             // 4. SpanshSystemDataService: has_neutron + CSV arrival/fuel/quoted fields
@@ -1554,7 +1574,7 @@ internal static partial class Program
                 });
                 using (var inaraHttp2 = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(5)))
                 {
-                    var inara2 = new InaraSyncClient(inaraHttp2, csCfg, csWatcher, () => false, () => CancellationToken.None, _ => { });
+                    var inara2 = new InaraSyncClient(inaraHttp2, csCfg, csWatcher, () => false, () => CancellationToken.None);
                     using var srvCargoDoc = JsonDocument.Parse("""{"event":"Cargo","Vessel":"SRV","Inventory":[{"Name":"gold","Count":2}]}""");
                     inara2.EnqueueEvents(new GameJournalEvent("Cargo", DateTimeOffset.UtcNow, srvCargoDoc.RootElement.Clone()), csWatcher.State);
                     Assert(await inara2.FlushQueueAsync(csCfg.Current, csWatcher.State, CancellationToken.None) is null,
@@ -2369,5 +2389,236 @@ internal static partial class Program
             galnet.SetArticlesForTest([new GalnetArticle("g1", "2026-12-10", "Headline", "Body")]);
             Assert(galnetSubs == 1, "GalnetService.ArticlesUpdated must isolate failing subscribers.");
         }
+
+        // B6-P2.1 EddnSyncClient: FSSAllBodiesFound uses SystemName (not StarSystem) and requires SystemAddress
+        var fssMsg = new Dictionary<string, object?>();
+        EddnSyncClient.AugmentJournalMessage(
+            fssMsg,
+            "https://eddn.edcd.io/schemas/fssallbodiesfound/1",
+            new ShipState { CurrentSystem = "Colonia", SystemAddress = "3238296097059", StarPos = [-9530.5, -910.28, 19808.12] });
+        Assert(fssMsg.ContainsKey("SystemName") &&
+               !fssMsg.ContainsKey("StarSystem") &&
+               fssMsg.TryGetValue("SystemAddress", out object? fssAddr) && fssAddr is long,
+            "EddnSyncClient FSSAllBodiesFound must inject SystemName (not StarSystem) and SystemAddress.");
+        int noAddrHits = 0;
+        using (new MockHttpScope(_ => { Interlocked.Increment(ref noAddrHits); return new HttpResponseMessage(HttpStatusCode.OK); }))
+        using (var eddnAddrHttp = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(5)))
+        {
+            var eddnAddrClient = new EddnSyncClient(eddnAddrHttp, () => false, _ => { });
+            using var noAddrDoc = JsonDocument.Parse("""{"event":"FSDJump","StarSystem":"Sol","StarPos":[0,0,0]}""");
+            await eddnAddrClient.SendJournalEventAsync(
+                new GameJournalEvent("FSDJump", DateTimeOffset.UtcNow, noAddrDoc.RootElement.Clone()),
+                "https://eddn.edcd.io/schemas/journal/1",
+                new ShipState { CurrentSystem = "Sol", SystemAddress = "" },
+                CancellationToken.None);
+            Assert(noAddrHits == 0, "EddnSyncClient must drop non-DockingGranted events missing SystemAddress.");
+        }
+        using (var longAddrDoc = JsonDocument.Parse("""{"SystemAddress":9007199254740993}"""))
+        {
+            var sanitizedLong = CommunitySyncHelpers.SanitizeElementToDictionary(longAddrDoc.RootElement);
+            Assert(sanitizedLong.TryGetValue("SystemAddress", out object? rawLongAddr) &&
+                   rawLongAddr is long exactAddr &&
+                   exactAddr == 9007199254740993L,
+                "CommunitySyncHelpers.SanitizeElementToDictionary must preserve 64-bit SystemAddress as exact boxed long.");
+        }
+
+        // B6-P2.2 CommunitySyncService: global Streamer Privacy pauses live syncs
+        cfg.Current.EnableEdsmSync = true;
+        cfg.Current.EnableInaraSync = true;
+        cfg.Current.EdsmApiKey = "edsm-key";
+        cfg.Current.InaraApiKey = "inara-key";
+        cfg.Current.StreamerPrivacyEnabled = true;
+        cfg.Current.StreamerPrivacyScope = "global";
+        cfg.Current.StreamerPrivacyHideLocation = true;
+        using (var commPriv = new CommunitySyncService(cfg, watcher, hub))
+        {
+            var (edsmPrivOk, edsmPrivMsg) = await commPriv.SyncEdsmAsync();
+            var (inaraPrivOk, inaraPrivMsg) = await commPriv.SyncInaraAsync();
+            Assert(!edsmPrivOk && edsmPrivMsg.Contains("Privacy", StringComparison.OrdinalIgnoreCase) &&
+                   !inaraPrivOk && inaraPrivMsg.Contains("Privacy", StringComparison.OrdinalIgnoreCase),
+                $"CommunitySyncService must pause syncs under global Streamer Privacy (edsm='{edsmPrivMsg}', inara='{inaraPrivMsg}').");
+        }
+
+        // B6-P2.3 EdsmSyncClient: EnqueueEvent must NOT overwrite cross-system metadata on systemMismatch
+        using (var edsmMmHttp = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(5)))
+        {
+            var edsmMm = new EdsmSyncClient(edsmMmHttp, cfg, watcher, () => false, () => CancellationToken.None, _ => { });
+            using var mmDoc = JsonDocument.Parse("""{"event":"Scan","StarSystem":"OldSystem","SystemAddress":12345}""");
+            string capturedEdsmBody = "";
+            using (new MockHttpScope(req =>
+            {
+                capturedEdsmBody = req.Content is not null ? req.Content.ReadAsStringAsync().GetAwaiter().GetResult() : "";
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"msgnum":100}""", Encoding.UTF8, "application/json")
+                };
+            }))
+            {
+                edsmMm.EnqueueEvent(
+                    new GameJournalEvent("Scan", DateTimeOffset.UtcNow, mmDoc.RootElement.Clone()),
+                    new ShipState { CurrentSystem = "NewSystem", SystemAddress = "99999", StarPos = [1, 2, 3], StationName = "WrongStation", RawFlags = (uint)EliteStatusFlags.Docked });
+                await edsmMm.FlushQueueAsync(cfg.Current, new ShipState { CommanderName = "Tester", CurrentSystem = "NewSystem" }, CancellationToken.None);
+            }
+            string decodedEdsmBody = Uri.UnescapeDataString(capturedEdsmBody);
+            Assert(!decodedEdsmBody.Contains("NewSystem", StringComparison.Ordinal) &&
+                   !decodedEdsmBody.Contains("WrongStation", StringComparison.Ordinal),
+                $"EdsmSyncClient.EnqueueEvent must not inject mismatched system metadata (body='{decodedEdsmBody}').");
+        }
+
+        // B6-P2.4 InaraSyncClient: EnsureManualSyncSeed skips 0 CR when game not detected; BuildDeepLink(null); sentinel rejection
+        Assert(InaraSyncClient.BuildDeepLink(null, "Sol").Contains("search=Sol", StringComparison.Ordinal),
+            "InaraSyncClient.BuildDeepLink(null, ...) must not throw.");
+        using (var inaraP2Http = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(5)))
+        {
+            var inaraP2 = new InaraSyncClient(inaraP2Http, cfg, watcher, () => false, () => CancellationToken.None);
+            var (badCmdrOk, _, _) = await inaraP2.FetchCommanderProfileAsync("CMDR DESCONOCIDO");
+            Assert(!badCmdrOk, "InaraSyncClient.FetchCommanderProfileAsync must reject sentinel commander names.");
+
+            string capturedInaraSeed = "";
+            using (new MockHttpScope(req =>
+            {
+                capturedInaraSeed = req.Content is not null ? req.Content.ReadAsStringAsync().GetAwaiter().GetResult() : "";
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"header":{"eventStatus":200},"events":[]}""", Encoding.UTF8, "application/json")
+                };
+            }))
+            {
+                var offState = new ShipState { CommanderName = "Tester", CurrentSystem = "Sol", Credits = 0, IsGameDetected = false };
+                inaraP2.EnsureManualSyncSeed(offState);
+                await inaraP2.FlushQueueAsync(cfg.Current, offState, CancellationToken.None);
+            }
+            Assert(!capturedInaraSeed.Contains("setCommanderCredits", StringComparison.Ordinal),
+                $"Inara EnsureManualSyncSeed must not overwrite balance with 0 CR when game is not detected (body='{capturedInaraSeed}').");
+        }
+
+        // B6-P2.5 SpanshSystemDataService: jobId validation & ParseCarrierSearchResults skips leading nulls before Take(5)
+        Assert(!SpanshSystemDataService.IsSafeSpanshJobId("..") &&
+               !SpanshSystemDataService.IsSafeSpanshJobId("abc/def") &&
+               SpanshSystemDataService.IsSafeSpanshJobId("ABCD-1234_xy"),
+            "SpanshSystemDataService.IsSafeSpanshJobId must reject path traversal tokens.");
+        using (var carriersDoc = JsonDocument.Parse(
+            """{"results":[{"name":"X1Y-2Z3","system_name":"Sol","distance":1.5,"services":[null,null,null,null,null,{"name":"Repair"},{"name":"Refuel"}]}]}"""))
+        {
+            var carriers = SpanshSystemDataService.ParseCarrierSearchResults(carriersDoc.RootElement);
+            Assert(carriers.Count == 1 && carriers[0].ServicesSummary.Contains("Repair", StringComparison.Ordinal),
+                $"Spansh ParseCarrierSearchResults must filter nulls before Take(5) (got '{carriers.FirstOrDefault()?.ServicesSummary}').");
+        }
+
+        // B6-P2.6 SpanshFactionsDumpService: DownloadOrUpdateAsync returns IsDownloading == false
+        cfg.Current.EnableSpanshFactionsDump = true;
+        using (new MockHttpScope(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError)))
+        using (var fDumpP2 = new SpanshFactionsDumpService(cfg, cacheDirectory: Path.Combine(scope.Path, "spansh-factions-p2")))
+        {
+            var (dlOk, dlStatus, _) = await fDumpP2.DownloadOrUpdateAsync(force: true);
+            Assert(!dlOk && !dlStatus.IsDownloading,
+                "SpanshFactionsDumpService.DownloadOrUpdateAsync must return IsDownloading == false after completion/failure.");
+        }
+
+        // B6-P2.7 EdastroCanonnService: BOM headerless DSSA CSV preserves first row
+        var bomDssa = EdastroCanonnService.ParseDssaPoiCsv("\uFEFFDSSAcarrier,Q1A-2B3,Alpha [Q1A-2B3] (Inner Orion Spur),10,20,30,Sol\n");
+        Assert(bomDssa.Count == 1 && bomDssa[0].Callsign == "Q1A-2B3",
+            $"EdastroCanonnService.ParseDssaPoiCsv must strip leading UTF-8 BOM (count={bomDssa.Count}).");
+
+        // B6-P2.8 Discord & MobilePush: hideCarrier masks Fleet Carrier callsign & surrogate-safe clamping
+        var (carrierDetails, _) = DiscordIntegrationService.BuildPresenceText(
+            new ShipState
+            {
+                CurrentSystem = "Sol",
+                StationName = "H9M-T4Z",
+                RawFlags = (uint)EliteStatusFlags.Docked,
+                Carrier = new CarrierState { Callsign = "H9M-T4Z", Name = "My Carrier" }
+            },
+            hideLocation: false,
+            hideTargetsAndCmdr: false,
+            hideCarrier: true);
+        Assert(carrierDetails == "Docked at Station",
+            $"Discord BuildPresenceText must mask carrier callsign when hideCarrier is true (got '{carrierDetails}').");
+        string clampedEmoji = DiscordIntegrationService.ClampText("abc😀", 4);
+        Assert(clampedEmoji.Length == 3 && !char.IsHighSurrogate(clampedEmoji[^1]),
+            $"Discord ClampText must not split UTF-16 surrogate pairs (len={clampedEmoji.Length}).");
+
+        // B6-P2.9 GalpediaService: TrimSummary has no off-by-one and does not split surrogates
+        var trimMethod = typeof(GalpediaService).GetMethod("TrimSummary", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        Assert(trimMethod is not null, "GalpediaService.TrimSummary must exist.");
+        string trimmedDot = (string)trimMethod!.Invoke(null, ["1234567890. End", 10])!;
+        string trimmedEmoji = (string)trimMethod.Invoke(null, ["123456789😀x", 10])!;
+        Assert(trimmedDot.Length <= 11 && !trimmedDot.EndsWith("90.", StringComparison.Ordinal) &&
+               !char.IsHighSurrogate(trimmedEmoji[^2]),
+            $"Galpedia TrimSummary off-by-one/surrogate guard failed (dot='{trimmedDot}', emoji='{trimmedEmoji}').");
+
+        // B6-R2.1..B6-R2.7 Block 6 second-pass re-audit regression contracts & behavioral tests
+        // 1. Inara per-event HTTP 500 backoff escalates once per batch without resetting _consecutiveFailures
+        bool prevInaraEnabled = cfg.Current.EnableInaraSync;
+        string prevInaraKey = cfg.Current.InaraApiKey;
+        try
+        {
+            cfg.Current.EnableInaraSync = true;
+            cfg.Current.InaraApiKey = "test-inara-key";
+            var failsField = typeof(InaraSyncClient).GetField("_consecutiveFailures", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+            var stLive = new ShipState { CommanderName = "Tester", CurrentSystem = "Sol", Credits = 123456, IsGameDetected = true };
+            string? flushMsg;
+            int failsAfterBatch;
+            using (new MockHttpScope(_ => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"header":{"eventStatus":200},"events":[{"eventStatus":500,"eventStatusText":"err"},{"eventStatus":500,"eventStatusText":"err"}]}""", Encoding.UTF8, "application/json")
+            }))
+            using (var inaraBackoffHttp = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(5)))
+            {
+                var inaraBackoff = new InaraSyncClient(inaraBackoffHttp, cfg, watcher, () => false, () => CancellationToken.None);
+                inaraBackoff.EnsureManualSyncSeed(stLive);
+                flushMsg = await inaraBackoff.FlushQueueAsync(cfg.Current, stLive, CancellationToken.None);
+                failsAfterBatch = (int)failsField.GetValue(inaraBackoff)!;
+            }
+            Assert(failsAfterBatch == 1, $"Inara per-event 500 batch must increment _consecutiveFailures exactly once per HTTP response (got {failsAfterBatch}, flushMsg='{flushMsg}').");
+        }
+        finally
+        {
+            cfg.Current.EnableInaraSync = prevInaraEnabled;
+            cfg.Current.InaraApiKey = prevInaraKey;
+        }
+
+        // 2. FrontierCapiService.AuthorizeAsync rejects immediately when EnableFrontierCapi is false
+        cfg.Current.EnableFrontierCapi = false;
+        using (var capiDisabled = new FrontierCapiService(cfg, watcher, new GameEventHub()))
+        {
+            var (authOk, _) = await capiDisabled.AuthorizeAsync();
+            Assert(!authOk, "FrontierCapiService.AuthorizeAsync must reject when EnableFrontierCapi is false.");
+        }
+
+        // 3. CommunitySyncService blocks background auto-fetches under global Streamer Privacy & SetEdsmSystemCommentAsync in Replay Mode
+        string b6CommSvcCs = ReadRepoTextCached("HUDnopy.Core", "Services", "CommunitySync", "CommunitySyncService.cs");
+        Assert(b6CommSvcCs.Contains("cfg.EnableEdsmSync && !ShouldPauseEddnOrEdsm(privacy)", StringComparison.Ordinal) &&
+               (b6CommSvcCs.Contains("cfg.EnableInaraSync &&\n                !ShouldPauseInara(privacy)", StringComparison.Ordinal) ||
+                b6CommSvcCs.Contains("cfg.EnableInaraSync &&\r\n                !ShouldPauseInara(privacy)", StringComparison.Ordinal)),
+            "CommunitySyncService must guard background EDSM/Inara auto-fetches with Streamer Privacy checks.");
+        Assert(b6CommSvcCs.Contains("if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode)\n            return Task.FromResult(false);", StringComparison.Ordinal) ||
+               b6CommSvcCs.Contains("if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode)\r\n            return Task.FromResult(false);", StringComparison.Ordinal),
+            "CommunitySyncService.SetEdsmSystemCommentAsync must block calls during Replay Mode.");
+
+        // 4. EliteBgsWatchlistService Replay Mode isolation & monotonic cooldowns
+        string b6EbgsCs = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "EliteBgsWatchlistService.cs");
+        string b6CapiCs = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "FrontierCapiService.cs");
+        string b6PushCs = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "MobilePushNotificationService.cs");
+        string b6RavenCs = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "RavenColonialService.cs");
+        Assert(b6EbgsCs.Contains("_fileWatcher.IsReplayMode", StringComparison.Ordinal) &&
+               !b6CapiCs.Contains("Interlocked.Exchange(ref _maintenanceUntilTicks", StringComparison.Ordinal) &&
+               !b6PushCs.Contains("Interlocked.Exchange(ref _ntfyCooldownUntilTicks", StringComparison.Ordinal) &&
+               !b6PushCs.Contains("Interlocked.Exchange(ref _telegramCooldownUntilTicks", StringComparison.Ordinal) &&
+               !b6RavenCs.Contains("Interlocked.Exchange(ref _cooldownUntilTicks", StringComparison.Ordinal),
+            "Block 6 services must isolate EliteBGS from Replay Mode and use monotonic ExtendCooldownUntil.");
+
+        // 5. Spansh Drake-Class carrier exclusion, polling opt-in guard, BoundedTimeoutStream thread-safety & Read(Span<byte>)
+        string b6SpanshCs = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "SpanshSystemDataService.cs");
+        string b6SpanshRoutesCs = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "SpanshSystemDataService.Routes.cs");
+        string b6FactionsCs = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "SpanshFactionsDumpService.cs");
+        Assert(b6SpanshCs.Contains("IsFleetCarrierStationType(", StringComparison.Ordinal) &&
+               b6SpanshRoutesCs.Contains("IsFleetCarrierStationType(st.Type)", StringComparison.Ordinal) &&
+               b6SpanshRoutesCs.Contains("IsFleetCarrierStationType(stType)", StringComparison.Ordinal) &&
+               b6SpanshRoutesCs.Contains("if (!_configService.Current.EnableSpanshSystemData)", StringComparison.Ordinal) &&
+               b6SpanshCs.Contains("if (_state.Status == SpanshSystemDataStatus.Loading)", StringComparison.Ordinal) &&
+               !b6FactionsCs.Contains("_reusableCts.TryReset()", StringComparison.Ordinal) &&
+               b6FactionsCs.Contains("public override int Read(Span<byte> buffer)", StringComparison.Ordinal),
+            "Spansh services must exclude Drake-Class carriers, re-check opt-in in polling, exit Loading on Replay, and avoid TryReset() in BoundedTimeoutStream.");
     }
 }

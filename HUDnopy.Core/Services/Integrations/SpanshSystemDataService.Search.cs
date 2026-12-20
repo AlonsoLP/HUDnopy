@@ -68,23 +68,24 @@ public sealed partial class SpanshSystemDataService
     {
         if (!forceRefresh && _searchCache.TryGetValue(key, out var entry))
         {
-            if (_timeProvider.GetUtcNow() < entry.ExpiresAtUtc && entry.Payload is List<T> typed)
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            if (now < entry.ExpiresAtUtc && entry.Payload is List<T> typed)
             {
                 results = new List<T>(typed);
                 message = entry.Message;
                 return true;
             }
-            if (_timeProvider.GetUtcNow() >= entry.ExpiresAtUtc)
-                _searchCache.TryRemove(key, out _);
+            if (now >= entry.ExpiresAtUtc)
+                _searchCache.TryRemove(KeyValuePair.Create(key, entry));
         }
         results = default!;
         message = "";
         return false;
     }
 
-    private void StoreCachedSearch<T>(string key, List<T> results, string message, TimeSpan ttl)
+    private void StoreCachedSearch<T>(string key, List<T> results, string message, TimeSpan ttl, int expectedCacheGen)
     {
-        if (!IsEnabled)
+        if (!IsEnabled || Volatile.Read(ref _cacheGeneration) != expectedCacheGen)
             return;
 
         DateTimeOffset now = _timeProvider.GetUtcNow();
@@ -93,12 +94,21 @@ public sealed partial class SpanshSystemDataService
         {
             try
             {
-                foreach (string k in _searchCache.Where(kv => now >= kv.Value.ExpiresAtUtc).Select(static kv => kv.Key).ToList())
-                    _searchCache.TryRemove(k, out _);
+                foreach (var kv in _searchCache)
+                {
+                    if (now >= kv.Value.ExpiresAtUtc)
+                        _searchCache.TryRemove(kv);
+                }
                 if (_searchCache.Count >= MaxSearchCacheEntries)
                 {
-                    foreach (string k in _searchCache.OrderBy(static kv => kv.Value.CachedAtUtc).Take(32).Select(static kv => kv.Key).ToList())
-                        _searchCache.TryRemove(k, out _);
+                    int removed = 0;
+                    foreach (var kv in _searchCache)
+                    {
+                        if (removed >= 32)
+                            break;
+                        if (_searchCache.TryRemove(kv))
+                            removed++;
+                    }
                 }
             }
             finally
@@ -106,7 +116,8 @@ public sealed partial class SpanshSystemDataService
                 Volatile.Write(ref _searchCachePruneLock, 0);
             }
         }
-        _searchCache[key] = new CachedSearchEntry(new List<T>(results), message, now + ttl, now);
+        if (IsEnabled && Volatile.Read(ref _cacheGeneration) == expectedCacheGen)
+            _searchCache[key] = new CachedSearchEntry(new List<T>(results), message, now + ttl);
     }
 
     public async Task<(bool Success, List<SpanshServiceStationItem> Results, string Message)> SearchNearestServicesAsync(
@@ -160,6 +171,7 @@ public sealed partial class SpanshSystemDataService
         if (requireLargePad)
             filters["has_large_pad"] = new { value = true };
 
+        int startGen = Volatile.Read(ref _cacheGeneration);
         string cacheKey = BuildSearchCacheKey("svc", $"{serviceKey}|{(requireLargePad ? "L" : "ANY")}", referenceSystem, referenceCoords);
         if (TryGetCachedSearch<SpanshServiceStationItem>(cacheKey, forceRefresh, out var cachedList, out string cachedMsg))
             return (true, cachedList, cachedMsg);
@@ -168,7 +180,7 @@ public sealed partial class SpanshSystemDataService
         if (res.Success)
         {
             TimeSpan ttl = serviceKey == "tritium" ? DynamicSearchCacheTtl : StaticSearchCacheTtl;
-            StoreCachedSearch(cacheKey, res.Results, res.Message, ttl);
+            StoreCachedSearch(cacheKey, res.Results, res.Message, ttl, startGen);
         }
         return res;
     }
@@ -189,6 +201,7 @@ public sealed partial class SpanshSystemDataService
         if (string.IsNullOrWhiteSpace(commodityName))
             return (false, new List<SpanshServiceStationItem>(), "Mercancía vacía");
 
+        int startGen = Volatile.Read(ref _cacheGeneration);
         long clampedSupply = Math.Clamp(minSupply, 1, 10_000_000);
         string cacheKey = BuildSearchCacheKey("comm", $"{commodityName.Trim()}|{clampedSupply}|{(requireLargePad ? 1 : 0)}", referenceSystem, referenceCoords);
         if (TryGetCachedSearch<SpanshServiceStationItem>(cacheKey, forceRefresh, out var cachedList, out string cachedMsg))
@@ -206,7 +219,7 @@ public sealed partial class SpanshSystemDataService
 
         var res = await ExecuteStationSearchAsync(filters, referenceSystem, referenceCoords, ct).ConfigureAwait(false);
         if (res.Success)
-            StoreCachedSearch(cacheKey, res.Results, res.Message, DynamicSearchCacheTtl);
+            StoreCachedSearch(cacheKey, res.Results, res.Message, DynamicSearchCacheTtl, startGen);
         return res;
     }
 
@@ -226,6 +239,7 @@ public sealed partial class SpanshSystemDataService
         if (string.IsNullOrWhiteSpace(query))
             return (false, new List<SpanshServiceStationItem>(), "Introduce un nombre de nave o módulo");
 
+        int startGen = Volatile.Read(ref _cacheGeneration);
         string cacheKey = BuildSearchCacheKey("item", $"{(isShip ? "S" : "M")}|{query.Trim()}|{(liYongRuiDiscount ? 1 : 0)}", referenceSystem, referenceCoords);
         if (TryGetCachedSearch<SpanshServiceStationItem>(cacheKey, forceRefresh, out var cachedList, out string cachedMsg))
             return (true, cachedList, cachedMsg);
@@ -241,7 +255,7 @@ public sealed partial class SpanshSystemDataService
 
         var res = await ExecuteStationSearchAsync(filters, referenceSystem, referenceCoords, ct).ConfigureAwait(false);
         if (res.Success)
-            StoreCachedSearch(cacheKey, res.Results, res.Message, DynamicSearchCacheTtl);
+            StoreCachedSearch(cacheKey, res.Results, res.Message, DynamicSearchCacheTtl, startGen);
         return res;
     }
 
@@ -279,13 +293,17 @@ public sealed partial class SpanshSystemDataService
         {
             throw;
         }
+        catch (OperationCanceledException) when (_lifetimeToken.IsCancellationRequested)
+        {
+            return (false, new List<SpanshServiceStationItem>(), "Spansh service disposed.");
+        }
         catch (ObjectDisposedException)
         {
             return (false, new List<SpanshServiceStationItem>(), "Spansh service disposed.");
         }
         catch (Exception ex)
         {
-            return (false, new List<SpanshServiceStationItem>(), $"Spansh: {ex.Message}");
+            return (false, new List<SpanshServiceStationItem>(), $"Spansh: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 
@@ -303,8 +321,8 @@ public sealed partial class SpanshSystemDataService
                 continue;
             string sys = GetStr(item, "system_name") ?? "";
             string sta = GetStr(item, "name") ?? "";
-            double distLy = Math.Round(GetDouble(item, "distance") ?? 0, 1);
-            double distLs = Math.Round(GetDouble(item, "distance_to_arrival") ?? 0, 0);
+            double distLy = Math.Round(Math.Max(0.0, GetDouble(item, "distance") ?? 0), 1);
+            double distLs = Math.Round(Math.Max(0.0, GetDouble(item, "distance_to_arrival") ?? 0), 0);
             bool hasLarge = item.TryGetProperty("has_large_pad", out var lp) && lp.ValueKind == JsonValueKind.True;
             string pad = hasLarge ? "L" : "M/S";
             string type = GetStr(item, "type") ?? "";
@@ -339,6 +357,7 @@ public sealed partial class SpanshSystemDataService
         if (string.IsNullOrWhiteSpace(mineralName))
             return (false, new List<SpanshMiningRingItem>(), "Mineral vacío");
 
+        int startGen = Volatile.Read(ref _cacheGeneration);
         string cleanMineral = mineralName.Trim();
         string cacheKey = BuildSearchCacheKey("mining", cleanMineral, referenceSystem, referenceCoords);
         if (TryGetCachedSearch<SpanshMiningRingItem>(cacheKey, forceRefresh, out var cachedList, out string cachedMsg))
@@ -391,7 +410,7 @@ public sealed partial class SpanshSystemDataService
                         continue;
                     string sys = GetStr(item, "system_name") ?? "";
                     string bName = GetStr(item, "name") ?? "";
-                    double distLy = Math.Round(GetDouble(item, "distance") ?? 0, 1);
+                    double distLy = Math.Round(Math.Max(0.0, GetDouble(item, "distance") ?? 0), 1);
 
                     string ringName = bName;
                     string ringType = "";
@@ -430,12 +449,16 @@ public sealed partial class SpanshSystemDataService
                 }
             }
             string msg = $"Spansh: {list.Count}";
-            StoreCachedSearch(cacheKey, list, msg, StaticSearchCacheTtl);
+            StoreCachedSearch(cacheKey, list, msg, StaticSearchCacheTtl, startGen);
             return (true, list, msg);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
+        }
+        catch (OperationCanceledException) when (_lifetimeToken.IsCancellationRequested)
+        {
+            return (false, new List<SpanshMiningRingItem>(), "Spansh service disposed.");
         }
         catch (ObjectDisposedException)
         {
@@ -443,7 +466,7 @@ public sealed partial class SpanshSystemDataService
         }
         catch (Exception ex)
         {
-            return (false, new List<SpanshMiningRingItem>(), $"Spansh: {ex.Message}");
+            return (false, new List<SpanshMiningRingItem>(), $"Spansh: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 
@@ -467,6 +490,7 @@ public sealed partial class SpanshSystemDataService
         if (string.IsNullOrWhiteSpace(cleanQuery))
             return (false, new List<SpanshBodySearchItem>(), "Enter a material or body type.");
 
+        int startGen = Volatile.Read(ref _cacheGeneration);
         double clampedDist = FiniteClamp(maxDistanceLy, 10, 500, 100);
         string cacheKey = BuildSearchCacheKey("bodies", $"{cleanQuery}|{clampedDist.ToString("0", CultureInfo.InvariantCulture)}", referenceSystem, starPos);
         if (TryGetCachedSearch<SpanshBodySearchItem>(cacheKey, forceRefresh, out var cachedList, out string cachedMsg))
@@ -515,21 +539,21 @@ public sealed partial class SpanshSystemDataService
                     string sys = GetStr(b, "system_name") ?? "";
                     string name = GetStr(b, "name") ?? "";
                     string subType = GetStr(b, "subtype") ?? "";
-                    double dist = Math.Round(GetDouble(b, "distance") ?? 0, 1);
-                    double? grav = GetDouble(b, "gravity") is double g ? Math.Round(g, 2) : null;
+                    double dist = Math.Round(Math.Max(0.0, GetDouble(b, "distance") ?? 0), 1);
+                    double? grav = GetDouble(b, "gravity") is double g && double.IsFinite(g) && g >= 0 ? Math.Round(g, 2) : null;
                     bool landable = b.TryGetProperty("is_landable", out var lp) && lp.ValueKind == JsonValueKind.True;
 
                     string mats = "";
                     if (b.TryGetProperty("materials", out var mArr) && mArr.ValueKind == JsonValueKind.Array)
                     {
-                        mats = string.Join(", ", mArr.EnumerateArray().Take(4).Select(static m =>
+                        mats = string.Join(", ", mArr.EnumerateArray().Select(static m =>
                         {
                             if (m.ValueKind != JsonValueKind.Object)
                                 return "";
                             string mn = GetStr(m, "name") ?? "";
-                            double pct = GetDouble(m, "share") ?? 0;
+                            double pct = Math.Max(0.0, GetDouble(m, "share") ?? 0);
                             return !string.IsNullOrWhiteSpace(mn) ? $"{mn} {pct:0.0}%" : "";
-                        }).Where(static s => !string.IsNullOrWhiteSpace(s)));
+                        }).Where(static s => !string.IsNullOrWhiteSpace(s)).Take(4));
                     }
 
                     if (!string.IsNullOrWhiteSpace(name))
@@ -538,12 +562,16 @@ public sealed partial class SpanshSystemDataService
             }
 
             string msg = $"Spansh Bodies: {list.Count}";
-            StoreCachedSearch(cacheKey, list, msg, StaticSearchCacheTtl);
+            StoreCachedSearch(cacheKey, list, msg, StaticSearchCacheTtl, startGen);
             return (true, list, msg);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
+        }
+        catch (OperationCanceledException) when (_lifetimeToken.IsCancellationRequested)
+        {
+            return (false, new List<SpanshBodySearchItem>(), "Spansh service disposed.");
         }
         catch (ObjectDisposedException)
         {
@@ -551,7 +579,7 @@ public sealed partial class SpanshSystemDataService
         }
         catch (Exception ex)
         {
-            return (false, new List<SpanshBodySearchItem>(), $"Spansh: {ex.Message}");
+            return (false, new List<SpanshBodySearchItem>(), $"Spansh: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 
@@ -571,6 +599,7 @@ public sealed partial class SpanshSystemDataService
         if (!_configService.Current.EnableSpanshSystemData)
             return (false, new List<SpanshCarrierSearchItem>(), "Spansh API is disabled.");
 
+        int startGen = Volatile.Read(ref _cacheGeneration);
         double clampedDist = FiniteClamp(maxDistanceLy, 25, 2500, 500);
         string cacheKey = BuildSearchCacheKey("carriers", $"{(requiredService ?? "").Trim()}|{clampedDist.ToString("0", CultureInfo.InvariantCulture)}", referenceSystem, starPos);
         if (TryGetCachedSearch<SpanshCarrierSearchItem>(cacheKey, forceRefresh, out var cachedList, out string cachedMsg))
@@ -606,12 +635,16 @@ public sealed partial class SpanshSystemDataService
             using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 4 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
             var list = ParseCarrierSearchResults(doc.RootElement);
             string msg = $"Spansh Carriers: {list.Count}";
-            StoreCachedSearch(cacheKey, list, msg, DynamicSearchCacheTtl);
+            StoreCachedSearch(cacheKey, list, msg, DynamicSearchCacheTtl, startGen);
             return (true, list, msg);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
+        }
+        catch (OperationCanceledException) when (_lifetimeToken.IsCancellationRequested)
+        {
+            return (false, new List<SpanshCarrierSearchItem>(), "Spansh service disposed.");
         }
         catch (ObjectDisposedException)
         {
@@ -619,7 +652,7 @@ public sealed partial class SpanshSystemDataService
         }
         catch (Exception ex)
         {
-            return (false, new List<SpanshCarrierSearchItem>(), $"Spansh: {ex.Message}");
+            return (false, new List<SpanshCarrierSearchItem>(), $"Spansh: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 
@@ -637,7 +670,7 @@ public sealed partial class SpanshSystemDataService
                 continue;
             string callsign = GetStr(st, "name") ?? "";
             string sys = GetStr(st, "system_name") ?? "";
-            double dist = Math.Round(GetDouble(st, "distance") ?? 0, 1);
+            double dist = Math.Round(Math.Max(0.0, GetDouble(st, "distance") ?? 0), 1);
             string updatedRaw = GetStr(st, "updated_at") ?? "";
             string updatedDisp = DateTimeOffset.TryParse(updatedRaw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dt)
                 ? dt.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.CurrentCulture)
@@ -646,14 +679,15 @@ public sealed partial class SpanshSystemDataService
             string servicesSummary = "";
             if (st.TryGetProperty("services", out var svArr) && svArr.ValueKind == JsonValueKind.Array)
             {
-                servicesSummary = string.Join(", ", svArr.EnumerateArray().Take(5)
+                servicesSummary = string.Join(", ", svArr.EnumerateArray()
                     .Select(static s => s.ValueKind switch
                     {
                         JsonValueKind.Object => GetStr(s, "name") ?? "",
                         JsonValueKind.String => s.GetString() ?? "",
                         _ => ""
                     })
-                    .Where(static x => !string.IsNullOrWhiteSpace(x)));
+                    .Where(static x => !string.IsNullOrWhiteSpace(x))
+                    .Take(5));
             }
 
             if (!string.IsNullOrWhiteSpace(callsign))

@@ -48,10 +48,10 @@ public static class AstrophotographyService
 
         var now = (utcNowOverride ?? DateTimeOffset.UtcNow).ToUniversalTime();
         var bodies = state.ExplorationBodies;
-        var byBodyId = new Dictionary<int, ExplorationBodyItem>();
+        var byBodyId = new Dictionary<int, ExplorationBodyItem>(bodies.Count);
         foreach (var b in bodies)
         {
-            if (b.BodyId.HasValue)
+            if (b is not null && b.BodyId.HasValue)
                 byBodyId[b.BodyId.Value] = b;
         }
 
@@ -71,12 +71,17 @@ public static class AstrophotographyService
         foreach (var group in parentGroups)
         {
             var members = group.OrderBy(static m => m.SemiMajorAxisMeters!.Value).ToList();
+            if (members.Count < 2)
+                continue;
             for (int i = 0; i < members.Count; i++)
             {
                 for (int j = i + 1; j < members.Count; j++)
                 {
                     var a = members[i];
                     var b = members[j];
+                    string pairKey = $"{a.BodyName}|{b.BodyName}";
+                    if (emittedSiblingPairs.Contains(pairKey))
+                        continue;
                     if (!TryComputeOrbitalLongitudeDeg(a, now, out double lonA) ||
                         !TryComputeOrbitalLongitudeDeg(b, now, out double lonB))
                     {
@@ -87,7 +92,6 @@ public static class AstrophotographyService
                     double incA = a.OrbitalInclination is double ia && double.IsFinite(ia) ? ia : 0.0;
                     double incB = b.OrbitalInclination is double ib && double.IsFinite(ib) ? ib : 0.0;
                     double incDiff = Math.Abs(incA - incB);
-                    string pairKey = $"{a.BodyName}|{b.BodyName}";
 
                     if (incDiff <= EclipseMaxInclinationDiffDeg)
                     {
@@ -101,9 +105,13 @@ public static class AstrophotographyService
                         {
                             double bestSep = currentSep;
                             int bestMin = -1;
+                            TimeSpan maxDelta = DateTimeOffset.MaxValue - now;
                             for (int m = 1; m <= LookaheadMinutes; m++)
                             {
-                                var future = now.AddMinutes(m);
+                                var delta = TimeSpan.FromMinutes(m);
+                                if (delta > maxDelta)
+                                    break;
+                                var future = now + delta;
                                 if (TryComputeOrbitalLongitudeDeg(a, future, out double fLonA) &&
                                     TryComputeOrbitalLongitudeDeg(b, future, out double fLonB))
                                 {
@@ -196,13 +204,13 @@ public static class AstrophotographyService
                     if (r?.OuterRadiusMeters is double orad && double.IsFinite(orad) && orad > outerRing)
                         outerRing = orad;
                 }
-                if ((outerRing > 0 && sma <= outerRing * 12.0) || sma <= 3.0e9)
+                if ((outerRing > 0 && sma / 12.0 <= outerRing) || sma <= 3.0e9)
                 {
                     emittedRingVistas.Add(body.BodyName);
                     double rawInc = body.OrbitalInclination is double incVal && double.IsFinite(incVal) ? incVal : 0.0;
                     double absInc = Math.Abs(rawInc);
                     int incBonus = absInc is >= 8.0 and <= 45.0 ? 22 : (absInc >= 3.0 ? 12 : 4);
-                    int distBonus = outerRing > 0 && sma <= outerRing * 4.5 ? 14 : 6;
+                    int distBonus = outerRing > 0 && sma / 4.5 <= outerRing ? 14 : 6;
                     int score = Math.Clamp(60 + incBonus + distBonus, 55, 98);
                     string badge = nav.TryGetValue("astrophotoKindRingedVista", out var rLbl) ? rLbl : "Ringed Vista";
                     double fallbackRadius = parent.RadiusMeters is double pr && double.IsFinite(pr) && pr > 1.0 ? pr : 1e7;
@@ -224,7 +232,7 @@ public static class AstrophotographyService
                         string.Create(CultureInfo.InvariantCulture, $"Landable moon at {orbitRadii:0.0}× {ratioUnit} of ringed {parent.BodyName}")));
                 }
             }
-            else if (!emittedRingVistas.Contains(body.BodyName) &&
+            if (!emittedRingVistas.Contains(body.BodyName) &&
                      parent.RadiusMeters is double parentRadius &&
                      double.IsFinite(parentRadius) && parentRadius > 1.5e7 &&
                      body.SemiMajorAxisMeters is double closeSma &&
@@ -308,7 +316,9 @@ public static class AstrophotographyService
     private static double Normalize360(double deg)
     {
         double wrapped = deg % 360.0;
-        return wrapped < 0 ? wrapped + 360.0 : wrapped;
+        if (wrapped < 0)
+            wrapped += 360.0;
+        return wrapped >= 360.0 ? 0.0 : wrapped;
     }
 
     private static double AngularDiffDeg(double aDeg, double bDeg)

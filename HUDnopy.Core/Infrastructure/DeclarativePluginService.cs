@@ -145,9 +145,12 @@ public sealed partial class DeclarativePluginService : IDisposable
         var loaded = new List<DeclarativePluginManifest>();
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        if (Directory.Exists(_pluginsDir))
+        if (Directory.Exists(_pluginsDir) &&
+            (new DirectoryInfo(_pluginsDir).Attributes & FileAttributes.ReparsePoint) == 0)
         {
-            foreach (string file in Directory.GetFiles(_pluginsDir, "*.plugin.json").Take(MaxPluginFiles))
+            foreach (string file in Directory.GetFiles(_pluginsDir, "*.plugin.json")
+                .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
+                .Take(MaxPluginFiles))
             {
                 try
                 {
@@ -166,9 +169,9 @@ public sealed partial class DeclarativePluginService : IDisposable
                     manifest.Id = cleanId;
                     manifest.Name = string.IsNullOrWhiteSpace(manifest.Name) ? cleanId : manifest.Name.Trim();
                     manifest.Version = string.IsNullOrWhiteSpace(manifest.Version) ? "1.0.0" : manifest.Version.Trim();
-                    manifest.EventRules ??= new();
-                    manifest.VoiceCommands ??= new();
-                    manifest.Widgets ??= new();
+                    manifest.EventRules = (manifest.EventRules ?? new()).Where(static r => r is not null).ToList();
+                    manifest.VoiceCommands = (manifest.VoiceCommands ?? new()).Where(static vc => vc is not null).ToList();
+                    manifest.Widgets = (manifest.Widgets ?? new()).Where(static w => w is not null).ToList();
                     loaded.Add(manifest);
                 }
                 catch (Exception ex)
@@ -354,10 +357,12 @@ public sealed partial class DeclarativePluginService : IDisposable
             return false;
         }
 
-        string host = uri.DnsSafeHost.Trim('[', ']');
+        string host = uri.DnsSafeHost.Trim('[', ']').TrimEnd('.');
         if (string.IsNullOrWhiteSpace(host) ||
             host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
-            host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+            host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase) ||
+            host.EndsWith(".local", StringComparison.OrdinalIgnoreCase) ||
+            host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
@@ -368,53 +373,8 @@ public sealed partial class DeclarativePluginService : IDisposable
         return true;
     }
 
-    internal static bool IsPublicRoutableIp(IPAddress ip)
-    {
-        if (ip.IsIPv4MappedToIPv6)
-            ip = ip.MapToIPv4();
-
-        if (IPAddress.IsLoopback(ip) ||
-            ip.Equals(IPAddress.Any) ||
-            ip.Equals(IPAddress.IPv6Any) ||
-            ip.Equals(IPAddress.None) ||
-            ip.Equals(IPAddress.Broadcast))
-        {
-            return false;
-        }
-
-        if (ip.AddressFamily == AddressFamily.InterNetwork)
-        {
-            byte[] b = ip.GetAddressBytes();
-            if (b[0] is 0 or 10 or 127 ||
-                (b[0] == 100 && b[1] >= 64 && b[1] <= 127) ||
-                (b[0] == 169 && b[1] == 254) ||
-                (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
-                (b[0] == 192 && (b[1] == 168 || (b[1] == 0 && (b[2] == 0 || b[2] == 2)))) ||
-                (b[0] == 198 && ((b[1] >= 18 && b[1] <= 19) || (b[1] == 51 && b[2] == 100))) ||
-                (b[0] == 203 && b[1] == 0 && b[2] == 113) ||
-                b[0] >= 224)
-            {
-                return false;
-            }
-            return true;
-        }
-
-        if (ip.AddressFamily == AddressFamily.InterNetworkV6)
-        {
-            if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6UniqueLocal || ip.IsIPv6Multicast || ip.IsIPv6Teredo)
-                return false;
-            byte[] b = ip.GetAddressBytes();
-            if ((b[0] & 0xFE) == 0xFC) // ULA fc00::/7
-                return false;
-            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0D && b[3] == 0xB8) // 2001:db8::/32 documentation
-                return false;
-            if (b[0] == 0x20 && b[1] == 0x02) // 6to4 2002::/16
-                return false;
-            return true;
-        }
-
-        return false;
-    }
+    internal static bool IsPublicRoutableIp(IPAddress ip) =>
+        ip is not null && !HttpClientHeaderDefaults.IsForbiddenIpAddress(ip);
 
     private static SocketsHttpHandler CreateSsrfSafeWebhookHandler() => new()
     {
@@ -572,6 +532,9 @@ public sealed partial class DeclarativePluginService : IDisposable
 
     private static string RenderTemplate(string template, ShipState s, string lastEvent, JsonElement? eventData)
     {
+        if (string.IsNullOrEmpty(template))
+            return "";
+
         int fuelPct = double.IsFinite(s.FuelMax) && s.FuelMax > 0 && double.IsFinite(s.FuelMain)
             ? (int)Math.Round(Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100))
             : 0;

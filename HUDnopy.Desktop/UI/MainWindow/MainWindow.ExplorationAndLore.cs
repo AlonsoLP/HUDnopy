@@ -27,6 +27,11 @@ namespace HUDnopy;
 public partial class MainWindow
 {
     private JumpSandboxTelemetrySnapshot? _lastSandboxTel;
+    private string _lastSandboxLang = "";
+    private string _lastCodexUiSig = "";
+    private string _lastLoreUiSig = "";
+    private string _lastBuckyballUiSig = "";
+    private string _lastPadGuardUiSig = "";
 
     private void UpdateAstrophotographyUi(ShipState state)
     {
@@ -66,8 +71,13 @@ public partial class MainWindow
     {
         if (ViewNavigation.TxtCodexSummary is null || ViewNavigation.GridCodexRegions is null)
             return;
-        bool hideLocation = _streamerPrivacy.IsActiveForSurface("desktop") && _streamerPrivacy.GetSettings().HideLocation;
+        bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
         var snap = _codexTracker.GetSnapshot(hideSensitiveLocation: hideLocation, language: _uiLanguage);
+        string sig = $"{_uiLanguage}|{(hideLocation ? 1 : 0)}|{snap.Summary}|" +
+            string.Join('|', snap.Regions.Select(static r => $"{r.RegionName}:{r.DiscoveredCount}:{r.TargetChecklistCount}:{r.MissingHighlights}"));
+        if (string.Equals(sig, _lastCodexUiSig, StringComparison.Ordinal))
+            return;
+        _lastCodexUiSig = sig;
         ViewNavigation.TxtCodexSummary.Text = snap.Summary;
         ViewNavigation.GridCodexRegions.ItemsSource = snap.Regions;
     }
@@ -76,8 +86,13 @@ public partial class MainWindow
     {
         if (ViewNavigation.TxtLoreSummary is null || ViewNavigation.GridLoreRadar is null)
             return;
-        bool hideLocation = _streamerPrivacy.IsActiveForSurface("desktop") && _streamerPrivacy.GetSettings().HideLocation;
+        bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
         var snap = _loreRadar.GetSnapshot(hideSensitiveLocation: hideLocation, language: _uiLanguage);
+        string sig = $"{_uiLanguage}|{(hideLocation ? 1 : 0)}|{snap.Summary}|{snap.AlertBanner}|" +
+            string.Join('|', snap.NearestLandmarks.Select(static l => $"{l.Id}:{l.IsVisited}:{l.DistanceDisplay}:{l.SystemName}"));
+        if (string.Equals(sig, _lastLoreUiSig, StringComparison.Ordinal))
+            return;
+        _lastLoreUiSig = sig;
         ViewNavigation.TxtLoreSummary.Text = snap.Summary;
         if (ViewNavigation.TxtLoreAlertBanner is not null)
         {
@@ -94,23 +109,34 @@ public partial class MainWindow
             ViewNavigation.BtnScanCodexHistory.IsEnabled = false;
         try
         {
-            bool hideLocation = _streamerPrivacy.IsActiveForSurface("desktop") && _streamerPrivacy.GetSettings().HideLocation;
+            string startFid = _commanderProfiles.ActiveFid;
             await _codexTracker.ScanHistoricalCodexAsync(
                 _configService.Current.JournalFolderPath,
-                _commanderProfiles.ActiveFid,
-                CancellationToken.None);
-            _ = _codexTracker.GetSnapshot(hideSensitiveLocation: hideLocation, language: _uiLanguage);
+                startFid,
+                _windowLifetimeCts.Token);
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted ||
+                !string.Equals(startFid, _commanderProfiles.ActiveFid, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            _lastCodexUiSig = "";
             UpdateCodexTrackerUi();
             SetStatusBarMessage(FlightTranslations.ForLanguage(_uiLanguage)["codexScanDoneToast"]);
         }
+        catch (OperationCanceledException)
+        {
+            // Cancelled on shutdown
+        }
         catch (Exception ex)
         {
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             AppDiagnosticsLogger.Warn("CodexTracker", $"Codex history scan failed: {ex.Message}");
             SetStatusBarMessage($"⚠ {ex.Message}");
         }
         finally
         {
-            if (ViewNavigation.BtnScanCodexHistory is not null)
+            if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && ViewNavigation.BtnScanCodexHistory is not null)
                 ViewNavigation.BtnScanCodexHistory.IsEnabled = true;
         }
     }
@@ -132,9 +158,12 @@ public partial class MainWindow
         if (ViewNavigation.TxtBuckyballSummary is null)
             return;
 
-        bool hideLocation = _streamerPrivacy.IsActiveForSurface("desktop") &&
-                            _streamerPrivacy.GetSettings().HideLocation;
+        bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
         var snap = _buckyballTimer.GetSnapshot(hideSensitiveLocation: hideLocation, language: _uiLanguage);
+        string sig = $"{_uiLanguage}|{(hideLocation ? 1 : 0)}|{snap.RunStatusBadge}|{snap.Summary}|{snap.CurrentShipType}|{snap.ActiveStationTarget}|{snap.CurrentDockingDisplay}|{snap.CurrentSplits.Count}|{snap.PersonalBests.Count}";
+        if (string.Equals(sig, _lastBuckyballUiSig, StringComparison.Ordinal))
+            return;
+        _lastBuckyballUiSig = sig;
 
         if (ViewNavigation.TxtBuckyballBadge is not null)
             ViewNavigation.TxtBuckyballBadge.Text = snap.RunStatusBadge;
@@ -150,32 +179,34 @@ public partial class MainWindow
     internal void BtnBuckyballStart_Click(object sender, RoutedEventArgs e)
     {
         _buckyballTimer.StartManualRun();
+        _lastBuckyballUiSig = "";
         UpdateBuckyballTimerUi();
     }
 
     internal void BtnBuckyballReset_Click(object sender, RoutedEventArgs e)
     {
         _buckyballTimer.ResetRun();
+        _lastBuckyballUiSig = "";
         UpdateBuckyballTimerUi();
     }
 
-    internal void BtnBuckyballExportCsv_Click(object sender, RoutedEventArgs e)
-    {
-        var dlg = new Microsoft.Win32.SaveFileDialog
+    internal void BtnBuckyballExportCsv_Click(object sender, RoutedEventArgs e) =>
+        RunUi("Export Buckyball CSV", () =>
         {
-            Filter = "CSV files (*.csv)|*.csv|All files (*.*)|*.*",
-            FileName = $"buckyball-splits-{DateTime.UtcNow:yyyyMMdd-HHmm}.csv",
-            DefaultExt = ".csv"
-        };
-        if (dlg.ShowDialog(this) != true)
-            return;
+            var dlg = new Microsoft.Win32.SaveFileDialog
+            {
+                Filter = "CSV files (*.csv)|*.csv|All files (*.*)|*.*",
+                FileName = $"buckyball-splits-{DateTime.UtcNow:yyyyMMdd-HHmm}.csv",
+                DefaultExt = ".csv"
+            };
+            if (dlg.ShowDialog(this) != true)
+                return;
 
-        bool hideLocation = _streamerPrivacy.IsActiveForSurface("desktop") &&
-                            _streamerPrivacy.GetSettings().HideLocation;
-        string csv = _buckyballTimer.ExportSplitsCsv(hideSensitiveLocation: hideLocation);
-        File.WriteAllText(dlg.FileName, csv, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
-        SetStatusBarMessage(FlightTranslations.ForLanguage(_uiLanguage)["buckyballCsvSavedToast"]);
-    }
+            bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
+            string csv = _buckyballTimer.ExportSplitsCsv(hideSensitiveLocation: hideLocation);
+            File.WriteAllText(dlg.FileName, csv, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            SetStatusBarMessage(FlightTranslations.ForLanguage(_uiLanguage)["buckyballCsvSavedToast"]);
+        });
 
     private void UpdateJumpSandboxUi(ShipState state)
     {
@@ -183,10 +214,13 @@ public partial class MainWindow
             return;
 
         var tel = ShipAutonomyService.BuildJumpSandboxTelemetry(state);
+        if (_lastSandboxTel == tel && string.Equals(_lastSandboxLang, _uiLanguage, StringComparison.Ordinal))
+            return;
         bool firstInit = _lastSandboxTel is null ||
                          _lastSandboxTel.CargoCapacityTons != tel.CargoCapacityTons ||
                          Math.Abs(_lastSandboxTel.FuelMaxTons - tel.FuelMaxTons) > 0.1;
         _lastSandboxTel = tel;
+        _lastSandboxLang = _uiLanguage;
 
         _updatingSandboxControls = true;
         try
@@ -268,18 +302,21 @@ public partial class MainWindow
 
         var tel = _lastSandboxTel ?? ShipAutonomyService.BuildJumpSandboxTelemetry(_fileWatcher.State);
         int simCargo = (int)Math.Round(ViewNavigation.SldJumpSandboxCargo.Value);
-        double simFuel = Math.Round(ViewNavigation.SldJumpSandboxFuel.Value, 1);
+        double simFuel = Math.Round(ViewNavigation.SldJumpSandboxFuel.Value, 2);
         string boost = (ViewNavigation.CmbJumpSandboxBoost?.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag as string ?? "none";
 
         if (ViewNavigation.TxtJumpSandboxCargoVal is not null)
             ViewNavigation.TxtJumpSandboxCargoVal.Text = $"{simCargo} t";
         if (ViewNavigation.TxtJumpSandboxFuelVal is not null)
-            ViewNavigation.TxtJumpSandboxFuelVal.Text = $"{simFuel:0.0} t";
+            ViewNavigation.TxtJumpSandboxFuelVal.Text = $"{simFuel.ToString("0.0", UiCulture)} t";
 
         var sim = ShipAutonomyService.SimulateJumpSandbox(tel, simCargo, simFuel, boost);
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
+        string lyUnit = DashboardTranslations.ForLanguage(_uiLanguage)["lightYears"];
         string routePart = tel.NextRouteJumpLy > 0
-            ? (sim.ReachesNextRouteJump ? $" · ✓ >= {tel.NextRouteJumpLy:0.1} AL" : $" · ⚠ < {tel.NextRouteJumpLy:0.1} AL")
+            ? (sim.ReachesNextRouteJump
+                ? $" · ✓ >= {tel.NextRouteJumpLy.ToString("0.1", UiCulture)} {lyUnit}"
+                : $" · ⚠ < {tel.NextRouteJumpLy.ToString("0.1", UiCulture)} {lyUnit}")
             : "";
         ViewNavigation.TxtJumpSandboxResult.Text = string.Format(
             UiCulture,
@@ -297,8 +334,12 @@ public partial class MainWindow
     {
         if (ViewNavigation.TxtPadGuardSummary is null || ViewNavigation.TxtPadGuardBadge is null)
             return;
-        bool hideLocation = _streamerPrivacy.IsActiveForSurface("desktop") && _streamerPrivacy.GetSettings().HideLocation;
+        bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
         var snap = PadSizeGuardEvaluator.Evaluate(state, _uiLanguage, _spanshSystemDataService.State.Snapshot, hideLocation);
+        string sig = $"{_uiLanguage}|{(hideLocation ? 1 : 0)}|{snap.StatusBadge}|{snap.Summary}|{snap.HasConflicts}|{snap.Conflicts.Count}";
+        if (string.Equals(sig, _lastPadGuardUiSig, StringComparison.Ordinal))
+            return;
+        _lastPadGuardUiSig = sig;
         ViewNavigation.TxtPadGuardBadge.Text = snap.StatusBadge;
         ViewNavigation.TxtPadGuardBadge.SetResourceReference(
             TextBlock.ForegroundProperty,
@@ -324,19 +365,28 @@ public partial class MainWindow
                 sourceImagePath: null,
                 hideSensitiveInfo: hideInfo,
                 accentHex: _configService.ResolveActiveColorPalette().AccentHex,
-                shareToDiscord: false);
+                shareToDiscord: false,
+                ct: _windowLifetimeCts.Token);
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             if (ViewActivity.BtnOpenLastDiscoveryCard is not null)
                 ViewActivity.BtnOpenLastDiscoveryCard.Visibility = res.Success ? Visibility.Visible : Visibility.Collapsed;
             SetStatusBarMessage(res.Message);
         }
+        catch (OperationCanceledException)
+        {
+            // Cancelled on shutdown
+        }
         catch (Exception ex)
         {
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             AppDiagnosticsLogger.Warn("ScreenshotManager", $"Discovery Card generation failed: {ex.Message}");
             SetStatusBarMessage($"⚠ {ex.Message}");
         }
         finally
         {
-            if (ViewActivity.BtnGenerateDiscoveryCard is not null)
+            if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && ViewActivity.BtnGenerateDiscoveryCard is not null)
                 ViewActivity.BtnGenerateDiscoveryCard.IsEnabled = true;
         }
     }
@@ -346,8 +396,15 @@ public partial class MainWindow
         string path = _screenshotManager?.LastDiscoveryCardPath ?? "";
         if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
         {
-            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = path, UseShellExecute = true }); }
-            catch { }
+            try
+            {
+                using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = path, UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("ScreenshotManager", $"Failed to open Discovery Card: {ex.Message}");
+                SetStatusBarMessage($"⚠ {ex.Message}");
+            }
         }
     }
 
@@ -404,7 +461,8 @@ public partial class MainWindow
         if (ViewNavigation.TxtSurfaceGuidance is null || ViewNavigation.TxtTargetLat is null || ViewNavigation.TxtTargetLon is null)
             return;
 
-        var s = stateOverride ?? _fileWatcher.State;
+        var s = stateOverride ?? GetDesktopSanitizedState();
+        bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
         var culture = UiCulture;
 
@@ -425,7 +483,7 @@ public partial class MainWindow
             _syncingSurfaceTargetUi = true;
             try
             {
-                if (snap.HasTarget && snap.TargetLatitude is double tLat && snap.TargetLongitude is double tLon)
+                if (!hideLocation && snap.HasTarget && snap.TargetLatitude is double tLat && snap.TargetLongitude is double tLon)
                 {
                     string latStr = tLat.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture);
                     string lonStr = tLon.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture);
@@ -529,16 +587,29 @@ public partial class MainWindow
     }
 
     internal void SurfaceTarget_TextChanged(object sender, TextChangedEventArgs e) =>
-        UpdateSurfaceGuidance(_fileWatcher.State);
+        UpdateSurfaceGuidance(GetDesktopSanitizedState());
 
     private void RefreshSurfaceBookmarksUi()
     {
         if (ViewNavigation.GridSurfaceBookmarks is null)
             return;
+        bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
         List<SurfaceBookmarkItem>? snapshot;
         lock (ConfigService.StateSyncRoot)
         {
             snapshot = _configService.Current.SurfaceBookmarks?.ToList();
+        }
+        if (hideLocation && snapshot is not null)
+        {
+            snapshot = snapshot.Select(static b => new SurfaceBookmarkItem
+            {
+                SystemName = StreamerPrivacyService.RedactedTag,
+                BodyName = StreamerPrivacyService.RedactedTag,
+                Label = b.Label,
+                Latitude = 0,
+                Longitude = 0,
+                CreatedAt = b.CreatedAt
+            }).ToList();
         }
         ViewNavigation.GridSurfaceBookmarks.ItemsSource = snapshot;
     }
@@ -576,7 +647,27 @@ public partial class MainWindow
         if (ViewNavigation.GridSurfaceBookmarks.SelectedItem is not SurfaceBookmarkItem bookmark)
             return;
 
-        _planetaryNav.SetTarget(bookmark.Latitude, bookmark.Longitude, bookmark.Label);
+        SurfaceBookmarkItem target = bookmark;
+        if (GetDesktopPrivacyFlags().HideLocation)
+        {
+            int idx = ViewNavigation.GridSurfaceBookmarks.SelectedIndex;
+            SurfaceBookmarkItem? resolved = null;
+            lock (ConfigService.StateSyncRoot)
+            {
+                var list = _configService.Current.SurfaceBookmarks;
+                if (list is not null && idx >= 0 && idx < list.Count &&
+                    string.Equals(list[idx].Label, bookmark.Label, StringComparison.Ordinal) &&
+                    string.Equals(list[idx].CreatedAt, bookmark.CreatedAt, StringComparison.Ordinal))
+                {
+                    resolved = list[idx];
+                }
+            }
+            if (resolved is null)
+                return;
+            target = resolved;
+        }
+
+        _planetaryNav.SetTarget(target.Latitude, target.Longitude, target.Label);
     }
 
     internal void BtnDeleteSurfaceBookmark_Click(object sender, RoutedEventArgs e)
@@ -584,10 +675,19 @@ public partial class MainWindow
         if (ViewNavigation.GridSurfaceBookmarks.SelectedItem is not SurfaceBookmarkItem bookmark)
             return;
 
+        int idx = ViewNavigation.GridSurfaceBookmarks.SelectedIndex;
         bool removed;
         lock (ConfigService.StateSyncRoot)
         {
-            removed = _configService.Current.SurfaceBookmarks?.Remove(bookmark) ?? false;
+            var list = _configService.Current.SurfaceBookmarks;
+            removed = list?.Remove(bookmark) ?? false;
+            if (!removed && list is not null && idx >= 0 && idx < list.Count &&
+                string.Equals(list[idx].Label, bookmark.Label, StringComparison.Ordinal) &&
+                string.Equals(list[idx].CreatedAt, bookmark.CreatedAt, StringComparison.Ordinal))
+            {
+                list.RemoveAt(idx);
+                removed = true;
+            }
         }
         if (removed)
             TrySaveConfig("Delete Surface Bookmark");

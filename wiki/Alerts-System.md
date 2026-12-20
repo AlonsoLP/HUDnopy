@@ -1,6 +1,6 @@
-# Alerts System (**79 Native Alerts**)
+# Alerts System (**81 Native Alerts**)
 
-HUDnopy evaluates **79 stateful and event-driven telemetry rules** (`HUDnopy.Core/Services/Alerts/AlertService.cs`) organized into **7 exclusive collapsible category accordions** under **Settings → Alerts**, complete with live `(active/total)` counts, keyword search (`✕` clear), role presets, and per-alert channel routing.
+HUDnopy evaluates **81 stateful and event-driven telemetry rules** (`HUDnopy.Core/Services/Alerts/AlertService.cs`) organized into **7 exclusive collapsible category accordions** under **Settings → Alerts**, complete with live `(active/total)` counts, keyword search (`✕` clear), role presets, and per-alert channel routing.
 
 ---
 
@@ -10,10 +10,10 @@ HUDnopy evaluates **79 stateful and event-driven telemetry rules** (`HUDnopy.Cor
 Every alert defaults to `VisualEnabled = true`, `SoundEnabled = false`, `VoiceEnabled = false`, and `SoundProfile = "Auto"`:
 - **🗣 Voice (`TTS`):** Speaks localized alert text via Piper Neural TTS or Windows SAPI (gated safely on mute/gain).
 - **🔊 Sound (`Built-in Synth / Custom Audio`):** Click the **`🔊 Sound`** label on any row to expand its inline profile selector and **`▶` preview** button:
-  - **15 Built-In Synthesized Profiles:** `Auto`, `Ping`, `Sonar`, `Chime`, `Warning`, `Alarm`, `CombatLock`, `CombatImpact`, `CombatRedAlert`, `TransportDocking`, `TransportCargo`, `TransportCarrier`, `ExplorationDiscovery`, `ExplorationScan`, `ExplorationSignal`. All **79** native alerts map explicitly to domain-matched rules in `alert-sound-library.json` when set to `Auto`, and Settings sorts sound profile dropdowns cleanly in your active UI culture (`GetProfilesForLanguage`).
+  - **15 Built-In Synthesized Profiles:** `Auto`, `Ping`, `Sonar`, `Chime`, `Warning`, `Alarm`, `CombatLock`, `CombatImpact`, `CombatRedAlert`, `TransportDocking`, `TransportCargo`, `TransportCarrier`, `ExplorationDiscovery`, `ExplorationScan`, `ExplorationSignal`. All **81** native alerts map explicitly to domain-matched rules in `alert-sound-library.json` when set to `Auto`, and Settings sorts sound profile dropdowns cleanly in your active UI culture (`GetProfilesForLanguage`).
   - **Custom Audio Folder Support (`8` exact formats):** Place `.wav`, `.mp3`, `.aif`, `.aiff`, `.m4a`, `.aac`, `.wma`, or `.flac` files in your configured sound directories *(note: `.ogg` is not supported by MediaFoundation/NAudio)*.
 - **👁 Visual (`Popup` vs `Banner`, Mutually Exclusive):**
-  - Click the **`👁 Visual`** label on any enabled alert row to choose between **`Popup`** (floating corner toast with configurable **`3–30 s`** clamp in `AppConfig`, default `10 s`; **65** alerts default to `popup`) and **`Banner`** (persistent top bar visible until resolved or dismissed; **14** alerts default to `banner`), plus **`▶` preview** testing the exact selected style.
+  - Click the **`👁 Visual`** label on any enabled alert row to choose between **`Popup`** (floating corner toast with configurable **`3–30 s`** clamp in `AppConfig`, default `10 s`; **67** alerts default to `popup`) and **`Banner`** (persistent top bar visible until resolved or dismissed; **14** alerts default to `banner`), plus **`▶` preview** testing the exact selected style.
   - Because `VisualStyle` is exclusive per alert, the same event never triggers both a toast popup and a top banner simultaneously.
   - Both Desktop (`AlertStatusBanner`) and Web HUD (`#activeAlertBanner`) support a 1-tap **`×` Dismiss button** (`AlertService.DismissActiveAlert`), suppressing that active condition (`_dismissedConditions`) until the underlying telemetry condition resolves (e.g., refueling above threshold, leaving combat, restoring shields).
 
@@ -24,7 +24,7 @@ Every alert defaults to `VisualEnabled = true`, `SoundEnabled = false`, `VoiceEn
 4. `mining` — **⛏ Mining** *(Cargo full, limpets reminder, prospecting hotspots, wishlist materials, bins)*
 5. `trade` — **🛸 Trade & Carrier** *(Docking pad, docking denied, cargo, missions, carrier jump & Tritium)*
 6. `all` — **✅ All Enabled**
-7. `visual` — **🔇 Visual Only** *(Enables Visual while muting Voice & Sound across all 79 alerts)*
+7. `visual` — **🔇 Visual Only** *(Enables Visual while muting Voice & Sound across all 81 alerts)*
 
 ### 8 Configurable Numeric Thresholds (`ExpAlertThresholds`, 6 Cards)
 Persisted via a `400 ms` debounce timer *(with validated `AppConfig` hard clamps in parentheses)*:
@@ -48,15 +48,15 @@ In addition to general navigation alerts, **Settings → Alerts → Anomaly & HG
 ### Safety Gating, Hysteresis & Replay Isolation
 - **Combat Info Suppression:** Toggle in **ExpAlertBehavior** to mute low-priority informational audio/visual chatter while actively `UnderAttack`.
 - **`InMainShip` & `OnFoot` Telemetry Gating:** `shields-down`, `fuel-low`, `fuel-critical`, `hull-critical`, `route-fuel`, `sco-warning`, `limpets-reminder`, and `cargo-full` evaluate strictly when piloting the main ship — driving an SRV or going On-Foot never causes false main-ship alarms.
-- **`v0.8.0` Precision Rule Refinements:** `exobio-radius-reentry` adds a **`+15 m` hysteresis clearance band**; **Canopy Breach Protocol** protects its countdown `cockpit-breach` banner from being overwritten by lower-detail telemetry passes; `pip-advisor` clears combat alerts cleanly outside a `15 s` attack window; `bgs-watchlist-change` uses a configurable `1.5%` influence delta (`EliteBgsInfluenceAlertThreshold`); and Flight Recorder **`IsReplay`** runs trigger local alerts while blocking Discord/Mobile Push outbound forwards.
+- **Precision Rule Refinements:** `exobio-radius-reentry` adds a **`+15 m` hysteresis clearance band**; **Canopy Breach Protocol** protects its countdown `cockpit-breach` banner from being overwritten by lower-detail telemetry passes; `pip-advisor` clears combat alerts cleanly outside a `15 s` attack window; `bgs-watchlist-change` uses a configurable `1.5%` influence delta (`EliteBgsInfluenceAlertThreshold`); **AFK Guardian Mode** emits repeating high-priority acoustic/TTS alarms for shield collapse, hull damage, turret/limpet depletion, and hysteretic low-fuel thresholds; **0% Paintjob Trophy Guard** reminds docked pilots not to repair paint in Advanced Maintenance; and Flight Recorder **`IsReplay`** runs trigger local alerts while blocking Discord/Mobile Push outbound forwards.
 
 ---
 
-## Complete Catalog of All 79 Native Alerts (7 Categories)
+## Complete Catalog of All 81 Native Alerts (7 Categories)
 
 *(Badge tags: **`[Banner]`** = defaults to Top Banner; **`[Popup]`** = defaults to Toast Popup; **`[Condition]`** = 15 persistent condition alerts auto-cleared on resolution & suppressible via `×`.)*
 
-### 1. Survival and Ship (`catSurvival` — 11)
+### 1. Survival and Ship (`catSurvival` — 12)
 | Alert ID | Default Style | Trigger & Notes |
 | --- | --- | --- |
 | `fuel-low` | `Banner` · `Condition` | Main fuel drops `<= FuelLowThresholdPercent` (while `InMainShip`) |
@@ -68,6 +68,7 @@ In addition to general navigation alerts, **Settings → Alerts → Anomaly & HG
 | `shields-down` | `Banner` · `Condition` | Shields down while `InMainShip`, shield generator fitted, not docked/landed/Silent Running |
 | `cockpit-breach` | `Banner` · `Condition` | Canopy breach event (`CockpitBreach`) |
 | `fsd-health-low` | `Popup` | FSD integrity drops `<= FsdHealthThresholdPercent` |
+| `ship-integrity-wear` | `Popup` | Estimated ship structural integrity drops below warning threshold after supercruise wear (dock reminder for Advanced Maintenance) |
 | `module-damage` | `Popup` | Vital module degrades below `80%` or critical `50%` (escalating levels) |
 | `afmu-repairs` | `Popup` | AFMU finishes repairing a module to `100%` |
 
@@ -144,7 +145,7 @@ In addition to general navigation alerts, **Settings → Alerts → Anomaly & HG
 | `carrier-jump-countdown` | `Banner` · `Condition` | Fleet Carrier jump `5 min` & `1 min` countdown milestones |
 | `carrier-tritium-low` | `Banner` · `Condition` | Carrier Tritium depot below `200 t` (or empty `0 t`); clears after refueling |
 
-### 7. Missions and Operations (`catOperations` — 15)
+### 7. Missions and Operations (`catOperations` — 16)
 | Alert ID | Default Style | Trigger & Notes |
 | --- | --- | --- |
 | `mission-activity` | `Popup` | Mission accepted / completed events |
@@ -162,3 +163,4 @@ In addition to general navigation alerts, **Settings → Alerts → Anomaly & HG
 | `bgs-watchlist-change` | `Popup` | Watched EliteBGS faction crosses influence delta, state, or conflict threshold |
 | `outfitting-match` | `Popup` | Docked station outfitting stocks modules matching an active comparator build target |
 | `rebuy-risk` | `Popup` | Active ship rebuy cost threatens or exceeds current commander credits (`RebuyAuditService`) |
+| `bulk-sales-tax` | `Popup` | Docked cargo exceeds `25%` (warning) or `50%` (critical) of station demand, triggering Elite Dangerous Bulk Sales Tax (`BulkSalesTaxEvaluator`) |

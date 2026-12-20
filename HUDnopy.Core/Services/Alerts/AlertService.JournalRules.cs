@@ -372,7 +372,10 @@ public sealed partial class AlertService
                     int pad = TryGetJournalNumber(gameEvent.Data, "LandingPad", out double padNum) ? (int)padNum : 0;
                     if (pad > 0)
                     {
-                        string guidance = LandingPadLocatorService.Resolve(pad, stationType).FormatGuidance(_configService.Current.InterfaceLanguage);
+                        string language;
+                        lock (ConfigService.StateSyncRoot)
+                            language = _configService.Current.InterfaceLanguage;
+                        string guidance = LandingPadLocatorService.Resolve(pad, stationType).FormatGuidance(language);
                         NotifyActivity(
                             "docking-pad",
                             "Plataforma asignada",
@@ -874,7 +877,7 @@ public sealed partial class AlertService
             return;
 
         if (message.Length > 120)
-            message = message[..117] + "...";
+            message = TruncateSafely(message, 117, "...");
 
         NotifyActivity(
             "player-message",
@@ -1020,7 +1023,7 @@ public sealed partial class AlertService
         string station = string.IsNullOrWhiteSpace(_fileWatcher.State.StationName) ? "Station" : _fileWatcher.State.StationName;
         var eventUtc = gameEvent.Timestamp.ToUniversalTime();
         var arrivalUtc = eventUtc.AddSeconds(seconds);
-        var nowRef = gameEvent.IsReplay ? eventUtc : DateTimeOffset.UtcNow;
+        var nowRef = DateTimeOffset.UtcNow;
         if (arrivalUtc <= nowRef)
             return;
 
@@ -1072,9 +1075,21 @@ public sealed partial class AlertService
         }
     }
 
+    private static string TruncateSafely(string text, int maxKeepChars, string suffix)
+    {
+        if (text.Length <= maxKeepChars + suffix.Length)
+            return text;
+        int keep = Math.Clamp(maxKeepChars, 0, text.Length);
+        if (keep > 0 && char.IsHighSurrogate(text[keep - 1]))
+            keep--;
+        return string.Concat(text.AsSpan(0, keep), suffix);
+    }
+
     private void EvaluateProspectedAsteroidAlert(GameJournalEvent gameEvent)
     {
-        var eval = MiningProspectorEvaluator.Evaluate(gameEvent.Data, _configService.Current);
+        MiningEvaluationResult eval;
+        lock (ConfigService.StateSyncRoot)
+            eval = MiningProspectorEvaluator.Evaluate(gameEvent.Data, _configService.Current);
         if (eval.IsDepleted)
         {
             NotifyActivity(

@@ -11,10 +11,22 @@ import { state } from './state.js';
 import { copyWebQuickText, formatCount, postWebJson, renderTableRows, safeReadJson, showToast } from './utils.js';
 import { renderWebGalaxyHeatmap } from './avionics-maps.js';
 
+import { confirmTwoTapReset } from './ops-tactical.js';
+
 const _opsInFlight = new Set();
 let _cheatsheetTimer = null;
 let _cheatsheetAbort = null;
 let _cheatsheetSeq = 0;
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    if (_cheatsheetTimer) { clearTimeout(_cheatsheetTimer); _cheatsheetTimer = null; }
+    if (_cheatsheetAbort) {
+      try { _cheatsheetAbort.abort(); } catch { }
+      _cheatsheetAbort = null;
+    }
+  });
+}
 
 function getSelectedWebLogbookEntry() {
   const entries = Array.isArray(state.lastPayload?.logbookEntries) ? state.lastPayload.logbookEntries : [];
@@ -60,17 +72,12 @@ export async function generateWebLogbook(useAi) {
   }
 }
 
-export async function copyWebLogbookFormat(kind) {
+export function copyWebLogbookFormat(kind) {
   const entry = getSelectedWebLogbookEntry();
   if (!entry) return;
   const text = kind === 'inara' ? (entry.inaraBbCode ?? entry.InaraBbCode ?? '') : (entry.markdown ?? entry.Markdown ?? '');
   if (!text) return;
-  try {
-    await navigator.clipboard.writeText(text);
-    showToast(kind === 'inara' ? '✓ Inara BBCode copied' : '✓ Markdown copied');
-  } catch {
-    showToast('⚠ Clipboard blocked');
-  }
+  copyWebQuickText(text, kind === 'inara' ? '✓ Inara BBCode copied' : '✓ Markdown copied');
 }
 
 export function downloadWebLogbookMarkdown() {
@@ -119,7 +126,7 @@ export async function runWebTimedMacroSteps(steps) {
 export async function cancelWebTimedMacro() {
   try {
     const data = await postWebJson('/api/macro/cancel', {});
-    if (data?.success || data?.ok) showToast('⏹ Macro stopped');
+    if ((data?.success || data?.ok) && data?.cancelled !== false) showToast('⏹ Macro stopped');
   } catch { /* ignore */ }
 }
 
@@ -188,6 +195,7 @@ export async function deleteWebTimedMacro(index) {
 }
 
 export async function resetWebTimedMacros() {
+  if (!confirmTwoTapReset('web-macros', state.dashboardTranslations?.sessionResetConfirm)) return;
   try {
     const data = await postWebJson('/api/voice-macros', { action: 'reset' });
     if (data?.success) showToast('↺ Macros reset');
@@ -232,19 +240,10 @@ export async function scanWebPioneerShop() {
   }
 }
 
-export async function copyWebPioneerFind(el) {
+export function copyWebPioneerFind(el) {
   const text = el?.dataset?.findText || '';
   if (!text) return;
-  if (!navigator.clipboard?.writeText) {
-    showToast('⚠ Clipboard unavailable');
-    return;
-  }
-  try {
-    await navigator.clipboard.writeText(text);
-    showToast(`📋 ${text.slice(0, 64)}`);
-  } catch (err) {
-    showToast(`⚠ ${String(err)}`);
-  }
+  copyWebQuickText(text, `📋 ${text.slice(0, 64)}`);
 }
 
 export async function shareWebPioneerDiscord(el) {
@@ -397,7 +396,7 @@ export async function analyzeWebTrophies() {
   try {
     const resp = await fetch('/api/career/trophies');
     const data = await safeReadJson(resp);
-    if (!resp.ok || !data) throw new Error(`HTTP ${resp.status}`);
+    if (!resp.ok || !data) throw new Error((data && data.message) || `HTTP ${resp.status}`);
     const snap = data?.trophies;
     if (card && snap) {
       card.hidden = false;
@@ -615,7 +614,7 @@ export async function generateWebDiscoveryCard() {
 }
 
 export function openWebDiscoveryCard() {
-  window.open('/api/screenshots/discovery-card/latest', '_blank', 'noopener');
+  window.open(`/api/screenshots/discovery-card/latest?t=${Date.now()}`, '_blank', 'noopener');
 }
 
 export async function controlWebCadetTutor(patch) {

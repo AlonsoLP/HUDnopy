@@ -155,7 +155,7 @@ public static class UnifiedDataMerger
         {
             foreach (var st in spanshSnapshot.Stations)
             {
-                if (string.IsNullOrWhiteSpace(st.Name)) continue;
+                if (st is null || string.IsNullOrWhiteSpace(st.Name)) continue;
                 string name = st.Name.Trim();
                 byName[name] = new UnifiedStationRow
                 {
@@ -230,7 +230,7 @@ public static class UnifiedDataMerger
 
         return byName.Values
             .OrderByDescending(static s => s.IsDocked)
-            .ThenBy(static s => s.ArrivalDistanceLs ?? double.MaxValue)
+            .ThenBy(static s => s.ArrivalDistanceLs is double d && double.IsFinite(d) ? d : double.MaxValue)
             .ThenBy(static s => s.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
@@ -251,14 +251,16 @@ public static class UnifiedDataMerger
             foreach (var item in backpack)
             {
                 if (string.IsNullOrWhiteSpace(item.Name) && string.IsNullOrWhiteSpace(item.DisplayName)) continue;
-                string key = $"{item.Type}|{(!string.IsNullOrWhiteSpace(item.Name) ? item.Name : item.DisplayName)}";
+                string normName = (!string.IsNullOrWhiteSpace(item.Name) ? item.Name : item.DisplayName).Trim();
+                string normType = (item.Type ?? "").Trim();
+                string key = $"{normType}|{normName}";
                 if (!byKey.TryGetValue(key, out var row))
                 {
                     row = new UnifiedOnFootItem
                     {
                         Name = item.Name,
                         DisplayName = !string.IsNullOrWhiteSpace(item.DisplayName) ? item.DisplayName : item.Name,
-                        Type = item.Type
+                        Type = normType
                     };
                     byKey[key] = row;
                 }
@@ -271,14 +273,16 @@ public static class UnifiedDataMerger
             foreach (var item in shipLocker)
             {
                 if (string.IsNullOrWhiteSpace(item.Name) && string.IsNullOrWhiteSpace(item.DisplayName)) continue;
-                string key = $"{item.Type}|{(!string.IsNullOrWhiteSpace(item.Name) ? item.Name : item.DisplayName)}";
+                string normName = (!string.IsNullOrWhiteSpace(item.Name) ? item.Name : item.DisplayName).Trim();
+                string normType = (item.Type ?? "").Trim();
+                string key = $"{normType}|{normName}";
                 if (!byKey.TryGetValue(key, out var row))
                 {
                     row = new UnifiedOnFootItem
                     {
                         Name = item.Name,
                         DisplayName = !string.IsNullOrWhiteSpace(item.DisplayName) ? item.DisplayName : item.Name,
-                        Type = item.Type
+                        Type = normType
                     };
                     byKey[key] = row;
                 }

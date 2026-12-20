@@ -58,16 +58,31 @@ function setConnBadgeReconnectable(isReconnectable) {
   if (!badge) return;
   badge.classList.toggle('reconnectable', !!isReconnectable);
   if (isReconnectable) {
-    badge.style.cursor = 'pointer';
-    badge.onclick = () => {
+    const triggerReconnect = () => {
       badge.onclick = null;
+      badge.onkeydown = null;
+      badge.removeAttribute('role');
+      badge.removeAttribute('tabindex');
       badge.classList.remove('reconnectable');
       badge.style.cursor = '';
       state.wsBackoffMs = 1500;
       connectWs();
     };
+    badge.style.cursor = 'pointer';
+    badge.setAttribute('role', 'button');
+    badge.setAttribute('tabindex', '0');
+    badge.onclick = triggerReconnect;
+    badge.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        triggerReconnect();
+      }
+    };
   } else {
     badge.onclick = null;
+    badge.onkeydown = null;
+    badge.removeAttribute('role');
+    badge.removeAttribute('tabindex');
     badge.style.cursor = '';
   }
 }
@@ -106,7 +121,13 @@ export function connectWs() {
     try { oldWs.close(); } catch { }
   }
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(`${proto}//${location.host}/ws`);
+  let ws;
+  try {
+    ws = new WebSocket(`${proto}//${location.host}/ws`);
+  } catch {
+    scheduleWsReconnect();
+    return;
+  }
   state.activeWs = ws;
   const badge = document.getElementById('connBadge');
 
@@ -126,6 +147,7 @@ export function connectWs() {
   };
   ws.onmessage = (ev) => {
     if (myEpoch !== state.wsEpoch) return;
+    state.lastWsMessageAt = Date.now();
     try {
       const data = JSON.parse(ev.data);
       if (data && data.type === 'radio_spectrum' && Array.isArray(data.bands)) {
@@ -188,16 +210,19 @@ function probeAuthState(epoch, shouldReconnect) {
 }
 
 export function initWsConnectivityListeners() {
-  const triggerFastReconnect = () => {
+  const triggerFastReconnect = (forceStaleCheck = false) => {
     if (state.connectionKey === 'blocked' || state.connectionKey === 'disconnected') return;
-    if (!state.activeWs || state.activeWs.readyState >= WebSocket.CLOSING) {
+    const isClosed = !state.activeWs || state.activeWs.readyState >= WebSocket.CLOSING;
+    const isHalfOpen = forceStaleCheck && state.activeWs && state.activeWs.readyState === WebSocket.OPEN &&
+      state.lastWsMessageAt > 0 && (Date.now() - state.lastWsMessageAt) > 15000;
+    if (isClosed || isHalfOpen) {
       state.wsBackoffMs = 1500;
       connectWs();
     }
   };
-  window.addEventListener('online', triggerFastReconnect);
+  window.addEventListener('online', () => triggerFastReconnect(true));
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) triggerFastReconnect();
+    if (!document.hidden) triggerFastReconnect(true);
   });
 }
 
@@ -235,15 +260,4 @@ export function registerPwaServiceWorker() {
   const isLocal = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
   if (!window.isSecureContext && !isLocal) return;
   navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => { });
-}
-
-export function unregisterLegacyServiceWorkers() {
-
-if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
-  navigator.serviceWorker.getRegistrations()
-    .then(regs => regs.forEach(r => r.unregister().catch(() => { })))
-    .catch(() => { });
-}
-
-
 }

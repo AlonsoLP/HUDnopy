@@ -129,7 +129,9 @@ public class ShipState
     [JsonIgnore]
     public string HealthDisplay => FormatPercent(Health);
     [JsonIgnore]
-    public string GravityDisplay => Gravity.HasValue ? $"{FormatTelemetry(Gravity)} G" : "---";
+    public string GravityDisplay => Gravity.HasValue && double.IsFinite(Gravity.Value)
+        ? $"{FormatTelemetry(Gravity)} G"
+        : "---";
     [JsonIgnore]
     public string OnFootStatusDisplay
     {
@@ -365,9 +367,13 @@ public class ShipState
     private bool HasFlag(EliteStatusFlags flag) => ((EliteStatusFlags)RawFlags).HasFlag(flag);
     private bool HasFlag2(EliteStatusFlags2 flag) => ((EliteStatusFlags2)RawFlags2).HasFlag(flag);
     private static string FormatTelemetry(double? value) =>
-        value?.ToString("0.##", EsCulture) ?? "---";
+        value.HasValue && double.IsFinite(value.Value)
+            ? value.Value.ToString("0.##", EsCulture)
+            : "---";
     private static string FormatPercent(double? value) =>
-        value.HasValue ? $"{(value.Value * 100).ToString("0.#", EsCulture)}%" : "---";
+        value.HasValue && double.IsFinite(value.Value)
+            ? $"{(value.Value * 100).ToString("0.#", EsCulture)}%"
+            : "---";
 }
 
 public class RouteWaypoint

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow.Integrations.cs
+// File:        UI/MainWindow/MainWindow.Integrations.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -539,7 +539,8 @@ public partial class MainWindow
             }
             finally
             {
-                SetWebSettingsControlsEnabled(sv, enabled: true);
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                    SetWebSettingsControlsEnabled(sv, enabled: true);
                 _applyingWebSettings = false;
             }
         });
@@ -760,7 +761,8 @@ public partial class MainWindow
             finally
             {
                 Interlocked.Exchange(ref _frontierCapiOpsInFlight, 0);
-                RefreshFrontierCapiUi();
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                    RefreshFrontierCapiUi();
             }
         });
 
@@ -782,8 +784,11 @@ public partial class MainWindow
             finally
             {
                 Interlocked.Exchange(ref _frontierCapiOpsInFlight, 0);
-                RefreshFrontierCapiUi();
-                ApplyButtonCooldown(sv.BtnFrontierSyncNow, _frontierCapi.GetSyncCooldownSeconds(), "frontierSyncBtn", enableWhenZero: _frontierCapi.IsConnected);
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                {
+                    RefreshFrontierCapiUi();
+                    ApplyButtonCooldown(sv.BtnFrontierSyncNow, _frontierCapi.GetSyncCooldownSeconds(), "frontierSyncBtn", enableWhenZero: _frontierCapi.IsConnected);
+                }
             }
         });
 
@@ -1192,7 +1197,7 @@ public partial class MainWindow
         string url = CommunitySyncService.SanitizeInaraProfileUrl(rawUrl, _fileWatcher.State.CommanderName);
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
                 FileName = url,
                 UseShellExecute = true
@@ -1207,12 +1212,14 @@ public partial class MainWindow
 
     internal void BtnOpenInaraSystem_Click(object sender, RoutedEventArgs e)
     {
+        if (GetDesktopPrivacyFlags().HideLocation)
+            return;
         string sys = _fileWatcher.State.CurrentSystem;
         if (string.IsNullOrWhiteSpace(sys) || sys == "---")
             return;
         try
         {
-            Process.Start(new ProcessStartInfo
+            using var _ = Process.Start(new ProcessStartInfo
             {
                 FileName = CommunitySyncService.BuildInaraDeepLink("system", sys),
                 UseShellExecute = true
@@ -1292,7 +1299,7 @@ public partial class MainWindow
     private void UpdateEliteBgsWatchlistUi(IReadOnlyList<EliteBgsFactionWatchItem> items)
     {
         if (ViewNavigation.GridSystemFactions is not null)
-            ViewNavigation.GridSystemFactions.ItemsSource = UnifiedDataMerger.BuildUnifiedFactions(_fileWatcher.State, items, includeRemoteWatchlist: true);
+            ViewNavigation.GridSystemFactions.ItemsSource = UnifiedDataMerger.BuildUnifiedFactions(GetDesktopSanitizedState(), items, includeRemoteWatchlist: true);
         UpdateBgsWatchlistDeltasUi(items);
         if (ViewNavigation.BtnRefreshEliteBgs is not null)
             ViewNavigation.BtnRefreshEliteBgs.Visibility = (_configService.Current.EnableEliteBgsWatchlist || items.Count > 0)
@@ -1374,14 +1381,18 @@ public partial class MainWindow
             return;
         }
 
-        _configService.Current.EnableWingSync = sv.ChkEnableWingSync.IsChecked == true;
-        _configService.Current.WingSyncMode = string.Equals(mode, "host", StringComparison.OrdinalIgnoreCase) ? "host" : "client";
-        _configService.Current.WingSyncRoomId = (sv.TxtWingRoomId.Text ?? "").Trim();
-        _configService.Current.WingSyncSecretKey = sv.SecWingSecretKey.Text ?? "";
-        _configService.Current.WingSyncRelayUrl = relayUrl;
-        _configService.Current.WingSyncCertFingerprint = ConfigService.NormalizeSha256Fingerprint(sv.TxtWingCertFingerprint.Text);
-        sv.TxtWingCertFingerprint.Text = _configService.Current.WingSyncCertFingerprint;
-        _configService.Current.WingSyncAllowPrivateSelfSigned = sv.ChkWingAllowPrivateSelfSigned.IsChecked == true;
+        string normalizedFp = ConfigService.NormalizeSha256Fingerprint(sv.TxtWingCertFingerprint.Text);
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.EnableWingSync = sv.ChkEnableWingSync.IsChecked == true;
+            _configService.Current.WingSyncMode = string.Equals(mode, "host", StringComparison.OrdinalIgnoreCase) ? "host" : "client";
+            _configService.Current.WingSyncRoomId = (sv.TxtWingRoomId.Text ?? "").Trim();
+            _configService.Current.WingSyncSecretKey = sv.SecWingSecretKey.Text ?? "";
+            _configService.Current.WingSyncRelayUrl = relayUrl;
+            _configService.Current.WingSyncCertFingerprint = normalizedFp;
+            _configService.Current.WingSyncAllowPrivateSelfSigned = sv.ChkWingAllowPrivateSelfSigned.IsChecked == true;
+        }
+        sv.TxtWingCertFingerprint.Text = normalizedFp;
 
         _wingSync.ConfigureFromConfig();
         RefreshWingSyncStatusUi(_wingSync.Current);
@@ -1550,8 +1561,11 @@ public partial class MainWindow
                 existing.Add(row.Name);
 
             string updated = string.Join(", ", existing);
-            _configService.Current.EliteBgsWatchedFactions = updated;
-            _configService.Current.EnableEliteBgsWatchlist = true;
+            lock (ConfigService.StateSyncRoot)
+            {
+                _configService.Current.EliteBgsWatchedFactions = updated;
+                _configService.Current.EnableEliteBgsWatchlist = true;
+            }
             _lastSyncedEliteBgsFactions = updated;
             if (_settingsView is { } sv)
             {
@@ -1654,14 +1668,27 @@ public partial class MainWindow
             try
             {
                 var (ok, results, msg) = await _spanshSystemDataService.SearchBodiesAsync(query, st.CurrentSystem, st.StarPos, ct: ct);
-                if (seq != Volatile.Read(ref _spanshBodiesSearchSeq) || ct.IsCancellationRequested || _isExplicitExit)
+                if (seq != Volatile.Read(ref _spanshBodiesSearchSeq) || ct.IsCancellationRequested || _isExplicitExit || Dispatcher.HasShutdownStarted)
                     return;
+                bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
                 if (ViewNavigation.TxtSpanshDeepSearchStatus is not null)
-                    ViewNavigation.TxtSpanshDeepSearchStatus.Text = msg;
+                    ViewNavigation.TxtSpanshDeepSearchStatus.Text = hideLocation
+                        ? _streamerPrivacy.RedactFreeText(msg, st, "desktop")
+                        : msg;
                 if (ViewNavigation.GridSpanshBodiesSearch is not null)
                 {
-                    ViewNavigation.GridSpanshBodiesSearch.ItemsSource = ok && results.Count > 0 ? results : null;
-                    ViewNavigation.GridSpanshBodiesSearch.Visibility = ok && results.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                    var displayed = ok && results.Count > 0
+                        ? (hideLocation
+                            ? results.Select(static r => r with
+                            {
+                                SystemName = StreamerPrivacyService.RedactedTag,
+                                BodyName = StreamerPrivacyService.RedactedTag,
+                                DistanceLy = double.NaN
+                            }).ToList()
+                            : results)
+                        : null;
+                    ViewNavigation.GridSpanshBodiesSearch.ItemsSource = displayed;
+                    ViewNavigation.GridSpanshBodiesSearch.Visibility = displayed is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
                 }
             }
             catch (OperationCanceledException)
@@ -1684,14 +1711,23 @@ public partial class MainWindow
             try
             {
                 var (ok, results, msg) = await _spanshSystemDataService.SearchFleetCarriersAsync(service, st.CurrentSystem, st.StarPos, ct: ct);
-                if (seq != Volatile.Read(ref _spanshCarriersSearchSeq) || ct.IsCancellationRequested || _isExplicitExit)
+                if (seq != Volatile.Read(ref _spanshCarriersSearchSeq) || ct.IsCancellationRequested || _isExplicitExit || Dispatcher.HasShutdownStarted)
                     return;
+                var privacy = GetDesktopPrivacyFlags();
                 if (ViewNavigation.TxtSpanshDeepSearchStatus is not null)
-                    ViewNavigation.TxtSpanshDeepSearchStatus.Text = msg;
+                    ViewNavigation.TxtSpanshDeepSearchStatus.Text = privacy.HideLocation
+                        ? _streamerPrivacy.RedactFreeText(msg, st, "desktop")
+                        : msg;
                 if (ViewNavigation.GridSupportCarriers is not null)
                 {
                     var rows = ok && results.Count > 0
-                        ? results.Select(static r => new SupportCarrierRow(r.Callsign, "—", r.SystemName, r.DistanceDisplay, r.ServicesSummary, "Spansh")).ToList()
+                        ? results.Select(r => new SupportCarrierRow(
+                            privacy.HideCarrier ? StreamerPrivacyService.RedactedTag : r.Callsign,
+                            "—",
+                            privacy.HideLocation ? StreamerPrivacyService.RedactedTag : r.SystemName,
+                            privacy.HideLocation ? StreamerPrivacyService.RedactedTag : r.DistanceDisplay,
+                            r.ServicesSummary,
+                            "Spansh")).ToList()
                         : null;
                     ViewNavigation.GridSupportCarriers.ItemsSource = rows;
                     ViewNavigation.GridSupportCarriers.Visibility = rows is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
@@ -1713,14 +1749,23 @@ public partial class MainWindow
             try
             {
                 var (ok, carriers, msg) = await _edastroCanonn.GetNearestDssaCarriersAsync(ct: ct);
-                if (seq != Volatile.Read(ref _spanshCarriersSearchSeq) || ct.IsCancellationRequested || _isExplicitExit)
+                if (seq != Volatile.Read(ref _spanshCarriersSearchSeq) || ct.IsCancellationRequested || _isExplicitExit || Dispatcher.HasShutdownStarted)
                     return;
+                var privacy = GetDesktopPrivacyFlags();
                 if (ViewNavigation.TxtSpanshDeepSearchStatus is not null)
-                    ViewNavigation.TxtSpanshDeepSearchStatus.Text = msg;
+                    ViewNavigation.TxtSpanshDeepSearchStatus.Text = privacy.HideLocation
+                        ? _streamerPrivacy.RedactFreeText(msg, _fileWatcher.State, "desktop")
+                        : msg;
                 if (ViewNavigation.GridSupportCarriers is not null)
                 {
                     var rows = ok && carriers.Count > 0
-                        ? carriers.Select(static c => new SupportCarrierRow(c.Callsign, c.Name, c.SystemName, c.DistanceDisplay, c.Region, "DSSA")).ToList()
+                        ? carriers.Select(c => new SupportCarrierRow(
+                            privacy.HideCarrier ? StreamerPrivacyService.RedactedTag : c.Callsign,
+                            privacy.HideCarrier ? StreamerPrivacyService.RedactedTag : c.Name,
+                            privacy.HideLocation ? StreamerPrivacyService.RedactedTag : c.SystemName,
+                            privacy.HideLocation ? StreamerPrivacyService.RedactedTag : c.DistanceDisplay,
+                            c.Region,
+                            "DSSA")).ToList()
                         : null;
                     ViewNavigation.GridSupportCarriers.ItemsSource = rows;
                     ViewNavigation.GridSupportCarriers.Visibility = rows is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
@@ -1787,9 +1832,10 @@ public partial class MainWindow
             try
             {
                 BtnSaveDiscordWebhook_Click(sender, e);
+                var sanitized = GetDesktopSanitizedState();
                 var (ok, msg) = await _discord.SendTestWebhookAsync(
                     $"🛰 {HttpClientHeaderDefaults.ProductName} v{HttpClientHeaderDefaults.ProductVersion} Test",
-                    $"Connected for **{_fileWatcher.State.CommanderName}** in `{_fileWatcher.State.CurrentSystem}`.");
+                    $"Connected for **{sanitized.CommanderName}** in `{sanitized.CurrentSystem}`.");
                 if (_isExplicitExit || Dispatcher.HasShutdownStarted) return;
                 RefreshV3IntegrationsStatus();
                 SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
@@ -1807,7 +1853,10 @@ public partial class MainWindow
         if (!string.Equals(intel.SystemName, _fileWatcher.State.CurrentSystem, StringComparison.OrdinalIgnoreCase))
             return;
 
-        ViewNavigation.TxtEdsmDiscoveryBadge.Text = intel.DiscoveryBadge;
+        bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
+        ViewNavigation.TxtEdsmDiscoveryBadge.Text = hideLocation
+            ? StreamerPrivacyService.RedactedTag
+            : intel.DiscoveryBadge;
         ViewNavigation.TxtEdsmDiscoveryBadge.SetResourceReference(
             TextBlock.ForegroundProperty,
             intel.IsKnownInEdsm ? "HudSecondaryBrush" : "HudOkBrush");
@@ -1815,14 +1864,15 @@ public partial class MainWindow
 
         if (!intel.IsKnownInEdsm && _configService.Current.EdsmAnnounceFirstDiscovery)
         {
+            string spokenSys = hideLocation ? StreamerPrivacyService.RedactedTag : intel.SystemName;
             string msg = _uiLanguage switch
             {
-                "es-ES" => $"Sistema virgen no registrado en EDSM: {intel.SystemName}.",
-                "fr-FR" => $"Système inconnu dans EDSM : {intel.SystemName}.",
-                "de-DE" => $"Unentdecktes System in EDSM: {intel.SystemName}.",
-                "pt-BR" => $"Sistema desconhecido no EDSM: {intel.SystemName}.",
-                "ru-RU" => $"Неоткрытая система в EDSM: {intel.SystemName}.",
-                _ => $"Undiscovered system in EDSM: {intel.SystemName}."
+                "es-ES" => $"Sistema virgen no registrado en EDSM: {spokenSys}.",
+                "fr-FR" => $"Système inconnu dans EDSM : {spokenSys}.",
+                "de-DE" => $"Unentdecktes System in EDSM: {spokenSys}.",
+                "pt-BR" => $"Sistema desconhecido no EDSM: {spokenSys}.",
+                "ru-RU" => $"Неоткрытая система в EDSM: {spokenSys}.",
+                _ => $"Undiscovered system in EDSM: {spokenSys}."
             };
             _alertSpeechService.SpeakCustomText(msg);
         }
@@ -1849,9 +1899,11 @@ public partial class MainWindow
         if (ServiceHealthStrip is null)
             return;
 
+        var privacy = GetDesktopPrivacyFlags();
+        var rawState = _fileWatcher.State;
         var items = ExternalServiceHealthEvaluator.Build(
             _configService.Current,
-            _fileWatcher.State,
+            GetDesktopSanitizedState(),
             _spanshSystemDataService,
             _communitySync,
             _frontierCapi,
@@ -1861,6 +1913,10 @@ public partial class MainWindow
             _discord,
             _galpedia,
             _uiLanguage);
+        if (privacy.Active)
+        {
+            items = items.Select(i => i with { Detail = _streamerPrivacy.RedactFreeText(i.Detail, rawState, "desktop") }).ToList();
+        }
 
         foreach (var svc in items)
         {
@@ -2041,7 +2097,8 @@ public partial class MainWindow
             }
             finally
             {
-                if (BtnRefreshServicesHealth is not null) BtnRefreshServicesHealth.IsEnabled = true;
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && BtnRefreshServicesHealth is not null)
+                    BtnRefreshServicesHealth.IsEnabled = true;
             }
         });
 
@@ -2229,7 +2286,7 @@ public partial class MainWindow
             }
             finally
             {
-                if (_settingsView is { } svPost && svPost.BtnTrustWebCertificate is not null)
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && _settingsView is { } svPost && svPost.BtnTrustWebCertificate is not null)
                     svPost.BtnTrustWebCertificate.IsEnabled = _webServer.IsRunning;
             }
         });
@@ -2291,7 +2348,11 @@ public partial class MainWindow
             nextActive = NightModeEvaluator.IsActive(cfg);
         }
         TrySaveConfig("Cockpit Red Shift");
+        _lastNightModeActive = nextActive;
         RefreshNightModeHeaderButton();
+        RenderCockpitSystemCards(GetDesktopSanitizedState());
+        RefreshServiceHealthUi();
+        ObserveBackgroundTask("Cockpit Red Shift Broadcast", _webServer.BroadcastStateAsync());
         var fl = FlightTranslations.ForLanguage(_uiLanguage);
         SetStatusBarMessage(nextActive ? fl["webNightModeOnToast"] : fl["webNightModeOffToast"]);
     }
@@ -2357,7 +2418,7 @@ public partial class MainWindow
         }
         try
         {
-            Process.Start(new ProcessStartInfo { FileName = BuildObsOverlayUrl(sv), UseShellExecute = true });
+            using var _ = Process.Start(new ProcessStartInfo { FileName = BuildObsOverlayUrl(sv), UseShellExecute = true });
         }
         catch (Exception ex)
         {
@@ -2393,8 +2454,9 @@ public partial class MainWindow
         if (_settingsView is not { } sv || _suppressEvents || _configService is null) return;
         if (int.TryParse(sv.TxtPushTritiumThreshold?.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int val))
         {
-            _configService.Current.PushCarrierTritiumThreshold = Math.Clamp(val, 50, 1000);
-            TrySaveConfig("Mobile Push Tritium Threshold");
+            lock (ConfigService.StateSyncRoot)
+                _configService.Current.PushCarrierTritiumThreshold = Math.Clamp(val, 50, 1000);
+            ScheduleDebouncedConfigSave("Mobile Push Tritium Threshold");
         }
     }
 
@@ -2421,11 +2483,14 @@ public partial class MainWindow
             return false;
         }
 
-        var cfg = _configService.Current;
-        cfg.PushNtfyUrl = ntfyUrl;
-        cfg.PushNtfyToken = ntfyTok;
-        cfg.PushTelegramBotToken = tgTok;
-        cfg.PushTelegramChatId = tgChat;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            cfg.PushNtfyUrl = ntfyUrl;
+            cfg.PushNtfyToken = ntfyTok;
+            cfg.PushTelegramBotToken = tgTok;
+            cfg.PushTelegramChatId = tgChat;
+        }
         if (!TrySaveConfig("Save Mobile Push Credentials"))
             return false;
         SetStatusBarMessage("✓ Mobile push settings encrypted & saved.");

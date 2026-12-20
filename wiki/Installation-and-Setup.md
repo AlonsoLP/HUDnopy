@@ -14,8 +14,8 @@
 
 ### Option 1 — Official Windows Releases
 Download from [GitHub Releases](https://github.com/AlonsoLP/HUDnopy/releases/latest):
-- **Per-User Installer (`HUDnopy-v0.8.0-Setup.exe`):** Built with Inno Setup 6 (`PrivilegesRequired=lowest`, `MinVersion=10.0.14393`, single-instance `AppMutex`), installs per-user under `%LocalAppData%\Programs\HUDnopy` with no admin/UAC prompt, creates Start Menu and optional Desktop icons, cleans obsolete binaries/`Web/` files cleanly across upgrades (`[InstallDelete]`) while preserving `config.json*` and paired `web-certificate.dat`, and optionally prompts to remove both Local and Roaming user data on interactive uninstall.
-- **Portable Archive (`HUDnopy-v0.8.0-win-x64-portable.zip`):** Self-contained Windows x64 ReadyToRun archive; extract to any writable folder and launch `HUDnopy.exe`.
+- **Per-User Installer (`HUDnopy-v<Version>-Setup.exe`):** Built with Inno Setup 6 (`PrivilegesRequired=lowest`, `MinVersion=10.0.14393`, single-instance `AppMutex`), installs per-user under `%LocalAppData%\Programs\HUDnopy` with no admin/UAC prompt, creates Start Menu and optional Desktop icons, cleans obsolete binaries/`Web/` files cleanly across upgrades (`[InstallDelete]`) while preserving `config.json*` and paired `web-certificate.dat`, and optionally prompts to remove both Local and Roaming user data on interactive uninstall.
+- **Portable Archive (`HUDnopy-v<Version>-win-x64-portable.zip`):** Self-contained Windows x64 ReadyToRun archive; extract to any writable folder and launch `HUDnopy.exe`.
 - *(Windows SmartScreen note)* Because open-source builds are unsigned, Windows SmartScreen may show an initial prompt (**More info → Run anyway**). Verify integrity anytime with `SHA256SUMS.txt` attached to each release.
 
 ### Option 2 — Build & Test from Source
@@ -25,7 +25,7 @@ cd HUDnopy
 dotnet run --project HUDnopy.Desktop/HUDnopy.Desktop.csproj
 ```
 
-To produce a Release build and execute all **68 automated test suites** (`HUDnopy.Tests`, zero third-party test framework dependencies):
+To produce a Release build and execute all **79 automated test suites** (`HUDnopy.Tests`, zero third-party test framework dependencies):
 ```powershell
 dotnet build HUDnopy.slnx -c Release -warnaserror
 dotnet run --project HUDnopy.Tests/HUDnopy.Tests.csproj -c Release
@@ -83,9 +83,9 @@ On first launch (`HasCompletedFirstRunWizard == false`), HUDnopy opens a 4-step 
 
 You can also customize **Primary** and **Secondary** hex colors manually (using a native color picker with `#RRGGBB` input validation) or tune **Desktop HUD Font Scale** seamlessly (`50–200%`, `5%` steps) via **`Ctrl + Mouse Wheel`** or the Appearance slider. Third-party API keys and Discord webhook URLs in Desktop Settings are protected by `SecretInputBox` masked inputs with an explicit reveal toggle. Whenever a hidden sub-tab or collapsible Settings accordion is expanded (`ScheduleDesktopFontScale`), HUDnopy syncs the active zoom scale automatically without double-scaling inherited text.
 
-### Accessibility Color Palettes (**5 Calibrated Modes**)
+### Accessibility Color Palettes (**5 Calibrated Modes**) & Cockpit Red Shift
 
-In **Settings → Appearance & window → Theme Customization** (`ExpThemeConfig`), HUDnopy includes **5 live accessibility palettes** (`ColorAccessibilityCatalog`) synchronized instantaneously between Desktop WPF (`IHudThemeApplier.ApplyPalette`) and Web HUD CSS variables (`[data-a11y-mode="high-contrast"]` + semantic CSS tokens):
+In **Settings → Appearance & window → Theme Customization** (`ExpThemeConfig`), HUDnopy includes **5 live accessibility palettes** (`ColorAccessibilityCatalog`) plus **Cockpit Red Shift Automatic Night Mode** (`NightModeSetting`: `off` / `on` / `auto` schedule by start/end hour), synchronized instantaneously between Desktop WPF (`IHudThemeApplier.ApplyPalette`) and Web HUD CSS variables (`[data-a11y-mode="high-contrast"]`, `body.night-red-shift`, and semantic CSS tokens):
 - **`standard`** — Uses your active theme preset or custom Primary/Secondary colors.
 - **`deuteranopia` / `protanopia` / `tritanopia`** — Calibrated **Okabe-Ito** colorblind-safe status, OK/warn/danger, and radar hues while preserving your primary cockpit theme feel.
 - **`high-contrast`** — **WCAG AAA** high-contrast cockpit surfaces, stronger borders, and pure white/cyan/amber contrast polarity.
@@ -103,11 +103,11 @@ HUDnopy also supports exporting **7 portrait-safe calibrated 3×3 XML presets** 
 
 ---
 
-## Multi-CMDR (`FID`) Isolation (`CommanderProfileService`)
+## Multi-CMDR (`FID`) Isolation (`CommanderProfileService` & `ICommanderScopedService`)
 
 Playing multiple Commanders on the same PC (alternate accounts or Legacy/Live profiles) stays 100% separated by Frontier `FID` (`F123456` from `Commander` / `LoadGame` Journal events):
 - Enabled by default (`AutoSwitchCommanderProfile = true`), tracked in `%LocalAppData%\HUDnopy\Commanders\registry.json`, with a manual profile selector in **Activity → Commander profile** (and `/api/commanders/*`).
-- Automatically isolates per-Commander **Engineering Wishlist**, **Surface Bookmarks**, **System Notes**, **COVAS Memory**, **Rare Goods**, **Aviation Checklists**, **Tactical Encounters**, **Session Ledger**, **Commander Logbook**, **Field Notes**, and startup **Shipyard/Carrier state**.
+- All **15 `ICommanderScopedService` stores** automatically isolate per-Commander **Engineering Wishlist**, **Surface Bookmarks**, **System Notes**, **COVAS Memory**, **Rare Goods**, **Aviation Checklists**, **Tactical Encounters**, **Session Ledger**, **Commander Logbook**, **Field Notes**, **Ship Structural Integrity / Paint Guard**, **Asteroid Respawns**, **Notoriety Timer**, **SLF Crew Audit**, **Combat Post-Mortem**, **Buckyball Records**, **Cadet Milestones**, **CQC Tracker**, **Codex Discoveries**, and **Lore Visited Marks**, plus startup **Shipyard/Carrier state**.
 - Global DPAPI-protected API keys/tokens and audio/hardware settings stay safely shared on the local PC without cross-leaking history.
 
 ---
@@ -117,6 +117,6 @@ Playing multiple Commanders on the same PC (alternate accounts or Legacy/Live pr
 - **Touchscreen Ergonomics Everywhere:** All interactive buttons, combo boxes, steppers (`40×40 px`), expanders (`MinHeight="40"`), and text boxes (`MinHeight="38"`+ across Desktop WPF and `>= 38px` in Web HUD) are sized for fingers and touch displays.
 - **`InputConstraint` Validation:** Numeric fields, `#RRGGBB` hex inputs, URLs, coordinates, and search boxes reject invalid characters/formats cleanly across paste, drag-and-drop (preserving `IsReadOnly` and undo stacks), and IME composition.
 - **1-Click Verified Auto-Updater (`UpdateCheckService`):** Fetches official GitHub Releases metadata and release notes directly inside **Settings → About**, enforces strict HTTPS download/redirect allowlists, streams `HUDnopy-v*-Setup.exe` into a bounded `.partial` file, verifies **PE `MZ` executable header + SHA-256 checksum (`SHA256SUMS.txt` / GitHub asset digest fail-closed)**, and launches the installer cleanly.
-- **Holographic `Settings → About`:** Displays the animated `HUDnopy.png` orbital emblem (`24 FPS`, automatically stopped when not visible for 0% idle CPU/GPU usage), an instant **`✨ Visual effects`** toggle (`EnableUiVisualEffects`), a clickable **`v0.8.0`** badge opening GitHub Releases, an opt-in **Update Checker**, **Copy System Info**, and 3 collapsible info accordions (*Ecosystem*, *Environment & Tech Stack*, *License & Legal*).
+- **Holographic `Settings → About`:** Displays the animated `HUDnopy.png` orbital emblem (`24 FPS`, automatically stopped when not visible for 0% idle CPU/GPU usage), an instant **`✨ Visual effects`** toggle (`EnableUiVisualEffects`), a clickable version badge opening GitHub Releases, an opt-in **Update Checker**, **Copy System Info**, and 3 collapsible info accordions (*Ecosystem*, *Environment & Tech Stack*, *License & Legal*).
 
 > Next: explore every view and clickable element in **[Cockpit UI & Navigation Guide](Cockpit-UI-Guide.md)**.

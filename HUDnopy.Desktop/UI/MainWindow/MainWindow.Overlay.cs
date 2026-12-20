@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow.Overlay.cs
+// File:        UI/MainWindow/MainWindow.Overlay.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -57,8 +57,9 @@ public partial class MainWindow
                     TrySaveConfig("Overlay Close");
                 }
             };
-            _overlayWindow.UpdateTelemetry(_fileWatcher.State, _uiLanguage);
-            _overlayWindow.UpdateCanopyProtocol(_canopyBreach.Current);
+            var overlayPrivacy = GetDesktopPrivacyFlags();
+            _overlayWindow.UpdateTelemetry(GetDesktopSanitizedState(), _uiLanguage, overlayPrivacy.HideCredits);
+            _overlayWindow.UpdateCanopyProtocol(_canopyBreach.GetSnapshot(overlayPrivacy.HideLocation));
             var htState = _headTracking.CurrentState;
             _overlayWindow.ApplyHeadTrackingDim(htState.TargetOpacityFactor, htState.CollapseSecondaryContext);
             _overlayWindow.Show();
@@ -114,12 +115,15 @@ public partial class MainWindow
     {
         if (_settingsView is not { } sv || _suppressEvents || _configService is null)
             return;
-        var cfg = _configService.Current;
-        cfg.OverlayClickThrough = sv.ChkOverlayClickThrough?.IsChecked == true;
-        cfg.OverlayHideMainWindow = sv.ChkOverlayHideMainWindow?.IsChecked == true;
-        cfg.OverlayVrCaptureMode = sv.ChkOverlayVrCaptureMode?.IsChecked == true;
-        if (sv.CmbOverlayToggleHotkey?.SelectedValue is string hk && !string.IsNullOrWhiteSpace(hk))
-            cfg.OverlayToggleHotkey = hk;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            cfg.OverlayClickThrough = sv.ChkOverlayClickThrough?.IsChecked == true;
+            cfg.OverlayHideMainWindow = sv.ChkOverlayHideMainWindow?.IsChecked == true;
+            cfg.OverlayVrCaptureMode = sv.ChkOverlayVrCaptureMode?.IsChecked == true;
+            if (sv.CmbOverlayToggleHotkey?.SelectedValue is string hk && !string.IsNullOrWhiteSpace(hk))
+                cfg.OverlayToggleHotkey = hk;
+        }
         TrySaveConfig("Overlay Settings");
         RefreshOverlayFromSettings();
     }
@@ -135,8 +139,11 @@ public partial class MainWindow
             sv.TxtOverlayFontScaleVal.Text = $"{scalePct}%";
 
         if (_suppressEvents || _configService is null) return;
-        _configService.Current.OverlayOpacity = opPct / 100.0;
-        _configService.Current.OverlayFontScalePercent = scalePct;
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.OverlayOpacity = opPct / 100.0;
+            _configService.Current.OverlayFontScalePercent = scalePct;
+        }
         ScheduleDebouncedConfigSave("Overlay Visual Scale");
         if (_overlayWindow is not null && !_isExplicitExit && !Dispatcher.HasShutdownStarted)
             _overlayWindow.ApplyVisualPreferences();

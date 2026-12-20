@@ -56,7 +56,10 @@ public sealed class AlertSoundService : IDisposable
     {
         _alertService = alertService;
         _configService = configService;
-        var errors = SoundProfileTranslations.Errors(configService.Current.InterfaceLanguage);
+        string initLanguage;
+        lock (ConfigService.StateSyncRoot)
+            initLanguage = configService.Current.InterfaceLanguage;
+        var errors = SoundProfileTranslations.Errors(initLanguage);
         string libraryPath = Path.Combine(_baseDirectory, "Audio", "alert-sound-library.json");
         if (!File.Exists(libraryPath))
             throw new FileNotFoundException(errors["libraryMissing"], libraryPath);
@@ -134,7 +137,10 @@ public sealed class AlertSoundService : IDisposable
                 errors.Add($"{directory}: {ex.Message}");
             }
         }
-        var options = BuildLocalizedProfileOptions(_configService.Current.InterfaceLanguage, files);
+        string language;
+        lock (ConfigService.StateSyncRoot)
+            language = _configService.Current.InterfaceLanguage;
+        var options = BuildLocalizedProfileOptions(language, files);
         _soundCatalog = new SoundCatalog(options, files, errors);
     }
 
@@ -174,7 +180,9 @@ public sealed class AlertSoundService : IDisposable
         double safeFreq = double.IsFinite(frequencyHz) ? Math.Clamp(frequencyHz, 220.0, 2400.0) : 880.0;
         int safeDuration = Math.Clamp(durationMs, 40, 450);
         double safeScale = double.IsFinite(gainScale) ? Math.Clamp(gainScale, 0.05, 0.8) : 0.25;
-        double volume = AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "alerts") * safeScale;
+        double volume;
+        lock (ConfigService.StateSyncRoot)
+            volume = AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "alerts") * safeScale;
         if (volume <= 0.001)
             return;
 
@@ -206,7 +214,9 @@ public sealed class AlertSoundService : IDisposable
             return;
 
         double safeScale = double.IsFinite(gainScale) ? Math.Clamp(gainScale, 0.05, 0.8) : 0.25;
-        double volume = AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "alerts") * safeScale;
+        double volume;
+        lock (ConfigService.StateSyncRoot)
+            volume = AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "alerts") * safeScale;
         if (volume <= 0.001)
             return;
 
@@ -262,7 +272,9 @@ public sealed class AlertSoundService : IDisposable
     {
         if (_disposed)
             return;
-        double volume = AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "alerts");
+        double volume;
+        lock (ConfigService.StateSyncRoot)
+            volume = AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "alerts");
         if (volume <= 0.001)
             return;
 
@@ -272,9 +284,14 @@ public sealed class AlertSoundService : IDisposable
             if (selectedProfile?.StartsWith(FileProfilePrefix, StringComparison.OrdinalIgnoreCase) == true)
             {
                 if (!_soundCatalog.Files.TryGetValue(selectedProfile, out string? path))
+                {
+                    string lang;
+                    lock (ConfigService.StateSyncRoot)
+                        lang = _configService.Current.InterfaceLanguage;
                     throw new FileNotFoundException(
-                        string.Format(SettingsTranslations.ForLanguage(_configService.Current.InterfaceLanguage)["soundMissing"],
+                        string.Format(SettingsTranslations.ForLanguage(lang)["soundMissing"],
                             selectedProfile[FileProfilePrefix.Length..]));
+                }
                 return (null, new AudioFileReader(path));
             }
 
@@ -341,14 +358,18 @@ public sealed class AlertSoundService : IDisposable
 
             try
             {
+                bool alreadyDisposed = false;
                 lock (_playbacksLock)
                 {
                     if (_disposed)
-                    {
-                        DisposePlayback();
-                        return;
-                    }
-                    _activeDisposers.Add(disposeSelf);
+                        alreadyDisposed = true;
+                    else
+                        _activeDisposers.Add(disposeSelf);
+                }
+                if (alreadyDisposed)
+                {
+                    DisposePlayback();
+                    return;
                 }
 
                 var (localStream, localReader) = readerFactory();
@@ -374,7 +395,10 @@ public sealed class AlertSoundService : IDisposable
                 }
 
                 var source = new VolumeSampleProvider(localReader.ToSampleProvider()) { Volume = (float)volume };
-                IWavePlayer localOutput = AudioPlaybackHelper.CreateAndInitOutputPlayer(source, latencyMs: 80, deviceId: _configService.Current.AudioAlertsOutputDeviceId);
+                string deviceId;
+                lock (ConfigService.StateSyncRoot)
+                    deviceId = _configService.Current.AudioAlertsOutputDeviceId;
+                IWavePlayer localOutput = AudioPlaybackHelper.CreateAndInitOutputPlayer(source, latencyMs: 80, deviceId: deviceId);
                 bool abortAfterOutput = false;
                 lock (playbackLock)
                 {
@@ -400,7 +424,9 @@ public sealed class AlertSoundService : IDisposable
                     {
                         if (eventArgs.Exception is not null && !_disposed)
                         {
-                            string language = _configService.Current.InterfaceLanguage;
+                            string language;
+                            lock (ConfigService.StateSyncRoot)
+                                language = _configService.Current.InterfaceLanguage;
                             string msg = string.Format(SettingsTranslations.ForLanguage(language)["playbackStopped"],
                                 displayName, eventArgs.Exception.Message);
                             AppDiagnosticsLogger.Warn("AlertSound", msg);
@@ -428,7 +454,9 @@ public sealed class AlertSoundService : IDisposable
                 DisposePlayback();
                 if (!_disposed)
                 {
-                    string language = _configService.Current.InterfaceLanguage;
+                    string language;
+                    lock (ConfigService.StateSyncRoot)
+                        language = _configService.Current.InterfaceLanguage;
                     string msg = string.Format(SettingsTranslations.ForLanguage(language)["playbackError"],
                         displayName, exception.Message);
                     AppDiagnosticsLogger.Warn("AlertSound", msg);
@@ -546,9 +574,13 @@ public sealed class AlertSoundService : IDisposable
             profile.SeverityDefaults.TryGetValue(severity.ToString(), out var severityDefault))
             resolvedProfileId = severityDefault;
 
-        return resolvedProfileId is not null
-            ? _profiles[resolvedProfileId]
-            : throw new InvalidDataException(string.Format(SoundProfileTranslations.Errors(_configService.Current.InterfaceLanguage)["automaticUnresolved"], profile.Id, alertId, severity));
+        if (resolvedProfileId is not null)
+            return _profiles[resolvedProfileId];
+
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        throw new InvalidDataException(string.Format(SoundProfileTranslations.Errors(lang)["automaticUnresolved"], profile.Id, alertId, severity));
     }
 
     private MemoryStream CreateWaveStream(SoundProfile profile)

@@ -96,8 +96,8 @@ public sealed class TargetShipState
     public string WatchlistTag { get; set; } = "";
     public string WatchlistNotes { get; set; } = "";
     public bool IsWanted =>
-        LegalStatus.Equals("Wanted", StringComparison.OrdinalIgnoreCase) ||
-        LegalStatus.Equals("WantedEnemy", StringComparison.OrdinalIgnoreCase);
+        string.Equals(LegalStatus, "Wanted", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(LegalStatus, "WantedEnemy", StringComparison.OrdinalIgnoreCase);
 
     internal TargetShipState Snapshot() => (TargetShipState)MemberwiseClone();
 }

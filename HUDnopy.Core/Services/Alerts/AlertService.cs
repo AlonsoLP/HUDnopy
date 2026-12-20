@@ -129,9 +129,12 @@ public sealed partial class AlertService : IDisposable
     {
         get
         {
-            string language = _configService.Current.InterfaceLanguage;
-            var privacy = StreamerPrivacy;
-            bool privacyActive = privacy?.IsActiveForSurface("alert") == true;
+            string language;
+            lock (ConfigService.StateSyncRoot)
+                language = _configService.Current.InterfaceLanguage;
+
+            StreamerPrivacySettings? privacySettings = StreamerPrivacy?.GetSettingsSnapshot();
+            bool privacyActive = privacySettings is { } ps && StreamerPrivacyService.ShouldRedact(ps, "alert");
             ShipState? rawState = privacyActive ? _fileWatcher.State : null;
             lock (_alertsLock)
             {
@@ -153,12 +156,12 @@ public sealed partial class AlertService : IDisposable
                     for (int i = 0; i < _alerts.Count; i++)
                     {
                         var translated = CoreAlertTranslations.Translate(_alerts[i], language);
-                        if (privacyActive && privacy is not null)
+                        if (privacyActive && privacySettings is { } activeSettings)
                         {
                             translated = translated with
                             {
-                                Title = privacy.RedactFreeText(translated.Title, rawState, "alert"),
-                                Message = privacy.RedactFreeText(translated.Message, rawState, "alert")
+                                Title = StreamerPrivacyService.RedactFreeText(translated.Title, rawState, activeSettings, "alert"),
+                                Message = StreamerPrivacyService.RedactFreeText(translated.Message, rawState, activeSettings, "alert")
                             };
                         }
                         arr[i] = translated;
@@ -177,9 +180,8 @@ public sealed partial class AlertService : IDisposable
     {
         get
         {
-            string language = _configService.Current.InterfaceLanguage;
-            var privacy = StreamerPrivacy;
-            bool privacyActive = privacy?.IsActiveForSurface("alert") == true;
+            StreamerPrivacySettings? privacySettings = StreamerPrivacy?.GetSettingsSnapshot();
+            bool privacyActive = privacySettings is { } ps && StreamerPrivacyService.ShouldRedact(ps, "alert");
             ShipState? rawState = privacyActive ? _fileWatcher.State : null;
 
             List<AlertNotification> rawActive;
@@ -193,6 +195,7 @@ public sealed partial class AlertService : IDisposable
             List<AlertNotification>? bannerMatches = null;
             lock (ConfigService.StateSyncRoot)
             {
+                string language = _configService.Current.InterfaceLanguage;
                 var prefs = _configService.Current.AlertPreferences;
                 if (prefs is null)
                     return Array.Empty<AlertNotification>();
@@ -213,15 +216,15 @@ public sealed partial class AlertService : IDisposable
             if (bannerMatches is null || bannerMatches.Count == 0)
                 return Array.Empty<AlertNotification>();
 
-            if (privacyActive && privacy is not null)
+            if (privacyActive && privacySettings is { } activeSettings)
             {
                 for (int i = 0; i < bannerMatches.Count; i++)
                 {
                     var item = bannerMatches[i];
                     bannerMatches[i] = item with
                     {
-                        Title = privacy.RedactFreeText(item.Title, rawState, "alert"),
-                        Message = privacy.RedactFreeText(item.Message, rawState, "alert")
+                        Title = StreamerPrivacyService.RedactFreeText(item.Title, rawState, activeSettings, "alert"),
+                        Message = StreamerPrivacyService.RedactFreeText(item.Message, rawState, activeSettings, "alert")
                     };
                 }
             }
@@ -356,29 +359,24 @@ public sealed partial class AlertService : IDisposable
 
     private void NormalizePreferences()
     {
-        _configService.Current.FuelLowThresholdPercent =
-            Math.Clamp(_configService.Current.FuelLowThresholdPercent, 2, 100);
-        _configService.Current.FuelCriticalThresholdPercent =
-            Math.Clamp(_configService.Current.FuelCriticalThresholdPercent, 1, _configService.Current.FuelLowThresholdPercent - 1);
-        _configService.Current.HullCriticalThresholdPercent =
-            Math.Clamp(_configService.Current.HullCriticalThresholdPercent, 1, 99);
-        _configService.Current.MissionExpiryWarningHours =
-            Math.Clamp(_configService.Current.MissionExpiryWarningHours, 2, 720);
-        _configService.Current.MissionExpiryCriticalHours =
-            Math.Clamp(_configService.Current.MissionExpiryCriticalHours, 1, _configService.Current.MissionExpiryWarningHours - 1);
-        _configService.Current.CargoFullThresholdPercent =
-            Math.Clamp(_configService.Current.CargoFullThresholdPercent, 50, 100);
-        _configService.Current.FsdHealthThresholdPercent =
-            Math.Clamp(_configService.Current.FsdHealthThresholdPercent, 20, 95);
-        _configService.Current.HighGravityThresholdG =
-            Math.Clamp(_configService.Current.HighGravityThresholdG, 0.5, 5.0);
-        _configService.Current.AlertToastDurationSeconds =
-            Math.Clamp(_configService.Current.AlertToastDurationSeconds, 3, 15);
         lock (ConfigService.StateSyncRoot)
         {
-            var configured = _configService.Current.AlertPreferences;
+            var cfg = _configService.Current;
+            cfg.FuelLowThresholdPercent = Math.Clamp(cfg.FuelLowThresholdPercent, 2, 100);
+            cfg.FuelCriticalThresholdPercent = Math.Clamp(cfg.FuelCriticalThresholdPercent, 1, cfg.FuelLowThresholdPercent - 1);
+            cfg.HullCriticalThresholdPercent = Math.Clamp(cfg.HullCriticalThresholdPercent, 1, 99);
+            cfg.MissionExpiryWarningHours = Math.Clamp(cfg.MissionExpiryWarningHours, 2, 720);
+            cfg.MissionExpiryCriticalHours = Math.Clamp(cfg.MissionExpiryCriticalHours, 1, cfg.MissionExpiryWarningHours - 1);
+            cfg.CargoFullThresholdPercent = Math.Clamp(cfg.CargoFullThresholdPercent, 50, 100);
+            cfg.FsdHealthThresholdPercent = Math.Clamp(cfg.FsdHealthThresholdPercent, 20, 95);
+            cfg.HighGravityThresholdG = double.IsFinite(cfg.HighGravityThresholdG)
+                ? Math.Clamp(cfg.HighGravityThresholdG, 0.5, 5.0)
+                : 1.5;
+            cfg.AlertToastDurationSeconds = Math.Clamp(cfg.AlertToastDurationSeconds, 3, 15);
+
+            var configured = cfg.AlertPreferences;
             if (configured == null)
-                _configService.Current.AlertPreferences = configured = AlertDefinitions.CreateDefaultPreferences();
+                cfg.AlertPreferences = configured = AlertDefinitions.CreateDefaultPreferences();
             configured.Remove("material-low");
 
             Dictionary<string, AlertChannelPreferences>? defaults = null;
@@ -994,15 +992,18 @@ public sealed partial class AlertService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return;
 
-        if (_configService.Current.SuppressInfoAlertsInCombat &&
-            _inCombatNow &&
-            alert.Severity == AlertSeverity.Information)
-            return;
-
         AlertChannelPreferences preference;
+        string language;
         lock (ConfigService.StateSyncRoot)
         {
-            _configService.Current.AlertPreferences.TryGetValue(alert.AlertId, out var rawPref);
+            var cfg = _configService.Current;
+            if (cfg.SuppressInfoAlertsInCombat &&
+                _inCombatNow &&
+                alert.Severity == AlertSeverity.Information)
+                return;
+
+            language = cfg.InterfaceLanguage;
+            cfg.AlertPreferences.TryGetValue(alert.AlertId, out var rawPref);
             preference = rawPref is null
                 ? new AlertChannelPreferences()
                 : new AlertChannelPreferences
@@ -1014,14 +1015,15 @@ public sealed partial class AlertService : IDisposable
                     VoiceEnabled = rawPref.VoiceEnabled
                 };
         }
-        var translated = CoreAlertTranslations.Translate(alert, _configService.Current.InterfaceLanguage);
-        if (StreamerPrivacy is { } privacy && privacy.IsActiveForSurface("alert"))
+        var translated = CoreAlertTranslations.Translate(alert, language);
+        if (StreamerPrivacy?.GetSettingsSnapshot() is { } privacySettings &&
+            StreamerPrivacyService.ShouldRedact(privacySettings, "alert"))
         {
             var rawState = _fileWatcher.State;
             translated = translated with
             {
-                Title = privacy.RedactFreeText(translated.Title, rawState, "alert"),
-                Message = privacy.RedactFreeText(translated.Message, rawState, "alert")
+                Title = StreamerPrivacyService.RedactFreeText(translated.Title, rawState, privacySettings, "alert"),
+                Message = StreamerPrivacyService.RedactFreeText(translated.Message, rawState, privacySettings, "alert")
             };
         }
 

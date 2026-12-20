@@ -8,6 +8,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -25,7 +26,6 @@ public sealed class ExobiologyRadarControl : Border
     private static readonly SolidColorBrush GridBrush = CreateFrozenBrush(45, 255, 255, 255);
     private static readonly SolidColorBrush ClearFillBrush = CreateFrozenBrush(24, 0, 230, 118);
     private static readonly SolidColorBrush DangerFillBrush = CreateFrozenBrush(36, 255, 46, 76);
-    private static readonly SolidColorBrush RadarBgBrush = CreateFrozenBrush(255, 8, 12, 18);
     private static readonly System.Windows.Media.FontFamily MonoFont = new("Consolas");
     private static readonly DoubleCollection RefDash = CreateFrozenDash(3, 3);
     private static readonly EllipseGeometry CanvasClipGeometry = CreateFrozenClip();
@@ -67,7 +67,7 @@ public sealed class ExobiologyRadarControl : Border
         Width = 173;
         Height = 173;
         CornerRadius = new CornerRadius(86.5);
-        Background = RadarBgBrush;
+        SetResourceReference(BackgroundProperty, "HudBgBrush");
         BorderThickness = new Thickness(1.5);
         SetResourceReference(BorderBrushProperty, "HudBorderBrush");
         ClipToBounds = true;
@@ -105,18 +105,18 @@ public sealed class ExobiologyRadarControl : Border
         sigBuilder.Append(accentKey).Append('|')
                   .Append(okKey).Append('|')
                   .Append(dangerKey).Append('|')
-                  .Append(safeReq.ToString("0")).Append('|')
+                  .Append(safeReq.ToString("0", CultureInfo.InvariantCulture)).Append('|')
                   .Append(tracker.SamplesCollected).Append('|')
-                  .Append(safeHeading.ToString("0")).Append('|');
+                  .Append(safeHeading.ToString("0", CultureInfo.InvariantCulture)).Append('|');
         foreach (var pt in tracker.SamplePoints)
         {
             double rx = double.IsFinite(pt.RelativeX) ? pt.RelativeX : 0;
             double ry = double.IsFinite(pt.RelativeY) ? pt.RelativeY : 0;
             double dist = double.IsFinite(pt.DistanceMeters) ? pt.DistanceMeters : 0;
             sigBuilder.Append(pt.Index).Append(':')
-                      .Append(rx.ToString("0.0")).Append(',')
-                      .Append(ry.ToString("0.0")).Append(',')
-                      .Append(dist.ToString("0")).Append(';');
+                      .Append(rx.ToString("0.0", CultureInfo.InvariantCulture)).Append(',')
+                      .Append(ry.ToString("0.0", CultureInfo.InvariantCulture)).Append(',')
+                      .Append(dist.ToString("0", CultureInfo.InvariantCulture)).Append(';');
         }
 
         string sig = sigBuilder.ToString();

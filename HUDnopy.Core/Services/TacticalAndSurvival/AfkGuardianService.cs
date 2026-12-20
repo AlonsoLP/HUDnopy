@@ -11,7 +11,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using HUDnopy.Localization;
@@ -37,7 +36,7 @@ public sealed class AfkGuardianService : IDisposable
     private readonly Dictionary<string, int> _lastAmmoTotals = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _triggeredReasons = new();
 
-    private bool _enabled;
+    private volatile bool _enabled;
     private bool _alarmActive;
     private string _activeReason = "";
     private DateTimeOffset? _triggeredAtUtc;
@@ -45,6 +44,7 @@ public sealed class AfkGuardianService : IDisposable
     private bool? _lastShieldsUp;
     private bool _fuelLowLatched;
     private int _lastLimpetCount = -1;
+    private bool _timerDisposed;
     private int _disposed;
 
     /// <summary>Raised outside locks whenever armed state, triggers, or threshold change.</summary>
@@ -69,11 +69,17 @@ public sealed class AfkGuardianService : IDisposable
 
     public AfkGuardianSnapshot SetEnabled(bool enabled)
     {
-        bool raisePulse = false;
+        if (Volatile.Read(ref _disposed) != 0)
+            return GetSnapshot();
+
+        List<string>? immediateReasons = null;
         string? pulseMsg = null;
 
         lock (_syncLock)
         {
+            if (_timerDisposed)
+                return GetSnapshot();
+
             _enabled = enabled;
             if (!enabled)
             {
@@ -82,24 +88,25 @@ public sealed class AfkGuardianService : IDisposable
                 _activeReason = "";
                 _triggeredAtUtc = null;
                 _triggeredReasons.Clear();
-                _pulseTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                try { _pulseTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch (ObjectDisposedException) { }
             }
             else
             {
                 // Baseline current ammo & shield state when arming so idle zero ammo doesn't false-fire immediately
                 CaptureBaselineLocked(_fileWatcher.State);
-                if (EvaluateStateTriggerLocked(_fileWatcher.State, out string? immediateReason) && immediateReason is not null)
+                immediateReasons = EvaluateStateTriggersLocked(_fileWatcher.State);
+                if (immediateReasons.Count > 0)
                 {
-                    RaiseAlarmLocked(immediateReason);
-                    raisePulse = true;
-                    pulseMsg = immediateReason;
+                    foreach (var r in immediateReasons)
+                        RaiseAlarmLocked(r);
+                    pulseMsg = string.Join(" · ", immediateReasons);
                 }
             }
         }
 
-        if (raisePulse && pulseMsg is not null)
-            AlarmPulseRaised?.Invoke(pulseMsg);
-        Changed?.Invoke();
+        if (pulseMsg is not null)
+            PublishAlarmPulse(pulseMsg);
+        PublishChanged();
         return GetSnapshot();
     }
 
@@ -113,22 +120,28 @@ public sealed class AfkGuardianService : IDisposable
 
     public AfkGuardianSnapshot AcknowledgeAlarm()
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return GetSnapshot();
+
         lock (_syncLock)
         {
             _alarmActive = false;
             _activeReason = "";
             _triggeredReasons.Clear();
             _triggeredAtUtc = null;
-            _pulseTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            if (!_timerDisposed)
+            {
+                try { _pulseTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch (ObjectDisposedException) { }
+            }
         }
 
-        Changed?.Invoke();
+        PublishChanged();
         return GetSnapshot();
     }
 
     public AfkGuardianSnapshot SetFuelThresholdPercent(double thresholdPercent)
     {
-        if (!double.IsFinite(thresholdPercent))
+        if (Volatile.Read(ref _disposed) != 0 || !double.IsFinite(thresholdPercent))
             return GetSnapshot();
 
         lock (_syncLock)
@@ -137,7 +150,7 @@ public sealed class AfkGuardianService : IDisposable
             _fuelLowLatched = false;
         }
 
-        Changed?.Invoke();
+        PublishChanged();
         return GetSnapshot();
     }
 
@@ -157,7 +170,7 @@ public sealed class AfkGuardianService : IDisposable
             enabled = _enabled;
             alarm = _alarmActive;
             reason = _activeReason;
-            reasonsCopy = _triggeredReasons.ToList();
+            reasonsCopy = new List<string>(_triggeredReasons);
             triggeredAt = _triggeredAtUtc;
             threshold = _fuelThresholdPercent;
         }
@@ -197,7 +210,7 @@ public sealed class AfkGuardianService : IDisposable
 
     private void OnShipStateUpdated(ShipState state)
     {
-        if (Volatile.Read(ref _disposed) != 0 || state is null || _fileWatcher.IsReplayMode)
+        if (Volatile.Read(ref _disposed) != 0 || !_enabled || state is null || _fileWatcher.IsReplayMode)
             return;
 
         string? triggeredMsg = null;
@@ -206,29 +219,31 @@ public sealed class AfkGuardianService : IDisposable
         lock (_syncLock)
         {
             if (!_enabled)
-            {
-                CaptureBaselineLocked(state);
                 return;
-            }
 
-            if (EvaluateStateTriggerLocked(state, out string? reason) && reason is not null)
+            var reasons = EvaluateStateTriggersLocked(state);
+            if (reasons.Count > 0)
             {
-                stateUpdatedAlarm = RaiseAlarmLocked(reason);
-                triggeredMsg = reason;
+                foreach (var r in reasons)
+                {
+                    if (RaiseAlarmLocked(r))
+                        stateUpdatedAlarm = true;
+                }
+                triggeredMsg = string.Join(" · ", reasons);
             }
         }
 
         if (stateUpdatedAlarm)
         {
             if (triggeredMsg is not null)
-                AlarmPulseRaised?.Invoke(triggeredMsg);
-            Changed?.Invoke();
+                PublishAlarmPulse(triggeredMsg);
+            PublishChanged();
         }
     }
 
     private void OnJournalEventReceived(GameJournalEvent ev)
     {
-        if (Volatile.Read(ref _disposed) != 0 || ev.IsHistorical || ev.IsReplay || _fileWatcher.IsReplayMode)
+        if (Volatile.Read(ref _disposed) != 0 || !_enabled || ev.IsHistorical || ev.IsReplay || _fileWatcher.IsReplayMode || ev.Data.ValueKind != JsonValueKind.Object)
             return;
 
         string? triggerReason = null;
@@ -236,15 +251,18 @@ public sealed class AfkGuardianService : IDisposable
         {
             case "ShieldState":
             {
-                bool shieldsUp = ev.Data.TryGetProperty("ShieldsUp", out var su) &&
-                                 su.ValueKind == JsonValueKind.True;
-                if (!shieldsUp)
+                if (ev.Data.TryGetProperty("ShieldsUp", out var su) && su.ValueKind == JsonValueKind.False)
                     triggerReason = "Shields offline (ShieldState)";
                 break;
             }
             case "HullDamage":
-                triggerReason = "Hull taking damage";
+            {
+                bool isFighter = ev.Data.TryGetProperty("Fighter", out var fProp) && fProp.ValueKind == JsonValueKind.True;
+                bool playerPilot = !ev.Data.TryGetProperty("PlayerPilot", out var ppProp) || ppProp.ValueKind != JsonValueKind.False;
+                if (!isFighter && playerPilot)
+                    triggerReason = "Hull taking damage";
                 break;
+            }
             case "FighterDestroyed":
                 triggerReason = "SLF fighter destroyed";
                 break;
@@ -255,18 +273,21 @@ public sealed class AfkGuardianService : IDisposable
                 return;
         }
 
+        if (string.IsNullOrWhiteSpace(triggerReason))
+            return;
+
         bool raisedNow = false;
         lock (_syncLock)
         {
-            if (!_enabled || string.IsNullOrWhiteSpace(triggerReason))
+            if (!_enabled)
                 return;
             raisedNow = RaiseAlarmLocked(triggerReason);
         }
 
         if (raisedNow)
         {
-            AlarmPulseRaised?.Invoke(triggerReason!);
-            Changed?.Invoke();
+            PublishAlarmPulse(triggerReason);
+            PublishChanged();
         }
     }
 
@@ -278,6 +299,8 @@ public sealed class AfkGuardianService : IDisposable
         _lastAmmoTotals.Clear();
         foreach (var mod in state.ShipModules)
         {
+            if (mod is null)
+                continue;
             if (mod.AmmoInClip.HasValue || mod.AmmoInHopper.HasValue)
             {
                 string key = !string.IsNullOrWhiteSpace(mod.Slot) ? mod.Slot : mod.Item;
@@ -287,28 +310,28 @@ public sealed class AfkGuardianService : IDisposable
         }
     }
 
-    private bool EvaluateStateTriggerLocked(ShipState state, out string? triggerReason)
+    private List<string> EvaluateStateTriggersLocked(ShipState state)
     {
-        triggerReason = null;
+        var reasons = new List<string>();
         if (!state.InMainShip || !state.HasStatusTelemetry)
-            return false;
-
-        // Evaluate all conditions and keep baselines updated even if an earlier trigger fires.
+            return reasons;
 
         // 1. Shields collapsed transition (True -> False) while AFK armed
         if (_lastShieldsUp == true && !state.ShieldsUp)
-            triggerReason ??= "Shields dropped below safety";
+            reasons.Add("Shields dropped below safety");
         _lastShieldsUp = state.ShieldsUp;
 
         // 2. Fuel threshold / reserve tank warning with recovery hysteresis so Acknowledge silences re-triggers
-        if (state.HasFuelTelemetry && state.HasFuelCapacity && state.FuelMax > 0)
+        if (state.HasFuelTelemetry && state.HasFuelCapacity &&
+            double.IsFinite(state.FuelMax) && state.FuelMax > 0 &&
+            double.IsFinite(state.FuelMain) && double.IsFinite(state.FuelReservoir))
         {
-            double pct = ((state.FuelMain + state.FuelReservoir) / state.FuelMax) * 100.0;
+            double pct = ((Math.Max(0, state.FuelMain) + Math.Max(0, state.FuelReservoir)) / state.FuelMax) * 100.0;
             bool isLowFuel = pct <= _fuelThresholdPercent || state.FuelMain <= 0.1;
             if (isLowFuel && !_fuelLowLatched)
             {
                 _fuelLowLatched = true;
-                triggerReason ??= string.Create(CultureInfo.InvariantCulture, $"Fuel critical ({pct:0.0}% remaining)");
+                reasons.Add(string.Create(CultureInfo.InvariantCulture, $"Fuel critical ({pct:0.0}% remaining)"));
             }
             else if (!isLowFuel && pct > _fuelThresholdPercent + 2.0 && state.FuelMain > 0.2)
             {
@@ -319,7 +342,7 @@ public sealed class AfkGuardianService : IDisposable
         // 3. Weapon / turret ammunition exhausted transition (>0 -> 0)
         foreach (var mod in state.ShipModules)
         {
-            if (!mod.AmmoInClip.HasValue && !mod.AmmoInHopper.HasValue)
+            if (mod is null || (!mod.AmmoInClip.HasValue && !mod.AmmoInHopper.HasValue))
                 continue;
             string key = !string.IsNullOrWhiteSpace(mod.Slot) ? mod.Slot : mod.Item;
             if (string.IsNullOrWhiteSpace(key))
@@ -331,7 +354,7 @@ public sealed class AfkGuardianService : IDisposable
             if (depleted)
             {
                 string modName = string.IsNullOrWhiteSpace(mod.DisplayName) ? key : mod.DisplayName;
-                triggerReason ??= $"Turret/weapon ammo depleted ({modName})";
+                reasons.Add($"Turret/weapon ammo depleted ({modName})");
             }
         }
 
@@ -341,10 +364,10 @@ public sealed class AfkGuardianService : IDisposable
             bool limpetsEmpty = _lastLimpetCount > 0 && state.LimpetCount == 0;
             _lastLimpetCount = state.LimpetCount;
             if (limpetsEmpty)
-                triggerReason ??= "Collector/limpet supply depleted";
+                reasons.Add("Collector/limpet supply depleted");
         }
 
-        return triggerReason is not null;
+        return reasons;
     }
 
     private bool RaiseAlarmLocked(string reason)
@@ -363,8 +386,11 @@ public sealed class AfkGuardianService : IDisposable
         _activeReason = reason;
         _triggeredAtUtc ??= DateTimeOffset.UtcNow;
 
-        if (Volatile.Read(ref _disposed) == 0 && wasInactive)
-            _pulseTimer.Change(PulseIntervalMs, PulseIntervalMs);
+        if (!_timerDisposed && Volatile.Read(ref _disposed) == 0 && wasInactive)
+        {
+            try { _pulseTimer.Change(PulseIntervalMs, PulseIntervalMs); }
+            catch (ObjectDisposedException) { }
+        }
 
         return wasInactive || newlyAdded;
     }
@@ -382,7 +408,29 @@ public sealed class AfkGuardianService : IDisposable
         }
 
         if (msg is not null)
-            AlarmPulseRaised?.Invoke(msg);
+            PublishAlarmPulse(msg);
+    }
+
+    private void PublishChanged()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        foreach (var handler in Delegate.EnumerateInvocationList(Changed))
+        {
+            try { handler(); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("AfkGuardian", $"Changed subscriber failed: {ex.Message}"); }
+        }
+    }
+
+    private void PublishAlarmPulse(string msg)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        foreach (var handler in Delegate.EnumerateInvocationList(AlarmPulseRaised))
+        {
+            try { handler(msg); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("AfkGuardian", $"AlarmPulse subscriber failed: {ex.Message}"); }
+        }
     }
 
     public void Dispose()
@@ -391,7 +439,11 @@ public sealed class AfkGuardianService : IDisposable
             return;
         _fileWatcher.StateUpdated -= OnShipStateUpdated;
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
-        try { _pulseTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
-        _pulseTimer.Dispose();
+        lock (_syncLock)
+        {
+            _timerDisposed = true;
+            try { _pulseTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
+            try { _pulseTimer.Dispose(); } catch { }
+        }
     }
 }

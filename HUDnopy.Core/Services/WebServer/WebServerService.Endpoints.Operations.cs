@@ -37,12 +37,20 @@ public partial class WebServerService
                 }
                 try
                 {
+                    var (_, _, hideLoc, _, hideTargets, hideCredits, _) = GetWebPrivacyFlags();
                     var stats = await ExpeditionAnalyticsService.AnalyzeFolderAsync(_configService.Current.JournalFolderPath, maxFiles: 100, ct: context.RequestAborted, commanderFidFilter: CommanderProfiles?.ActiveFid);
+                    string cmdr = hideTargets ? StreamerPrivacyService.MaskedCmdr : _fileWatcher.State.CommanderName;
+                    var safeStats = hideCredits
+                        ? stats with { TotalBountiesAndSalesCredits = 0 }
+                        : stats;
+                    string markdown = (hideLoc || hideCredits)
+                        ? StreamerPrivacyService.RedactedTag
+                        : stats.ToMarkdownReport(cmdr);
                     await WriteJsonAsync(context, new
                     {
                         success = true,
-                        stats,
-                        markdown = stats.ToMarkdownReport(_fileWatcher.State.CommanderName)
+                        stats = safeStats,
+                        markdown
                     }, camelCase: true);
                 }
                 finally
@@ -60,24 +68,28 @@ public partial class WebServerService
             app.MapGet("/api/journal/files", async (HttpContext context) =>
             {
                 string folder = _configService.Current.JournalFolderPath;
-                var files = new List<object>();
-                if (Directory.Exists(folder))
+                var files = await Task.Run(() =>
                 {
-                    try
+                    var list = new List<object>();
+                    if (Directory.Exists(folder))
                     {
-                        foreach (var entry in JournalArchiverService.EnumerateAllJournals(folder, includeArchives: true).Take(40))
+                        try
                         {
-                            string timeStr = entry.LastWriteUtc.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture);
-                            string label = entry.IsArchived
-                                ? $"{entry.FileName} ({timeStr}) [ZIP]"
-                                : $"{entry.FileName} ({timeStr})";
-                            files.Add(new { name = entry.FileName, label, archived = entry.IsArchived });
+                            foreach (var entry in JournalArchiverService.EnumerateAllJournals(folder, includeArchives: true).Take(40))
+                            {
+                                context.RequestAborted.ThrowIfCancellationRequested();
+                                string timeStr = entry.LastWriteUtc.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture);
+                                string label = entry.IsArchived
+                                    ? $"{entry.FileName} ({timeStr}) [ZIP]"
+                                    : $"{entry.FileName} ({timeStr})";
+                                list.Add(new { name = entry.FileName, label, archived = entry.IsArchived });
+                            }
                         }
+                        catch (OperationCanceledException) { throw; }
+                        catch { }
                     }
-                    catch
-                    {
-                    }
-                }
+                    return list;
+                }, context.RequestAborted).ConfigureAwait(false);
                 await WriteJsonAsync(context, new { success = true, files });
             });
 
@@ -85,9 +97,14 @@ public partial class WebServerService
             {
                 string fileName = context.Request.Query["file"].ToString().Trim();
                 string language = _configService.Current.InterfaceLanguage;
+                var (privacySettings, privacyActive, hideLoc, hideCarrier, hideTargets, hideCredits, _) = GetWebPrivacyFlags();
+                var rawState = _fileWatcher.State;
                 if (string.IsNullOrWhiteSpace(fileName))
                 {
-                    var liveEvents = _fileWatcher.State.RecentEvents
+                    var liveSource = privacyActive && _streamerPrivacy is not null
+                        ? _streamerPrivacy.CreateSanitizedSnapshot(rawState, privacySettings, "web").RecentEvents
+                        : rawState.RecentEvents;
+                    var liveEvents = liveSource
                         .Select(entry => JournalTranslations.Present(entry, language))
                         .ToList();
                     await WriteJsonAsync(context, new { success = true, events = liveEvents });
@@ -118,6 +135,33 @@ public partial class WebServerService
                 }
 
                 var rawEntries = await Task.Run(() => EliteFileWatcherService.LoadHistoricalJournal(entrySource), context.RequestAborted);
+                if (privacyActive && (hideLoc || hideCarrier || hideTargets || hideCredits))
+                {
+                    var redacted = rawEntries.Select(entry =>
+                    {
+                        var copy = entry.Snapshot();
+                        if (hideLoc || hideCredits)
+                        {
+                            copy.Summary = StreamerPrivacyService.RedactedTag;
+                            copy.SummaryKey = "";
+                            copy.SummaryArguments = Array.Empty<object?>();
+                        }
+                        else
+                        {
+                            copy.Summary = StreamerPrivacyService.RedactFreeText(copy.Summary, rawState, privacySettings, "web");
+                            if (copy.SummaryArguments is { Length: > 0 } args)
+                            {
+                                var argsCopy = new object?[args.Length];
+                                for (int i = 0; i < args.Length; i++)
+                                    argsCopy[i] = args[i] is string s ? StreamerPrivacyService.RedactFreeText(s, rawState, privacySettings, "web") : args[i];
+                                copy.SummaryArguments = argsCopy;
+                            }
+                        }
+                        return JournalTranslations.Present(copy, language);
+                    }).ToList();
+                    await WriteJsonAsync(context, new { success = true, events = redacted });
+                    return;
+                }
                 var entries = rawEntries
                     .Select(entry => JournalTranslations.Present(entry, language))
                     .ToList();
@@ -150,8 +194,15 @@ public partial class WebServerService
 
                 bool? enabled = null;
                 bool toggle = false;
-                using (var doc = await TryReadJsonBodyAsync(context))
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                using (doc)
                 {
+                    if (!isValidBody)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, success = false, message = "Invalid JSON object payload." }, camelCase: true);
+                        return;
+                    }
                     if (doc is not null && doc.RootElement.ValueKind == JsonValueKind.Object)
                     {
                         if (doc.RootElement.TryGetProperty("toggle", out var tg) && tg.ValueKind == JsonValueKind.True)
@@ -176,10 +227,8 @@ public partial class WebServerService
 
             app.MapGet("/api/mining/respawns", async (HttpContext context) =>
             {
-                var privacy = _streamerPrivacy;
-                bool hideLocation = privacy?.IsActiveForSurface("web") == true &&
-                                    privacy.GetSettings().HideLocation;
-                var snap = BuildWebAsteroidRespawnsSnapshot(_fileWatcher.State, privacy, hideLocation, _configService.Current.InterfaceLanguage);
+                var (_, _, hideLocation, _, _, _, _) = GetWebPrivacyFlags();
+                var snap = BuildWebAsteroidRespawnsSnapshot(_fileWatcher.State, _streamerPrivacy, hideLocation, _configService.Current.InterfaceLanguage);
                 await WriteJsonAsync(context, new { success = true, respawns = snap }, camelCase: true);
             });
 
@@ -233,10 +282,8 @@ public partial class WebServerService
                         return;
                 }
 
-                var privacy = _streamerPrivacy;
-                bool hideLocation = privacy?.IsActiveForSurface("web") == true &&
-                                    privacy.GetSettings().HideLocation;
-                var snap = BuildWebAsteroidRespawnsSnapshot(_fileWatcher.State, privacy, hideLocation, _configService.Current.InterfaceLanguage);
+                var (_, _, hideLocation, _, _, _, _) = GetWebPrivacyFlags();
+                var snap = BuildWebAsteroidRespawnsSnapshot(_fileWatcher.State, _streamerPrivacy, hideLocation, _configService.Current.InterfaceLanguage);
                 OnBroadcastRequested();
                 await WriteJsonAsync(context, new { success = true, respawns = snap }, camelCase: true);
             });
@@ -247,8 +294,15 @@ public partial class WebServerService
                 string? mode = null;
                 int? startHour = null;
                 int? endHour = null;
-                using (var doc = await TryReadJsonBodyAsync(context))
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                using (doc)
                 {
+                    if (!isValidBody)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." }, camelCase: true);
+                        return;
+                    }
                     if (doc is not null)
                     {
                         var root = doc.RootElement;
@@ -261,27 +315,39 @@ public partial class WebServerService
                 }
 
                 NightModeSnapshot snap;
+                bool changed = false;
                 lock (ConfigService.StateSyncRoot)
                 {
                     var cfg = _configService.Current;
                     if (startHour is int sh)
-                        cfg.NightModeStartHour = sh;
+                    {
+                        int clamped = Math.Clamp(sh, 0, 23);
+                        if (cfg.NightModeStartHour != clamped) { cfg.NightModeStartHour = clamped; changed = true; }
+                    }
                     if (endHour is int eh)
-                        cfg.NightModeEndHour = eh;
+                    {
+                        int clamped = Math.Clamp(eh, 0, 23);
+                        if (cfg.NightModeEndHour != clamped) { cfg.NightModeEndHour = clamped; changed = true; }
+                    }
                     if (toggle)
                     {
                         bool currentlyActive = NightModeEvaluator.IsActive(cfg);
-                        cfg.NightModeSetting = currentlyActive ? NightModeEvaluator.ModeOff : NightModeEvaluator.ModeOn;
+                        string nextMode = currentlyActive ? NightModeEvaluator.ModeOff : NightModeEvaluator.ModeOn;
+                        if (!string.Equals(cfg.NightModeSetting, nextMode, StringComparison.Ordinal)) { cfg.NightModeSetting = nextMode; changed = true; }
                     }
                     else if (!string.IsNullOrWhiteSpace(mode))
                     {
-                        cfg.NightModeSetting = NightModeEvaluator.NormalizeMode(mode);
+                        string nextMode = NightModeEvaluator.NormalizeMode(mode);
+                        if (!string.Equals(cfg.NightModeSetting, nextMode, StringComparison.Ordinal)) { cfg.NightModeSetting = nextMode; changed = true; }
                     }
                     snap = NightModeEvaluator.Evaluate(cfg);
                 }
 
-                _configService.Save();
-                OnBroadcastRequested();
+                if (changed)
+                {
+                    _configService.Save();
+                    OnBroadcastRequested();
+                }
                 await WriteJsonAsync(context, new { success = true, nightMode = snap }, camelCase: true);
             });
 
@@ -312,8 +378,7 @@ public partial class WebServerService
                     var cfg = _configService.Current;
                     if (targets is not null)
                     {
-                        string trimmedTargets = targets.Trim();
-                        string nextTargets = trimmedTargets.Length > 256 ? trimmedTargets[..256] : trimmedTargets;
+                        string nextTargets = TruncateSafe(targets.Trim(), 256);
                         if (!string.Equals(cfg.MiningTargetMinerals, nextTargets, StringComparison.Ordinal))
                         {
                             cfg.MiningTargetMinerals = nextTargets;
@@ -331,8 +396,7 @@ public partial class WebServerService
                     }
                     if (cores is not null)
                     {
-                        string trimmedCores = cores.Trim();
-                        string nextCores = trimmedCores.Length > 256 ? trimmedCores[..256] : trimmedCores;
+                        string nextCores = TruncateSafe(cores.Trim(), 256);
                         if (!string.Equals(cfg.MiningTargetCores, nextCores, StringComparison.Ordinal))
                         {
                             cfg.MiningTargetCores = nextCores;
@@ -390,7 +454,7 @@ public partial class WebServerService
                     }
                     else if (wishlist.Count < 256)
                     {
-                        int clamped = existingItem is not null ? Math.Min(target, existingItem.MaxCapacity) : target;
+                        int clamped = existingItem is { MaxCapacity: > 0 } ? Math.Min(target, existingItem.MaxCapacity) : target;
                         wishlist[materialId] = clamped;
                     }
                 }
@@ -473,10 +537,24 @@ public partial class WebServerService
             app.MapPost("/api/wishlist/shopping-trip", async (HttpContext context) =>
             {
                 bool loadRoute = false;
-                using (var doc = await TryReadJsonBodyAsync(context))
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                using (doc)
                 {
+                    if (!isValidBody)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." }, camelCase: true);
+                        return;
+                    }
                     if (doc is not null)
                         loadRoute = GetOptionalBool(doc.RootElement, "loadRoute") == true;
+                }
+
+                var (_, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
+                if (hideLoc)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Shopping trip hidden by Streamer Privacy mode." }, camelCase: true);
+                    return;
                 }
 
                 List<string> blueprintIds;
@@ -502,7 +580,10 @@ public partial class WebServerService
                     return;
                 }
                 var (ok, msg) = await _ravenColonial.SyncProjectAsync(force: true, context.RequestAborted);
-                await WriteJsonAsync(context, new { success = ok, message = msg, status = _ravenColonial.LastStatus }, camelCase: true);
+                var (ravenPrivacy, ravenPrivacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
+                string safeMsg = ravenPrivacyActive ? StreamerPrivacyService.RedactFreeText(msg, _fileWatcher.State, ravenPrivacy, "web") : msg;
+                string safeStatus = ravenPrivacyActive ? StreamerPrivacyService.RedactFreeText(_ravenColonial.LastStatus ?? "", _fileWatcher.State, ravenPrivacy, "web") : (_ravenColonial.LastStatus ?? "");
+                await WriteJsonAsync(context, new { success = ok, message = safeMsg, status = safeStatus }, camelCase: true);
             });
 
             app.MapGet("/api/ship/autonomy", async (HttpContext context) =>
@@ -513,13 +594,15 @@ public partial class WebServerService
 
             app.MapGet("/api/ship/rebuy", async (HttpContext context) =>
             {
-                var snap = RebuyAudit?.Current ?? RebuyAuditSnapshot.Empty;
+                var (_, _, _, _, _, hideCredits, _) = GetWebPrivacyFlags();
+                var snap = RebuyAudit?.GetSnapshot(hideCredits) ?? RebuyAuditSnapshot.Empty;
                 await WriteJsonAsync(context, new { success = true, rebuy = snap }, camelCase: true);
             });
 
             app.MapGet("/api/outfitting/compare", async (HttpContext context) =>
             {
-                var snap = OutfittingComparator?.Current ?? OutfittingComparatorSnapshot.Empty;
+                var (_, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
+                var snap = OutfittingComparator?.GetSnapshot(hideLoc) ?? OutfittingComparatorSnapshot.Empty;
                 await WriteJsonAsync(context, new { success = true, compare = snap }, camelCase: true);
             });
 
@@ -535,27 +618,33 @@ public partial class WebServerService
                 if (context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } maxBody)
                     maxBody.MaxRequestBodySize = 36 * 1024;
 
-                using var doc = await TryReadJsonBodyAsync(context);
-                bool clear = doc is not null &&
-                             doc.RootElement.TryGetProperty("clear", out var clearProp) &&
-                             clearProp.ValueKind == JsonValueKind.True;
-                if (clear)
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                using (doc)
                 {
-                    OutfittingComparator.ClearTargetBuild();
-                    _ = BroadcastStateAsync();
-                    await WriteJsonAsync(context, new { success = true, compare = OutfittingComparator.Current }, camelCase: true);
-                    return;
+                    if (!isValidBody || doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." }, camelCase: true);
+                        return;
+                    }
+                    bool clear = doc.RootElement.TryGetProperty("clear", out var clearProp) &&
+                                 clearProp.ValueKind == JsonValueKind.True;
+                    var (_, _, hideLocOut, _, _, _, _) = GetWebPrivacyFlags();
+                    if (clear)
+                    {
+                        OutfittingComparator.ClearTargetBuild();
+                        await WriteJsonAsync(context, new { success = true, compare = OutfittingComparator.GetSnapshot(hideLocOut) }, camelCase: true);
+                        return;
+                    }
+
+                    string spec = JsonElementExtensions.GetStr(doc.RootElement, "spec") ?? "";
+                    string name = JsonElementExtensions.GetStr(doc.RootElement, "name") ?? "";
+                    bool ok = OutfittingComparator.ImportTargetBuild(spec, name, out string msg);
+                    if (!ok)
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+
+                    await WriteJsonAsync(context, new { success = ok, message = msg, compare = OutfittingComparator.GetSnapshot(hideLocOut) }, camelCase: true);
                 }
-
-                string spec = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "spec") ?? "") : "";
-                string name = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "name") ?? "") : "";
-                bool ok = OutfittingComparator.ImportTargetBuild(spec, name, out string msg);
-                if (!ok)
-                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
-                else
-                    _ = BroadcastStateAsync();
-
-                await WriteJsonAsync(context, new { success = ok, message = msg, compare = OutfittingComparator.Current }, camelCase: true);
             });
 
             app.MapGet("/api/community-goals", async (HttpContext context) =>
@@ -580,10 +669,22 @@ public partial class WebServerService
                 }
                 try
                 {
+                    var (_, _, hideLocTrophies, _, _, hideCreditsTrophies, _) = GetWebPrivacyFlags();
                     var snap = await ExpeditionAnalyticsService
                         .AnalyzeTrophiesAndHeatmapAsync(_configService.Current.JournalFolderPath, 300, context.RequestAborted, commanderFidFilter: CommanderProfiles?.ActiveFid)
                         .ConfigureAwait(false);
-                    await WriteJsonAsync(context, new { success = true, trophies = snap }, camelCase: true);
+                    var safeSnap = (hideLocTrophies || hideCreditsTrophies)
+                        ? snap with
+                        {
+                            MostVisitedSystem = hideLocTrophies && !string.IsNullOrWhiteSpace(snap.MostVisitedSystem) ? StreamerPrivacyService.RedactedTag : snap.MostVisitedSystem,
+                            FarthestSystemName = hideLocTrophies && !string.IsNullOrWhiteSpace(snap.FarthestSystemName) ? StreamerPrivacyService.RedactedTag : snap.FarthestSystemName,
+                            MaxGravityBodyName = hideLocTrophies && !string.IsNullOrWhiteSpace(snap.MaxGravityBodyName) ? StreamerPrivacyService.RedactedTag : snap.MaxGravityBodyName,
+                            LongestJumpSystem = hideLocTrophies && !string.IsNullOrWhiteSpace(snap.LongestJumpSystem) ? StreamerPrivacyService.RedactedTag : snap.LongestJumpSystem,
+                            LargestSinglePayoutCredits = hideCreditsTrophies ? 0 : snap.LargestSinglePayoutCredits,
+                            HeatmapCells = hideLocTrophies ? Array.Empty<GalacticHeatmapCell>() : snap.HeatmapCells
+                        }
+                        : snap;
+                    await WriteJsonAsync(context, new { success = true, trophies = safeSnap }, camelCase: true);
                 }
                 finally
                 {
@@ -593,11 +694,14 @@ public partial class WebServerService
 
             app.MapGet("/api/carrier/analytics", async (HttpContext context) =>
             {
+                var (_, _, hideLoc, hideCarrier, _, hideCredits, _) = GetWebPrivacyFlags();
                 await WriteJsonAsync(context, new
                 {
                     success = true,
-                    upkeep = CarrierAnalytics?.UpkeepForecast ?? CarrierUpkeepForecastSnapshot.Empty,
-                    marketMonitor = CarrierAnalytics?.MarketMonitor ?? CarrierMarketMonitorSnapshot.Empty
+                    upkeep = CarrierAnalytics?.GetUpkeepForecast(hideCredits, hideCarrier) ?? CarrierUpkeepForecastSnapshot.Empty,
+                    marketMonitor = hideCarrier
+                        ? CarrierMarketMonitorSnapshot.Empty
+                        : (CarrierAnalytics?.GetMarketMonitor(hideLoc, hideCredits) ?? CarrierMarketMonitorSnapshot.Empty)
                 }, camelCase: true);
             });
 
@@ -611,22 +715,27 @@ public partial class WebServerService
                 }
 
                 var (ok, msg) = await CarrierAnalytics.RefreshArbitrageAsync(context.RequestAborted).ConfigureAwait(false);
+                var (privacySettings, privacyActive, hideLoc, hideCarrier, _, hideCredits, _) = GetWebPrivacyFlags();
+                string safeMsg = privacyActive ? StreamerPrivacyService.RedactFreeText(msg, _fileWatcher.State, privacySettings, "web") : msg;
                 await WriteJsonAsync(context, new
                 {
                     ok,
-                    message = msg,
-                    upkeep = CarrierAnalytics.UpkeepForecast,
-                    marketMonitor = CarrierAnalytics.MarketMonitor
+                    message = safeMsg,
+                    upkeep = CarrierAnalytics.GetUpkeepForecast(hideCredits, hideCarrier),
+                    marketMonitor = hideCarrier
+                        ? CarrierMarketMonitorSnapshot.Empty
+                        : CarrierAnalytics.GetMarketMonitor(hideLoc, hideCredits)
                 }, camelCase: true);
             });
 
             app.MapGet("/api/trade/smuggling-rares", async (HttpContext context) =>
             {
+                var (_, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
                 await WriteJsonAsync(context, new
                 {
                     success = true,
-                    smugglingProtocol = SmugglingAndRareGoods?.CurrentSmugglingSnapshot ?? SmugglingProtocolSnapshot.Empty,
-                    rareGoods = SmugglingAndRareGoods?.CurrentRareGoodsSnapshot ?? RareGoodsSnapshot.Empty
+                    smugglingProtocol = SmugglingAndRareGoods?.GetSmugglingSnapshot(hideLoc) ?? SmugglingProtocolSnapshot.Empty,
+                    rareGoods = SmugglingAndRareGoods?.GetRareGoodsSnapshot(hideLoc) ?? RareGoodsSnapshot.Empty
                 }, camelCase: true);
             });
 
@@ -640,10 +749,11 @@ public partial class WebServerService
                 }
 
                 SmugglingAndRareGoods.ClearRareGoods();
+                var (_, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
                 await WriteJsonAsync(context, new
                 {
                     ok = true,
-                    rareGoods = SmugglingAndRareGoods.CurrentRareGoodsSnapshot
+                    rareGoods = SmugglingAndRareGoods.GetRareGoodsSnapshot(hideLoc)
                 }, camelCase: true);
             });
 

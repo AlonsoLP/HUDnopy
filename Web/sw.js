@@ -39,15 +39,24 @@ self.addEventListener('fetch', event => {
   }
 
   event.respondWith(
-    fetch(req)
-      .then(resp => {
-        const cc = (resp && resp.headers ? (resp.headers.get('cache-control') || '') : '').toLowerCase();
-        if (resp && resp.ok && !resp.redirected && !cc.includes('no-store')) {
-          const clone = resp.clone();
-          event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.put(req, clone)).catch(() => {}));
+    caches.open(CACHE_NAME).then(cache =>
+      cache.match(p).then(cached => {
+        const networkFetch = fetch(req)
+          .then(resp => {
+            const cc = (resp && resp.headers ? (resp.headers.get('cache-control') || '') : '').toLowerCase();
+            if (resp && resp.ok && !resp.redirected && !cc.includes('no-store')) {
+              const clone = resp.clone();
+              event.waitUntil(cache.put(p, clone).catch(() => {}));
+            }
+            return resp;
+          })
+          .catch(() => cached || new Response('', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }));
+        if (cached) {
+          event.waitUntil(networkFetch.catch(() => {}));
+          return cached;
         }
-        return resp;
+        return networkFetch;
       })
-      .catch(() => caches.match(req).then(hit => hit || new Response('', { status: 503 })))
+    )
   );
 });

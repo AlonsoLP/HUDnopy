@@ -114,17 +114,20 @@ public class ExplorationBodyItem
     public string ReserveLevel { get; set; } = "";
     public List<ExplorationRingItem> Rings { get; set; } = new();
     [JsonIgnore]
-    public bool HasPristineRing => ReserveLevel.Contains("Pristine", StringComparison.OrdinalIgnoreCase) && Rings.Count > 0;
+    public bool HasPristineRing =>
+        !string.IsNullOrWhiteSpace(ReserveLevel) &&
+        ReserveLevel.Contains("Pristine", StringComparison.OrdinalIgnoreCase) &&
+        Rings is { Count: > 0 };
     [JsonIgnore]
-    public string RadiusDisplay => RadiusMeters.HasValue
+    public string RadiusDisplay => RadiusMeters.HasValue && double.IsFinite(RadiusMeters.Value)
         ? $"{(RadiusMeters.Value / 1000).ToString("N0", ShipState.EsCulture)} km"
         : "---";
     [JsonIgnore]
-    public string SurfaceGravityDisplay => SurfaceGravity.HasValue
+    public string SurfaceGravityDisplay => SurfaceGravity.HasValue && double.IsFinite(SurfaceGravity.Value)
         ? $"{SurfaceGravity.Value.ToString("0.##", ShipState.EsCulture)} m/s²"
         : "---";
     [JsonIgnore]
-    public string SurfaceTemperatureDisplay => SurfaceTemperatureKelvin.HasValue
+    public string SurfaceTemperatureDisplay => SurfaceTemperatureKelvin.HasValue && double.IsFinite(SurfaceTemperatureKelvin.Value)
         ? $"{SurfaceTemperatureKelvin.Value.ToString("N0", ShipState.EsCulture)} K"
         : "---";
     public string AtmosphereDisplay => !string.IsNullOrWhiteSpace(AtmosphereType) ? AtmosphereType
@@ -168,10 +171,10 @@ public class ExplorationBodyItem
             if (OrbitalPeriodSeconds.HasValue) AppendPart(sb, $"Órbita: {FormatExplorationNumber(OrbitalPeriodSeconds)} s");
             if (DistanceFromArrivalLs.HasValue) AppendPart(sb, $"Distancia de llegada: {FormatExplorationNumber(DistanceFromArrivalLs)} LS");
             if (SemiMajorAxisMeters.HasValue) AppendPart(sb, $"Semieje mayor: {FormatExplorationNumber(SemiMajorAxisMeters)} m");
-            if (Eccentricity.HasValue) AppendPart(sb, $"Excentricidad: {Eccentricity.Value.ToString("0.###", ShipState.EsCulture)}");
-            if (OrbitalInclination.HasValue) AppendPart(sb, $"Inclinación: {OrbitalInclination.Value.ToString("0.##", ShipState.EsCulture)}°");
-            if (AxialTilt.HasValue) AppendPart(sb, $"Inclinación axial: {(AxialTilt.Value * (180.0 / Math.PI)).ToString("0.#", ShipState.EsCulture)}°");
-            if (SurfacePressure.HasValue) AppendPart(sb, $"Presión superficial: {(SurfacePressure.Value < 10 ? SurfacePressure.Value.ToString("0.##", ShipState.EsCulture) : SurfacePressure.Value.ToString("N0", ShipState.EsCulture))} Pa");
+            if (Eccentricity.HasValue && double.IsFinite(Eccentricity.Value)) AppendPart(sb, $"Excentricidad: {Eccentricity.Value.ToString("0.###", ShipState.EsCulture)}");
+            if (OrbitalInclination.HasValue && double.IsFinite(OrbitalInclination.Value)) AppendPart(sb, $"Inclinación: {OrbitalInclination.Value.ToString("0.##", ShipState.EsCulture)}°");
+            if (AxialTilt.HasValue && double.IsFinite(AxialTilt.Value)) AppendPart(sb, $"Inclinación axial: {(AxialTilt.Value * (180.0 / Math.PI)).ToString("0.#", ShipState.EsCulture)}°");
+            if (SurfacePressure.HasValue && double.IsFinite(SurfacePressure.Value)) AppendPart(sb, $"Presión superficial: {(SurfacePressure.Value < 10 ? SurfacePressure.Value.ToString("0.##", ShipState.EsCulture) : SurfacePressure.Value.ToString("N0", ShipState.EsCulture))} Pa");
             if (!string.IsNullOrWhiteSpace(Volcanism)) AppendPart(sb, $"Volcanismo: {Volcanism}");
             if (TidalLock.HasValue) AppendPart(sb, $"Bloqueo de marea: {(TidalLock.Value ? "Sí" : "No")}");
             return sb.Length == 0 ? "—" : sb.ToString();
@@ -179,25 +182,11 @@ public class ExplorationBodyItem
     }
     public string GenusesDisplay => string.Join(", ", Genuses);
     public string AnalysedSpeciesDisplay => string.Join(", ", AnalysedSpecies);
-    [JsonIgnore]
-    public string DiscoveryStatus => WasDiscovered switch
-    {
-        false => "Primer descubrimiento",
-        true => "Ya descubierto",
-        _ => "Sin dato"
-    };
     public string DiscoveryIndicator => WasDiscovered switch
     {
         false => "✗",
         true => "✓",
         _ => "—"
-    };
-    [JsonIgnore]
-    public string MappingStatus => WasMapped switch
-    {
-        false => "Sin mapear",
-        true => "Ya mapeado",
-        _ => "Sin dato"
     };
     public string MappingIndicator => WasMapped switch
     {
@@ -206,19 +195,17 @@ public class ExplorationBodyItem
         _ => "—"
     };
     [JsonIgnore]
-    public string EstimatedCreditsDisplay => EstimatedCredits.HasValue
-        ? $"{EstimatedCredits.Value:N0} CR"
-        : "Sin estimación";
-    [JsonIgnore]
     public string InterestReasons => string.Join(" · ", GetInterestReasons());
 
     private static string FormatComposition(string name, double? value) =>
-        value.HasValue
+        value.HasValue && double.IsFinite(value.Value)
             ? $"{name}: {(value.Value * 100).ToString("0.#", ShipState.EsCulture)}%"
             : "";
 
     private static string FormatExplorationNumber(double? value) =>
-        value?.ToString("N0", ShipState.EsCulture) ?? "";
+        value.HasValue && double.IsFinite(value.Value)
+            ? value.Value.ToString("N0", ShipState.EsCulture)
+            : "";
 
     private static void AppendPart(System.Text.StringBuilder sb, string value)
     {
@@ -401,7 +388,9 @@ public sealed class SurfaceBookmarkItem
     public double Longitude { get; set; }
     public string CreatedAt { get; set; } = "";
     [JsonIgnore]
-    public string CoordinatesDisplay => $"{Latitude:0.0000}°, {Longitude:0.0000}°";
+    public string CoordinatesDisplay => double.IsFinite(Latitude) && double.IsFinite(Longitude)
+        ? $"{Latitude:0.0000}°, {Longitude:0.0000}°"
+        : "—";
 }
 
 public sealed class SurfaceEventItem
@@ -412,9 +401,10 @@ public sealed class SurfaceEventItem
     public string Details { get; set; } = "";
     public double? Latitude { get; set; }
     public double? Longitude { get; set; }
-    public string CoordinatesDisplay => Latitude.HasValue && Longitude.HasValue
-        ? $"{Latitude.Value:0.0000}°, {Longitude.Value:0.0000}°"
-        : "—";
+    public string CoordinatesDisplay =>
+        Latitude.HasValue && Longitude.HasValue && double.IsFinite(Latitude.Value) && double.IsFinite(Longitude.Value)
+            ? $"{Latitude.Value:0.0000}°, {Longitude.Value:0.0000}°"
+            : "—";
 
     internal SurfaceEventItem Snapshot() => (SurfaceEventItem)MemberwiseClone();
 }

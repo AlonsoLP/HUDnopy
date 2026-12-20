@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow.Telemetry.cs
+// File:        UI/MainWindow/MainWindow.Telemetry.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -54,18 +54,22 @@ public partial class MainWindow
 
     private void UpdateSpanshUi(SpanshSystemDataState state)
     {
-        var unifiedStations = UnifiedDataMerger.BuildUnifiedStations(_fileWatcher.State, state.Snapshot);
+        var privacy = GetDesktopPrivacyFlags();
+        var desktopState = GetDesktopSanitizedState();
+        var unifiedStations = privacy.HideLocation
+            ? new List<UnifiedStationRow>()
+            : UnifiedDataMerger.BuildUnifiedStations(desktopState, state.Snapshot);
         ViewNavigation.SpanshSection.Visibility = _configService.Current.EnableSpanshSystemData || unifiedStations.Count > 0
             ? Visibility.Visible : Visibility.Collapsed;
         SpanshSystemDisplay display = SpanshTranslations.Present(state, _uiLanguage);
-        ViewNavigation.TxtSpanshTitle.Text = display.Title;
-        ViewNavigation.TxtSpanshStatus.Text = display.Status;
-        ViewNavigation.TxtSpanshSummary.Text = display.Summary;
+        ViewNavigation.TxtSpanshTitle.Text = privacy.HideLocation ? StreamerPrivacyService.RedactedTag : display.Title;
+        ViewNavigation.TxtSpanshStatus.Text = privacy.HideLocation ? StreamerPrivacyService.RedactedTag : display.Status;
+        ViewNavigation.TxtSpanshSummary.Text = privacy.HideLocation ? StreamerPrivacyService.RedactedTag : display.Summary;
         ViewNavigation.TxtSpanshUpdated.Text = display.Updated;
         ViewNavigation.TxtSpanshUpdated.Visibility = string.IsNullOrEmpty(display.Updated) ? Visibility.Collapsed : Visibility.Visible;
         ViewNavigation.TxtSpanshSourceNote.Text = display.SourceNote;
         ViewNavigation.TxtSpanshStationsTitle.Text = display.StationsTitle;
-        ViewNavigation.TxtSpanshStationsEmpty.Text = display.EmptyStations;
+        ViewNavigation.TxtSpanshStationsEmpty.Text = privacy.HideLocation ? StreamerPrivacyService.RedactedTag : display.EmptyStations;
         ViewNavigation.TxtSpanshStationsEmpty.Visibility = unifiedStations.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ViewNavigation.GridSpanshStations.Columns[0].Header = display.StationHeader;
         ViewNavigation.GridSpanshStations.Columns[1].Header = display.TypeHeader;
@@ -76,16 +80,16 @@ public partial class MainWindow
         ViewNavigation.GridSpanshStations.Columns[5].Header = tableHeaders["economy"];
         ViewNavigation.GridSpanshStations.Columns[6].Header = tableHeaders["details"];
         ViewNavigation.GridSpanshStations.Columns[7].Header = tableHeaders["source"];
-        string stationsSig = unifiedStations.Count == 0
+        string stationsSig = $"{(privacy.HideLocation ? 1 : 0)}|" + (unifiedStations.Count == 0
             ? ""
-            : string.Join('|', unifiedStations.Select(static r => $"{r.Name}:{r.Type}:{r.BodyName}:{r.ArrivalDistance}:{r.ControllingFaction}:{r.Economy}:{r.Services}:{r.IsDocked}:{r.DataSource}"));
+            : string.Join('|', unifiedStations.Select(static r => $"{r.Name}:{r.Type}:{r.BodyName}:{r.ArrivalDistance}:{r.ControllingFaction}:{r.Economy}:{r.Services}:{r.IsDocked}:{r.DataSource}")));
         if (!string.Equals(stationsSig, _lastSpanshStationsSignature, StringComparison.Ordinal))
         {
             _lastSpanshStationsSignature = stationsSig;
             ViewNavigation.GridSpanshStations.ItemsSource = unifiedStations;
         }
         ViewNavigation.GridSpanshStations.Visibility = unifiedStations.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        UpdatePadSizeGuardUi(_fileWatcher.State);
+        UpdatePadSizeGuardUi(desktopState);
         RefreshServiceHealthUi();
         RefreshSpanshCacheUi();
     }
@@ -127,7 +131,8 @@ public partial class MainWindow
     {
         if (_suppressEvents || _settingsView is not { } sv)
             return;
-        _configService.Current.EnableSpanshSystemData = sv.ChkEnableSpanshSystemData.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableSpanshSystemData = sv.ChkEnableSpanshSystemData.IsChecked == true;
         TrySaveConfig("Spansh System Data Toggle");
         UpdateV3IntegrationsVisibility();
         RefreshServiceHealthUi();
@@ -279,24 +284,39 @@ public partial class MainWindow
             return;
         }
 
-        double totalPower = s.ShipModules.Where(static m => m.On && m.PowerDrawMw > 0).Sum(static m => m.PowerDrawMw);
-        var byPriority = Enumerable.Range(1, 5)
-            .Select(p => (Priority: p, Power: s.ShipModules.Where(m => m.On && m.Priority == p && m.PowerDrawMw > 0).Sum(static m => m.PowerDrawMw)))
-            .Where(static x => x.Power > 0)
-            .Select(x => totalPower > 0
-                ? $"P{x.Priority}: {x.Power.ToString("0.00", culture)} MW ({Math.Round(x.Power / totalPower * 100)}%)"
-                : $"P{x.Priority}: {x.Power.ToString("0.00", culture)} MW")
-            .ToList();
+        double totalPower = 0;
+        Span<double> powerByPriority = stackalloc double[6];
+        List<string>? ammoItems = null;
+        foreach (var m in s.ShipModules)
+        {
+            if (m.On && m.PowerDrawMw > 0)
+            {
+                totalPower += m.PowerDrawMw;
+                if (m.Priority is >= 1 and <= 5)
+                    powerByPriority[m.Priority] += m.PowerDrawMw;
+            }
+            if ((m.AmmoInClip.HasValue || m.AmmoInHopper.HasValue) && (ammoItems is null || ammoItems.Count < 8))
+            {
+                ammoItems ??= new List<string>(8);
+                ammoItems.Add($"{m.DisplayName}: {m.AmmoDisplay}");
+            }
+        }
+
+        var byPriority = new List<string>(5);
+        for (int p = 1; p <= 5; p++)
+        {
+            double power = powerByPriority[p];
+            if (power <= 0)
+                continue;
+            byPriority.Add(totalPower > 0
+                ? $"P{p}: {power.ToString("0.00", culture)} MW ({Math.Round(power / totalPower * 100)}%)"
+                : $"P{p}: {power.ToString("0.00", culture)} MW");
+        }
         TxtModulesPowerSummary.Text = byPriority.Count > 0
             ? string.Format(culture, flight["modulesPowerSummary"], totalPower.ToString("0.00", culture), string.Join(" · ", byPriority))
             : string.Format(culture, flight["modulesCount"], s.ShipModules.Count);
 
-        var ammoItems = s.ShipModules
-            .Where(static m => m.AmmoInClip.HasValue || m.AmmoInHopper.HasValue)
-            .Select(static m => $"{m.DisplayName}: {m.AmmoDisplay}")
-            .Take(8)
-            .ToList();
-        TxtModulesAmmoSummary.Text = ammoItems.Count > 0
+        TxtModulesAmmoSummary.Text = ammoItems is { Count: > 0 }
             ? string.Format(culture, flight["modulesAmmoSummary"], string.Join(" · ", ammoItems))
             : "";
     }
@@ -469,8 +489,10 @@ public partial class MainWindow
     private string _lastGczLang = "";
     private FlightChecklistSnapshot? _lastChecklistSnap;
 
-    private void UpdateBgsAndSystemNoteUi(ShipState s)
+    private void UpdateBgsAndSystemNoteUi(ShipState s, ShipState? rawStateOverride = null)
     {
+        var privacy = GetDesktopPrivacyFlags();
+        var rawState = rawStateOverride ?? _fileWatcher.State;
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
         if (ViewNavigation.TxtPowerplaySummary is not null)
         {
@@ -501,27 +523,30 @@ public partial class MainWindow
 
         UpdateBgsWatchlistDeltasUi(s.WatchedBgsFactions);
 
-        bool validSystem = !string.IsNullOrWhiteSpace(s.CurrentSystem) &&
-                           !string.Equals(s.CurrentSystem.Trim(), "---", StringComparison.Ordinal);
+        bool validRawSystem = !string.IsNullOrWhiteSpace(rawState.CurrentSystem) &&
+                              !string.Equals(rawState.CurrentSystem.Trim(), "---", StringComparison.Ordinal);
 
-        if (ViewNavigation.TxtSystemNote is not null &&
-            !string.Equals(_lastSystemNoteLoaded, s.CurrentSystem, StringComparison.OrdinalIgnoreCase))
+        if (ViewNavigation.TxtSystemNote is not null)
         {
-            _lastSystemNoteLoaded = s.CurrentSystem;
-            ViewNavigation.TxtSystemNote.Text = validSystem ? (s.CurrentSystemNote ?? "") : "";
+            string noteKey = privacy.HideLocation ? StreamerPrivacyService.RedactedTag : rawState.CurrentSystem;
+            if (!string.Equals(_lastSystemNoteLoaded, noteKey, StringComparison.OrdinalIgnoreCase))
+            {
+                _lastSystemNoteLoaded = noteKey;
+                ViewNavigation.TxtSystemNote.Text = privacy.HideLocation || !validRawSystem ? "" : (rawState.CurrentSystemNote ?? "");
+            }
         }
 
-        if (validSystem && _configService.Current.EnableEdsmSync)
+        if (validRawSystem && !privacy.HideLocation && _configService.Current.EnableEdsmSync)
         {
-            if (!string.Equals(_lastEdsmIntelSystem, s.CurrentSystem, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(_lastEdsmIntelSystem, rawState.CurrentSystem, StringComparison.OrdinalIgnoreCase))
             {
-                _lastEdsmIntelSystem = s.CurrentSystem;
+                _lastEdsmIntelSystem = rawState.CurrentSystem;
                 if (ViewNavigation.TxtEdsmSystemIntel is not null)
                 {
                     ViewNavigation.TxtEdsmSystemIntel.Text = "";
                     ViewNavigation.TxtEdsmSystemIntel.Visibility = Visibility.Collapsed;
                 }
-                ObserveBackgroundTask("EDSM System Intel", FetchAndApplyEdsmIntelForSystemAsync(s.CurrentSystem));
+                ObserveBackgroundTask("EDSM System Intel", FetchAndApplyEdsmIntelForSystemAsync(rawState.CurrentSystem));
             }
         }
         else if (ViewNavigation.TxtEdsmSystemIntel is not null &&
@@ -531,12 +556,12 @@ public partial class MainWindow
             ViewNavigation.TxtEdsmSystemIntel.Visibility = Visibility.Collapsed;
         }
 
-        if (validSystem &&
-            !string.Equals(_lastEdsmDiscoverySystem, s.CurrentSystem, StringComparison.OrdinalIgnoreCase) &&
+        if (validRawSystem &&
+            !string.Equals(_lastEdsmDiscoverySystem, rawState.CurrentSystem, StringComparison.OrdinalIgnoreCase) &&
             _configService.Current.EnableEdsmSync)
         {
-            _lastEdsmDiscoverySystem = s.CurrentSystem;
-            ObserveBackgroundTask("EDSM Discovery Sync", _communitySync.FetchEdsmDiscoveryAndFactionsAsync(s.CurrentSystem));
+            _lastEdsmDiscoverySystem = rawState.CurrentSystem;
+            ObserveBackgroundTask("EDSM Discovery Sync", _communitySync.FetchEdsmDiscoveryAndFactionsAsync(rawState.CurrentSystem));
         }
     }
 
@@ -555,6 +580,7 @@ public partial class MainWindow
         if (!visible)
             return;
 
+        var privacy = GetDesktopPrivacyFlags();
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
         if (ViewNavigation.TxtBgsRecentChanges is not null)
         {
@@ -571,7 +597,7 @@ public partial class MainWindow
                 ViewNavigation.TxtBgsRecentChanges.Text = string.Format(
                     flight["bgsWatchLatestChange"],
                     latest.FactionName,
-                    latest.SystemName,
+                    privacy.HideLocation ? StreamerPrivacyService.RedactedTag : latest.SystemName,
                     deltaStr,
                     string.IsNullOrWhiteSpace(latest.CurrentState) ? "None" : latest.CurrentState);
             }
@@ -579,11 +605,25 @@ public partial class MainWindow
 
         if (ViewNavigation.GridBgsWatchDeltas is not null)
         {
-            string sig = string.Join('|', items.Select(static i => $"{i.FactionName}:{i.SystemName}:{i.InfluenceDisplay}:{i.InfluenceDeltaDisplay}:{i.StateTransitionDisplay}"));
+            string sig = $"{(privacy.HideLocation ? 1 : 0)}|" + string.Join('|', items.Select(static i => $"{i.FactionName}:{i.SystemName}:{i.InfluenceDisplay}:{i.InfluenceDeltaDisplay}:{i.StateTransitionDisplay}"));
             if (!string.Equals(sig, _lastBgsDeltaSignature, StringComparison.Ordinal))
             {
                 _lastBgsDeltaSignature = sig;
-                ViewNavigation.GridBgsWatchDeltas.ItemsSource = items.ToList();
+                ViewNavigation.GridBgsWatchDeltas.ItemsSource = privacy.HideLocation
+                    ? items.Select(static i => new EliteBgsFactionWatchItem
+                    {
+                        FactionName = i.FactionName,
+                        SystemName = StreamerPrivacyService.RedactedTag,
+                        InfluencePercent = i.InfluencePercent,
+                        PreviousInfluencePercent = i.PreviousInfluencePercent,
+                        State = i.State,
+                        PreviousState = i.PreviousState,
+                        ActiveStates = i.ActiveStates,
+                        PendingStates = i.PendingStates,
+                        DataSource = i.DataSource,
+                        UpdatedAtUtc = i.UpdatedAtUtc
+                    }).ToList()
+                    : items.ToList();
             }
         }
     }
@@ -684,16 +724,21 @@ public partial class MainWindow
 
     private string _lastOutfittingMatchSignature = "";
 
+    private bool _lastAutonomyHideCredits;
+
     private void UpdateAutonomyAndRebuyUi(FuelAutonomySnapshot autonomy, RebuyAuditSnapshot rebuy)
     {
+        bool hideCredits = GetDesktopPrivacyFlags().HideCredits;
         if (ReferenceEquals(autonomy, _lastAutonomySnap) &&
             ReferenceEquals(rebuy, _lastRebuySnap) &&
+            hideCredits == _lastAutonomyHideCredits &&
             string.Equals(_uiLanguage, _lastAutonomyLang, StringComparison.Ordinal))
         {
             return;
         }
         _lastAutonomySnap = autonomy;
         _lastRebuySnap = rebuy;
+        _lastAutonomyHideCredits = hideCredits;
         _lastAutonomyLang = _uiLanguage;
 
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
@@ -714,7 +759,12 @@ public partial class MainWindow
 
         if (TxtRebuyAuditBadge is not null)
         {
-            if (rebuy.RebuyCost <= 0)
+            if (hideCredits)
+            {
+                TxtRebuyAuditBadge.Text = StreamerPrivacyService.RedactedTag;
+                TxtRebuyAuditBadge.SetResourceReference(TextBlock.ForegroundProperty, "HudMutedBrush");
+            }
+            else if (rebuy.RebuyCost <= 0)
             {
                 TxtRebuyAuditBadge.Text = flight["rebuyUnknownLine"];
                 TxtRebuyAuditBadge.SetResourceReference(TextBlock.ForegroundProperty, "HudMutedBrush");
@@ -740,7 +790,13 @@ public partial class MainWindow
 
         if (TxtAtRiskCapitalBanner is not null)
         {
-            if (rebuy.TotalAtRiskCredits > 0)
+            if (hideCredits)
+            {
+                TxtAtRiskCapitalBanner.Text = StreamerPrivacyService.RedactedTag;
+                TxtAtRiskCapitalBanner.Visibility = Visibility.Visible;
+                TxtAtRiskCapitalBanner.SetResourceReference(TextBlock.ForegroundProperty, "HudMutedBrush");
+            }
+            else if (rebuy.TotalAtRiskCredits > 0)
             {
                 TxtAtRiskCapitalBanner.Text = rebuy.AtRiskSummary;
                 TxtAtRiskCapitalBanner.Visibility = Visibility.Visible;
@@ -873,7 +929,9 @@ public partial class MainWindow
         _fileWatcher.SyncCurrentSystemNote();
         if (_configService.Current.EnableEdsmSync)
             ObserveBackgroundTask("EDSM System Comment", _communitySync.SetEdsmSystemCommentAsync(sys, note));
-        SetStatusBarMessage(string.Format(FlightTranslations.ForLanguage(_uiLanguage)["noteSaved"], sys));
+        SetStatusBarMessage(string.Format(
+            FlightTranslations.ForLanguage(_uiLanguage)["noteSaved"],
+            GetDesktopPrivacyFlags().HideLocation ? StreamerPrivacyService.RedactedTag : sys));
     }
 
     internal async void BtnFetchEdsmIntel_Click(object sender, RoutedEventArgs e) =>
@@ -976,7 +1034,8 @@ public partial class MainWindow
         if (GridSessionLedger is null)
             return;
 
-        var snap = _sessionLedger.GetSnapshot();
+        bool hideCredits = _streamerPrivacy.IsActiveForSurface("desktop") && _streamerPrivacy.GetSettings().HideCredits;
+        var snap = _sessionLedger.GetSnapshot(hideCredits);
         var culture = UiCulture;
         var dash = DashboardTranslations.ForLanguage(_uiLanguage);
         GridSessionLedger.ItemsSource = snap.Activities;
@@ -1025,9 +1084,10 @@ public partial class MainWindow
             };
             if (dlg.ShowDialog(this) != true)
                 return;
+            bool hideCredits = GetDesktopPrivacyFlags().HideCredits;
             string content = dlg.FileName.EndsWith(".md", StringComparison.OrdinalIgnoreCase)
-                ? _sessionLedger.ExportMarkdown()
-                : _sessionLedger.ExportCsv();
+                ? _sessionLedger.ExportMarkdown(hideCredits)
+                : _sessionLedger.ExportCsv(hideCredits);
             File.WriteAllText(dlg.FileName, content, System.Text.Encoding.UTF8);
             SetStatusBarMessage($"⬇ Exported: {Path.GetFileName(dlg.FileName)}");
         });
@@ -1091,7 +1151,7 @@ public partial class MainWindow
             {
                 _viewingHistoricalJournal = false;
                 _lastHistoricalJournalEntries = null;
-                UpdateJournalUi(_fileWatcher.State);
+                UpdateJournalUi(GetDesktopSanitizedState());
                 return;
             }
 
@@ -1108,7 +1168,30 @@ public partial class MainWindow
 
                 _viewingHistoricalJournal = true;
                 _lastHistoricalJournalEntries = entries;
-                ViewActivity.GridJournal.ItemsSource = entries.Select(entry => JournalTranslations.Present(entry, _uiLanguage)).ToList();
+                var privacy = GetDesktopPrivacyFlags();
+                var rawState = _fileWatcher.State;
+                bool redactHist = privacy.Active && (privacy.HideLocation || privacy.HideTargetsAndCmdr || privacy.HideCarrier || privacy.HideCredits);
+                var presented = entries.Select(entry =>
+                {
+                    if (!redactHist)
+                        return JournalTranslations.Present(entry, _uiLanguage);
+
+                    var item = entry.Snapshot();
+                    item.Summary = _streamerPrivacy.RedactFreeText(item.Summary, rawState, "desktop");
+                    if (item.SummaryArguments.Length > 0)
+                    {
+                        var argsCopy = new object?[item.SummaryArguments.Length];
+                        for (int idx = 0; idx < item.SummaryArguments.Length; idx++)
+                        {
+                            argsCopy[idx] = item.SummaryArguments[idx] is string strArg
+                                ? _streamerPrivacy.RedactFreeText(strArg, rawState, "desktop")
+                                : item.SummaryArguments[idx];
+                        }
+                        item.SummaryArguments = argsCopy;
+                    }
+                    return JournalTranslations.Present(item, _uiLanguage);
+                }).ToList();
+                ViewActivity.GridJournal.ItemsSource = presented;
             }
             finally
             {
@@ -1261,6 +1344,9 @@ public partial class MainWindow
         }
 
         var info = LandingPadLocatorService.Resolve(pad, s.AssignedLandingStationType);
+        string rawStation = string.IsNullOrWhiteSpace(_fileWatcher.State.AssignedLandingStation)
+            ? _fileWatcher.State.CurrentSystem
+            : _fileWatcher.State.AssignedLandingStation;
         string station = string.IsNullOrWhiteSpace(s.AssignedLandingStation) ? s.CurrentSystem : s.AssignedLandingStation;
         string guidance = info.FormatGuidance(_uiLanguage);
 
@@ -1269,10 +1355,10 @@ public partial class MainWindow
         TxtLandingPadDiagram.Text = info.BuildBayIndicator();
         LandingPadCard.Visibility = Visibility.Visible;
 
-        if (_lastAnnouncedLandingPad != pad || !string.Equals(_lastAnnouncedLandingStation, station, StringComparison.OrdinalIgnoreCase))
+        if (_lastAnnouncedLandingPad != pad || !string.Equals(_lastAnnouncedLandingStation, rawStation, StringComparison.OrdinalIgnoreCase))
         {
             _lastAnnouncedLandingPad = pad;
-            _lastAnnouncedLandingStation = station;
+            _lastAnnouncedLandingStation = rawStation;
             _alertSpeechService.SpeakCustomText(guidance);
         }
     }
@@ -1353,7 +1439,7 @@ public partial class MainWindow
     private void UpdateOverlayAndDeckLiveUi(ShipState s)
     {
         if (_overlayWindow is not null && _overlayWindow.IsVisible)
-            _overlayWindow.UpdateTelemetry(s, _uiLanguage);
+            _overlayWindow.UpdateTelemetry(s, _uiLanguage, GetDesktopPrivacyFlags().HideCredits);
         RefreshDesktopDeckLiveStatesIfVisible(s);
     }
 
@@ -1404,7 +1490,7 @@ public partial class MainWindow
             {
                 string folder = _configService.Current.JournalFolderPath;
                 string startFid = _commanderProfiles.ActiveFid;
-                var stats = await ExpeditionAnalyticsService.AnalyzeFolderAsync(folder, commanderFidFilter: startFid);
+                var stats = await ExpeditionAnalyticsService.AnalyzeFolderAsync(folder, commanderFidFilter: startFid, ct: _windowLifetimeCts.Token);
                 if (_isExplicitExit || Dispatcher.HasShutdownStarted ||
                     !string.Equals(startFid, _commanderProfiles.ActiveFid, StringComparison.OrdinalIgnoreCase))
                 {
@@ -1440,7 +1526,9 @@ public partial class MainWindow
             stats.AmmoniaWorlds,
             stats.OrganicsAnalysed,
             stats.MissionsCompleted,
-            stats.TotalBountiesAndSalesCredits.ToString("N0", culture));
+            GetDesktopPrivacyFlags().HideCredits
+                ? StreamerPrivacyService.RedactedTag
+                : stats.TotalBountiesAndSalesCredits.ToString("N0", culture));
     }
 
     internal void BtnExportExpeditionMarkdown_Click(object sender, RoutedEventArgs e)
@@ -1458,7 +1546,16 @@ public partial class MainWindow
 
         try
         {
-            string md = _lastExpeditionStats.ToMarkdownReport(_fileWatcher.State.CommanderName);
+            var privacy = GetDesktopPrivacyFlags();
+            string cmdrName = privacy.HideTargetsAndCmdr
+                ? StreamerPrivacyService.RedactedTag
+                : _fileWatcher.State.CommanderName;
+            string md = _lastExpeditionStats.ToMarkdownReport(cmdrName);
+            if (privacy.HideCredits)
+            {
+                string rawCredits = _lastExpeditionStats.TotalBountiesAndSalesCredits.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
+                md = md.Replace($"{rawCredits} CR", StreamerPrivacyService.RedactedTag, StringComparison.Ordinal);
+            }
             File.WriteAllText(dialog.FileName, md, System.Text.Encoding.UTF8);
             SetStatusBarMessage($"✓ {string.Format(OperationsTranslations.ForLanguage(_uiLanguage)["exportSuccess"], Path.GetFileName(dialog.FileName))}");
         }
@@ -1497,7 +1594,7 @@ public partial class MainWindow
 
         try
         {
-            Process.Start(new ProcessStartInfo { FileName = uri.AbsoluteUri, UseShellExecute = true });
+            using var _ = Process.Start(new ProcessStartInfo { FileName = uri.AbsoluteUri, UseShellExecute = true });
         }
         catch (Exception ex)
         {
@@ -1639,15 +1736,18 @@ public partial class MainWindow
             {
                 string folder = _configService.Current.JournalFolderPath;
                 string startFid = _commanderProfiles.ActiveFid;
-                var snap = await ExpeditionAnalyticsService.AnalyzeTrophiesAndHeatmapAsync(folder, commanderFidFilter: startFid);
+                var snap = await ExpeditionAnalyticsService.AnalyzeTrophiesAndHeatmapAsync(folder, commanderFidFilter: startFid, ct: _windowLifetimeCts.Token);
                 if (_isExplicitExit || Dispatcher.HasShutdownStarted ||
                     !string.Equals(startFid, _commanderProfiles.ActiveFid, StringComparison.OrdinalIgnoreCase))
                 {
                     return;
                 }
+                bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
                 ViewActivity.CareerTrophyHeatmapPanel.Visibility = Visibility.Visible;
-                ViewActivity.GridCareerTrophies.ItemsSource = snap.Trophies;
-                ViewActivity.GalaxyHeatmapView.SetHeatmap(snap);
+                ViewActivity.GridCareerTrophies.ItemsSource = hideLocation
+                    ? snap.Trophies.Select(static t => t with { LocationDisplay = StreamerPrivacyService.RedactedTag }).ToList()
+                    : snap.Trophies;
+                ViewActivity.GalaxyHeatmapView.SetHeatmap(hideLocation ? null : snap);
                 SetStatusBarMessage(string.Format(
                     UiCulture,
                     OperationsTranslations.ForLanguage(_uiLanguage)["trophiesSummaryStatus"],

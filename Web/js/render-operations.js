@@ -9,6 +9,7 @@
 
 import { state } from './state.js';
 import { formatCount, renderTableRows } from './utils.js';
+import { playWebAfkSirenBeep, triggerWebHaptic } from './audio-radio.js';
 import { renderMemoized } from './render-helpers.js';
 
 function formatUtcDateTime(iso) {
@@ -54,7 +55,7 @@ export function renderWebCommsHub(comms, langKey, operations) {
   if (ttsEl) ttsEl.checked = !!(comms.SpeakTranslations ?? comms.speakTranslations);
 
   const presets = comms.QuickReplies || comms.quickReplies || [];
-  const presetSig = `${langKey}|` + presets.map(p => `${p.Id || p.id}:${p.Channel || p.channel}:${p.Label || p.label}`).join('|');
+  const presetSig = `${langKey}|` + presets.map(p => `${p.Id || p.id}:${p.Channel || p.channel}:${p.Label || p.label}:${p.Message || p.message || ''}`).join('|');
   renderMemoized('webCommsQuickReplyButtons', presetSig, () => {
     btnWrap.replaceChildren();
     presets.forEach(p => {
@@ -170,7 +171,7 @@ export function renderWebStoredModulesRows(payload = state.lastPayload) {
     return haystack.includes(q);
   });
 
-  const sig = `${langKey}|${q}|${engOnly}|${dupOnly}|` + filtered.map(m => `${m.DisplayName || m.displayName || m.Name || m.name}:${m.Engineering || m.engineering || ''}:${m.StarSystem || m.starSystem || ''}:${m.TransferDisplay || m.transferDisplay || ''}:${m.DuplicateBadge || m.duplicateBadge || ''}`).join('|');
+  const sig = `${langKey}|${q}|${engOnly}|${dupOnly}|` + filtered.map(m => `${m.DisplayName || m.displayName || m.Name || m.name}:${m.Engineering || m.engineering || ''}:${m.Hot || m.hot ? 1 : 0}:${m.StarSystem || m.starSystem || ''}:${m.StationName || m.stationName || ''}:${m.IsCarrier ?? m.isCarrier ? 1 : 0}:${m.TransferDisplay || m.transferDisplay || ''}:${m.DuplicateBadge || m.duplicateBadge || ''}:${m.PriceDisplay || m.priceDisplay || ''}`).join('|');
   renderMemoized('webStoredModulesTableBody', sig, () => {
     renderTableRows('webStoredModulesTableBody', filtered, [
       m => m.DisplayName || m.displayName || m.Name || m.name || '---',
@@ -194,7 +195,9 @@ export function renderWebCombatPostMortem(pm, langKey, operations) {
     sumEl.textContent = (operations && operations.postMortemEmptySummary) || 'No combat post-mortem incidents recorded.';
     if (detEl) detEl.hidden = true;
     if (modEl) modEl.hidden = true;
-    renderTableRows('webPostMortemTimelineBody', [], [], '—');
+    renderMemoized('webPostMortemTimelineBody', `${langKey}|empty`, () => {
+      renderTableRows('webPostMortemTimelineBody', [], [], '—');
+    });
     return;
   }
 
@@ -254,14 +257,16 @@ export function renderWebUnlockRoadmap(roadmap, langKey, operations) {
   if (!sumEl || !tbody) return;
   if (!roadmap) {
     sumEl.textContent = '';
-    renderTableRows('webUnlockRoadmapTableBody', [], [], '—');
+    renderMemoized('webUnlockRoadmapTableBody', `${langKey}|empty`, () => {
+      renderTableRows('webUnlockRoadmapTableBody', [], [], '—');
+    });
     return;
   }
 
   const summary = roadmap.Summary || roadmap.summary || '';
   sumEl.textContent = summary;
   const rows = roadmap.Rows || roadmap.rows || [];
-  const sig = `${langKey}|${summary}|` + rows.map(r => `${r.Id || r.id}:${r.StatusBadge || r.statusBadge}:${r.CompletionDisplay || r.completionDisplay}`).join('|');
+  const sig = `${langKey}|${summary}|` + rows.map(r => `${r.Id || r.id}:${r.StatusBadge || r.statusBadge}:${r.CompletionDisplay || r.completionDisplay}:${r.MissingDisplay || r.missingDisplay || ''}:${r.PrereqDisplay || r.prereqDisplay || ''}`).join('|');
   renderMemoized('webUnlockRoadmapTableBody', sig, () => {
     renderTableRows('webUnlockRoadmapTableBody', rows, [
       r => r.Category || r.category || '',
@@ -276,25 +281,6 @@ export function renderWebUnlockRoadmap(roadmap, langKey, operations) {
 }
 
 let _webAfkPrevAlarmActive = false;
-function playWebAfkSirenBeep() {
-  try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(880, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(520, ctx.currentTime + 0.28);
-    gain.gain.setValueAtTime(0.16, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.3);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.32);
-    setTimeout(() => ctx.close().catch(() => {}), 450);
-  } catch {}
-}
 
 export function renderWebAfkGuardian(afk) {
   const badge = document.getElementById('webAfkGuardianBadge');
@@ -306,6 +292,8 @@ export function renderWebAfkGuardian(afk) {
   if (!afk) {
     sum.textContent = '';
     badge.textContent = 'STANDBY';
+    if (ackBtn) ackBtn.hidden = true;
+    if (reasons) { reasons.textContent = ''; reasons.hidden = true; }
     _webAfkPrevAlarmActive = false;
     return;
   }
@@ -325,7 +313,7 @@ export function renderWebAfkGuardian(afk) {
   }
   if (alarm && !_webAfkPrevAlarmActive) {
     playWebAfkSirenBeep();
-    if (navigator.vibrate) try { navigator.vibrate([220, 100, 220]); } catch {}
+    triggerWebHaptic('warn');
   }
   _webAfkPrevAlarmActive = alarm;
 }
@@ -338,14 +326,16 @@ export function renderWebQuickFlip(qf, langKey, operations) {
   if (!qf) {
     sum.textContent = '';
     if (btn) btn.disabled = true;
-    renderTableRows('webQuickFlipTableBody', [], [], '—');
+    renderMemoized('webQuickFlipTableBody', `${langKey}|empty`, () => {
+      renderTableRows('webQuickFlipTableBody', [], [], '—');
+    });
     return;
   }
   const rows = qf.Items || qf.items || [];
   if (btn) btn.disabled = rows.length === 0;
   const summary = qf.Summary || qf.summary || '';
   sum.textContent = summary;
-  const sig = `${langKey}|${summary}|` + rows.map(r => `${r.CommodityKey || r.commodityKey}:${r.BuyPrice ?? r.buyPrice}`).join('|');
+  const sig = `${langKey}|${summary}|` + rows.map(r => `${r.CommodityKey || r.commodityKey}:${r.BuyPrice ?? r.buyPrice}:${r.MeanPriceDisplay || r.meanPriceDisplay || ''}:${r.DiscountDisplay || r.discountDisplay || ''}:${r.ProfitDisplay || r.profitDisplay || ''}`).join('|');
   renderMemoized('webQuickFlipTableBody', sig, () => {
     renderTableRows('webQuickFlipTableBody', rows, [
       r => r.DisplayName || r.displayName || '',

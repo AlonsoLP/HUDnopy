@@ -189,14 +189,10 @@ public sealed partial class DiscordIntegrationService : IDisposable
 
         if (cfg.DiscordWebhookOnElw && gameEvent.EventType == "Scan")
         {
-            string planetClass = gameEvent.Data.TryGetProperty("PlanetClass", out var pc) && pc.ValueKind == JsonValueKind.String
-                ? pc.GetString() ?? ""
-                : "";
+            string planetClass = JsonElementExtensions.GetStr(gameEvent.Data, "PlanetClass") ?? "";
             if (planetClass.Equals("Earthlike body", StringComparison.OrdinalIgnoreCase))
             {
-                string rawBody = gameEvent.Data.TryGetProperty("BodyName", out var bn) && bn.ValueKind == JsonValueKind.String
-                    ? bn.GetString() ?? state.CurrentSystem
-                    : state.CurrentSystem;
+                string rawBody = JsonElementExtensions.GetStr(gameEvent.Data, "BodyName") ?? state.CurrentSystem;
                 string displayBody = hideLocation ? StreamerPrivacyService.RedactedTag : rawBody;
                 _ = SendWebhookAsync(
                     "🌍 Earth-Like World Discovered!",
@@ -225,11 +221,13 @@ public sealed partial class DiscordIntegrationService : IDisposable
                 ? $"{fc.Name} [{fc.Callsign}]"
                 : "Fleet Carrier";
 
+            bool maskCarrierLoc = hideLocation || hideCarrier;
             if (gameEvent.EventType == "CarrierJumpCancelled")
             {
+                string cancelSys = maskCarrierLoc ? StreamerPrivacyService.RedactedTag : displaySys;
                 _ = SendWebhookAsync(
                     "🚫 Fleet Carrier Jump Cancelled",
-                    $"**{carrierName}** jump cancelled in `{displaySys}` (CMDR {displayCmdr}).",
+                    $"**{carrierName}** jump cancelled in `{cancelSys}` (CMDR {displayCmdr}).",
                     0x95A5A6);
                 return;
             }
@@ -251,10 +249,10 @@ public sealed partial class DiscordIntegrationService : IDisposable
                 string title = gameEvent.EventType == "CarrierJumpRequest"
                     ? "🚢 Fleet Carrier Jump Scheduled"
                     : "🚢 Fleet Carrier Arrived";
-                string origin = hideLocation
+                string origin = maskCarrierLoc
                     ? StreamerPrivacyService.RedactedTag
                     : (!string.IsNullOrWhiteSpace(state.Carrier?.System) ? state.Carrier.System : state.CurrentSystem);
-                string destFormatted = hideLocation
+                string destFormatted = maskCarrierLoc
                     ? $"**{StreamerPrivacyService.RedactedTag}**"
                     : $"**[{dest}]({CommunitySyncService.BuildInaraDeepLink("system", dest)})**";
                 _ = SendWebhookAsync(
@@ -274,11 +272,13 @@ public sealed partial class DiscordIntegrationService : IDisposable
         if (!cfg.EnableDiscord || !cfg.DiscordWebhookOnBgsAlert || string.IsNullOrWhiteSpace(cfg.DiscordWebhookUrl))
             return;
 
+        var (hideLocation, _, _) = GetGlobalPrivacyFlags();
+        string displaySys = hideLocation ? StreamerPrivacyService.RedactedTag : item.SystemName;
         string states = string.Join(" / ", new[] { item.State, item.ActiveStates, item.PendingStates }
             .Where(static s => !string.IsNullOrWhiteSpace(s) && !s.Equals("None", StringComparison.OrdinalIgnoreCase)));
         _ = SendWebhookAsync(
             "⚔️ EliteBGS Conflict Alert",
-            $"**{item.FactionName}** in `{item.SystemName}` ({item.InfluenceDisplay}) — **{states}**",
+            $"**{item.FactionName}** in `{displaySys}` ({item.InfluenceDisplay}) — **{states}**",
             0xE74C3C);
     }
 
@@ -292,7 +292,12 @@ public sealed partial class DiscordIntegrationService : IDisposable
     {
         if (string.IsNullOrEmpty(value))
             return "";
-        return value.Length <= maxLength ? value : value[..maxLength];
+        if (value.Length <= maxLength)
+            return value;
+        int cut = Math.Max(0, maxLength);
+        if (cut > 0 && char.IsHighSurrogate(value[cut - 1]))
+            cut--;
+        return value[..cut];
     }
 
     internal static string ClampPresenceField(string? value, int maxLength = 128)
@@ -304,7 +309,10 @@ public sealed partial class DiscordIntegrationService : IDisposable
             return trimmed + " ";
         if (trimmed.Length <= maxLength)
             return trimmed;
-        return trimmed[..(maxLength - 1)] + "…";
+        int cut = Math.Max(0, maxLength - 1);
+        if (cut > 0 && char.IsHighSurrogate(trimmed[cut - 1]))
+            cut--;
+        return trimmed[..cut] + "…";
     }
 
     internal static string SanitizeAttachmentFileName(string? fileName)
@@ -357,7 +365,9 @@ public sealed partial class DiscordIntegrationService : IDisposable
                     }
                 }
             };
-            return new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+            var jsonContent = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(payload));
+            jsonContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+            return jsonContent;
         }, "Discord Webhook", ct);
     }
 
@@ -403,7 +413,9 @@ public sealed partial class DiscordIntegrationService : IDisposable
             };
 
             var form = new MultipartFormDataContent();
-            form.Add(new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"), "payload_json");
+            var payloadContent = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(payload));
+            payloadContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+            form.Add(payloadContent, "payload_json");
             var imgContent = new ByteArrayContent(jpegBytes);
             string mediaType = safeFile.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? "image/png" : "image/jpeg";
             imgContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(mediaType);
@@ -546,7 +558,7 @@ public sealed partial class DiscordIntegrationService : IDisposable
     /// </summary>
     public async Task RefreshPresenceAsync(CancellationToken ct = default)
     {
-        if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode)
+        if (Volatile.Read(ref _disposed) != 0)
             return;
 
         if (!_configService.Current.EnableDiscord)
@@ -556,9 +568,12 @@ public sealed partial class DiscordIntegrationService : IDisposable
             return;
         }
 
-        var (hideLocation, _, hideTargetsAndCmdr) = GetGlobalPrivacyFlags();
+        if (_fileWatcher.IsReplayMode)
+            return;
+
+        var (hideLocation, hideCarrier, hideTargetsAndCmdr) = GetGlobalPrivacyFlags();
         var state = _fileWatcher.State;
-        var (details, statusLine) = BuildPresenceText(state, hideLocation, hideTargetsAndCmdr);
+        var (details, statusLine) = BuildPresenceText(state, hideLocation, hideTargetsAndCmdr, hideCarrier);
         string fingerprint = $"{details}|{statusLine}";
         if (fingerprint == _lastPresenceFingerprint && _ipcHandshaked && Volatile.Read(ref _ipcPipe) is { IsConnected: true })
             return;
@@ -672,12 +687,13 @@ public sealed partial class DiscordIntegrationService : IDisposable
     }
 
     internal static (string Details, string State) BuildPresenceText(ShipState state) =>
-        BuildPresenceText(state, hideLocation: false, hideTargetsAndCmdr: false);
+        BuildPresenceText(state, hideLocation: false, hideTargetsAndCmdr: false, hideCarrier: false);
 
     internal static (string Details, string State) BuildPresenceText(
         ShipState state,
         bool hideLocation,
-        bool hideTargetsAndCmdr)
+        bool hideTargetsAndCmdr,
+        bool hideCarrier = false)
     {
         string sys = !hideLocation && HttpClientHeaderDefaults.IsValidSystemName(state.CurrentSystem)
             ? state.CurrentSystem
@@ -692,7 +708,12 @@ public sealed partial class DiscordIntegrationService : IDisposable
         string activity;
         if (state.Docked && !string.IsNullOrWhiteSpace(state.StationName))
         {
-            activity = hideLocation ? "Docked at Station" : $"Docked at {state.StationName}";
+            bool isCarrierStation = hideCarrier &&
+                ((state.Carrier is { } fc &&
+                  !string.IsNullOrWhiteSpace(fc.Callsign) &&
+                  state.StationName.Contains(fc.Callsign, StringComparison.OrdinalIgnoreCase)) ||
+                 GalpediaService.IsFleetCarrierName(state.StationName));
+            activity = (hideLocation || isCarrierStation) ? "Docked at Station" : $"Docked at {state.StationName}";
         }
         else if (state.ExobiologyTracker is { SamplesCollected: > 0 } exo)
         {

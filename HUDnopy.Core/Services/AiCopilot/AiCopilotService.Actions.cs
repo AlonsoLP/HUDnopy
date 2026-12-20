@@ -56,6 +56,12 @@ public sealed partial class AiCopilotService
             return false;
 
         string trimmed = actionId.Trim();
+        int starIdx = trimmed.LastIndexOf('*');
+        if (starIdx > 0 && starIdx < trimmed.Length - 1 &&
+            int.TryParse(trimmed.AsSpan(starIdx + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+        {
+            trimmed = trimmed[..starIdx].TrimEnd();
+        }
         if (DangerousHandsFreeBindings.Contains(trimmed))
             return true;
 
@@ -125,11 +131,15 @@ public sealed partial class AiCopilotService
             try
             {
                 await Task.Delay(delay, token);
+                if (_disposed)
+                    return;
                 string alert = string.Format(OperationsTranslations.ForLanguage(language)["covasTimerDone"], reason);
-                InvokeSafe(CopilotMessageAdded, "COVAS ⏱", RedactForDisplayIfPrivacyActive(alert), nameof(CopilotMessageAdded));
-                InvokeSafe(TimerCompleted, reason, RedactForDisplayIfPrivacyActive(alert), nameof(TimerCompleted));
+                string safeAlert = RedactForDisplayIfPrivacyActive(alert);
+                string safeReason = RedactForDisplayIfPrivacyActive(reason);
+                InvokeSafe(CopilotMessageAdded, "COVAS ⏱", safeAlert, nameof(CopilotMessageAdded));
+                InvokeSafe(TimerCompleted, safeReason, safeAlert, nameof(TimerCompleted));
                 if (_configService.Current.AiSpeakReplies)
-                    _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(alert, language));
+                    _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(RedactForTtsBeforeNormalize(alert), language));
             }
             catch (OperationCanceledException)
             {
@@ -165,8 +175,13 @@ public sealed partial class AiCopilotService
         var actionLogs = new List<string>();
         bool actionSpoke = false;
 
-        foreach (Match m in matches.Cast<Match>().Take(8))
+        var privacySnap = StreamerPrivacy?.GetSettingsSnapshot();
+        bool hideLocDesktop = privacySnap is { } ps1 && StreamerPrivacyService.ShouldRedact(ps1, "desktop") && ps1.HideLocation;
+        bool privacyGlobalActive = privacySnap is { } ps2 && StreamerPrivacyService.ShouldRedact(ps2, "desktop");
+        int matchCount = Math.Min(matches.Count, 8);
+        for (int matchIdx = 0; matchIdx < matchCount; matchIdx++)
         {
+            Match m = matches[matchIdx];
             ct.ThrowIfCancellationRequested();
             string kind = m.Groups[1].Value.Trim().ToUpperInvariant();
             string param = AiTextUtilities.TrimOuterQuotes(m.Groups[2].Value);
@@ -187,7 +202,7 @@ public sealed partial class AiCopilotService
                     {
                         if (_galnetService.Articles.Count == 0)
                             await _galnetService.RefreshAsync(cfg.InterfaceLanguage, ct).ConfigureAwait(false);
-                        var articlesSnapshot = _galnetService.Articles.ToList();
+                        var articlesSnapshot = _galnetService.Articles;
                         int idx = int.TryParse(param, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) ? n - 1 : 0;
                         if (idx >= 0 && idx < articlesSnapshot.Count)
                         {
@@ -216,8 +231,12 @@ public sealed partial class AiCopilotService
                     }
                     if (SpanshServiceRequested is not null)
                     {
-                        SpanshServiceRequested.Invoke(param);
+                        InvokeSafe(SpanshServiceRequested, param, nameof(SpanshServiceRequested));
                         actionLogs.Add($"🛰 Buscando {param} en Spansh...");
+                    }
+                    else if (hideLocDesktop)
+                    {
+                        actionLogs.Add($"🛰 Búsqueda Spansh ({param}) ocultada por Modo Streamer Privacy.");
                     }
                     else
                     {
@@ -244,7 +263,7 @@ public sealed partial class AiCopilotService
                     string[] parts = param.Split(new[] { '|', ':' }, 2, StringSplitOptions.TrimEntries);
                     if (parts.Length == 2 && !string.IsNullOrWhiteSpace(parts[1]))
                     {
-                        SpanshRouteRequested?.Invoke(parts[0].ToLowerInvariant(), parts[1]);
+                        InvokeSafe(SpanshRouteRequested, parts[0].ToLowerInvariant(), parts[1], nameof(SpanshRouteRequested));
                         actionLogs.Add($"🧭 Ruta Spansh ({parts[0]}) → {parts[1]} solicitada.");
                     }
                     break;
@@ -259,7 +278,7 @@ public sealed partial class AiCopilotService
                     if (itemParts.Length >= 1 && !string.IsNullOrWhiteSpace(itemParts[0]))
                     {
                         bool lyr = itemParts.Length == 2 && bool.TryParse(itemParts[1], out bool b) && b;
-                        SpanshItemRequested?.Invoke(itemParts[0], lyr);
+                        InvokeSafe(SpanshItemRequested, itemParts[0], lyr, nameof(SpanshItemRequested));
                         actionLogs.Add($"🛰 Buscando {itemParts[0]}{(lyr ? " (Li Yong-Rui -15%)" : "")} en Spansh...");
                     }
                     break;
@@ -275,7 +294,7 @@ public sealed partial class AiCopilotService
                 case "BOOKMARK":
                     if (!string.IsNullOrWhiteSpace(param))
                     {
-                        SurfaceBookmarkSaveRequested?.Invoke(param);
+                        InvokeSafe(SurfaceBookmarkSaveRequested, param, nameof(SurfaceBookmarkSaveRequested));
                         actionLogs.Add($"📍 Marcador de superficie solicitado: {param}");
                     }
                     break;
@@ -283,7 +302,7 @@ public sealed partial class AiCopilotService
                 case "NAV_BOOKMARK":
                     if (!string.IsNullOrWhiteSpace(param))
                     {
-                        SurfaceNavigateRequested?.Invoke(param);
+                        InvokeSafe(SurfaceNavigateRequested, param, nameof(SurfaceNavigateRequested));
                         actionLogs.Add($"🧭 Brújula de superficie dirigida a: {param}");
                     }
                     break;
@@ -291,7 +310,7 @@ public sealed partial class AiCopilotService
                 case "EXPORT_SHIP":
                     if (param.Equals("edsy", StringComparison.OrdinalIgnoreCase) || param.Equals("coriolis", StringComparison.OrdinalIgnoreCase))
                     {
-                        ExportShipRequested?.Invoke(param.ToLowerInvariant());
+                        InvokeSafe(ExportShipRequested, param.ToLowerInvariant(), nameof(ExportShipRequested));
                         actionLogs.Add($"🔗 Abriendo nave en {param.ToUpperInvariant()}...");
                     }
                     break;
@@ -299,7 +318,7 @@ public sealed partial class AiCopilotService
                 case "UI":
                     if (!string.IsNullOrWhiteSpace(param))
                     {
-                        UiNavigationRequested?.Invoke(param.ToLowerInvariant());
+                        InvokeSafe(UiNavigationRequested, param.ToLowerInvariant(), nameof(UiNavigationRequested));
                         actionLogs.Add($"🖥 Vista HUD: {param}");
                     }
                     break;
@@ -310,7 +329,7 @@ public sealed partial class AiCopilotService
                         actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
                         break;
                     }
-                    SpanshTradeRequested?.Invoke();
+                    InvokeSafe(SpanshTradeRequested, nameof(SpanshTradeRequested));
                     actionLogs.Add("💰 Planificando ruta comercial en Spansh...");
                     break;
 
@@ -322,7 +341,7 @@ public sealed partial class AiCopilotService
                     }
                     if (!string.IsNullOrWhiteSpace(param))
                     {
-                        SpanshMiningRequested?.Invoke(param);
+                        InvokeSafe(SpanshMiningRequested, param, nameof(SpanshMiningRequested));
                         actionLogs.Add($"⛏ Buscando anillos prístinos de {param} en Spansh...");
                     }
                     break;
@@ -333,14 +352,14 @@ public sealed partial class AiCopilotService
                         actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
                         break;
                     }
-                    ColonisationSupplierRequested?.Invoke();
+                    InvokeSafe(ColonisationSupplierRequested, nameof(ColonisationSupplierRequested));
                     actionLogs.Add("🏗 Buscando proveedor cercano de colonización en Spansh...");
                     break;
 
                 case "WISHLIST_ADD":
                     if (!string.IsNullOrWhiteSpace(param))
                     {
-                        WishlistAddRequested?.Invoke(param);
+                        InvokeSafe(WishlistAddRequested, param, nameof(WishlistAddRequested));
                         actionLogs.Add($"★ Plano añadido a Wishlist: {param}");
                     }
                     break;
@@ -354,7 +373,7 @@ public sealed partial class AiCopilotService
                     lock (ConfigService.StateSyncRoot)
                         _configService.Current.EngineeringWishlistBlueprints?.Clear();
                     _configService.Save();
-                    WishlistAddRequested?.Invoke("__CLEAR__");
+                    InvokeSafe(WishlistAddRequested, "__CLEAR__", nameof(WishlistAddRequested));
                     actionLogs.Add("★ Lista de deseos de ingeniería vaciada.");
                     break;
 
@@ -426,7 +445,7 @@ public sealed partial class AiCopilotService
                         {
                             string latS = lat.ToString("0.0000", CultureInfo.InvariantCulture);
                             string lonS = lon.ToString("0.0000", CultureInfo.InvariantCulture);
-                            SurfaceNavigateRequested?.Invoke($"COORDS:{latS}|{lonS}");
+                            InvokeSafe(SurfaceNavigateRequested, $"COORDS:{latS}|{lonS}", nameof(SurfaceNavigateRequested));
                             actionLogs.Add($"🧭 Brújula de superficie fijada en {latS}°, {lonS}°");
                         }
                         break;
@@ -438,12 +457,12 @@ public sealed partial class AiCopilotService
                         bool added = false;
                         lock (ConfigService.StateSyncRoot)
                         {
-                            cfg.AiCommanderMemory ??= new List<string>();
-                            if (!cfg.AiCommanderMemory.Contains(param, StringComparer.OrdinalIgnoreCase))
+                            var mem = _configService.Current.AiCommanderMemory ??= new List<string>();
+                            if (!mem.Contains(param, StringComparer.OrdinalIgnoreCase))
                             {
-                                cfg.AiCommanderMemory.Add(param);
-                                if (cfg.AiCommanderMemory.Count > 20)
-                                    cfg.AiCommanderMemory.RemoveAt(0);
+                                mem.Add(param);
+                                if (mem.Count > 20)
+                                    mem.RemoveAt(0);
                                 added = true;
                             }
                         }
@@ -462,8 +481,9 @@ public sealed partial class AiCopilotService
                         int removed;
                         lock (ConfigService.StateSyncRoot)
                         {
-                            removed = cfg.AiCommanderMemory is { Count: > 0 }
-                                ? cfg.AiCommanderMemory.RemoveAll(m => m.Contains(param, StringComparison.OrdinalIgnoreCase))
+                            var mem = _configService.Current.AiCommanderMemory;
+                            removed = mem is { Count: > 0 }
+                                ? mem.RemoveAll(m => m.Contains(param, StringComparison.OrdinalIgnoreCase))
                                 : 0;
                         }
                         if (removed > 0)
@@ -481,7 +501,7 @@ public sealed partial class AiCopilotService
                     {
                         string reason = tParts.Length == 2 && !string.IsNullOrWhiteSpace(tParts[1]) ? tParts[1] : "Temporizador completado";
                         ScheduleVoiceTimer(TimeSpan.FromMinutes(mins), reason, cfg.InterfaceLanguage);
-                        actionLogs.Add($"⏱ Temporizador programado: {mins:0.#} min — {reason}");
+                        actionLogs.Add(string.Create(CultureInfo.InvariantCulture, $"⏱ Temporizador programado: {mins:0.#} min — {reason}"));
                     }
                     break;
 
@@ -489,8 +509,8 @@ public sealed partial class AiCopilotService
                     if (double.TryParse(param.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double ly) &&
                         double.IsFinite(ly) && ly > 0 && ly <= 100_000)
                     {
-                        TritiumCalcRequested?.Invoke(ly);
-                        actionLogs.Add($"⛽ Calculadora de tritio actualizada: {ly:N0} AL");
+                        InvokeSafe(TritiumCalcRequested, ly, nameof(TritiumCalcRequested));
+                        actionLogs.Add(string.Create(CultureInfo.InvariantCulture, $"⛽ Calculadora de tritio actualizada: {ly:N0} AL"));
                     }
                     break;
 
@@ -547,12 +567,12 @@ public sealed partial class AiCopilotService
                 case "DISCORD_SUMMARY":
                     if (_discord is not null)
                     {
-                        var st = _fileWatcher.State;
+                        var st = GetEffectiveStateForCopilot();
                         string mode = (param ?? "session").Trim().ToLowerInvariant();
                         string title = mode == "ship" ? $"🚀 {st.CommanderName} — Ship Status" : $"📊 {st.CommanderName} — Session Summary";
                         string body = mode == "ship"
-                            ? $"**Ship:** {st.ShipType} ({st.ShipName} / {st.ShipIdent})\n**System:** `{st.CurrentSystem}`{(string.IsNullOrWhiteSpace(st.StationName) ? "" : $" — {st.StationName}")}\n**Hull:** {st.HullHealth:0}% | **Fuel:** {st.FuelMain:0.0}/{st.FuelMax:0.0} t | **Cargo:** {st.CargoUsed}/{st.CargoCapacity} t | **Credits:** {st.Credits:N0} CR"
-                            : $"**System:** `{st.CurrentSystem}` | **Ship:** {st.ShipType}\n**Net Credits:** {st.SessionStats.NetCredits:+#,0;-#,0;0} CR ({st.SessionStats.CreditsPerHour:N0} CR/h)\n**Systems:** {st.SessionStats.SystemsVisited} ({st.SessionStats.TotalDistanceLy:0.0} LY) | **Scans:** {st.SessionStats.BodiesScanned} | **Exobiology:** {st.SessionStats.OrganicsAnalysed} | **Missions:** {st.SessionStats.MissionsCompleted}";
+                            ? string.Create(CultureInfo.InvariantCulture, $"**Ship:** {st.ShipType} ({st.ShipName} / {st.ShipIdent})\n**System:** `{st.CurrentSystem}`{(string.IsNullOrWhiteSpace(st.StationName) ? "" : $" — {st.StationName}")}\n**Hull:** {st.HullHealth:0}% | **Fuel:** {st.FuelMain:0.0}/{st.FuelMax:0.0} t | **Cargo:** {st.CargoUsed}/{st.CargoCapacity} t | **Credits:** {st.Credits:N0} CR")
+                            : string.Create(CultureInfo.InvariantCulture, $"**System:** `{st.CurrentSystem}` | **Ship:** {st.ShipType}\n**Net Credits:** {st.SessionStats.NetCredits:+#,0;-#,0;0} CR ({st.SessionStats.CreditsPerHour:N0} CR/h)\n**Systems:** {st.SessionStats.SystemsVisited} ({st.SessionStats.TotalDistanceLy:0.0} LY) | **Scans:** {st.SessionStats.BodiesScanned} | **Exobiology:** {st.SessionStats.OrganicsAnalysed} | **Missions:** {st.SessionStats.MissionsCompleted}");
                         var (dsOk, dsMsg) = await _discord.SendWebhookAsync(title, body, ct: ct).ConfigureAwait(false);
                         actionLogs.Add(dsOk ? $"📨 {dsMsg}" : $"⚠ {dsMsg}");
                     }
@@ -561,13 +581,26 @@ public sealed partial class AiCopilotService
                 case "DISCORD_EXPEDITION":
                     if (_discord is not null)
                     {
+                        bool discordOn;
+                        string journalDir;
+                        lock (ConfigService.StateSyncRoot)
+                        {
+                            discordOn = _configService.Current.EnableDiscord;
+                            journalDir = _configService.Current.JournalFolderPath;
+                        }
+                        if (!discordOn)
+                        {
+                            actionLogs.Add("⚠ Discord está desactivado en Ajustes -> Integraciones.");
+                            break;
+                        }
+                        var st = GetEffectiveStateForCopilot();
                         var exp = await ExpeditionAnalyticsService.AnalyzeFolderAsync(
-                            _configService.Current.JournalFolderPath,
+                            journalDir,
                             maxFiles: 100,
                             commanderFidFilter: _fileWatcher.State.CommanderFid,
                             ct: ct).ConfigureAwait(false);
-                        string body = $"**Journals:** {exp.JournalsScanned:N0} | **Jumps:** {exp.TotalJumps:N0} ({exp.TotalDistanceLy:N1} LY)\n**Unique Systems:** {exp.UniqueSystems:N0} | **ELW/WW/AW:** {exp.EarthLikeWorlds}/{exp.WaterWorlds}/{exp.AmmoniaWorlds}\n**Exobiology:** {exp.OrganicsAnalysed:N0} | **Missions:** {exp.MissionsCompleted:N0} | **Earnings:** {exp.TotalBountiesAndSalesCredits:N0} CR";
-                        var (deOk, deMsg) = await _discord.SendWebhookAsync($"🧭 {_fileWatcher.State.CommanderName} — Expedition Report", body, 0x3498DB, ct: ct).ConfigureAwait(false);
+                        string body = string.Create(CultureInfo.InvariantCulture, $"**Journals:** {exp.JournalsScanned:N0} | **Jumps:** {exp.TotalJumps:N0} ({exp.TotalDistanceLy:N1} LY)\n**Unique Systems:** {exp.UniqueSystems:N0} | **ELW/WW/AW:** {exp.EarthLikeWorlds}/{exp.WaterWorlds}/{exp.AmmoniaWorlds}\n**Exobiology:** {exp.OrganicsAnalysed:N0} | **Missions:** {exp.MissionsCompleted:N0} | **Earnings:** {exp.TotalBountiesAndSalesCredits:N0} CR");
+                        var (deOk, deMsg) = await _discord.SendWebhookAsync($"🧭 {st.CommanderName} — Expedition Report", body, 0x3498DB, ct: ct).ConfigureAwait(false);
                         actionLogs.Add(deOk ? $"📨 {deMsg}" : $"⚠ {deMsg}");
                     }
                     break;
@@ -578,12 +611,25 @@ public sealed partial class AiCopilotService
                         actionLogs.Add("🛡 Seguridad manos libres: 'DISCORD_SCREENSHOT' bloqueado (usa Push-to-Talk o teclado para confirmar).");
                         break;
                     }
+                    if (privacyGlobalActive)
+                    {
+                        actionLogs.Add("🛡 Modo Streamer Privacy activo: captura a Discord bloqueada.");
+                        break;
+                    }
                     if (_discord is not null)
                     {
+                        bool discordOn;
+                        lock (ConfigService.StateSyncRoot)
+                            discordOn = _configService.Current.EnableDiscord;
+                        if (!discordOn)
+                        {
+                            actionLogs.Add("⚠ Discord está desactivado en Ajustes -> Integraciones.");
+                            break;
+                        }
                         byte[]? shot = await Task.Run(() => CapturePrimaryScreenJpeg(maxWidth: 1600, jpegQuality: 84), ct).ConfigureAwait(false);
                         if (shot is { Length: > 0 })
                         {
-                            var st = _fileWatcher.State;
+                            var st = GetEffectiveStateForCopilot();
                             string caption = string.IsNullOrWhiteSpace(param) || param.Equals("now", StringComparison.OrdinalIgnoreCase)
                                 ? ""
                                 : $"{param}\n\n";
@@ -602,14 +648,14 @@ public sealed partial class AiCopilotService
                 case "DISCORD_CARRIER":
                     if (_discord is not null)
                     {
-                        var st = _fileWatcher.State;
+                        var st = GetEffectiveStateForCopilot();
                         if (st.Carrier is { } fc)
                         {
                             string depLine = fc.DepartureTime.HasValue
                                 ? $"\n**Next Jump:** `{fc.Destination}` (<t:{fc.DepartureTime.Value.ToUnixTimeSeconds()}:R>)"
                                 : "";
                             string svcs = st.CarrierServices.Count > 0 ? $"\n**Services:** {string.Join(", ", st.CarrierServices)}" : "";
-                            string body = $"**System:** `{fc.System}` | **Tritium:** {fc.Fuel?.ToString() ?? "?"} t\n**Free Space:** {fc.FreeSpace?.ToString("N0") ?? "?"}/{fc.Capacity?.ToString("N0") ?? "?"} t | **Balance:** {fc.Balance?.ToString("N0") ?? "?"} CR{depLine}{svcs}";
+                            string body = string.Create(CultureInfo.InvariantCulture, $"**System:** `{fc.System}` | **Tritium:** {fc.Fuel?.ToString(CultureInfo.InvariantCulture) ?? "?"} t\n**Free Space:** {fc.FreeSpace?.ToString("N0", CultureInfo.InvariantCulture) ?? "?"}/{fc.Capacity?.ToString("N0", CultureInfo.InvariantCulture) ?? "?"} t | **Balance:** {fc.Balance?.ToString("N0", CultureInfo.InvariantCulture) ?? "?"} CR{depLine}{svcs}");
                             var (dcOk, dcMsg) = await _discord.SendWebhookAsync($"🚢 {fc.Name} [{fc.Callsign}] — Carrier Status", body, 0xFF7100, ct: ct).ConfigureAwait(false);
                             actionLogs.Add(dcOk ? $"📨 {dcMsg}" : $"⚠ {dcMsg}");
                         }
@@ -623,8 +669,8 @@ public sealed partial class AiCopilotService
                 case "DISCORD_BUILD":
                     if (_discord is not null)
                     {
-                        var st = _fileWatcher.State;
-                        string body = $"**Ship:** {st.ShipType} ({st.ShipName} / {st.ShipIdent})\n**Hull:** {st.HullHealth:0}% | **Fuel:** {st.FuelMax:0.0} t | **Cargo:** {st.CargoCapacity} t";
+                        var st = GetEffectiveStateForCopilot();
+                        string body = string.Create(CultureInfo.InvariantCulture, $"**Ship:** {st.ShipType} ({st.ShipName} / {st.ShipIdent})\n**Hull:** {st.HullHealth:0}% | **Fuel:** {st.FuelMax:0.0} t | **Cargo:** {st.CargoCapacity} t");
                         if (!string.IsNullOrWhiteSpace(st.LastLoadoutJson))
                         {
                             string? edsyUrl = ShipLoadoutExportService.BuildEdsyUrl(st.LastLoadoutJson);
@@ -645,7 +691,7 @@ public sealed partial class AiCopilotService
                             }
                         }
                         if (body.Length > 4096)
-                            body = body[..4096];
+                            body = AiTextUtilities.Truncate(body, 4093);
                         var (dbOk, dbMsg) = await _discord.SendWebhookAsync($"🛠 {st.CommanderName} — Ship Loadout", body, 0x9B59B6, ct: ct).ConfigureAwait(false);
                         actionLogs.Add(dbOk ? $"📨 {dbMsg}" : $"⚠ {dbMsg}");
                     }
@@ -755,8 +801,15 @@ public sealed partial class AiCopilotService
                         if (dsOk && carriers.Count > 0)
                         {
                             var top = carriers[0];
-                            InvokeSafe(CopySystemRequested, top.SystemName, nameof(CopySystemRequested));
-                            actionLogs.Add($"🛰 DSSA más cercano: {top.Callsign} {top.Name} en {top.SystemName} ({top.DistanceDisplay})");
+                            if (hideLocDesktop)
+                            {
+                                actionLogs.Add($"🛰 DSSA más cercano: {StreamerPrivacyService.RedactedTag}");
+                            }
+                            else
+                            {
+                                InvokeSafe(CopySystemRequested, top.SystemName, nameof(CopySystemRequested));
+                                actionLogs.Add($"🛰 DSSA más cercano: {top.Callsign} {top.Name} en {top.SystemName} ({top.DistanceDisplay})");
+                            }
                         }
                         else
                         {
@@ -775,7 +828,10 @@ public sealed partial class AiCopilotService
                         if (aOk && offers.Count > 0)
                         {
                             var best = offers[0];
-                            actionLogs.Add($"💰 Ardent ({mode}): {best.StationName} en {best.SystemName} — {best.PriceDisplay} ({best.DistanceDisplay}, Pad {best.MaxLandingPad})");
+                            if (hideLocDesktop)
+                                actionLogs.Add($"💰 Ardent ({mode}): {StreamerPrivacyService.RedactedTag} — {best.PriceDisplay} (Pad {best.MaxLandingPad})");
+                            else
+                                actionLogs.Add($"💰 Ardent ({mode}): {best.StationName} en {best.SystemName} — {best.PriceDisplay} ({best.DistanceDisplay}, Pad {best.MaxLandingPad})");
                         }
                         else
                         {
@@ -787,7 +843,7 @@ public sealed partial class AiCopilotService
                 case "GALAXY_REFRESH":
                     {
                         var snap = await _galaxyStatus.RefreshAsync(ct).ConfigureAwait(false);
-                        actionLogs.Add($"🌌 Servidor: {snap.ServerMessage} | BGS Tick: {(snap.LastBgsTickUtc?.ToString("yyyy-MM-dd HH:mm") ?? "?")}Z");
+                        actionLogs.Add($"🌌 Servidor: {snap.ServerMessage} | BGS Tick: {(snap.LastBgsTickUtc?.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "?")}Z");
                         break;
                     }
 
@@ -797,7 +853,7 @@ public sealed partial class AiCopilotService
                         string scope = string.IsNullOrWhiteSpace(param) ? "session" : param.Trim();
                         var (lbOk, lbEntry, lbMsg) = await Logbook.GenerateEntryAsync(scope, useAiNarrative: _configService.Current.EnableAiCopilot, ct: ct).ConfigureAwait(false);
                         actionLogs.Add(lbOk && lbEntry is not null
-                            ? $"📖 {lbEntry.Title} ({lbEntry.TotalJumps} jumps, {lbEntry.TotalDistanceLy:0.1} LY)"
+                            ? string.Create(CultureInfo.InvariantCulture, $"📖 {lbEntry.Title} ({lbEntry.TotalJumps} jumps, {lbEntry.TotalDistanceLy:0.1} LY)")
                             : $"⚠ {lbMsg}");
                     }
                     break;
@@ -903,20 +959,28 @@ public sealed partial class AiCopilotService
         if (rawPrompt.Contains('?', StringComparison.Ordinal) || rawPrompt.Contains('¿', StringComparison.Ordinal))
             return true;
 
-        string[] words = normalizedInput.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (words.Length == 0)
+        ReadOnlySpan<char> span = normalizedInput.AsSpan().Trim();
+        if (span.IsEmpty)
             return true;
 
-        if (VoiceMacroQuestionStarters.Contains(words[0]))
-            return true;
-
-        foreach (string w in words)
+        bool firstWord = true;
+        foreach (Range r in span.Split(' '))
         {
-            if (VoiceMacroNegationWords.Contains(w))
+            ReadOnlySpan<char> token = span[r];
+            if (token.IsEmpty)
+                continue;
+            string word = token.ToString();
+            if (firstWord)
+            {
+                if (VoiceMacroQuestionStarters.Contains(word))
+                    return true;
+                firstWord = false;
+            }
+            if (VoiceMacroNegationWords.Contains(word))
                 return true;
         }
 
-        return false;
+        return firstWord;
     }
 
     /// <summary>

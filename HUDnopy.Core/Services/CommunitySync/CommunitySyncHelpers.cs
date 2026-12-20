@@ -50,6 +50,12 @@ internal static class CommunitySyncHelpers
         !string.IsNullOrWhiteSpace(state.GameVersion) &&
         state.GameVersion.Contains("beta", StringComparison.OrdinalIgnoreCase);
 
+    internal static bool HasFiniteStarPos(double[]? sp) =>
+        sp is { Length: 3 } &&
+        double.IsFinite(sp[0]) &&
+        double.IsFinite(sp[1]) &&
+        double.IsFinite(sp[2]);
+
     internal static void ExtendCooldownUntil(ref long cooldownUntilTicks, long candidateTicks)
     {
         long current = Interlocked.Read(ref cooldownUntilTicks);
@@ -73,7 +79,7 @@ internal static class CommunitySyncHelpers
         bool preserveLatLon = false,
         bool stripEddnForbidden = true)
     {
-        var dict = new Dictionary<string, object?>();
+        var dict = new Dictionary<string, object?>(8);
         if (obj.ValueKind != JsonValueKind.Object)
             return dict;
         foreach (var prop in obj.EnumerateObject())
@@ -97,7 +103,7 @@ internal static class CommunitySyncHelpers
         JsonValueKind.Object => SanitizeElementToDictionary(el, preserveLatLon, stripEddnForbidden),
         JsonValueKind.Array => SanitizeArray(el, preserveLatLon, stripEddnForbidden),
         JsonValueKind.String => el.GetString(),
-        JsonValueKind.Number => el.TryGetInt64(out long l) ? l : (el.TryGetDouble(out double d) && double.IsFinite(d) ? d : 0.0),
+        JsonValueKind.Number => el.TryGetInt64(out long l) ? (object)l : (el.TryGetDouble(out double d) && double.IsFinite(d) ? d : 0.0),
         JsonValueKind.True => true,
         JsonValueKind.False => false,
         _ => null

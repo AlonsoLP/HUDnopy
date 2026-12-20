@@ -742,6 +742,7 @@ internal static partial class Program
                 s.CurrentSystem = "Sol";
                 s.BodyName = "Earth";
                 s.IsOdyssey = true;
+                s.HasFuelTelemetry = true;
                 s.FuelMain = 0.0;
                 s.FuelMax = 32.0;
                 s.FuelReservoir = 0.01;
@@ -1072,6 +1073,9 @@ internal static partial class Program
                    isolatedRare.CurrentRareGoodsSnapshot.MaxDistanceLy == 0,
                 $"Rare goods bought without coordinates in Unknown system must not merge or compute distance from (0,0,0) (lots={isolatedRare.CurrentRareGoodsSnapshot.ActiveLots}, maxDist={isolatedRare.CurrentRareGoodsSnapshot.MaxDistanceLy}).");
 
+            // 6. Block 7 regression checks (EmergencyRescue, CanopyBreach, AntiXeno, WingSync)
+            VerifyBlock7SurvivalRegressions(isolatedScope.Path, isolatedCfg, inputSim);
+
             axSvc.Dispose();
             axSvc.Dispose();
             smuggleSvc.Dispose();
@@ -1079,4 +1083,280 @@ internal static partial class Program
         }
     }
 
+    private static void VerifyBlock7SurvivalRegressions(string tempDir, ConfigService cfg, InputSimulatorService inputSim)
+    {
+        // EmergencyRescueService: !HasFuelTelemetry must NOT trigger Code Red
+        var noFuelSnap = EmergencyRescueService.BuildSnapshot(new ShipState { HasFuelTelemetry = false, FuelMain = 0, FuelMax = 32, FuelReservoir = 0 });
+        Assert(!noFuelSnap.IsCodeRed && !noFuelSnap.IsDistress,
+            "EmergencyRescueService must not trigger Code Red when HasFuelTelemetry is false.");
+
+        // CanopyBreachProtocolService: 5s grace window ignores stale !state.CockpitBreached right after CockpitBreached event
+        var cHub = new GameEventHub();
+        using var cWatcher = new EliteFileWatcherService(cfg, inputSim, cHub, autoStart: false);
+        using var cSpansh = new SpanshSystemDataService(cfg, cWatcher);
+        using var cAuto = new ShipAutonomyService(cWatcher);
+        using (var cSvc = new CanopyBreachProtocolService(cfg, cWatcher, cHub, cSpansh, cAuto))
+        {
+            cWatcher.ApplyCapiEnrichment(s => s.CockpitBreached = false);
+            cHub.Publish(new GameJournalEvent("CockpitBreached", DateTimeOffset.UtcNow, ParseJson("""{"event":"CockpitBreached"}"""), IsHistorical: false));
+            cWatcher.ApplyCapiEnrichment(s => s.CockpitBreached = false);
+            Assert(cSvc.GetSnapshot(hideLocation: true).Active,
+                "CanopyBreachProtocolService must preserve active breach during the 5s grace window against stale Status.json.");
+        }
+
+        // AntiXenoTacticalService: ignores player chat & caustic-removed messages, brief OverHeating does not clear caustic
+        var axHub = new GameEventHub();
+        using var axWatcher = new EliteFileWatcherService(cfg, inputSim, axHub, autoStart: false);
+        using (var axSvc = new AntiXenoTacticalService(axWatcher, axHub, cfg))
+        {
+            axHub.Publish(new GameJournalEvent("ReceiveText", DateTimeOffset.UtcNow, ParseJson("""{"Channel":"local","From":"CMDR Troll","Message":"Caustic substance detected"}"""), IsHistorical: false));
+            Assert(!axSvc.CurrentSnapshot.CausticActive, "AntiXenoTacticalService must ignore local player chat.");
+
+            axHub.Publish(new GameJournalEvent("ReceiveText", DateTimeOffset.UtcNow, ParseJson("""{"Channel":"npc","From":"$COVAS","Message":"Caustic substance detected"}"""), IsHistorical: false));
+            Assert(axSvc.CurrentSnapshot.CausticActive, "AntiXenoTacticalService must activate caustic on valid NPC cue.");
+
+            axWatcher.ApplyCapiEnrichment(s => s.RawFlags |= (uint)EliteStatusFlags.OverHeating);
+            Assert(axSvc.CurrentSnapshot.CausticActive, "AntiXenoTacticalService must not clear caustic on a single instant OverHeating flag.");
+
+            axHub.Publish(new GameJournalEvent("ReceiveText", DateTimeOffset.UtcNow, ParseJson("""{"Channel":"npc","From":"$COVAS","Message":"Caustic substance removed"}"""), IsHistorical: false));
+            Assert(!axSvc.CurrentSnapshot.CausticActive, "AntiXenoTacticalService must clear caustic on 'Caustic substance removed'.");
+        }
+
+        // WingSyncService: Base64 whitespace replay bypass rejected, malformed CertFingerprint rejected, privacy redaction
+        string wingKey = WingSyncService.GenerateSecretKey();
+        var wHub = new GameEventHub();
+        using var wWatcher = new EliteFileWatcherService(cfg, inputSim, wHub, autoStart: false);
+        using (var wSvc = new WingSyncService(cfg, wWatcher, wHub))
+        {
+            lock (ConfigService.StateSyncRoot)
+            {
+                cfg.Current.EnableWingSync = true;
+                cfg.Current.WingSyncMode = "host";
+                cfg.Current.WingSyncRoomId = "ROOM7";
+                cfg.Current.WingSyncSecretKey = wingKey;
+            }
+            wSvc.ConfigureFromConfig();
+            byte[] env = WingSyncCrypto.EncryptEnvelope(wingKey, "ROOM7", """{"commander":"CMDR Wing1","shipName":"Krait","starSystem":"Merope","hullPct":100,"shieldPct":100,"shieldsUp":true}""");
+            Assert(wSvc.TryAcceptVerifiedPeerEnvelopeForTest(env, wingKey, "ROOM7"),
+                "WingSyncService should accept first valid encrypted envelope.");
+
+            string tamperedJson = Encoding.UTF8.GetString(env).Replace("\"n\":\"", "\"n\":\" ", StringComparison.Ordinal);
+            byte[] tamperedEnv = Encoding.UTF8.GetBytes(tamperedJson);
+            Assert(!wSvc.TryAcceptVerifiedPeerEnvelopeForTest(tamperedEnv, wingKey, "ROOM7"),
+                "WingSyncService must reject Base64-whitespace-mutated replay envelope.");
+
+            var maskedWing = wSvc.GetSnapshot(hideLocation: true, hideTargetsAndCmdr: true);
+            Assert(maskedWing.RoomId == StreamerPrivacyService.RedactedTag &&
+                   maskedWing.Members.All(m => m.Commander == StreamerPrivacyService.RedactedTag && m.StarSystem == StreamerPrivacyService.RedactedTag),
+                "WingSyncService.GetSnapshot must redact room and peer commander/system when privacy is enabled.");
+        }
+
+        // B7-P2.1 ShipAutonomyService stock FSD fallback, OutfittingBuildComparator size limit & StarSystem change, RebuyAudit CoverageMultiplier redaction
+        using (var saWatcher = new EliteFileWatcherService(cfg, inputSim, new GameEventHub(), autoStart: false))
+        {
+            saWatcher.ApplyCapiEnrichment(s =>
+            {
+                s.RawFlags = (uint)EliteStatusFlags.InMainShip;
+                s.UnladenMassTons = 400;
+                s.MaxJumpRangeLy = 40;
+                s.FuelMain = 32;
+                s.FuelMax = 32;
+                s.FsdMaxFuelPerJumpTons = 0;
+                s.ShipModules = [new ShipModuleItem { Slot = "FrameShiftDrive", Item = "int_hyperdrive_size6_class5" }];
+            });
+            using var saSvc = new ShipAutonomyService(saWatcher);
+            var saSnap = saSvc.UpdateFromState(saWatcher.State, DateTimeOffset.UtcNow);
+            Assert(saSnap.MaxJumpsRemaining == 4,
+                $"ShipAutonomyService must estimate 8.0t/jump for stock 6A FSD (32t / 8t = 4 jumps, got {saSnap.MaxJumpsRemaining}).");
+        }
+        Assert(!OutfittingBuildComparatorService.TryImportTargetBuild(new string('A', 260_000), out _, out _, out _, out _),
+            "OutfittingBuildComparatorService.TryImportTargetBuild must reject oversized raw input.");
+        using (var obWatcher = new EliteFileWatcherService(cfg, inputSim, new GameEventHub(), autoStart: false))
+        using (var obSvc = new OutfittingBuildComparatorService(cfg, obWatcher))
+        {
+            obWatcher.ApplyCapiEnrichment(s => s.Outfitting = new OutfittingSnapshot { MarketId = 1, StationName = "Carrier", StarSystem = "Sol" });
+            obWatcher.ApplyCapiEnrichment(s => s.Outfitting = new OutfittingSnapshot { MarketId = 1, StationName = "Carrier", StarSystem = "Achenar" });
+            Assert(obSvc.Current.StarSystem == "Achenar",
+                $"OutfittingBuildComparatorService must refresh when StarSystem changes (got '{obSvc.Current.StarSystem}').");
+        }
+        using (var rbWatcher = new EliteFileWatcherService(cfg, inputSim, new GameEventHub(), autoStart: false))
+        using (var rbSvc = new RebuyAuditService(cfg, rbWatcher, new GameEventHub()))
+        {
+            rbWatcher.ApplyCapiEnrichment(s => { s.Credits = 50_000_000; s.ShipRebuyCost = 10_000_000; });
+            var maskedRb = rbSvc.GetSnapshot(hideCredits: true);
+            Assert(maskedRb.CoverageRatio == 0 && maskedRb.Credits == 0 && maskedRb.RebuyCost == 0,
+                "RebuyAuditService.GetSnapshot(hideCredits: true) must zero CoverageRatio.");
+        }
+
+        // B7-P2.2 StoredModulesOptimizer unknown "---" != "Here"; PadSizeGuard "---" DestinationSystem fallback
+        var smSnap = StoredModulesOptimizerService.Analyze(new ShipState
+        {
+            CurrentSystem = "---",
+            StoredModules = [new StoredModuleItem { Name = "int_hyperdrive_size5_class5", DisplayName = "5A FSD", StarSystem = "---", StationName = "Remote Dock" }]
+        });
+        Assert(smSnap.FilteredRows.Count == 1 && smSnap.FilteredRows[0].TransferDisplay == "Remote",
+            $"StoredModulesOptimizerService must not mark unknown '---' system as Here (got '{smSnap.FilteredRows.FirstOrDefault()?.TransferDisplay}').");
+        var pgSnap = PadSizeGuardEvaluator.Evaluate(
+            new ShipState { ShipType = "Anaconda", CurrentSystem = "Sol", DestinationSystem = "---", DestinationName = "Tiny Hub" },
+            "en-GB",
+            new SpanshSystemSnapshot { Name = "Sol", Stations = [new SpanshStationSummary("Tiny Hub", "Outpost", "", 100, "")] });
+        Assert(pgSnap.HasConflicts,
+            "PadSizeGuardEvaluator must fall back to CurrentSystem when DestinationSystem is '---'.");
+
+        // B7-P2.3 AsteroidRespawnService must not overwrite existing corrupt file on initial adoption
+        string arDir = Path.Combine(tempDir, "ar-corrupt");
+        Directory.CreateDirectory(arDir);
+        string arFile = Path.Combine(arDir, AsteroidRespawnService.FileName);
+        File.WriteAllText(arFile, "{corrupt");
+        using (var arSvc = new AsteroidRespawnService(Path.Combine(tempDir, "ar-src"), () => new ShipState { CurrentSystem = "Sol" }))
+        {
+            arSvc.MarkRingMined("laser", "Sol A 1", "Platinum");
+            arSvc.SwitchCommanderDirectory(arDir, isInitialAdoption: true);
+        }
+        Assert(File.ReadAllText(arFile) == "{corrupt",
+            "AsteroidRespawnService.SwitchCommanderDirectory must not overwrite an existing corrupt file.");
+
+        // B7-P2.4 Streamer Privacy on SmugglingAndRareGoodsService.BuildRareGoodsSummary & AntiXenoTacticalService.BuildVoiceSummary
+        lock (ConfigService.StateSyncRoot)
+        {
+            cfg.Current.StreamerPrivacyEnabled = true;
+            cfg.Current.StreamerPrivacyScope = "global";
+            cfg.Current.StreamerPrivacyHideLocation = true;
+            cfg.Current.StreamerPrivacyHideCredits = true;
+            cfg.Current.StreamerPrivacyRedactAlertsAndTts = true;
+        }
+        var rgHub = new GameEventHub();
+        using (var rgWatcher = new EliteFileWatcherService(cfg, inputSim, rgHub, autoStart: false))
+        using (var rgSvc = new SmugglingAndRareGoodsService(rgWatcher, rgHub, cfg, Path.Combine(tempDir, "rare-p2.json")))
+        {
+            rgWatcher.ApplyCapiEnrichment(s => { s.CurrentSystem = "SecretRareSys"; s.StarPos = [1, 2, 3]; });
+            rgHub.Publish(new GameJournalEvent("MarketBuy", DateTimeOffset.UtcNow, ParseJson("""{"Type":"lavianbrandy","Count":5,"BuyPrice":1000}"""), IsHistorical: false));
+            string rgSummary = rgSvc.BuildRareGoodsSummary();
+            Assert(!rgSummary.Contains("SecretRareSys", StringComparison.OrdinalIgnoreCase) &&
+                   rgSummary.Contains(StreamerPrivacyService.RedactedTag, StringComparison.Ordinal),
+                $"BuildRareGoodsSummary must redact origin system under privacy (got '{rgSummary}').");
+        }
+        var axpHub = new GameEventHub();
+        using (var axpWatcher = new EliteFileWatcherService(cfg, inputSim, axpHub, autoStart: false))
+        using (var axpSvc = new AntiXenoTacticalService(axpWatcher, axpHub, cfg))
+        {
+            axpHub.Publish(new GameJournalEvent("FactionKillBond", DateTimeOffset.UtcNow, ParseJson("""{"VictimFaction":"Thargoid","AwardingFaction":"$Faction_AX","Reward":8000000}"""), IsHistorical: false));
+            string axSummary = axpSvc.BuildVoiceSummary();
+            Assert(!axSummary.Contains("8,000,000", StringComparison.Ordinal),
+                $"AntiXenoTacticalService.BuildVoiceSummary must omit credit totals under privacy (got '{axSummary}').");
+        }
+        lock (ConfigService.StateSyncRoot)
+        {
+            cfg.Current.StreamerPrivacyEnabled = false;
+            cfg.Current.StreamerPrivacyHideLocation = false;
+            cfg.Current.StreamerPrivacyHideCredits = false;
+            cfg.Current.StreamerPrivacyRedactAlertsAndTts = false;
+        }
+
+        // B7-P2.5 Non-object JSON resilience & SessionLedger BackpackChange Count overflow clamp
+        var arrElem = ParseJson("[]");
+        var slHub = new GameEventHub();
+        using (var slSvc = new SessionLedgerService(slHub, Path.Combine(tempDir, "ledger-p2.json")))
+        {
+            slSvc.RecordEvent("Bounty", arrElem, DateTimeOffset.UtcNow);
+            slSvc.RecordEvent("BackpackChange", ParseJson("""{"Added":[{"Type":"Data","Name":"test_data","Count":999999999999}]}"""), DateTimeOffset.UtcNow);
+            Assert(slSvc.GetSnapshot().RareMaterialsCollected == int.MaxValue,
+                "SessionLedgerService must clamp BackpackChange Count > int.MaxValue without overflow.");
+        }
+        Assert(MiningProspectorEvaluator.Evaluate(arrElem, cfg.Current).VerdictCode == "SKIP",
+            "MiningProspectorEvaluator.Evaluate must safely skip non-object JSON.");
+        var nonObjHub = new GameEventHub();
+        using (var nonObjWatcher = new EliteFileWatcherService(cfg, inputSim, nonObjHub, autoStart: false))
+        using (var nonObjSpansh = new SpanshSystemDataService(cfg, nonObjWatcher))
+        using (var nonObjAuto = new ShipAutonomyService(nonObjWatcher))
+        using (var nonObjAfk = new AfkGuardianService(nonObjWatcher, nonObjHub))
+        using (var nonObjCanopy = new CanopyBreachProtocolService(cfg, nonObjWatcher, nonObjHub, nonObjSpansh, nonObjAuto))
+        using (var nonObjPm = new CombatPostMortemService(Path.Combine(tempDir, "pm-p2"), nonObjWatcher, nonObjHub))
+        using (var nonObjCqc = new CqcTrackerService(Path.Combine(tempDir, "cqc-p2"), nonObjWatcher, nonObjHub))
+        using (var nonObjNot = new NotorietyTrackerService(Path.Combine(tempDir, "not-p2"), nonObjWatcher, nonObjHub))
+        using (var nonObjSlf = new SlfCrewTrackerService(Path.Combine(tempDir, "slf-p2"), nonObjWatcher, nonObjHub))
+        using (var nonObjTe = new TacticalEncounterService(nonObjHub, nonObjWatcher, Path.Combine(tempDir, "te-p2.json")))
+        using (var nonObjCar = new CarrierOperationsAnalyticsService(cfg, nonObjWatcher, nonObjHub))
+        {
+            nonObjAfk.SetEnabled(true);
+            nonObjHub.Publish(new GameJournalEvent("ShieldState", DateTimeOffset.UtcNow, arrElem, IsHistorical: false));
+            nonObjHub.Publish(new GameJournalEvent("HullDamage", DateTimeOffset.UtcNow, arrElem, IsHistorical: false));
+            nonObjHub.Publish(new GameJournalEvent("Synthesis", DateTimeOffset.UtcNow, arrElem, IsHistorical: false));
+            nonObjHub.Publish(new GameJournalEvent("Resurrect", DateTimeOffset.UtcNow, arrElem, IsHistorical: false));
+            nonObjHub.Publish(new GameJournalEvent("Statistics", DateTimeOffset.UtcNow, arrElem, IsHistorical: false));
+            nonObjHub.Publish(new GameJournalEvent("LaunchFighter", DateTimeOffset.UtcNow, arrElem, IsHistorical: false));
+            nonObjHub.Publish(new GameJournalEvent("ShipTargeted", DateTimeOffset.UtcNow, arrElem, IsHistorical: false));
+            nonObjHub.Publish(new GameJournalEvent("CarrierTradeOrder", DateTimeOffset.UtcNow, arrElem, IsHistorical: false));
+        }
+
+        // B7-P2.6 NotorietyTrackerService replay gap does not decay notoriety on exit
+        var nrHub = new GameEventHub();
+        using (var nrWatcher = new EliteFileWatcherService(cfg, inputSim, nrHub, autoStart: false))
+        using (var nrSvc = new NotorietyTrackerService(Path.Combine(tempDir, "not-replay"), nrWatcher, nrHub))
+        {
+            nrSvc.SetNotoriety(2);
+            nrWatcher.ApplyCapiEnrichment(s => s.IsGameDetected = true);
+            nrWatcher.SetReplayMode(true);
+            nrWatcher.ApplyCapiEnrichment(s => s.IsGameDetected = true);
+            nrWatcher.SetReplayMode(false);
+            Assert(nrSvc.GetSnapshot().RemainingCurrentPointSeconds >= NotorietyTrackerService.SecondsPerPoint - 2.0,
+                "NotorietyTrackerService must reset active tick anchor during replay mode.");
+        }
+
+        // B7-P2.7 CombatPostMortem short-token word boundary ("Sol" vs "Solar") & Powerplay uninhabited economy reset
+        var pmHub = new GameEventHub();
+        using (var pmWatcher = new EliteFileWatcherService(cfg, inputSim, pmHub, autoStart: false))
+        using (var pmSvc = new CombatPostMortemService(Path.Combine(tempDir, "pm-redact"), pmWatcher, pmHub))
+        {
+            pmWatcher.ApplyCapiEnrichment(s => { s.CurrentSystem = "Sol"; s.ShipName = "SolRunner"; });
+            pmHub.Publish(new GameJournalEvent("UnderAttack", DateTimeOffset.UtcNow, ParseJson("""{"Target":"Solar Pirate"}"""), IsHistorical: false));
+            pmHub.Publish(new GameJournalEvent("ShieldState", DateTimeOffset.UtcNow, ParseJson("""{"ShieldsUp":false}"""), IsHistorical: false));
+            var pmRedacted = pmSvc.GetSnapshot(hideSensitiveLocation: true, hideTargetsAndCmdr: false, hideCredits: true);
+            Assert(pmRedacted.LatestReport is not null &&
+                   pmRedacted.LatestReport.PrimaryAttacker.Contains("Solar Pirate", StringComparison.Ordinal),
+                $"CombatPostMortem redaction must use word boundaries for short system names (got '{pmRedacted.LatestReport?.PrimaryAttacker}').");
+        }
+        var ppHub = new GameEventHub();
+        using (var ppSvc = new PowerplayTacticalService(ppHub))
+        {
+            ppHub.Publish(new GameJournalEvent("PowerplayJoin", DateTimeOffset.UtcNow, ParseJson("""{"Power":"Aisling Duval"}"""), IsHistorical: false));
+            ppHub.Publish(new GameJournalEvent("FSDJump", DateTimeOffset.UtcNow, ParseJson("""{"StarSystem":"RichSys","ControllingPower":"Aisling Duval","SystemEconomy_Localised":"Extraction"}"""), IsHistorical: false));
+            Assert(ppSvc.Current.SuggestedActivities[0].Priority == "High", "Expected High mining priority in Extraction system.");
+            ppHub.Publish(new GameJournalEvent("FSDJump", DateTimeOffset.UtcNow, ParseJson("""{"StarSystem":"EmptySys","ControllingPower":"Aisling Duval"}"""), IsHistorical: false));
+            Assert(ppSvc.Current.SuggestedActivities[0].Priority == "Medium",
+                $"PowerplayTacticalService must clear previous economy on jump to uninhabited system (got '{ppSvc.Current.SuggestedActivities[0].Priority}').");
+        }
+
+        // B7-P2.8 WingSyncService peer cap (32), RoomId redaction under hideTargetsAndCmdr, UTF-16 surrogate safety
+        var wpHub = new GameEventHub();
+        using (var wpWatcher = new EliteFileWatcherService(cfg, inputSim, wpHub, autoStart: false))
+        using (var wpSvc = new WingSyncService(cfg, wpWatcher, wpHub))
+        {
+            string capKey = WingSyncService.GenerateSecretKey();
+            lock (ConfigService.StateSyncRoot)
+            {
+                cfg.Current.EnableWingSync = true;
+                cfg.Current.WingSyncMode = "host";
+                cfg.Current.WingSyncRoomId = "CAPROOM";
+                cfg.Current.WingSyncSecretKey = capKey;
+            }
+            wpSvc.ConfigureFromConfig();
+            int acceptedPeers = 0;
+            for (int i = 0; i < 40; i++)
+            {
+                byte[] pEnv = WingSyncCrypto.EncryptEnvelope(capKey, "CAPROOM", $$$"""{"commander":"CMDR Peer{{{i}}}","shipName":"Krait","starSystem":"Sol","hullPct":100,"shieldPct":100}""");
+                if (wpSvc.TryAcceptVerifiedPeerEnvelopeForTest(pEnv, capKey, "CAPROOM"))
+                    acceptedPeers++;
+            }
+            Assert(acceptedPeers == 32 && wpSvc.Current.PeerCount == 32,
+                $"WingSyncService must cap tracked peers at 32 (accepted={acceptedPeers}, count={wpSvc.Current.PeerCount}).");
+            var roomMasked = wpSvc.GetSnapshot(hideLocation: false, hideTargetsAndCmdr: true);
+            Assert(roomMasked.RoomId == StreamerPrivacyService.RedactedTag,
+                "WingSyncService.GetSnapshot must redact RoomId when hideTargetsAndCmdr is true.");
+        }
+        var teTrimMethod = typeof(TacticalEncounterService).GetMethod("TrimBounded", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        string teTrimmed = (string)teTrimMethod!.Invoke(null, ["abc😀", 4])!;
+        Assert(teTrimmed.Length == 3 && !char.IsHighSurrogate(teTrimmed[^1]),
+            $"TacticalEncounterService.TrimBounded must not split UTF-16 surrogate pairs (got len={teTrimmed.Length}).");
+    }
 }

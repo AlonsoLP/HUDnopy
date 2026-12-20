@@ -361,6 +361,8 @@ internal sealed class AiConfigProposalManager
             d >= int.MinValue &&
             d <= int.MaxValue)
         {
+            if (d > 0 && HasNegativeWordPrefix(lower, match.Index))
+                d = -d;
             result = (int)Math.Round(d);
             return true;
         }
@@ -386,7 +388,7 @@ internal sealed class AiConfigProposalManager
             "cuarenta" or "forty" or "quarante" or "vierzig" or "quarenta" or "сорок" => 40,
             "cincuenta" or "fifty" or "cinquante" or "fünfzig" or "funfzig" or "cinquenta" or "пятьдесят" or "mitad" or "half" or "moitié" or "hälfte" or "metade" or "половина" => 50,
             "sesenta" or "sixty" or "soixante" or "sechzig" or "sessenta" or "шестьдесят" => 60,
-            "setenta" or "seventy" or "soixante-dix" or "siebzig" or "setenta e zero" or "семьдесят" => 70,
+            "setenta" or "seventy" or "soixante-dix" or "siebzig" or "семьдесят" => 70,
             "setenta y cinco" or "seventy-five" or "seventy five" or "soixante-quinze" or "fünfundsiebzig" or "setenta e cinco" or "семьдесят пять" => 75,
             "ochenta" or "eighty" or "quatre-vingts" or "achtzig" or "oitenta" or "восемьдесят" => 80,
             "noventa" or "ninety" or "quatre-vingt-dix" or "neunzig" or "девяносто" => 90,
@@ -416,10 +418,23 @@ internal sealed class AiConfigProposalManager
             double.TryParse(match.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed) &&
             double.IsFinite(parsed))
         {
+            if (parsed > 0 && HasNegativeWordPrefix(lower, match.Index))
+                parsed = -parsed;
             result = parsed;
             return true;
         }
         return false;
+    }
+
+    private static bool HasNegativeWordPrefix(string lower, int matchIndex)
+    {
+        if (matchIndex <= 0 || matchIndex > lower.Length)
+            return false;
+        string prefix = lower[..matchIndex];
+        return prefix.Contains("menos", StringComparison.Ordinal) ||
+               prefix.Contains("minus", StringComparison.Ordinal) ||
+               prefix.Contains("moins", StringComparison.Ordinal) ||
+               prefix.Contains("минус", StringComparison.Ordinal);
     }
 
     internal static bool TryParseFlexibleBool(string raw, out bool result, bool allowMuteWords = false)
@@ -629,12 +644,15 @@ internal sealed class AiConfigProposalManager
 
     internal void EnqueueConfigProposal(string key, string value, string questionSummary)
     {
-        if (!AllowedConfigProposalKeys.Contains(key) || string.IsNullOrWhiteSpace(questionSummary))
+        if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(questionSummary))
             return;
-        if (!TryNormalizeProposalValue(key, value, out string normalizedValue))
+        string trimmedKey = key.Trim();
+        if (!AllowedConfigProposalKeys.Contains(trimmedKey))
+            return;
+        if (!TryNormalizeProposalValue(trimmedKey, value, out string normalizedValue))
             return;
 
-        var proposal = new AiConfigProposal(Guid.NewGuid().ToString("N")[..10], key.Trim(), normalizedValue, questionSummary.Trim());
+        var proposal = new AiConfigProposal(Guid.NewGuid().ToString("N")[..10], trimmedKey, normalizedValue, questionSummary.Trim());
         bool isMultiFactionProposal =
             proposal.Key.Equals("AddBgsFaction", StringComparison.OrdinalIgnoreCase) ||
             proposal.Key.Equals("RemoveBgsFaction", StringComparison.OrdinalIgnoreCase);
@@ -692,19 +710,29 @@ internal sealed class AiConfigProposalManager
 
     private (int AppliedCount, string Message) ApplyProposalBatch(IReadOnlyList<AiConfigProposal> batch)
     {
+        var orderedBatch = batch.Count > 1
+            ? batch.OrderBy(static p => p.Key.Equals("FuelLowThresholdPercent", StringComparison.OrdinalIgnoreCase) ? 0
+                : (p.Key.Equals("FuelCriticalThresholdPercent", StringComparison.OrdinalIgnoreCase) ? 1 : 2)).ToList()
+            : batch;
+
         var cfg = _configService.Current;
-        var rollbackActions = new List<Action>(batch.Count * 2);
+        var rollbackActions = new List<Action>(orderedBatch.Count * 2);
         var sideEffects = new HashSet<string>(StringComparer.Ordinal);
-        var appliedMessages = new List<string>(batch.Count);
+        var appliedProposals = new List<AiConfigProposal>(orderedBatch.Count);
+        var appliedMessages = new List<string>(orderedBatch.Count);
         int failed = 0;
         string lastErr = "";
+        bool enableBgs;
+        bool enableDiscord;
+        bool wakeFollowUpEnabled;
 
         lock (ConfigService.StateSyncRoot)
         {
-            foreach (var proposal in batch)
+            foreach (var proposal in orderedBatch)
             {
                 if (TryApplySingleMutationUnsafe(cfg, proposal, rollbackActions, sideEffects, out string? errorMsg))
                 {
+                    appliedProposals.Add(proposal);
                     appliedMessages.Add(proposal.QuestionSummary);
                 }
                 else
@@ -713,6 +741,9 @@ internal sealed class AiConfigProposalManager
                     lastErr = errorMsg ?? "Could not apply proposal.";
                 }
             }
+            enableBgs = cfg.EnableEliteBgsWatchlist;
+            enableDiscord = cfg.EnableDiscord;
+            wakeFollowUpEnabled = cfg.AiWakeWordFollowUpEnabled;
         }
 
         if (appliedMessages.Count == 0)
@@ -733,12 +764,12 @@ internal sealed class AiConfigProposalManager
                 for (int i = rollbackActions.Count - 1; i >= 0; i--)
                     rollbackActions[i]();
             }
-            RestoreFailedProposals(batch);
+            RestoreFailedProposals(appliedProposals);
             InvokeConfigProposalAppliedSafe();
             return (0, $"Failed saving configuration: {ex.Message}");
         }
 
-        RunCoalescedPostSaveSideEffects(cfg, sideEffects);
+        RunCoalescedPostSaveSideEffects(enableBgs, enableDiscord, wakeFollowUpEnabled, sideEffects);
         InvokeConfigProposalAppliedSafe();
 
         if (failed > 0)
@@ -749,11 +780,11 @@ internal sealed class AiConfigProposalManager
             : $"{appliedMessages.Count} COVAS changes applied.");
     }
 
-    private void RunCoalescedPostSaveSideEffects(AppConfig cfg, HashSet<string> sideEffects)
+    private void RunCoalescedPostSaveSideEffects(bool enableBgs, bool enableDiscord, bool wakeFollowUpEnabled, HashSet<string> sideEffects)
     {
         if (sideEffects.Contains("bgs"))
         {
-            if (cfg.EnableEliteBgsWatchlist && _eliteBgsWatchlist is not null)
+            if (enableBgs && _eliteBgsWatchlist is not null)
             {
                 _ = _eliteBgsWatchlist.RefreshAsync().ContinueWith(
                     static t => AppDiagnosticsLogger.ExternalFailure("AI Proposal BGS Refresh", "Failed refreshing EliteBGS watchlist after proposal apply.", t.Exception!.GetBaseException()),
@@ -761,7 +792,7 @@ internal sealed class AiConfigProposalManager
                     TaskContinuationOptions.OnlyOnFaulted,
                     TaskScheduler.Default);
             }
-            else if (!cfg.EnableEliteBgsWatchlist)
+            else if (!enableBgs)
             {
                 _fileWatcher.ApplyCapiEnrichment(static s => s.WatchedBgsFactions = new List<EliteBgsFactionWatchItem>());
             }
@@ -769,7 +800,7 @@ internal sealed class AiConfigProposalManager
 
         if (sideEffects.Contains("discord"))
         {
-            if (cfg.EnableDiscord && _discord is not null)
+            if (enableDiscord && _discord is not null)
             {
                 _ = _discord.RefreshPresenceAsync().ContinueWith(
                     static t => AppDiagnosticsLogger.ExternalFailure("AI Proposal Discord", "Failed refreshing Discord presence after proposal apply.", t.Exception!.GetBaseException()),
@@ -777,20 +808,17 @@ internal sealed class AiConfigProposalManager
                     TaskContinuationOptions.OnlyOnFaulted,
                     TaskScheduler.Default);
             }
-            else if (!cfg.EnableDiscord)
+            else if (!enableDiscord)
             {
                 _discord?.DisconnectIpc();
             }
         }
 
-        if (sideEffects.Contains("wake_followup_clear") && !cfg.AiWakeWordFollowUpEnabled)
+        if (sideEffects.Contains("wake_followup_clear") && !wakeFollowUpEnabled)
             _clearWakeWordFollowUpWindow();
 
         if (sideEffects.Contains("speech_stop"))
             _speechService.StopSpeaking();
-
-        if (sideEffects.Contains("radio_volume"))
-            _getCockpitRadio()?.SetVolumePercent(cfg.RadioVolumePercent);
 
         if (sideEffects.Contains("radio_gain"))
             _getCockpitRadio()?.RefreshMixerGain();
@@ -973,7 +1001,6 @@ internal sealed class AiConfigProposalManager
                     int clamped = Math.Clamp(rVol, 0, 100);
                     SetInt(cfg.RadioVolumePercent, v => cfg.RadioVolumePercent = v, clamped);
                     if (clamped > 0) SetBool(cfg.AudioRadioMuted, v => cfg.AudioRadioMuted = v, false);
-                    sideEffects.Add("radio_volume");
                     sideEffects.Add("radio_gain");
                     return true;
                 }
@@ -1092,9 +1119,12 @@ internal sealed class AiConfigProposalManager
             PruneExpiredConfigProposalsUnsafe();
             foreach (var proposal in batch)
             {
+                bool isMultiFactionProposal =
+                    proposal.Key.Equals("AddBgsFaction", StringComparison.OrdinalIgnoreCase) ||
+                    proposal.Key.Equals("RemoveBgsFaction", StringComparison.OrdinalIgnoreCase);
                 bool alreadyQueued = _pendingConfigProposals.Any(e =>
                     e.Proposal.Key.Equals(proposal.Key, StringComparison.OrdinalIgnoreCase) &&
-                    e.Proposal.Value.Equals(proposal.Value, StringComparison.OrdinalIgnoreCase));
+                    (!isMultiFactionProposal || e.Proposal.Value.Equals(proposal.Value, StringComparison.OrdinalIgnoreCase)));
                 if (alreadyQueued)
                     continue;
 
@@ -1134,23 +1164,24 @@ internal sealed class AiConfigProposalManager
     /// </summary>
     internal string QueryAppConfigAudit()
     {
-        var cfg = _configService.Current;
-        string rawWatched;
         lock (ConfigService.StateSyncRoot)
-            rawWatched = cfg.EliteBgsWatchedFactions ?? "";
-        string watched = string.IsNullOrWhiteSpace(rawWatched) ? "(ninguna)" : rawWatched.Trim();
-        return
-            $"Configuración actual de HUDnopy (sin claves secretas): " +
-            $"Idioma={cfg.InterfaceLanguage}, Escala={cfg.DesktopFontScalePercent}%, " +
-            $"IA={cfg.AiActiveProvider} (APIKey={(string.IsNullOrWhiteSpace(cfg.AiGeminiApiKey) && string.IsNullOrWhiteSpace(cfg.AiOpenAiApiKey) ? "no" : "sí")}), " +
-            $"STT={cfg.AiSttEngine} (WhisperModel={cfg.WhisperModelId}), " +
-            $"PalabraClave={(cfg.AiRequireWakeWord ? $"ON:'{cfg.AiWakeWord}'" : "OFF")}, " +
-            $"VentanaSeguimiento={(cfg.AiWakeWordFollowUpEnabled ? $"ON:{cfg.AiWakeWordFollowUpSeconds}s" : "OFF")}, " +
-            $"PTTAutoStop={(cfg.AiPttAutoStopOnSilence ? "ON" : "OFF")}, " +
-            $"AutoDesactivarSinMicro={(cfg.AiAutoDisableWhenNoMic ? "ON" : "OFF")}, " +
-            $"Audio=[Maestro={cfg.AudioMasterVolumePercent}%{(cfg.AudioMasterMuted ? "(MUTE)" : "")}, VozCOVAS={cfg.AudioVoiceVolumePercent}%{(cfg.AudioVoiceMuted ? "(MUTE)" : "")}, Alertas={cfg.AlertSoundVolumePercent}%{(cfg.AudioAlertsMuted ? "(MUTE)" : "")}, Radio={cfg.RadioVolumePercent}%{(cfg.AudioRadioMuted ? "(MUTE)" : "")}], " +
-            $"Voz={cfg.SpeechEngine} (Hablar={(cfg.AiSpeakReplies ? "ON" : "OFF")}, Velocidad={cfg.SpeechRate}, DSP={cfg.AudioVoiceDspMode}, RogerBeep={(cfg.AudioRogerBeepEnabled ? "ON" : "OFF")}), " +
-            $"UmbralesAlertas=[CombustibleBajo={cfg.FuelLowThresholdPercent}%, CombustibleCritico={cfg.FuelCriticalThresholdPercent}%, CascoCritico={cfg.HullCriticalThresholdPercent}%, GravedadAlta={cfg.HighGravityThresholdG:0.#}G], " +
-            $"Integraciones=[EDSM={cfg.EnableEdsmSync}, Spansh={cfg.EnableSpanshSystemData}, SpanshFactionsDump={cfg.EnableSpanshFactionsDump}, EliteBGS={cfg.EnableEliteBgsWatchlist} (FaccionesConfiguradas: {watched}), Ardent={cfg.EnableArdentMarketApi}, Galpedia={cfg.EnableGalpedia}, DSSA={cfg.EnableEdastroDssa}, Inara={cfg.EnableInaraSync}, EDDN={cfg.EnableEddnUpload}, cAPI={cfg.EnableFrontierCapi}, Discord={cfg.EnableDiscord}].";
+        {
+            var cfg = _configService.Current;
+            string rawWatched = cfg.EliteBgsWatchedFactions ?? "";
+            string watched = string.IsNullOrWhiteSpace(rawWatched) ? "(ninguna)" : rawWatched.Trim();
+            return
+                $"Configuración actual de HUDnopy (sin claves secretas): " +
+                $"Idioma={cfg.InterfaceLanguage}, Escala={cfg.DesktopFontScalePercent}%, " +
+                $"IA={cfg.AiActiveProvider} (APIKey={(string.IsNullOrWhiteSpace(cfg.AiGeminiApiKey) && string.IsNullOrWhiteSpace(cfg.AiOpenAiApiKey) ? "no" : "sí")}), " +
+                $"STT={cfg.AiSttEngine} (WhisperModel={cfg.WhisperModelId}), " +
+                $"PalabraClave={(cfg.AiRequireWakeWord ? $"ON:'{cfg.AiWakeWord}'" : "OFF")}, " +
+                $"VentanaSeguimiento={(cfg.AiWakeWordFollowUpEnabled ? $"ON:{cfg.AiWakeWordFollowUpSeconds}s" : "OFF")}, " +
+                $"PTTAutoStop={(cfg.AiPttAutoStopOnSilence ? "ON" : "OFF")}, " +
+                $"AutoDesactivarSinMicro={(cfg.AiAutoDisableWhenNoMic ? "ON" : "OFF")}, " +
+                $"Audio=[Maestro={cfg.AudioMasterVolumePercent}%{(cfg.AudioMasterMuted ? "(MUTE)" : "")}, VozCOVAS={cfg.AudioVoiceVolumePercent}%{(cfg.AudioVoiceMuted ? "(MUTE)" : "")}, Alertas={cfg.AlertSoundVolumePercent}%{(cfg.AudioAlertsMuted ? "(MUTE)" : "")}, Radio={cfg.RadioVolumePercent}%{(cfg.AudioRadioMuted ? "(MUTE)" : "")}], " +
+                $"Voz={cfg.SpeechEngine} (Hablar={(cfg.AiSpeakReplies ? "ON" : "OFF")}, Velocidad={cfg.SpeechRate}, DSP={cfg.AudioVoiceDspMode}, RogerBeep={(cfg.AudioRogerBeepEnabled ? "ON" : "OFF")}), " +
+                $"UmbralesAlertas=[CombustibleBajo={cfg.FuelLowThresholdPercent}%, CombustibleCritico={cfg.FuelCriticalThresholdPercent}%, CascoCritico={cfg.HullCriticalThresholdPercent}%, GravedadAlta={cfg.HighGravityThresholdG:0.#}G], " +
+                $"Integraciones=[EDSM={cfg.EnableEdsmSync}, Spansh={cfg.EnableSpanshSystemData}, SpanshFactionsDump={cfg.EnableSpanshFactionsDump}, EliteBGS={cfg.EnableEliteBgsWatchlist} (FaccionesConfiguradas: {watched}), Ardent={cfg.EnableArdentMarketApi}, Galpedia={cfg.EnableGalpedia}, DSSA={cfg.EnableEdastroDssa}, Inara={cfg.EnableInaraSync}, EDDN={cfg.EnableEddnUpload}, cAPI={cfg.EnableFrontierCapi}, Discord={cfg.EnableDiscord}].";
+        }
     }
 }

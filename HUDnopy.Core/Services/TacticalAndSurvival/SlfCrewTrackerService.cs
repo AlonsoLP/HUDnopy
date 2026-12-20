@@ -29,6 +29,7 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
 {
     public const string FileName = "slf-crew.json";
     private const int MaxWageDedupKeys = 50000;
+    private const long MaxFileBytes = 2L * 1024 * 1024;
 
     private static readonly string[] CombatRanks =
     [
@@ -55,6 +56,7 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
 
     private string _storagePath;
     private bool _undockWithoutPilotWarning;
+    private long _commanderGeneration;
     private int _disposed;
 
     /// <summary>Raised outside locks whenever SLF crew records or warning state changes.</summary>
@@ -86,9 +88,13 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
             return false;
         foreach (var mod in state.ShipModules)
         {
-            if (mod.Item.Contains("fighterbay", StringComparison.OrdinalIgnoreCase) ||
-                mod.Item.Contains("fighter_bay", StringComparison.OrdinalIgnoreCase) ||
-                mod.DisplayName.Contains("Fighter Hangar", StringComparison.OrdinalIgnoreCase))
+            if (mod is null)
+                continue;
+            string item = mod.Item ?? "";
+            string disp = mod.DisplayName ?? "";
+            if (item.Contains("fighterbay", StringComparison.OrdinalIgnoreCase) ||
+                item.Contains("fighter_bay", StringComparison.OrdinalIgnoreCase) ||
+                disp.Contains("Fighter Hangar", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -102,31 +108,35 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
             return;
 
         string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), FileName);
-        string currentPath;
         lock (_syncLock)
-            currentPath = _storagePath;
+        {
+            if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                return;
+        }
 
-        if (string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
-            return;
-
-        string? jsonToAdopt = null;
         lock (_ioLock)
         {
-            PersistedState? loaded = File.Exists(targetPath) ? ReadFromDisk(targetPath) : null;
+            bool exists = File.Exists(targetPath);
+            PersistedState? loaded = exists ? ReadFromDiskLocked(targetPath) : null;
+            string? jsonToAdopt = null;
             lock (_syncLock)
             {
+                if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                    return;
+
                 _storagePath = targetPath;
+                _commanderGeneration++;
                 _undockWithoutPilotWarning = false;
 
                 if (loaded is not null)
                 {
                     RestorePersistedLocked(loaded);
                 }
-                else if (isInitialAdoption && _crew.Count > 0)
+                else if (isInitialAdoption && !exists && _crew.Count > 0)
                 {
                     jsonToAdopt = SerializeLocked();
                 }
-                else if (!isInitialAdoption)
+                else if (!isInitialAdoption && !exists)
                 {
                     _crew.Clear();
                     _seenWageKeys.Clear();
@@ -141,7 +151,7 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
             }
         }
 
-        Changed?.Invoke();
+        PublishChanged();
     }
 
     public async Task<SlfCrewSnapshot> AuditHistoricalJournalsAsync(
@@ -153,6 +163,16 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
         if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(journalFolder))
             return GetSnapshot();
 
+        long gen;
+        string expectedPath;
+        lock (_syncLock)
+        {
+            gen = _commanderGeneration;
+            expectedPath = _storagePath;
+        }
+
+        string fidNorm = CommanderProfileService.SanitizeFid(commanderFidFilter ?? "");
+
         var parsedEvents = await Task.Run(() =>
         {
             var collected = new List<(DateTimeOffset TimestampUtc, string EventType, string RawLine)>();
@@ -160,66 +180,90 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
             var entries = JournalArchiverService.EnumerateAllJournals(journalFolder, includeArchives: true)
                 .Take(Math.Clamp(maxFiles, 1, 1000))
                 .OrderBy(static e => e.LastWriteUtc)
+                .ThenBy(static e => e.FileName, Comparer<string>.Create(EliteFileWatcherService.CompareJournalFileRecency))
                 .ToList();
+
+            var sessionFids = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var entry in entries)
             {
                 ct.ThrowIfCancellationRequested();
-                if (!string.IsNullOrWhiteSpace(commanderFidFilter) &&
-                    JournalArchiverService.TryReadJournalHeader(entry, out string headerFid, out _, out _, out _) &&
-                    !string.IsNullOrWhiteSpace(headerFid) &&
-                    !string.Equals(headerFid, commanderFidFilter, StringComparison.OrdinalIgnoreCase))
+                string sessionPrefix = GetJournalSessionPrefix(entry.FileName);
+                bool fidChecked = string.IsNullOrEmpty(fidNorm);
+                bool fidMatches = fidChecked;
+
+                if (!fidChecked && sessionFids.TryGetValue(sessionPrefix, out string? inheritedFid))
                 {
-                    continue;
+                    fidChecked = true;
+                    fidMatches = string.Equals(inheritedFid, fidNorm, StringComparison.OrdinalIgnoreCase);
+                    if (!fidMatches)
+                        continue;
                 }
 
-                string? fileFid = null;
-                foreach (string line in JournalArchiverService.ReadJournalLines(entry, ct))
+                try
                 {
-                    if (string.IsNullOrWhiteSpace(line))
-                        continue;
-
-                    if (!line.Contains("\"Crew", StringComparison.Ordinal) &&
-                        !line.Contains("\"NpcCrew", StringComparison.Ordinal) &&
-                        !line.Contains("\"LaunchFighter", StringComparison.Ordinal) &&
-                        !line.Contains("\"FighterDestroyed", StringComparison.Ordinal) &&
-                        !line.Contains("\"LoadGame\"", StringComparison.Ordinal) &&
-                        !line.Contains("\"Commander\"", StringComparison.Ordinal))
+                    foreach (string line in JournalArchiverService.ReadJournalLines(entry, ct))
                     {
-                        continue;
-                    }
-
-                    try
-                    {
-                        using var doc = JsonDocument.Parse(line);
-                        var root = doc.RootElement;
-                        string evt = JsonElementExtensions.GetStr(root, "event") ?? "";
-                        if (evt is "Commander" or "LoadGame")
-                        {
-                            fileFid = JsonElementExtensions.GetStr(root, "FID") ?? fileFid;
+                        if (string.IsNullOrWhiteSpace(line))
                             continue;
-                        }
-                        if (!string.IsNullOrWhiteSpace(commanderFidFilter) &&
-                            !string.IsNullOrWhiteSpace(fileFid) &&
-                            !string.Equals(fileFid, commanderFidFilter, StringComparison.OrdinalIgnoreCase))
+
+                        bool hasCrew = line.Contains("\"Crew", StringComparison.Ordinal) ||
+                                       line.Contains("\"NpcCrew", StringComparison.Ordinal) ||
+                                       line.Contains("\"LaunchFighter", StringComparison.Ordinal) ||
+                                       line.Contains("\"FighterDestroyed", StringComparison.Ordinal);
+                        bool hasFidMarker = line.Contains("\"LoadGame\"", StringComparison.Ordinal) ||
+                                            line.Contains("\"Commander\"", StringComparison.Ordinal);
+                        if (!hasCrew && !hasFidMarker)
+                            continue;
+
+                        try
                         {
-                            break;
+                            using var doc = JsonDocument.Parse(line);
+                            var root = doc.RootElement;
+                            if (root.ValueKind != JsonValueKind.Object)
+                                continue;
+                            string evt = JsonElementExtensions.GetStr(root, "event") ?? "";
+                            if (string.Equals(evt, "Commander", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(evt, "LoadGame", StringComparison.OrdinalIgnoreCase))
+                            {
+                                string norm = CommanderProfileService.SanitizeFid(JsonElementExtensions.GetStr(root, "FID") ?? "");
+                                if (!string.IsNullOrEmpty(norm))
+                                {
+                                    sessionFids[sessionPrefix] = norm;
+                                    if (!string.IsNullOrEmpty(fidNorm))
+                                    {
+                                        fidChecked = true;
+                                        fidMatches = string.Equals(norm, fidNorm, StringComparison.OrdinalIgnoreCase);
+                                        if (!fidMatches)
+                                            break;
+                                    }
+                                }
+                                continue;
+                            }
+
+                            if (!string.IsNullOrEmpty(fidNorm) && !fidMatches)
+                                continue;
+
+                            if (IsCrewAuditEvent(evt))
+                            {
+                                DateTimeOffset ts = DateTimeOffset.TryParse(
+                                    JsonElementExtensions.GetStr(root, "timestamp"),
+                                    CultureInfo.InvariantCulture,
+                                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                                    out var parsedTs)
+                                    ? parsedTs
+                                    : entry.LastWriteUtc;
+                                collected.Add((ts, evt, line));
+                            }
                         }
-                        if (IsCrewAuditEvent(evt))
+                        catch
                         {
-                            DateTimeOffset ts = DateTimeOffset.TryParse(
-                                JsonElementExtensions.GetStr(root, "timestamp"),
-                                CultureInfo.InvariantCulture,
-                                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-                                out var parsedTs)
-                                ? parsedTs
-                                : entry.LastWriteUtc;
-                            collected.Add((ts, evt, line));
                         }
                     }
-                    catch
-                    {
-                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    AppDiagnosticsLogger.Warn("SlfCrew", $"Skipped unreadable journal '{entry.FileName}': {ex.Message}");
                 }
             }
 
@@ -227,41 +271,54 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
         }, ct).ConfigureAwait(false);
 
         bool anyChanged = false;
-        string? jsonToWrite = null;
-        string? pathToWrite = null;
-
-        lock (_syncLock)
+        lock (_ioLock)
         {
-            foreach (var (tsUtc, evt, rawLine) in parsedEvents)
+            string? jsonToWrite = null;
+            string? pathToWrite = null;
+            lock (_syncLock)
             {
-                try
+                if (gen != _commanderGeneration || !string.Equals(_storagePath, expectedPath, StringComparison.OrdinalIgnoreCase) || Volatile.Read(ref _disposed) != 0)
+                    return GetSnapshot();
+
+                foreach (var (tsUtc, evt, rawLine) in parsedEvents)
                 {
-                    using var doc = JsonDocument.Parse(rawLine);
-                    if (ApplyCrewEventLocked(evt, doc.RootElement, tsUtc))
-                        anyChanged = true;
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(rawLine);
+                        if (ApplyCrewEventLocked(evt, doc.RootElement, tsUtc))
+                            anyChanged = true;
+                    }
+                    catch
+                    {
+                    }
                 }
-                catch
+
+                if (anyChanged)
                 {
+                    jsonToWrite = SerializeLocked();
+                    pathToWrite = _storagePath;
                 }
             }
 
-            if (anyChanged)
-            {
-                jsonToWrite = SerializeLocked();
-                pathToWrite = _storagePath;
-            }
+            if (anyChanged && jsonToWrite is not null && pathToWrite is not null)
+                WriteToDiskLocked(pathToWrite, jsonToWrite);
         }
-
-        if (anyChanged && jsonToWrite is not null && pathToWrite is not null)
-            WriteToDisk(pathToWrite, jsonToWrite);
 
         var snap = GetSnapshot();
         if (anyChanged)
-            Changed?.Invoke();
+            PublishChanged();
         return snap;
     }
 
-    public SlfCrewSnapshot GetSnapshot(string? language = null)
+    private static string GetJournalSessionPrefix(string fileName)
+    {
+        int dotIdx = fileName.LastIndexOf('.');
+        if (dotIdx <= 0) return fileName;
+        int prevDot = fileName.LastIndexOf('.', dotIdx - 1);
+        return prevDot > 0 ? fileName[..prevDot] : fileName;
+    }
+
+    public SlfCrewSnapshot GetSnapshot(string? language = null, bool hideCredits = false)
     {
         string lang = !string.IsNullOrWhiteSpace(language) ? language : (_getLanguage?.Invoke() ?? "en-GB");
         var ops = OperationsTranslations.ForLanguage(lang);
@@ -285,6 +342,10 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
                 string status = c.IsFired
                     ? "Fired"
                     : (c.IsActive ? "Active" : "Inactive");
+                long wages = hideCredits ? 0 : c.TotalWagesPaid;
+                string wagesText = hideCredits
+                    ? StreamerPrivacyService.RedactedTag
+                    : string.Create(CultureInfo.InvariantCulture, $"{c.TotalWagesPaid:N0} CR");
                 return new SlfCrewMemberRow(
                     c.CrewId,
                     string.IsNullOrWhiteSpace(c.Name) ? $"Crew #{c.CrewId}" : c.Name,
@@ -293,8 +354,8 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
                     status,
                     c.IsActive && !c.IsFired,
                     c.IsFired,
-                    c.TotalWagesPaid,
-                    $"{c.TotalWagesPaid:N0} CR",
+                    wages,
+                    wagesText,
                     c.FighterLaunches,
                     c.FighterLosses,
                     c.LastSeenUtc);
@@ -302,8 +363,10 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
             .ToList();
 
         bool hasActivePilot = rows.Any(static r => r.IsActive);
-        long totalWages = rows.Sum(static r => r.TotalWagesPaid);
-        string wagesDisplay = $"{totalWages:N0} CR";
+        long totalWages = hideCredits ? 0 : rows.Sum(static r => r.TotalWagesPaid);
+        string wagesDisplay = hideCredits
+            ? StreamerPrivacyService.RedactedTag
+            : string.Create(CultureInfo.InvariantCulture, $"{totalWages:N0} CR");
         bool activeWarning = undockWarning && hasHangar && !hasActivePilot;
         string warningBanner = activeWarning
             ? (ops.TryGetValue("slfCrewNoPilotWarning", out var warnTxt)
@@ -358,28 +421,33 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
                 }
             }
             if (cleared)
-                Changed?.Invoke();
+                PublishChanged();
             return;
         }
 
         if (string.Equals(evt, "Undocked", StringComparison.OrdinalIgnoreCase))
         {
             bool hasHangar = HasFighterHangar(_fileWatcher.State);
-            bool hasActive;
+            bool triggered = false;
             lock (_syncLock)
-                hasActive = _crew.Values.Any(static c => c.IsActive && !c.IsFired);
-
-            if (hasHangar && !hasActive)
             {
-                lock (_syncLock)
+                bool hasActive = _crew.Values.Any(static c => c.IsActive && !c.IsFired);
+                if (hasHangar && !hasActive)
+                {
                     _undockWithoutPilotWarning = true;
+                    triggered = true;
+                }
+            }
+
+            if (triggered)
+            {
                 string lang = _getLanguage?.Invoke() ?? "en-GB";
                 var ops = OperationsTranslations.ForLanguage(lang);
                 string warnMsg = ops.TryGetValue("slfCrewNoPilotWarning", out var w)
                     ? w
                     : "Fighter Hangar installed with NO active NPC crew pilot assigned!";
-                UndockWithoutPilotDetected?.Invoke(warnMsg);
-                Changed?.Invoke();
+                PublishUndockWarning(warnMsg);
+                PublishChanged();
             }
             return;
         }
@@ -387,108 +455,133 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
         if (!IsCrewAuditEvent(evt))
             return;
 
-        bool changed;
-        string? jsonToWrite = null;
-        string? pathToWrite = null;
-        lock (_syncLock)
+        bool changed = false;
+        lock (_ioLock)
         {
-            changed = ApplyCrewEventLocked(evt, ev.Data, ts);
-            if (changed)
+            string? jsonToWrite = null;
+            string? pathToWrite = null;
+            lock (_syncLock)
             {
-                if (_crew.Values.Any(static c => c.IsActive && !c.IsFired))
-                    _undockWithoutPilotWarning = false;
-                jsonToWrite = SerializeLocked();
-                pathToWrite = _storagePath;
+                changed = ApplyCrewEventLocked(evt, ev.Data, ts);
+                if (changed)
+                {
+                    if (_crew.Values.Any(static c => c.IsActive && !c.IsFired))
+                        _undockWithoutPilotWarning = false;
+                    jsonToWrite = SerializeLocked();
+                    pathToWrite = _storagePath;
+                }
             }
+
+            if (changed && jsonToWrite is not null && pathToWrite is not null)
+                WriteToDiskLocked(pathToWrite, jsonToWrite);
         }
 
-        if (changed && jsonToWrite is not null && pathToWrite is not null)
-        {
-            WriteToDisk(pathToWrite, jsonToWrite);
-            Changed?.Invoke();
-        }
+        if (changed)
+            PublishChanged();
     }
 
     private static bool IsCrewAuditEvent(string evt) =>
         evt is "CrewHire" or "CrewAssign" or "CrewFire" or "NpcCrewPaidWage" or "NpcCrewRank" or "LaunchFighter" or "FighterDestroyed";
 
+    private bool TrackDedupKeyLocked(string key)
+    {
+        if (!_seenWageKeys.Add(key))
+            return false;
+        _seenWageOrder.Enqueue(key);
+        while (_seenWageOrder.Count > MaxWageDedupKeys)
+        {
+            if (_seenWageOrder.TryDequeue(out var oldest))
+                _seenWageKeys.Remove(oldest);
+        }
+        return true;
+    }
+
     private bool ApplyCrewEventLocked(string evt, JsonElement data, DateTimeOffset tsUtc)
     {
+        if (data.ValueKind != JsonValueKind.Object)
+            return false;
         switch (evt)
         {
             case "CrewHire":
-                if (TryGetLong(data, "CrewID", out long hireId))
+                if (JsonElementExtensions.GetLong(data, "CrewID") is long hireId)
                 {
                     var rec = GetOrCreateCrewLocked(hireId, JsonElementExtensions.GetStr(data, "Name"), tsUtc);
-                    if (TryGetInt(data, "CombatRank", out int hireRank))
-                        rec.RankIndex = Math.Clamp(hireRank, 0, CombatRanks.Length - 1);
-                    rec.IsFired = false;
-                    rec.LastSeenUtc = tsUtc;
+                    if (tsUtc >= rec.LastSeenUtc)
+                    {
+                        if (JsonElementExtensions.GetInt(data, "CombatRank") is int hireRank)
+                            rec.RankIndex = Math.Clamp(hireRank, 0, CombatRanks.Length - 1);
+                        rec.IsFired = false;
+                        rec.LastSeenUtc = tsUtc;
+                    }
                     return true;
                 }
                 return false;
 
             case "CrewAssign":
-                if (TryGetLong(data, "CrewID", out long assignId))
+                if (JsonElementExtensions.GetLong(data, "CrewID") is long assignId)
                 {
                     var rec = GetOrCreateCrewLocked(assignId, JsonElementExtensions.GetStr(data, "Name"), tsUtc);
-                    string role = JsonElementExtensions.GetStr(data, "Role") ?? "";
-                    if (role.Equals("Active", StringComparison.OrdinalIgnoreCase))
+                    if (tsUtc >= rec.LastSeenUtc)
                     {
-                        foreach (var other in _crew.Values)
-                            other.IsActive = false;
-                        rec.IsActive = true;
-                        rec.IsFired = false;
+                        string role = JsonElementExtensions.GetStr(data, "Role") ?? "";
+                        if (role.Equals("Active", StringComparison.OrdinalIgnoreCase))
+                        {
+                            foreach (var other in _crew.Values)
+                                other.IsActive = false;
+                            rec.IsActive = true;
+                            rec.IsFired = false;
+                        }
+                        else
+                        {
+                            rec.IsActive = false;
+                        }
+                        rec.LastSeenUtc = tsUtc;
                     }
-                    else
-                    {
-                        rec.IsActive = false;
-                    }
-                    rec.LastSeenUtc = tsUtc;
                     return true;
                 }
                 return false;
 
             case "CrewFire":
-                if (TryGetLong(data, "CrewID", out long fireId))
+                if (JsonElementExtensions.GetLong(data, "CrewID") is long fireId)
                 {
                     var rec = GetOrCreateCrewLocked(fireId, JsonElementExtensions.GetStr(data, "Name"), tsUtc);
-                    rec.IsFired = true;
-                    rec.IsActive = false;
-                    rec.LastSeenUtc = tsUtc;
+                    if (tsUtc >= rec.LastSeenUtc)
+                    {
+                        rec.IsFired = true;
+                        rec.IsActive = false;
+                        rec.LastSeenUtc = tsUtc;
+                    }
                     return true;
                 }
                 return false;
 
             case "NpcCrewPaidWage":
-                if (TryGetLong(data, "NpcCrewId", out long wageCrewId) &&
-                    TryGetLong(data, "Amount", out long wageAmount) &&
+                if (JsonElementExtensions.GetLong(data, "NpcCrewId") is long wageCrewId &&
+                    JsonElementExtensions.GetLong(data, "Amount") is long wageAmount &&
                     wageAmount > 0)
                 {
-                    string wageKey = $"{tsUtc:O}|{wageCrewId}|{wageAmount}";
-                    if (!_seenWageKeys.Add(wageKey))
+                    string wageKey = string.Create(CultureInfo.InvariantCulture, $"{tsUtc:O}|{wageCrewId}|{wageAmount}");
+                    if (!TrackDedupKeyLocked(wageKey))
                         return false;
-                    _seenWageOrder.Enqueue(wageKey);
-                    while (_seenWageOrder.Count > MaxWageDedupKeys)
-                    {
-                        if (_seenWageOrder.TryDequeue(out var oldest))
-                            _seenWageKeys.Remove(oldest);
-                    }
 
                     var rec = GetOrCreateCrewLocked(wageCrewId, JsonElementExtensions.GetStr(data, "NpcCrewName"), tsUtc);
                     rec.TotalWagesPaid += wageAmount;
-                    rec.LastSeenUtc = tsUtc;
+                    if (tsUtc > rec.LastSeenUtc)
+                        rec.LastSeenUtc = tsUtc;
                     return true;
                 }
                 return false;
 
             case "NpcCrewRank":
-                if (TryGetLong(data, "NpcCrewId", out long rankCrewId) &&
-                    TryGetInt(data, "RankCombat", out int rankCombat))
+                if (JsonElementExtensions.GetLong(data, "NpcCrewId") is long rankCrewId &&
+                    JsonElementExtensions.GetInt(data, "RankCombat") is int rankCombat)
                 {
                     var rec = GetOrCreateCrewLocked(rankCrewId, JsonElementExtensions.GetStr(data, "NpcCrewName"), tsUtc);
-                    rec.RankIndex = Math.Clamp(rankCombat, 0, CombatRanks.Length - 1);
-                    rec.LastSeenUtc = tsUtc;
+                    if (tsUtc >= rec.LastSeenUtc)
+                    {
+                        rec.RankIndex = Math.Clamp(rankCombat, 0, CombatRanks.Length - 1);
+                        rec.LastSeenUtc = tsUtc;
+                    }
                     return true;
                 }
                 return false;
@@ -500,8 +593,12 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
                     var active = _crew.Values.FirstOrDefault(static c => c.IsActive && !c.IsFired);
                     if (active is not null)
                     {
+                        string launchKey = string.Create(CultureInfo.InvariantCulture, $"LF|{tsUtc:O}|{active.CrewId}");
+                        if (!TrackDedupKeyLocked(launchKey))
+                            return false;
                         active.FighterLaunches++;
-                        active.LastSeenUtc = tsUtc;
+                        if (tsUtc > active.LastSeenUtc)
+                            active.LastSeenUtc = tsUtc;
                         return true;
                     }
                 }
@@ -512,8 +609,12 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
                     var active = _crew.Values.FirstOrDefault(static c => c.IsActive && !c.IsFired);
                     if (active is not null)
                     {
+                        string lossKey = string.Create(CultureInfo.InvariantCulture, $"FD|{tsUtc:O}|{active.CrewId}");
+                        if (!TrackDedupKeyLocked(lossKey))
+                            return false;
                         active.FighterLosses++;
-                        active.LastSeenUtc = tsUtc;
+                        if (tsUtc > active.LastSeenUtc)
+                            active.LastSeenUtc = tsUtc;
                         return true;
                     }
                     return false;
@@ -536,18 +637,6 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
         return rec;
     }
 
-    private static bool TryGetLong(JsonElement data, string prop, out long value)
-    {
-        value = 0;
-        return data.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out value);
-    }
-
-    private static bool TryGetInt(JsonElement data, string prop, out int value)
-    {
-        value = 0;
-        return data.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out value);
-    }
-
     private void RestorePersistedLocked(PersistedState state)
     {
         _crew.Clear();
@@ -556,13 +645,23 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
         if (state.Crew is not null)
         {
             foreach (var kv in state.Crew)
+            {
+                if (kv.Value is null)
+                    continue;
+                kv.Value.CrewId = kv.Key;
+                kv.Value.Name ??= "";
+                kv.Value.RankIndex = Math.Clamp(kv.Value.RankIndex, 0, CombatRanks.Length - 1);
+                kv.Value.TotalWagesPaid = Math.Max(0, kv.Value.TotalWagesPaid);
+                kv.Value.FighterLaunches = Math.Max(0, kv.Value.FighterLaunches);
+                kv.Value.FighterLosses = Math.Max(0, kv.Value.FighterLosses);
                 _crew[kv.Key] = kv.Value;
+            }
         }
         if (state.SeenWageKeys is not null)
         {
             foreach (var k in state.SeenWageKeys.Take(MaxWageDedupKeys))
             {
-                if (_seenWageKeys.Add(k))
+                if (!string.IsNullOrWhiteSpace(k) && _seenWageKeys.Add(k))
                     _seenWageOrder.Enqueue(k);
             }
         }
@@ -577,41 +676,63 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
 
     private void LoadFromDisk()
     {
-        string path;
-        lock (_syncLock)
-            path = _storagePath;
-        var loaded = ReadFromDisk(path);
-        if (loaded is null)
-            return;
-        lock (_syncLock)
-            RestorePersistedLocked(loaded);
-    }
-
-    private PersistedState? ReadFromDisk(string path)
-    {
         lock (_ioLock)
         {
-            try
-            {
-                if (!File.Exists(path))
-                    return null;
-                string json = File.ReadAllText(path);
-                return JsonSerializer.Deserialize<PersistedState>(json, JsonOptions);
-            }
-            catch (Exception ex)
-            {
-                AppDiagnosticsLogger.Warn("SlfCrew", $"Failed reading '{path}': {ex.Message}");
-                return null;
-            }
+            string path;
+            lock (_syncLock)
+                path = _storagePath;
+            var loaded = ReadFromDiskLocked(path);
+            if (loaded is null)
+                return;
+            lock (_syncLock)
+                RestorePersistedLocked(loaded);
         }
     }
 
-    private void WriteToDisk(string path, string json)
+    private static PersistedState? ReadFromDiskLocked(string path)
     {
-        lock (_ioLock)
+        try
         {
-            try { JournalEventHelpers.AtomicWriteUtf8File(path, json); }
-            catch (Exception ex) { AppDiagnosticsLogger.Warn("SlfCrew", $"Failed saving '{path}': {ex.Message}"); }
+            if (!File.Exists(path))
+                return null;
+            var info = new FileInfo(path);
+            if (info.Length <= 0 || info.Length > MaxFileBytes)
+                return null;
+            string json = File.ReadAllText(path);
+            return JsonSerializer.Deserialize<PersistedState>(json, JsonOptions);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("SlfCrew", $"Failed reading '{path}': {ex.Message}");
+            return null;
+        }
+    }
+
+    private static void WriteToDiskLocked(string path, string json)
+    {
+        try { JournalEventHelpers.AtomicWriteUtf8File(path, json); }
+        catch (Exception ex) { AppDiagnosticsLogger.Warn("SlfCrew", $"Failed saving '{path}': {ex.Message}"); }
+    }
+
+    private void PublishChanged()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        foreach (var handler in Delegate.EnumerateInvocationList(Changed))
+        {
+            try { handler(); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("SlfCrew", $"Changed subscriber failed: {ex.Message}"); }
+        }
+    }
+
+    private void PublishUndockWarning(string warnMsg)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        foreach (var handler in Delegate.EnumerateInvocationList(UndockWithoutPilotDetected))
+        {
+            try { handler(warnMsg); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("SlfCrew", $"UndockWarning subscriber failed: {ex.Message}"); }
         }
     }
 

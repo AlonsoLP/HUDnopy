@@ -8,8 +8,7 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { copyWebQuickText, escapeHtml, formatCount, formatText, isValidCssHexColor, renderTableRows, safeHttpsUrl, updateSectionTabs } from './utils.js';
-import { sendCmd } from './ws.js';
+import { escapeHtml, formatCount, formatText, isValidCssHexColor, renderTableRows, safeHttpsUrl, updateSectionTabs } from './utils.js';
 import { renderWebAudioMixer, renderWebCockpitRadio } from './audio-radio.js';
 import { refreshWebJournalFiles, renderWebGalpedia, renderWebShipLockerFilter } from './operations.js';
 import { renderWebBoxelSurvey } from './ops-exploration.js';
@@ -211,6 +210,12 @@ export function renderState(payload) {
   }
   const formatOperation = (key, ...args) => formatText(operations[key], ...args);
 
+  const OPTIONAL_THEME_VARS = ['--hud-secondary', '--hud-ok', '--hud-danger', '--hud-bg', '--hud-panel', '--hud-panel-alt', '--hud-text', '--hud-muted'];
+  const rootStyle = document.documentElement.style;
+  const setOrRemoveThemeVar = (varName, rawHex) => {
+    if (isValidCssHexColor(rawHex)) rootStyle.setProperty(varName, rawHex.trim());
+    else rootStyle.removeProperty(varName);
+  };
   const pal = payload.colorAccessibilityPalette || payload.ColorAccessibilityPalette;
   if (pal) {
     const mode = pal.Mode || pal.mode || 'standard';
@@ -226,35 +231,42 @@ export function renderState(payload) {
     const palSig = `${mode}|${accent}|${secondary}|${okHex}|${dangerHex}|${bgHex}|${panelHex}|${panelAltHex}|${textHex}|${mutedHex}`;
     if (palSig !== state.lastThemePaletteSig) {
       state.lastThemePaletteSig = palSig;
-      const rootStyle = document.documentElement.style;
       document.documentElement.dataset.a11yMode = mode;
       if (isValidCssHexColor(accent)) {
         const clean = accent.trim();
         state.lastThemeAccent = clean;
         rootStyle.setProperty('--hud-accent', clean);
-        const themeMeta = document.getElementById('pwaThemeColor');
-        if (themeMeta) themeMeta.setAttribute('content', clean);
       } else if (isValidCssHexColor(s.ThemeAccentHex)) {
         state.lastThemeAccent = s.ThemeAccentHex.trim();
+        rootStyle.setProperty('--hud-accent', state.lastThemeAccent);
+      } else {
+        rootStyle.removeProperty('--hud-accent');
       }
-      if (isValidCssHexColor(secondary)) rootStyle.setProperty('--hud-secondary', secondary.trim());
-      if (isValidCssHexColor(okHex)) rootStyle.setProperty('--hud-ok', okHex.trim());
-      if (isValidCssHexColor(dangerHex)) rootStyle.setProperty('--hud-danger', dangerHex.trim());
-      if (isValidCssHexColor(bgHex)) rootStyle.setProperty('--hud-bg', bgHex.trim());
-      if (isValidCssHexColor(panelHex)) rootStyle.setProperty('--hud-panel', panelHex.trim());
-      if (isValidCssHexColor(panelAltHex)) rootStyle.setProperty('--hud-panel-alt', panelAltHex.trim());
-      if (isValidCssHexColor(textHex)) rootStyle.setProperty('--hud-text', textHex.trim());
-      if (isValidCssHexColor(mutedHex)) rootStyle.setProperty('--hud-muted', mutedHex.trim());
+      setOrRemoveThemeVar('--hud-secondary', secondary);
+      setOrRemoveThemeVar('--hud-ok', okHex);
+      setOrRemoveThemeVar('--hud-danger', dangerHex);
+      setOrRemoveThemeVar('--hud-bg', bgHex);
+      setOrRemoveThemeVar('--hud-panel', panelHex);
+      setOrRemoveThemeVar('--hud-panel-alt', panelAltHex);
+      setOrRemoveThemeVar('--hud-text', textHex);
+      setOrRemoveThemeVar('--hud-muted', mutedHex);
     }
-  } else if (isValidCssHexColor(s.ThemeAccentHex)) {
-    const cleanAccent = s.ThemeAccentHex.trim();
-    if (state.lastThemePaletteSig !== 'standard' || cleanAccent !== state.lastThemeAccent) {
-      state.lastThemePaletteSig = 'standard';
-      state.lastThemeAccent = cleanAccent;
+  } else {
+    const cleanAccent = isValidCssHexColor(s.ThemeAccentHex) ? s.ThemeAccentHex.trim() : '';
+    const cleanSecondary = isValidCssHexColor(s.ThemeSecondaryHex) ? s.ThemeSecondaryHex.trim() : '';
+    const stdSig = `standard|${cleanAccent}|${cleanSecondary}`;
+    if (stdSig !== state.lastThemePaletteSig) {
+      state.lastThemePaletteSig = stdSig;
       document.documentElement.dataset.a11yMode = 'standard';
-      document.documentElement.style.setProperty('--hud-accent', cleanAccent);
-      const themeMeta = document.getElementById('pwaThemeColor');
-      if (themeMeta) themeMeta.setAttribute('content', cleanAccent);
+      for (const v of OPTIONAL_THEME_VARS) rootStyle.removeProperty(v);
+      if (cleanAccent) {
+        state.lastThemeAccent = cleanAccent;
+        rootStyle.setProperty('--hud-accent', cleanAccent);
+      } else {
+        state.lastThemeAccent = '';
+        rootStyle.removeProperty('--hud-accent');
+      }
+      if (cleanSecondary) rootStyle.setProperty('--hud-secondary', cleanSecondary);
     }
   }
   const privacyBtn = document.getElementById('btnWebStreamerPrivacy');
@@ -268,6 +280,8 @@ export function renderState(payload) {
   const nm = payload.nightMode;
   const nightOn = !!(nm && (nm.isActiveNow ?? nm.IsActiveNow));
   document.body.classList.toggle('night-red-shift', nightOn);
+  const themeMeta = document.getElementById('pwaThemeColor');
+  if (themeMeta) themeMeta.setAttribute('content', nightOn ? '#D93636' : (state.lastThemeAccent || '#FF7100'));
   if (nightBtn) {
     nightBtn.classList.toggle('night-active', nightOn);
     nightBtn.setAttribute('aria-pressed', nightOn ? 'true' : 'false');
@@ -329,30 +343,35 @@ export function renderState(payload) {
 
   const paxAdvisor = payload.passengerAdvisor;
   const paxCard = document.getElementById('webPassengerAdvisorCard');
-  if (paxCard && paxAdvisor) {
-    const paxCabins = paxAdvisor.CabinCount ?? paxAdvisor.cabinCount ?? 0;
-    const paxMissions = paxAdvisor.ActivePassengerMissions ?? paxAdvisor.activePassengerMissions ?? 0;
-    paxCard.hidden = paxCabins === 0 && paxMissions === 0;
-    if (!paxCard.hidden) {
-      const sumEl = document.getElementById('webPassengerCabinsSummary');
-      if (sumEl) sumEl.textContent = paxAdvisor.Summary || paxAdvisor.summary || '';
-      const riskEl = document.getElementById('webPassengerRiskBanner');
-      const riskText = paxAdvisor.RiskBanner || paxAdvisor.riskBanner || '';
-      if (riskEl) {
-        riskEl.hidden = !riskText;
-        riskEl.textContent = riskText;
+  if (paxCard) {
+    if (!paxAdvisor) {
+      paxCard.hidden = true;
+      state.renderSigs.delete('webPassengerStopsBody');
+    } else {
+      const paxCabins = paxAdvisor.CabinCount ?? paxAdvisor.cabinCount ?? 0;
+      const paxMissions = paxAdvisor.ActivePassengerMissions ?? paxAdvisor.activePassengerMissions ?? 0;
+      paxCard.hidden = paxCabins === 0 && paxMissions === 0;
+      if (!paxCard.hidden) {
+        const sumEl = document.getElementById('webPassengerCabinsSummary');
+        if (sumEl) sumEl.textContent = paxAdvisor.Summary || paxAdvisor.summary || '';
+        const riskEl = document.getElementById('webPassengerRiskBanner');
+        const riskText = paxAdvisor.RiskBanner || paxAdvisor.riskBanner || '';
+        if (riskEl) {
+          riskEl.hidden = !riskText;
+          riskEl.textContent = riskText;
+        }
+        const stops = paxAdvisor.GroupedStops || paxAdvisor.groupedStops || [];
+        const stopsSig = `${langKey}|${stops.length}|` + stops.map(x => `${x.DestinationSystem || x.destinationSystem}:${x.DestinationStation || x.destinationStation || ''}:${x.PassengerCount ?? x.passengerCount ?? 0}:${x.MissionCount ?? x.missionCount}:${x.TimeRemainingDisplay || x.timeRemainingDisplay}:${x.RiskSummary || x.riskSummary}`).join('|');
+        renderMemoized('webPassengerStopsBody', stopsSig, () => {
+          renderTableRows('webPassengerStopsBody', stops, [
+            x => x.DestinationSystem || x.destinationSystem || '---',
+            x => x.DestinationStation || x.destinationStation || '---',
+            x => x.StopsCountDisplay || x.stopsCountDisplay || `${x.MissionCount ?? x.missionCount ?? 0} / ${x.PassengerCount ?? x.passengerCount ?? 0} pax`,
+            x => x.TimeRemainingDisplay || x.timeRemainingDisplay || '—',
+            x => x.RiskSummary || x.riskSummary || 'Standard'
+          ], operations.passengersEmpty);
+        });
       }
-      const stops = paxAdvisor.GroupedStops || paxAdvisor.groupedStops || [];
-      const stopsSig = `${langKey}|${stops.length}|` + stops.map(x => `${x.DestinationSystem || x.destinationSystem}:${x.MissionCount ?? x.missionCount}:${x.TimeRemainingDisplay || x.timeRemainingDisplay}:${x.RiskSummary || x.riskSummary}`).join('|');
-      renderMemoized('webPassengerStopsBody', stopsSig, () => {
-        renderTableRows('webPassengerStopsBody', stops, [
-          x => x.DestinationSystem || x.destinationSystem || '---',
-          x => x.DestinationStation || x.destinationStation || '---',
-          x => x.StopsCountDisplay || x.stopsCountDisplay || `${x.MissionCount ?? x.missionCount ?? 0} / ${x.PassengerCount ?? x.passengerCount ?? 0} pax`,
-          x => x.TimeRemainingDisplay || x.timeRemainingDisplay || '—',
-          x => x.RiskSummary || x.riskSummary || 'Standard'
-        ], operations.passengersEmpty);
-      });
     }
   }
 
@@ -389,7 +408,7 @@ export function renderState(payload) {
     }
     const compWrap = document.getElementById('webOutfittingMatchesTableWrap');
     if (compWrap) compWrap.hidden = matches.length === 0;
-    const compSig = `${langKey}|` + matches.map(m => `${m.MatchKind || m.matchKind}:${m.ItemInternal || m.itemInternal}:${m.BuyPrice ?? m.buyPrice}`).join('|');
+    const compSig = `${langKey}|` + matches.map(m => `${m.MatchKind || m.matchKind}:${m.ItemInternal || m.itemInternal}:${m.DisplayName || m.displayName || ''}:${m.InstalledDisplayName || m.installedDisplayName || ''}:${m.BuyPrice ?? m.buyPrice}:${m.Reason || m.reason || ''}`).join('|');
     renderMemoized('webOutfittingMatchesBody', compSig, () => {
       renderTableRows('webOutfittingMatchesBody', matches, [
         m => m.MatchKind || m.matchKind || '—',
@@ -399,6 +418,12 @@ export function renderState(payload) {
         m => m.Reason || m.reason || '—'
       ], operations.outfittingCompareEmpty || '');
     });
+  } else {
+    const compSummaryEl = document.getElementById('webOutfittingCompareSummary');
+    if (compSummaryEl) compSummaryEl.textContent = operations.outfittingCompareEmpty || '';
+    const compWrap = document.getElementById('webOutfittingMatchesTableWrap');
+    if (compWrap) compWrap.hidden = true;
+    state.renderSigs.delete('webOutfittingMatchesBody');
   }
 
   document.getElementById('shipyardStatus').textContent = view.shipyardStatus;
@@ -427,14 +452,16 @@ export function renderState(payload) {
     }
   }
   const colResList = colonisation.Resources || [];
-  const colSig = `${langKey}|${operations.resourcesEmpty}|` + colResList.map(r => `${r.DisplayName}:${r.RequiredAmount}:${r.ProvidedAmount}:${r.StockHoldingDisplay || ''}:${r.NetToBuyAmount}:${r.Payment}`).join('|');
+  const colSig = `${langKey}|${operations.resourcesEmpty}|` + colResList.map(r => `${r.DisplayName}:${r.RequiredAmount}:${r.ProvidedAmount}:${r.ShipCargoAmount || 0}:${r.CarrierCargoAmount || 0}:${r.Payment}`).join('|');
   renderMemoized('colonisationTableBody', colSig, () => {
     renderTableRows('colonisationTableBody', colResList, [
       item => item.DisplayName,
       item => formatCount(item.RequiredAmount),
       item => formatCount(item.ProvidedAmount),
-      item => item.StockHoldingDisplay || '—',
-      item => formatCount(item.NetToBuyAmount ?? Math.max(0, (item.RequiredAmount || 0) - (item.ProvidedAmount || 0))),
+      item => (item.ShipCargoAmount > 0 || item.CarrierCargoAmount > 0)
+        ? `${formatCount(item.ShipCargoAmount || 0)} / ${formatCount(item.CarrierCargoAmount || 0)}`
+        : '—',
+      item => formatCount(Math.max(0, (item.RequiredAmount || 0) - (item.ProvidedAmount || 0) - (item.ShipCargoAmount || 0) - (item.CarrierCargoAmount || 0))),
       item => `${formatCount(item.Payment)} CR`
     ], operations.resourcesEmpty);
   });
@@ -764,7 +791,7 @@ export function renderState(payload) {
   if (mktColEl) {
     const mktItems = (s.Market && Array.isArray(s.Market.Items)) ? s.Market.Items : [];
     const colMatches = mktItems
-      .filter(m => (m.ColonisationNeeded > 0 || m.IsColonisationResource) && m.Stock > 0)
+      .filter(m => (m.ColonisationNeeded || 0) > 0 && m.Stock > 0)
       .sort((a, b) => (b.ColonisationNeeded || 0) - (a.ColonisationNeeded || 0))
       .slice(0, 6);
     if (colMatches.length > 0) {
@@ -797,7 +824,6 @@ export function renderState(payload) {
   const storedModsSec = document.getElementById('webStoredModulesSection');
   const storedAnalysis = payload.storedModulesAnalysis;
   const rawStoredMods = Array.isArray(s.StoredModules) ? s.StoredModules : [];
-  const analyzedRows = (storedAnalysis && (storedAnalysis.FilteredRows || storedAnalysis.filteredRows)) || null;
   if (storedModsSec) {
     const totalCount = storedAnalysis ? (storedAnalysis.TotalCount ?? storedAnalysis.totalCount ?? rawStoredMods.length) : rawStoredMods.length;
     storedModsSec.hidden = totalCount === 0 && rawStoredMods.length === 0;
@@ -896,10 +922,6 @@ export function renderState(payload) {
   const sb = payload.cockpitSoundboard;
   const sbChk = document.getElementById('webSoundboardToggle');
   if (sb && sbChk) sbChk.checked = !!(sb.Enabled ?? sb.enabled);
-
-  if (!pal && isValidCssHexColor(s.ThemeSecondaryHex)) {
-    document.documentElement.style.setProperty('--hud-secondary', s.ThemeSecondaryHex.trim());
-  }
 
   const hasSessionData = s.CommanderName && s.CommanderName !== 'CMDR DESCONOCIDO';
   const text = state.dashboardTranslations;
@@ -1106,22 +1128,34 @@ export function renderState(payload) {
   }
 
   const shipModules = s.ShipModules || [];
-  const totalPower = shipModules.filter(m => m.On && m.PowerDrawMw > 0).reduce((a, m) => a + m.PowerDrawMw, 0);
-  const byPrio = [1, 2, 3, 4, 5].map(p => {
-    const pw = shipModules.filter(m => m.On && m.Priority === p && m.PowerDrawMw > 0).reduce((a, m) => a + m.PowerDrawMw, 0);
-    return pw > 0 ? `P${p}: ${pw.toFixed(2)} MW (${totalPower > 0 ? Math.round(pw / totalPower * 100) : 0}%)` : null;
-  }).filter(Boolean);
-  document.getElementById('modulesPowerSummary').textContent = shipModules.length === 0
-    ? state.flightTranslations.modulesWaiting
-    : (byPrio.length > 0
-      ? formatText(state.flightTranslations.modulesPowerSummary, totalPower.toFixed(2), byPrio.join(' · '))
-      : formatText(state.flightTranslations.modulesCount, shipModules.length));
-  const ammoList = shipModules.filter(m => m.AmmoInClip != null || m.AmmoInHopper != null).slice(0, 8).map(m => `${m.DisplayName}: ${m.AmmoDisplay}`);
-  document.getElementById('modulesAmmoSummary').textContent = ammoList.length > 0
-    ? formatText(state.flightTranslations.modulesAmmoSummary, ammoList.join(' · '))
-    : '';
-  const modsSig = `${langKey}|${state.flightTranslations.modulesWaiting}|` + shipModules.map(m => `${m.Slot}:${m.DisplayName}:${m.HealthDisplay}:${m.PriorityDisplay}:${m.PowerDisplay}:${m.AmmoDisplay}:${m.Engineering || ''}`).join('|');
+  const modsSig = `${langKey}|${state.flightTranslations.modulesWaiting}|` + shipModules.map(m => `${m.Slot}:${m.DisplayName}:${m.On ? 1 : 0}:${m.Priority || 0}:${m.PowerDrawMw || 0}:${m.HealthDisplay}:${m.PriorityDisplay}:${m.PowerDisplay}:${m.AmmoDisplay}:${m.Engineering || ''}`).join('|');
   renderMemoized('shipModulesTableBody', modsSig, () => {
+    let totalPower = 0;
+    const prioPower = [0, 0, 0, 0, 0, 0];
+    const ammoList = [];
+    for (const m of shipModules) {
+      if (m.On && m.PowerDrawMw > 0) {
+        totalPower += m.PowerDrawMw;
+        if (m.Priority >= 1 && m.Priority <= 5) prioPower[m.Priority] += m.PowerDrawMw;
+      }
+      if (ammoList.length < 8 && (m.AmmoInClip != null || m.AmmoInHopper != null)) {
+        ammoList.push(`${m.DisplayName}: ${m.AmmoDisplay}`);
+      }
+    }
+    const byPrio = [];
+    for (let p = 1; p <= 5; p++) {
+      if (prioPower[p] > 0) {
+        byPrio.push(`P${p}: ${prioPower[p].toFixed(2)} MW (${totalPower > 0 ? Math.round(prioPower[p] / totalPower * 100) : 0}%)`);
+      }
+    }
+    document.getElementById('modulesPowerSummary').textContent = shipModules.length === 0
+      ? state.flightTranslations.modulesWaiting
+      : (byPrio.length > 0
+        ? formatText(state.flightTranslations.modulesPowerSummary, totalPower.toFixed(2), byPrio.join(' · '))
+        : formatText(state.flightTranslations.modulesCount, shipModules.length));
+    document.getElementById('modulesAmmoSummary').textContent = ammoList.length > 0
+      ? formatText(state.flightTranslations.modulesAmmoSummary, ammoList.join(' · '))
+      : '';
     renderTableRows('shipModulesTableBody', shipModules, [
       m => m.Slot, m => m.DisplayName, m => m.HealthDisplay, m => m.PriorityDisplay, m => m.PowerDisplay, m => m.AmmoDisplay, m => m.Engineering || '—'
     ], state.flightTranslations.modulesWaiting);
@@ -1397,11 +1431,6 @@ export function renderState(payload) {
     if (spdEl && document.activeElement !== spdEl && ['1', '2', '5'].includes(spdVal)) {
       spdEl.value = spdVal;
     }
-  }
-
-  const noteCard = document.getElementById('webSystemNoteCard');
-  if (noteCard) {
-    noteCard.hidden = false;
   }
 
   document.getElementById('webPowerplaySummary').textContent = s.PowerplaySummary
@@ -1817,7 +1846,7 @@ export function renderState(payload) {
     ? operations.missionsEmpty
     : formatOperation('missionsWeb', missions.length, payload.missionExpiryWarningHours ?? 24, payload.missionExpiryCriticalHours ?? 1);
   const missionsSig = `${langKey}|${payload.missionExpiryWarningHours ?? 24}|${payload.missionExpiryCriticalHours ?? 1}|${operations.missionsNone}|` +
-    missions.map((m, idx) => `${m.MissionId || m.Name}:${view.missions?.[idx]?.remaining || ''}:${m.ObjectiveDisplay || ''}`).join('|');
+    missions.map((m, idx) => `${m.Id || m.Name}:${view.missions?.[idx]?.name || ''}:${m.DestinationSystem || ''}:${m.DestinationStation || ''}:${view.missions?.[idx]?.expiry || ''}:${view.missions?.[idx]?.remaining || ''}:${m.ObjectiveDisplay || ''}`).join('|');
   renderMemoized('missionsTableBody', missionsSig, () => {
     const missionsBody = document.getElementById('missionsTableBody');
     missionsBody.replaceChildren();
@@ -1835,7 +1864,7 @@ export function renderState(payload) {
         const expiry = mission.Expiry ? new Date(mission.Expiry) : null;
         const remainingMs = expiry ? expiry.getTime() - Date.now() : null;
         const values = [
-          mv.name || mission.LocalisedName || mission.Name || '',
+          mv.name || mission.Name || '',
           mission.DestinationSystem,
           mission.DestinationStation,
           mission.ObjectiveDisplay,
@@ -1925,9 +1954,10 @@ export function renderState(payload) {
   renderWebAstrophotography(payload.astrophotography, langKey);
   renderWebCodexTracker(payload.codexTracker, langKey);
   renderWebLoreRadar(payload.loreRadar, langKey);
-  const bodiesSig = `${langKey}|${exploration.emptyTable}|` + explorationBodies.map((b, i) =>
-    `${b.BodyName}:${b.HierarchyName || ''}:${b.WasDiscovered}:${b.WasMapped}:${b.AnalysedSpeciesDisplay || ''}:${b.DataSource || ''}:${view.explorationBodies?.[i]?.Estimate || ''}:${b.BiologicalSignalCount || 0}`
-  ).join('|');
+  const bodiesSig = `${langKey}|${exploration.emptyTable}|` + explorationBodies.map((b, i) => {
+    const pres = view.explorationBodies?.[i];
+    return `${b.BodyName}:${b.HierarchyName || ''}:${b.WasDiscovered}:${b.WasMapped}:${b.GenusesDisplay || ''}:${b.AnalysedSpeciesDisplay || ''}:${b.RingsDisplay || ''}:${pres?.Interest || ''}:${pres?.Materials || ''}:${pres?.Orbital || ''}:${b.DataSource || ''}:${pres?.Estimate || ''}:${b.BiologicalSignalCount || 0}`;
+  }).join('|');
   renderMemoized('explorationBodiesTableBody', bodiesSig, () => {
     const explorationBodiesBody = document.getElementById('explorationBodiesTableBody');
     explorationBodiesBody.replaceChildren();

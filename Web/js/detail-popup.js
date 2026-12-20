@@ -7,10 +7,19 @@
 // Description: Interactive row, header-module, and dashboard-card detail overlay with COVAS follow-up.
 // -----------------------------------------------------------------------------
 
-import { state, hooks, WEB_DASHBOARD_CARD_IDS } from './state.js';
-import { copyWebQuickText, escapeHtml, formatNumber, formatText, postWebJson, safeHttpsUrl, safeReadJson, showToast, switchTab, updateSectionTabs } from './utils.js';
+import { state, WEB_DASHBOARD_CARD_IDS } from './state.js';
+import { copyWebQuickText, escapeHtml, formatNumber, formatText, isRedactedValue, postWebJson, safeHttpsUrl, safeReadJson, showToast, switchTab, updateSectionTabs } from './utils.js';
 import { appendWebAiChatBubble, renderWebCovasProposalPopup, setWebAiControlsBusy } from './covas.js';
 import { refreshWebGalaxyStatus, searchWebArdentMarket } from './operations.js';
+
+function getVisibleDashboardCardIds() {
+  const nodes = [...document.querySelectorAll('#tab-dashboard .dashboard-overview > .dashboard-tappable[data-dash-card]')];
+  const visible = nodes
+    .filter(el => !el.hidden && !el.classList.contains('layout-user-hidden'))
+    .map(el => el.getAttribute('data-dash-card') || '')
+    .filter(id => WEB_DASHBOARD_CARD_IDS.includes(id));
+  return visible.length > 0 ? visible : WEB_DASHBOARD_CARD_IDS;
+}
 
 function renderDetailFieldsHtml(fields) {
   return fields.map(f => {
@@ -74,30 +83,35 @@ export function openWebRowDetailFromTr(tr) {
   let routeBaseFieldsSnapshot = null;
   let routeBaseSources = ['NavRoute.json'];
   if (tbodyId === 'routeTableBody' && fields.length > 1) {
-    routeSystemNameToEnrich = (fields[1].value || '').trim();
-    routeSystemNameForCopy = routeSystemNameToEnrich;
-    const sysNameLower = routeSystemNameToEnrich.toLowerCase();
-    const spanshRows = [...document.querySelectorAll('#webSpanshRouteTableBody tr')];
-    const matchRow = spanshRows.find(r => r.children.length >= 4 && (r.children[1].textContent || '').trim().toLowerCase() === sysNameLower);
-    if (matchRow) {
-      const det = (matchRow.children[3].textContent || '').trim();
-      if (det) fields.push({ label: opTr.routeSpanshTitle || 'Spansh Route', value: det });
-      routeBaseSources.push('Spansh Route');
-    }
-    routeBaseFieldsSnapshot = fields.map(f => ({ label: f.label, value: f.value }));
-    const cacheMap = state.routeSystemIntelCache instanceof Map ? state.routeSystemIntelCache : new Map();
-    state.routeSystemIntelCache = cacheMap;
-    const cachedIntel = cacheMap.get(sysNameLower);
-    if (cachedIntel) {
-      cacheMap.delete(sysNameLower);
-      cacheMap.set(sysNameLower, cachedIntel);
-      (Array.isArray(cachedIntel.fields) ? cachedIntel.fields : []).forEach(f => fields.push(f));
-      const allSrc = [...new Set([...routeBaseSources, ...(Array.isArray(cachedIntel.sources) ? cachedIntel.sources : [])])];
-      fields.push({ label: opTr.routeIntelSource || 'Source', value: allSrc.join(' + ') });
+    routeSystemNameToEnrich = (fields[1].value || '').replace(/^✓\s*/, '').trim();
+    if (isRedactedValue(routeSystemNameToEnrich)) {
       routeSystemNameToEnrich = '';
+      routeSystemNameForCopy = '';
     } else {
-      fields.push({ label: opTr.routeIntelSection || 'External Intel', value: opTr.routeIntelLoading || 'Querying EDSM / Spansh...' });
-      fields.push({ label: opTr.routeIntelSource || 'Source', value: routeBaseSources.join(' + ') });
+      routeSystemNameForCopy = routeSystemNameToEnrich;
+      const sysNameLower = routeSystemNameToEnrich.toLowerCase();
+      const spanshRows = [...document.querySelectorAll('#webSpanshRouteTableBody tr')];
+      const matchRow = spanshRows.find(r => r.children.length >= 4 && (r.children[1].textContent || '').trim().toLowerCase() === sysNameLower);
+      if (matchRow) {
+        const det = (matchRow.children[3].textContent || '').trim();
+        if (det) fields.push({ label: opTr.routeSpanshTitle || 'Spansh Route', value: det });
+        routeBaseSources.push('Spansh Route');
+      }
+      routeBaseFieldsSnapshot = fields.map(f => ({ label: f.label, value: f.value }));
+      const cacheMap = state.routeSystemIntelCache instanceof Map ? state.routeSystemIntelCache : new Map();
+      state.routeSystemIntelCache = cacheMap;
+      const cachedIntel = cacheMap.get(sysNameLower);
+      if (cachedIntel) {
+        cacheMap.delete(sysNameLower);
+        cacheMap.set(sysNameLower, cachedIntel);
+        (Array.isArray(cachedIntel.fields) ? cachedIntel.fields : []).forEach(f => fields.push(f));
+        const allSrc = [...new Set([...routeBaseSources, ...(Array.isArray(cachedIntel.sources) ? cachedIntel.sources : [])])];
+        fields.push({ label: opTr.routeIntelSource || 'Source', value: allSrc.join(' + ') });
+        routeSystemNameToEnrich = '';
+      } else {
+        fields.push({ label: opTr.routeIntelSection || 'External Intel', value: opTr.routeIntelLoading || 'Querying EDSM / Spansh...' });
+        fields.push({ label: opTr.routeIntelSource || 'Source', value: routeBaseSources.join(' + ') });
+      }
     }
   }
 
@@ -167,7 +181,7 @@ export function openWebRowDetailFromTr(tr) {
       if (Array.isArray(body.Stations) && body.Stations.length) addWebFieldIfNew(dp.stations || 'Stations', body.Stations.join(', '));
       if (typeof body.WasDiscovered === 'boolean') addWebFieldIfNew(dp.previouslyDiscovered || 'Previously discovered', body.WasDiscovered ? (dp.yes || 'Yes') : (dp.firstDiscovery || 'No'));
       addWebFieldIfNew(dp.dataSource || 'Data source', body.DataSource);
-      if (body.BodyName) rowContextActions.push({ label: `📋 ${body.BodyName}`, onClick: () => copyWebQuickText(body.BodyName) });
+      if (!isRedactedValue(body.BodyName)) rowContextActions.push({ label: `📋 ${body.BodyName}`, onClick: () => copyWebQuickText(body.BodyName) });
     }
   } else if (detailTbodyId === 'shipModulesTableBody' && Array.isArray(stateObj.ShipModules)) {
     const mod = stateObj.ShipModules.find(m => m.DisplayName === fields[0]?.value || m.Slot === fields[0]?.value);
@@ -187,7 +201,7 @@ export function openWebRowDetailFromTr(tr) {
       addWebFieldIfNew(dp.faction || 'Faction', m.Faction);
       addWebFieldIfNew(dp.destStation || 'Destination station', m.DestinationStation);
       if (m.Reward > 0) addWebFieldIfNew(dp.reward || 'Reward', `${formatNumber(m.Reward)} CR`);
-      if (m.DestinationSystem) rowContextActions.push({ label: `📋 ${m.DestinationSystem}`, onClick: () => copyWebQuickText(m.DestinationSystem) });
+      if (!isRedactedValue(m.DestinationSystem)) rowContextActions.push({ label: `📋 ${m.DestinationSystem}`, onClick: () => copyWebQuickText(m.DestinationSystem) });
     }
   } else if (detailTbodyId === 'cargoTableBody' && Array.isArray(stateObj.CargoInventory)) {
     const c = stateObj.CargoInventory.find(x => (x.DisplayName || x.Name) === fields[0]?.value || x.Name === fields[0]?.value);
@@ -203,21 +217,23 @@ export function openWebRowDetailFromTr(tr) {
       if (mat.Grade) addWebFieldIfNew(dp.rarity || 'Rarity', `G${mat.Grade}`);
       if (mat.WishlistTarget > 0) addWebFieldIfNew(dp.wishlist || 'Wishlist', `★ ${mat.Count} / ${mat.WishlistTarget}`);
       const matName = mat.DisplayName || mat.Name;
-      if (matName) rowContextActions.push({ label: `📋 ${matName}`, onClick: () => copyWebQuickText(matName) });
+      if (!isRedactedValue(matName)) rowContextActions.push({ label: `📋 ${matName}`, onClick: () => copyWebQuickText(matName) });
     }
-  } else if (detailTbodyId === 'engineersTableBody' && fields[0]?.value && fields[0].value !== '—') {
+  } else if (detailTbodyId === 'engineersTableBody' && !isRedactedValue(fields[0]?.value)) {
     const engName = fields[0].value;
     rowContextActions.push({ label: `📋 ${engName}`, onClick: () => copyWebQuickText(engName) });
   } else if (detailTbodyId === 'webStoredShipsTableBody' && Array.isArray(stateObj.StoredShips)) {
     const sh = stateObj.StoredShips[rowIndex];
-    if (sh && sh.StarSystem) rowContextActions.push({ label: `📋 ${sh.StarSystem}`, onClick: () => copyWebQuickText(sh.StarSystem) });
-  } else if (detailTbodyId === 'webStoredModulesTableBody' && Array.isArray(stateObj.StoredModules)) {
-    const sm = stateObj.StoredModules[rowIndex];
-    if (sm && sm.StarSystem) rowContextActions.push({ label: `📋 ${sm.StarSystem}`, onClick: () => copyWebQuickText(sm.StarSystem) });
+    if (sh && !isRedactedValue(sh.StarSystem)) rowContextActions.push({ label: `📋 ${sh.StarSystem}`, onClick: () => copyWebQuickText(sh.StarSystem) });
+  } else if (detailTbodyId === 'webStoredModulesTableBody') {
+    const sysName = String(fields[2]?.value ?? '').trim();
+    if (!isRedactedValue(sysName)) {
+      rowContextActions.push({ label: `📋 ${sysName}`, onClick: () => copyWebQuickText(sysName) });
+    }
   } else if (detailTbodyId === 'webCommunityGoalsTableBody' && Array.isArray(stateObj.CommunityGoals)) {
     const cg = stateObj.CommunityGoals[rowIndex];
-    if (cg && cg.StarSystem) rowContextActions.push({ label: `📋 ${cg.StarSystem}`, onClick: () => copyWebQuickText(cg.StarSystem) });
-  } else if (detailTbodyId === 'spanshStationsTableBody' && fields[0]?.value && fields[0].value !== '—') {
+    if (cg && !isRedactedValue(cg.StarSystem)) rowContextActions.push({ label: `📋 ${cg.StarSystem}`, onClick: () => copyWebQuickText(cg.StarSystem) });
+  } else if (detailTbodyId === 'spanshStationsTableBody' && !isRedactedValue(fields[0]?.value)) {
     const stName = fields[0].value;
     rowContextActions.push({ label: `📋 ${stName}`, onClick: () => copyWebQuickText(stName) });
   } else if (detailTbodyId === 'webGalnetTableBody') {
@@ -406,14 +422,17 @@ async function askWebCovasFromRowDetail() {
 
   setWebAiControlsBusy(true);
   try {
-    const data = await postWebJson('/api/ai/ask', { prompt });
+    const data = await postWebJson('/api/ai/ask', { prompt }, { timeoutMs: 90000 });
     const reply = typeof data?.reply === 'string' ? data.reply.trim() : '';
     if (reply && myChatEpoch === state.webAiChatEpoch) appendWebAiChatBubble('COVAS', reply);
+    else if (!reply && (data?.success === false || data?.ok === false) && data?.message && myChatEpoch === state.webAiChatEpoch) {
+      appendWebAiChatBubble('COVAS', `⚠ ${data.message}`);
+    }
     if (Array.isArray(data?.proposals)) {
       renderWebCovasProposalPopup({ pendingAiProposals: data.proposals });
     }
     const sameTarget = mySeq === state.rowDetailCovasSeq && state.currentWebRowDetailTr === targetTr && state.currentWebDashboardCardIndex === targetDashIdx && overlay && !overlay.hidden;
-    if (replyEl && sameTarget) replyEl.textContent = reply || (data?.message || '---');
+    if (replyEl && sameTarget) replyEl.textContent = reply || (data?.message ? `⚠ ${data.message}` : '---');
   } catch (err) {
     const errText = `⚠ ${String(err)}`;
     if (myChatEpoch === state.webAiChatEpoch) appendWebAiChatBubble('COVAS', errText);
@@ -466,7 +485,10 @@ function renderWebRowDetailContextActions(actions) {
 
 export function openWebStandaloneDetail(category, title, fields, actions) {
   state.rowDetailCovasSeq++;
+  state.routeIntelSeq++;
   state.currentWebRowDetailTr = null;
+  state.currentWebRowDetailTbodyId = '';
+  state.currentWebRowDetailRowIndex = -1;
   state.currentWebDashboardCardIndex = -1;
   const prevBtn = document.getElementById('btnWebPrevRowDetail');
   const nextBtn = document.getElementById('btnWebNextRowDetail');
@@ -520,7 +542,7 @@ export function openWebHeaderModuleDetail(module) {
       if (s.Economy) fields.push({ label: dp.economy || 'Economy', value: s.Economy });
       if (s.SecurityLevel) fields.push({ label: dp.security || 'Security', value: s.SecurityLevel });
       if (s.CurrentSystemNote) fields.push({ label: dp.note || 'Note', value: s.CurrentSystemNote });
-      if (s.CurrentSystem && s.CurrentSystem !== '---') {
+      if (s.CurrentSystem && !isRedactedValue(s.CurrentSystem)) {
         const sys = s.CurrentSystem;
         actions.push({ label: `📋 ${sys}`, onClick: () => copyWebQuickText(sys) });
       }
@@ -535,7 +557,7 @@ export function openWebHeaderModuleDetail(module) {
       if (s.JumpTargetSystem) fields.push({ label: dp.nextJump || 'Next jump', value: `${s.JumpTargetSystem} (${s.JumpTargetStarClass || '?'})` });
       if (typeof s.JumpsToNextFuelStar === 'number') fields.push({ label: dp.nextFuelStar || 'Next scoopable star', value: String(s.JumpsToNextFuelStar) });
       if (s.RouteHasNoFuelStar) fields.push({ label: dp.fuelWarning || 'Fuel warning', value: dp.noFuelStarWarning || 'No scoopable star on route' });
-      if (dest) actions.push({ label: `📋 ${dest}`, onClick: () => copyWebQuickText(dest) });
+      if (!isRedactedValue(dest)) actions.push({ label: `📋 ${dest}`, onClick: () => copyWebQuickText(dest) });
       break;
     }
     case 'hullShield': {
@@ -626,8 +648,9 @@ export function openWebHeaderModuleDetail(module) {
 function openWebDashboardCardDetail(index) {
   const payload = state.lastPayload;
   if (!payload || !payload.state) return;
-  const clamped = Math.max(0, Math.min(WEB_DASHBOARD_CARD_IDS.length - 1, index));
-  const cardId = WEB_DASHBOARD_CARD_IDS[clamped];
+  const visibleIds = getVisibleDashboardCardIds();
+  const clamped = Math.max(0, Math.min(visibleIds.length - 1, index));
+  const cardId = visibleIds[clamped];
   const s = payload.state;
   const dp = payload.detailPopup || {};
   const dash = payload.dashboardTranslations || payload.dashboard || {};
@@ -684,7 +707,7 @@ function openWebDashboardCardDetail(index) {
         fields.push({ label: dp.faction || 'Faction', value: facs.join('\n') });
       }
       if (s.CurrentSystemNote) fields.push({ label: dp.note || 'Note', value: s.CurrentSystemNote });
-      if (title !== '—') {
+      if (title && !isRedactedValue(title)) {
         actions.push({ label: `📋 ${title}`, onClick: () => copyWebQuickText(title) });
         actions.push({ label: '🌐 Inara', onClick: () => window.open(`https://inara.cz/elite/starsystem/?search=${encodeURIComponent(title)}`, '_blank', 'noopener,noreferrer') });
       }
@@ -753,8 +776,8 @@ function openWebDashboardCardDetail(index) {
       if (s.RouteHasNoFuelStar) fields.push({ label: dp.fuelWarning || 'Fuel warning', value: dp.noFuelStarWarning || 'No fuel star on route' });
       const routeEl = document.getElementById('dashRoute');
       if (routeEl && routeEl.textContent) fields.push({ label: dp.details || 'Details', value: routeEl.textContent });
-      const copyTarget = s.JumpTargetSystem || (title !== '—' ? title : '');
-      if (copyTarget) actions.push({ label: `📋 ${copyTarget}`, onClick: () => copyWebQuickText(copyTarget) });
+      const copyTarget = s.JumpTargetSystem || title;
+      if (copyTarget && !isRedactedValue(copyTarget)) actions.push({ label: `📋 ${copyTarget}`, onClick: () => copyWebQuickText(copyTarget) });
       break;
     }
     default: {
@@ -772,15 +795,16 @@ function openWebDashboardCardDetail(index) {
   const nextBtn = document.getElementById('btnWebNextRowDetail');
   const counterEl = document.getElementById('webRowDetailCounter');
   if (prevBtn) { prevBtn.hidden = false; prevBtn.disabled = clamped <= 0; }
-  if (nextBtn) { nextBtn.hidden = false; nextBtn.disabled = clamped >= WEB_DASHBOARD_CARD_IDS.length - 1; }
-  if (counterEl) { counterEl.hidden = false; counterEl.textContent = `${clamped + 1} / ${WEB_DASHBOARD_CARD_IDS.length}`; }
+  if (nextBtn) { nextBtn.hidden = false; nextBtn.disabled = clamped >= visibleIds.length - 1; }
+  if (counterEl) { counterEl.hidden = false; counterEl.textContent = `${clamped + 1} / ${visibleIds.length}`; }
 }
 
 
 
 export function stepWebRowDetail(delta) {
   if (state.currentWebDashboardCardIndex >= 0) {
-    const nextIdx = Math.min(WEB_DASHBOARD_CARD_IDS.length - 1, Math.max(0, state.currentWebDashboardCardIndex + delta));
+    const visibleIds = getVisibleDashboardCardIds();
+    const nextIdx = Math.min(visibleIds.length - 1, Math.max(0, state.currentWebDashboardCardIndex + delta));
     if (nextIdx !== state.currentWebDashboardCardIndex) openWebDashboardCardDetail(nextIdx);
     return;
   }
@@ -848,15 +872,18 @@ export function onWebRowDetailBackdropClick(e) {
   }
 }
 
-export async function copyWebRowDetail() {
+export function copyWebRowDetail() {
   if (!state.currentWebRowDetailText) return;
-  try {
-    await navigator.clipboard.writeText(state.currentWebRowDetailText);
-    showToast((state.inputTranslations && state.inputTranslations.webCopied) || '✓ Copied');
-  } catch { }
+  copyWebQuickText(state.currentWebRowDetailText, (state.inputTranslations && state.inputTranslations.webCopied) || '✓ Copied');
 }
 
 export function initDetailPopupListeners() {
+
+window.addEventListener('pagehide', () => {
+  try {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+  } catch { }
+});
 
 document.addEventListener('click', e => {
   if (!(e.target instanceof Element)) return;
@@ -871,7 +898,8 @@ document.addEventListener('click', e => {
   if (document.body.classList.contains('layout-edit-mode')) return;
   const dashCard = e.target.closest('.dashboard-tappable[data-dash-card]');
   if (dashCard) {
-    const idx = WEB_DASHBOARD_CARD_IDS.indexOf(dashCard.getAttribute('data-dash-card') || '');
+    const visibleIds = getVisibleDashboardCardIds();
+    const idx = visibleIds.indexOf(dashCard.getAttribute('data-dash-card') || '');
     if (idx >= 0) openWebDashboardCardDetail(idx);
   }
 });

@@ -47,6 +47,8 @@ export const state = {
   renderSigs: new Map(),
   lastWebAutoContextTabId: '',
   activeWs: null,
+  lastWsMessageAt: 0,
+  lastJumpSandboxTelemetry: null,
   wsReconnectTimer: null,
   wsBackoffMs: 1500,
   wsEpoch: 0,

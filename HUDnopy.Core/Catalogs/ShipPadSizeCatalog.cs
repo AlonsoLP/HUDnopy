@@ -108,6 +108,20 @@ public static class ShipPadSizeCatalog
             ["panther clipper mk ii"] = "L"
         }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
+    private static readonly FrozenDictionary<string, string> CompactShipPads = BuildCompactShipPads();
+
+    private static FrozenDictionary<string, string> BuildCompactShipPads()
+    {
+        var map = new Dictionary<string, string>(ShipPads.Count, StringComparer.Ordinal);
+        foreach (var kv in ShipPads)
+        {
+            string compact = NormalizeCompact(kv.Key);
+            if (!string.IsNullOrEmpty(compact))
+                map.TryAdd(compact, kv.Value);
+        }
+        return map.ToFrozenDictionary(StringComparer.Ordinal);
+    }
+
     public static string ResolveShipPadSize(string? shipInternal, string? shipDisplay = null)
     {
         if (TryMatch(shipInternal, out var size))
@@ -185,13 +199,10 @@ public static class ShipPadSizeCatalog
         }
 
         string compact = NormalizeCompact(trimmed);
-        foreach (var kv in ShipPads)
+        if (CompactShipPads.TryGetValue(compact, out var compactMatch))
         {
-            if (NormalizeCompact(kv.Key) == compact)
-            {
-                size = kv.Value;
-                return true;
-            }
+            size = compactMatch;
+            return true;
         }
         return false;
     }

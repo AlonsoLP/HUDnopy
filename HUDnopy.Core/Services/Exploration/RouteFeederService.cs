@@ -29,6 +29,7 @@ namespace HUDnopy.Services;
 public sealed partial class RouteFeederService : IDisposable
 {
     public const int MaxRouteWaypoints = 2000;
+    private const long MaxPersistedBytes = 8 * 1024 * 1024;
 
     [GeneratedRegex(@"^\d{1,3}(?:,\d{3})+$", RegexOptions.CultureInvariant)]
     private static partial Regex ThousandsCommaIntRegex();
@@ -110,13 +111,15 @@ public sealed partial class RouteFeederService : IDisposable
         if (string.IsNullOrWhiteSpace(rawText))
             return items;
 
-        var lines = rawText.Replace("\r\n", "\n", StringComparison.Ordinal)
-            .Replace('\r', '\n')
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string normalized = rawText.TrimStart('\uFEFF')
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace('\r', '\n');
+        var lines = normalized.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (lines.Length == 0)
             return items;
 
-        var firstCols = ParseDelimitedRow(lines[0]);
+        char delimiter = DetectDelimiter(lines[0]);
+        var firstCols = ParseDelimitedRow(lines[0], delimiter);
         int sysCol = FindColumnIndex(firstCols, "System Name", "System", "Star System", "StarSystem");
 
         if (sysCol >= 0 && lines.Length >= 2)
@@ -125,14 +128,15 @@ public sealed partial class RouteFeederService : IDisposable
             int bodyCol = FindColumnIndex(firstCols, "Body Name", "Body", "Planet");
             int subtypeCol = FindColumnIndex(firstCols, "Body Subtype", "Subtype", "Species", "Description", "Landmark");
             int valCol = FindColumnIndex(firstCols, "Estimated Scan Value", "Total Scan Value", "Value", "Scan Value");
-            int refuelCol = FindColumnIndex(firstCols, "Refuel", "Scoopable", "Neutron Star");
+            int refuelCol = FindColumnIndex(firstCols, "Refuel", "Scoopable");
+            int neutronCol = FindColumnIndex(firstCols, "Neutron Star", "Neutron", "Is Neutron");
 
             var systemIndexMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var bodiesPerSystem = new List<List<string>>();
 
-            for (int r = 1; r < lines.Length && items.Count < MaxRouteWaypoints; r++)
+            for (int r = 1; r < lines.Length; r++)
             {
-                var cols = ParseDelimitedRow(lines[r]);
+                var cols = ParseDelimitedRow(lines[r], delimiter);
                 if (sysCol >= cols.Count)
                     continue;
 
@@ -146,6 +150,10 @@ public sealed partial class RouteFeederService : IDisposable
                 string subtype = subtypeCol >= 0 && subtypeCol < cols.Count ? cols[subtypeCol].Trim() : "";
                 string val = valCol >= 0 && valCol < cols.Count ? cols[valCol].Trim() : "";
                 string refuel = refuelCol >= 0 && refuelCol < cols.Count ? cols[refuelCol].Trim() : "";
+                string neutronRaw = neutronCol >= 0 && neutronCol < cols.Count ? cols[neutronCol].Trim() : "";
+                bool isNeutron = neutronRaw.Equals("Yes", StringComparison.OrdinalIgnoreCase) ||
+                                 neutronRaw.Equals("True", StringComparison.OrdinalIgnoreCase) ||
+                                 neutronRaw.Equals("1", StringComparison.Ordinal);
 
                 string shortBody = !string.IsNullOrWhiteSpace(body)
                     ? (body.StartsWith(sysName, StringComparison.OrdinalIgnoreCase) && body.Length > sysName.Length
@@ -153,7 +161,9 @@ public sealed partial class RouteFeederService : IDisposable
                         : body)
                     : "";
 
-                string bodyNote = string.Join(" ", new[] { shortBody, subtype }.Where(static x => !string.IsNullOrWhiteSpace(x)));
+                string bodyNote = !string.IsNullOrWhiteSpace(shortBody) && !string.IsNullOrWhiteSpace(subtype)
+                    ? $"{shortBody} {subtype}"
+                    : (!string.IsNullOrWhiteSpace(shortBody) ? shortBody : subtype);
                 if (string.IsNullOrWhiteSpace(bodyNote) && !string.IsNullOrWhiteSpace(val))
                     bodyNote = val;
 
@@ -164,14 +174,25 @@ public sealed partial class RouteFeederService : IDisposable
                     {
                         bodiesPerSystem[existingIdx].Add(bodyNote);
                     }
+                    if (isNeutron && !items[existingIdx].IsNeutron)
+                    {
+                        items[existingIdx] = items[existingIdx] with { IsNeutron = true };
+                        if (!bodiesPerSystem[existingIdx].Contains("Neutron", StringComparer.OrdinalIgnoreCase))
+                            bodiesPerSystem[existingIdx].Add("Neutron");
+                    }
                     continue;
                 }
+
+                if (items.Count >= MaxRouteWaypoints)
+                    break;
 
                 var bodyList = new List<string>();
                 if (!string.IsNullOrWhiteSpace(bodyNote))
                     bodyList.Add(bodyNote);
-                if (!string.IsNullOrWhiteSpace(refuel) &&
-                    (refuel.Equals("Yes", StringComparison.OrdinalIgnoreCase) || refuel.Equals("True", StringComparison.OrdinalIgnoreCase)))
+                if (isNeutron)
+                    bodyList.Add("Neutron");
+                else if (!string.IsNullOrWhiteSpace(refuel) &&
+                         (refuel.Equals("Yes", StringComparison.OrdinalIgnoreCase) || refuel.Equals("True", StringComparison.OrdinalIgnoreCase)))
                 {
                     bodyList.Add("Refuel");
                 }
@@ -179,7 +200,7 @@ public sealed partial class RouteFeederService : IDisposable
                 int idx = items.Count;
                 systemIndexMap[sysName] = idx;
                 bodiesPerSystem.Add(bodyList);
-                items.Add(new RouteFeederItem(idx + 1, sysName, double.IsFinite(dist) && dist > 0 ? dist : 0, "", false, ""));
+                items.Add(new RouteFeederItem(idx + 1, sysName, double.IsFinite(dist) && dist > 0 ? dist : 0, "", false, "", isNeutron));
             }
 
             for (int i = 0; i < items.Count; i++)
@@ -234,17 +255,17 @@ public sealed partial class RouteFeederService : IDisposable
             return _current;
         }
 
-        var items = new List<RouteFeederItem>(waypoints.Count);
+        var items = new List<RouteFeederItem>(Math.Min(waypoints.Count, MaxRouteWaypoints));
         foreach (var wp in waypoints)
         {
-            if (string.IsNullOrWhiteSpace(wp.SystemName))
+            if (items.Count >= MaxRouteWaypoints)
+                break;
+            if (wp is null || string.IsNullOrWhiteSpace(wp.SystemName))
                 continue;
-            double dist = 0;
-            if (!string.IsNullOrWhiteSpace(wp.DistanceDisplay))
-            {
-                string cleanDist = wp.DistanceDisplay.Replace("LY", "", StringComparison.OrdinalIgnoreCase).Trim();
-                dist = ParseDistanceLy(cleanDist);
-            }
+            double dist = ParseDistanceLy(wp.DistanceDisplay);
+            double? x = wp.X is double xv && double.IsFinite(xv) ? xv : null;
+            double? y = wp.Y is double yv && double.IsFinite(yv) ? yv : null;
+            double? z = wp.Z is double zv && double.IsFinite(zv) ? zv : null;
             items.Add(new RouteFeederItem(
                 items.Count + 1,
                 wp.SystemName.Trim(),
@@ -253,9 +274,9 @@ public sealed partial class RouteFeederService : IDisposable
                 wp.Completed,
                 wp.Details ?? "",
                 wp.IsNeutron,
-                wp.X,
-                wp.Y,
-                wp.Z,
+                x,
+                y,
+                z,
                 wp.StarClass));
         }
 
@@ -269,7 +290,7 @@ public sealed partial class RouteFeederService : IDisposable
             return (false, null);
 
         string cleanSys = currentSystem.Trim();
-        var (autoCopy, rawVoice) = GetConfigFlags();
+        var (autoCopy, rawVoice, hideTtsLocation) = GetConfigFlags();
         bool voiceEnabled = allowVoice && rawVoice;
 
         RouteFeederSnapshot published;
@@ -317,9 +338,16 @@ public sealed partial class RouteFeederService : IDisposable
                     _statusMessage = $"Next hop copied: {next.SystemName}";
                     if (voiceEnabled)
                     {
-                        toSpeak = string.IsNullOrWhiteSpace(next.TargetBodies)
-                            ? $"Next route system copied: {next.SystemName}."
-                            : $"Next route system copied: {next.SystemName}. Targets: {next.TargetBodies}.";
+                        if (hideTtsLocation)
+                        {
+                            toSpeak = "Next route system copied.";
+                        }
+                        else
+                        {
+                            toSpeak = string.IsNullOrWhiteSpace(next.TargetBodies)
+                                ? $"Next route system copied: {next.SystemName}."
+                                : $"Next route system copied: {next.SystemName}. Targets: {next.TargetBodies}.";
+                        }
                     }
                 }
                 else if (next is null && changed)
@@ -337,7 +365,7 @@ public sealed partial class RouteFeederService : IDisposable
                 persistenceJson = SerializePersistedStateLocked();
             }
 
-            SavePersistedStateJsonLocked(persistenceJson);
+            SavePersistedStateJsonLocked(_persistencePath, persistenceJson);
         }
 
         PublishSnapshot(published);
@@ -354,7 +382,7 @@ public sealed partial class RouteFeederService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return _current;
 
-        var (autoCopy, voiceAnnounce) = GetConfigFlags();
+        var (autoCopy, voiceAnnounce, _) = GetConfigFlags();
         RouteFeederSnapshot published;
         string? toCopy = null;
 
@@ -390,7 +418,7 @@ public sealed partial class RouteFeederService : IDisposable
                 persistenceJson = SerializePersistedStateLocked();
             }
 
-            SavePersistedStateJsonLocked(persistenceJson);
+            SavePersistedStateJsonLocked(_persistencePath, persistenceJson);
         }
 
         PublishSnapshot(published);
@@ -404,7 +432,7 @@ public sealed partial class RouteFeederService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return _current;
 
-        var (autoCopy, voiceAnnounce) = GetConfigFlags();
+        var (autoCopy, voiceAnnounce, _) = GetConfigFlags();
         RouteFeederSnapshot published;
         string? toCopy = null;
 
@@ -445,7 +473,7 @@ public sealed partial class RouteFeederService : IDisposable
                 persistenceJson = SerializePersistedStateLocked();
             }
 
-            SavePersistedStateJsonLocked(persistenceJson);
+            SavePersistedStateJsonLocked(_persistencePath, persistenceJson);
         }
 
         PublishSnapshot(published);
@@ -459,7 +487,7 @@ public sealed partial class RouteFeederService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return (false, "");
 
-        var (autoCopy, voiceAnnounce) = GetConfigFlags();
+        var (autoCopy, voiceAnnounce, _) = GetConfigFlags();
         RouteFeederSnapshot published;
         string? target;
 
@@ -480,7 +508,7 @@ public sealed partial class RouteFeederService : IDisposable
                 persistenceJson = SerializePersistedStateLocked();
             }
 
-            SavePersistedStateJsonLocked(persistenceJson);
+            SavePersistedStateJsonLocked(_persistencePath, persistenceJson);
         }
 
         PublishSnapshot(published);
@@ -493,7 +521,7 @@ public sealed partial class RouteFeederService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return;
 
-        var (autoCopy, voiceAnnounce) = GetConfigFlags();
+        var (autoCopy, voiceAnnounce, _) = GetConfigFlags();
         RouteFeederSnapshot published;
         lock (_ioSync)
         {
@@ -509,7 +537,7 @@ public sealed partial class RouteFeederService : IDisposable
                 persistenceJson = SerializePersistedStateLocked();
             }
 
-            SavePersistedStateJsonLocked(persistenceJson);
+            SavePersistedStateJsonLocked(_persistencePath, persistenceJson);
         }
 
         PublishSnapshot(published);
@@ -520,7 +548,7 @@ public sealed partial class RouteFeederService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return;
 
-        var (autoCopy, voiceAnnounce) = GetConfigFlags();
+        var (autoCopy, voiceAnnounce, _) = GetConfigFlags();
         RouteFeederSnapshot published;
         lock (_sync)
         {
@@ -534,7 +562,7 @@ public sealed partial class RouteFeederService : IDisposable
         List<RouteFeederItem> parsed,
         string sourceName)
     {
-        var (autoCopy, voiceAnnounce) = GetConfigFlags();
+        var (autoCopy, voiceAnnounce, _) = GetConfigFlags();
         string liveSystem = _fileWatcher.State.CurrentSystem;
         bool hasLiveSystem = !string.IsNullOrWhiteSpace(liveSystem) && liveSystem != "---";
 
@@ -606,7 +634,7 @@ public sealed partial class RouteFeederService : IDisposable
                 persistenceJson = SerializePersistedStateLocked();
             }
 
-            SavePersistedStateJsonLocked(persistenceJson);
+            SavePersistedStateJsonLocked(_persistencePath, persistenceJson);
         }
 
         PublishSnapshot(published);
@@ -660,35 +688,51 @@ public sealed partial class RouteFeederService : IDisposable
             _items.ToArray());
     }
 
-    private (bool AutoCopy, bool VoiceAnnounce) GetConfigFlags()
+    private (bool AutoCopy, bool VoiceAnnounce, bool HideTtsLocation) GetConfigFlags()
     {
         lock (ConfigService.StateSyncRoot)
-            return (_configService.Current.RouteFeederAutoCopy, _configService.Current.RouteFeederVoiceAnnounce);
+        {
+            var cfg = _configService.Current;
+            var privacy = StreamerPrivacyService.CaptureSettings(cfg);
+            bool hideTts = StreamerPrivacyService.ShouldRedact(privacy, "tts") && privacy.HideLocation;
+            return (cfg.RouteFeederAutoCopy, cfg.RouteFeederVoiceAnnounce, hideTts);
+        }
     }
 
     private void LoadPersistedState()
     {
-        var (autoCopy, voiceAnnounce) = GetConfigFlags();
-        RouteFeederPersistenceDto? dto;
+        var (autoCopy, voiceAnnounce, _) = GetConfigFlags();
+        RouteFeederPersistenceDto? dto = null;
         lock (_ioSync)
         {
-            if (!File.Exists(_persistencePath))
-                return;
-
-            try
+            if (File.Exists(_persistencePath))
             {
-                string json = File.ReadAllText(_persistencePath, Encoding.UTF8);
-                dto = JsonSerializer.Deserialize(json, CoreJsonContext.Default.RouteFeederPersistenceDto);
-            }
-            catch (Exception ex)
-            {
-                AppDiagnosticsLogger.Warn("RouteFeeder", $"Failed to load persisted route: {ex.Message}");
-                return;
+                try
+                {
+                    var fi = new FileInfo(_persistencePath);
+                    if (fi.Length > MaxPersistedBytes)
+                    {
+                        AppDiagnosticsLogger.Warn("RouteFeeder", $"Skipping oversized persisted route ({fi.Length} bytes).");
+                    }
+                    else
+                    {
+                        string json = File.ReadAllText(_persistencePath, Encoding.UTF8);
+                        dto = JsonSerializer.Deserialize(json, CoreJsonContext.Default.RouteFeederPersistenceDto);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppDiagnosticsLogger.Warn("RouteFeeder", $"Failed to load persisted route: {ex.Message}");
+                }
             }
         }
 
         if (dto is null)
+        {
+            lock (_sync)
+                _current = BuildSnapshotLocked(autoCopy, voiceAnnounce);
             return;
+        }
 
         lock (_sync)
         {
@@ -765,10 +809,10 @@ public sealed partial class RouteFeederService : IDisposable
         }
     }
 
-    private void SavePersistedStateJsonLocked(string json) => SavePersistedStateJsonLocked(_persistencePath, json);
-
     private void PublishSnapshot(RouteFeederSnapshot snap)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
         foreach (var handler in Delegate.EnumerateInvocationList(SnapshotUpdated))
         {
             try { handler(snap); }
@@ -778,6 +822,8 @@ public sealed partial class RouteFeederService : IDisposable
 
     private void PublishClipboardCopy(string sys)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
         foreach (var handler in Delegate.EnumerateInvocationList(ClipboardCopyRequested))
         {
             try { handler(sys); }
@@ -787,6 +833,8 @@ public sealed partial class RouteFeederService : IDisposable
 
     private void PublishVoiceAnnouncement(string text)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
         foreach (var handler in Delegate.EnumerateInvocationList(VoiceAnnouncementRequested))
         {
             try { handler(text); }
@@ -800,6 +848,8 @@ public sealed partial class RouteFeederService : IDisposable
             return 0;
 
         string s = raw.Trim();
+        if (s.EndsWith("ly", StringComparison.OrdinalIgnoreCase))
+            s = s[..^2].Trim();
         int lastComma = s.LastIndexOf(',');
         int lastDot = s.LastIndexOf('.');
         if (lastComma >= 0 && lastDot >= 0)
@@ -822,12 +872,26 @@ public sealed partial class RouteFeederService : IDisposable
             : 0;
     }
 
-    private static List<string> ParseDelimitedRow(string line)
+    private static char DetectDelimiter(string headerLine)
     {
-        char delimiter = line.Contains('\t', StringComparison.Ordinal) && !line.Contains(',', StringComparison.Ordinal)
-            ? '\t'
-            : (line.Contains(';', StringComparison.Ordinal) && !line.Contains(',', StringComparison.Ordinal) ? ';' : ',');
+        if (headerLine.Contains('\t', StringComparison.Ordinal))
+            return '\t';
+        int semis = 0, commas = 0;
+        bool inQuotes = false;
+        foreach (char c in headerLine)
+        {
+            if (c == '"') inQuotes = !inQuotes;
+            else if (!inQuotes)
+            {
+                if (c == ';') semis++;
+                else if (c == ',') commas++;
+            }
+        }
+        return semis > commas ? ';' : ',';
+    }
 
+    private static List<string> ParseDelimitedRow(string line, char delimiter)
+    {
         var result = new List<string>();
         var current = new StringBuilder();
         bool inQuotes = false;
@@ -864,11 +928,11 @@ public sealed partial class RouteFeederService : IDisposable
 
     private static int FindColumnIndex(List<string> headers, params string[] candidates)
     {
-        for (int i = 0; i < headers.Count; i++)
+        foreach (string c in candidates)
         {
-            ReadOnlySpan<char> h = headers[i].AsSpan().Trim().Trim('"');
-            foreach (string c in candidates)
+            for (int i = 0; i < headers.Count; i++)
             {
+                ReadOnlySpan<char> h = headers[i].AsSpan().Trim().TrimStart('\uFEFF').Trim('"').Trim();
                 if (h.Equals(c, StringComparison.OrdinalIgnoreCase))
                     return i;
             }

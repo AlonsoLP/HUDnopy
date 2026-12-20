@@ -822,6 +822,12 @@ public sealed class BindsProfileLauncherService : IDisposable
             foreach (string dir in Directory.GetDirectories(_profilesRoot))
             {
                 string id = Path.GetFileName(dir);
+                if (id.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) ||
+                    id.EndsWith(".old", StringComparison.OrdinalIgnoreCase) ||
+                    (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                {
+                    continue;
+                }
                 var meta = TryReadManifest(Path.Combine(dir, "profile.json"));
                 int files = CollectBindsSourceFiles(dir).Count;
                 list.Add(new BindsNamedProfileEntry(
@@ -855,6 +861,12 @@ public sealed class BindsProfileLauncherService : IDisposable
             foreach (string dir in Directory.GetDirectories(_backupsRoot))
             {
                 string id = Path.GetFileName(dir);
+                if (id.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) ||
+                    id.EndsWith(".old", StringComparison.OrdinalIgnoreCase) ||
+                    (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                {
+                    continue;
+                }
                 var meta = TryReadManifest(Path.Combine(dir, "manifest.json"));
                 int fileCount = meta?.FileCount > 0 ? meta.FileCount : CollectBindsSourceFiles(dir).Count;
                 list.Add(new BindsBackupEntry(
@@ -931,8 +943,11 @@ public sealed class BindsProfileLauncherService : IDisposable
 
         foreach (string path in Directory.GetFiles(folder))
         {
-            if (IsRelevantBindsFilename(Path.GetFileName(path)))
+            if (IsRelevantBindsFilename(Path.GetFileName(path)) &&
+                (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0)
+            {
                 files.Add(path);
+            }
         }
 
         files.Sort(StringComparer.OrdinalIgnoreCase);
@@ -973,12 +988,32 @@ public sealed class BindsProfileLauncherService : IDisposable
         return result;
     }
 
+    private const long MaxBindsFileBytes = 20L * 1024 * 1024;
+
     private static byte[] ReadAllBytesShared(string path)
     {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        if (fs.Length > MaxBindsFileBytes)
+            throw new InvalidDataException($"Bindings file '{Path.GetFileName(path)}' exceeds {MaxBindsFileBytes} byte limit.");
         using var ms = new MemoryStream();
-        fs.CopyTo(ms);
-        return ms.ToArray();
+        byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(16384);
+        try
+        {
+            long total = 0;
+            int read;
+            while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                total += read;
+                if (total > MaxBindsFileBytes)
+                    throw new InvalidDataException($"Bindings file '{Path.GetFileName(path)}' exceeds {MaxBindsFileBytes} byte limit.");
+                ms.Write(buffer, 0, read);
+            }
+            return ms.ToArray();
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private static void CopyVaultFilesToTarget(List<string> sourceFiles, string targetFolder)

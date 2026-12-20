@@ -137,7 +137,7 @@ internal static class CarrierJournal
     {
         if (type is not ("CarrierBuy" or "CarrierStats" or "CarrierLocation" or "CarrierJumpRequest" or
             "CarrierJumpCancelled" or "CarrierJump" or "CarrierFinance" or "CarrierBankTransfer" or
-            "CarrierDepositFuel" or "CarrierDockingPermission" or "CarrierNameChanged" or
+            "CarrierDepositFuel" or "CarrierDockingPermission" or "CarrierNameChange" or "CarrierNameChanged" or
             "CarrierDecommission" or "CarrierCancelDecommission" or "CarrierCrewServices"))
             return false;
 
@@ -397,7 +397,9 @@ internal static class CarrierTranslations
         string T(string key) => text.TryGetValue(key, out var val) ? val : throw new InvalidDataException(key);
         var culture = LanguageCatalog.GetCulture(language);
         string Value(string? value) => string.IsNullOrWhiteSpace(value) ? "—" : value;
-        string Num(double? value, string suffix = "") => value.HasValue ? value.Value.ToString("N2", culture).TrimEnd('0').TrimEnd(culture.NumberFormat.NumberDecimalSeparator.ToCharArray()) + suffix : "—";
+        string Num(double? value, string suffix = "") => value.HasValue && double.IsFinite(value.Value)
+            ? value.Value.ToString("N2", culture).TrimEnd('0').TrimEnd(culture.NumberFormat.NumberDecimalSeparator.ToCharArray()) + suffix
+            : "—";
         string Int(long? value, string suffix = "") => value.HasValue ? value.Value.ToString("N0", culture) + suffix : "—";
         string Bool(bool? value) => value.HasValue ? T(value.Value ? "yes" : "no") : "—";
         string Date(DateTimeOffset? value) => value.HasValue ? value.Value.ToLocalTime().ToString("g", culture) : "—";
@@ -435,8 +437,9 @@ internal static class CarrierTranslations
         Add("available", Int(carrier.Available, " CR"));
         Add("reservePercent", Num(carrier.ReservePercent, " %"));
         Add("tax", Num(carrier.TaxRate, " %"));
-        string accessKey = "access." + carrier.DockingAccess.ToLowerInvariant();
-        Add("access", text.TryGetValue(accessKey, out var access) ? access : Value(carrier.DockingAccess));
+        string dockingAccess = carrier.DockingAccess ?? "";
+        string accessKey = "access." + dockingAccess.ToLowerInvariant();
+        Add("access", text.TryGetValue(accessKey, out var access) ? access : Value(dockingAccess));
         Add("notorious", Bool(carrier.AllowNotorious)); Add("decommission", Bool(carrier.PendingDecommission));
         Add("updated", Date(carrier.UpdatedAt));
         return new($"{Value(carrier.Name)} ({Value(carrier.Callsign)})", T("note"), T("field"), T("value"),

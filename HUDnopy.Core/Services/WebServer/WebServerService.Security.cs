@@ -85,7 +85,7 @@ public partial class WebServerService
 
         string newCode = _accessControl.RegenerateCode();
         await DisconnectAllClientsAsync().ConfigureAwait(false);
-        ServerStatusChanged?.Invoke();
+        RaiseServerStatusChanged();
         return newCode;
     }
 
@@ -118,14 +118,23 @@ public partial class WebServerService
         _blockedIps[normalized] = 0;
         _accessControl?.RevokeTokensForIp(normalized);
         var closeTasks = new List<Task>();
+        var revokedTokens = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (id, client) in _sockets)
         {
-            if (string.Equals(client.RemoteAddress, normalized, StringComparison.OrdinalIgnoreCase))
-                closeTasks.Add(DisconnectClientAsync(id));
+            if (string.Equals(client.RemoteAddress, normalized, StringComparison.OrdinalIgnoreCase) &&
+                _sockets.TryRemove(id, out var removed))
+            {
+                if (!string.IsNullOrEmpty(removed.SessionToken))
+                    revokedTokens.Add(removed.SessionToken);
+                closeTasks.Add(CloseClientSafelyAsync(removed));
+            }
         }
+        foreach (string token in revokedTokens)
+            _accessControl?.RevokeToken(token);
         foreach (var (hwId, hwClient) in _hardwareSockets)
         {
-            if (string.Equals(hwClient.RemoteAddress, normalized, StringComparison.OrdinalIgnoreCase) &&
+            if ((string.Equals(hwClient.RemoteAddress, normalized, StringComparison.OrdinalIgnoreCase) ||
+                 (!string.IsNullOrEmpty(hwClient.SessionToken) && revokedTokens.Contains(hwClient.SessionToken))) &&
                 _hardwareSockets.TryRemove(hwId, out var removedHw))
             {
                 closeTasks.Add(CloseClientSafelyAsync(removedHw));
@@ -134,7 +143,7 @@ public partial class WebServerService
         if (closeTasks.Count > 0)
             await Task.WhenAll(closeTasks).ConfigureAwait(false);
 
-        ServerStatusChanged?.Invoke();
+        RaiseServerStatusChanged();
         return true;
     }
 
@@ -148,7 +157,7 @@ public partial class WebServerService
         string normalized = WebAccessControl.NormalizeIpKey(ip);
         if (!_blockedIps.TryRemove(normalized, out _))
             return false;
-        ServerStatusChanged?.Invoke();
+        RaiseServerStatusChanged();
         return true;
     }
 
@@ -161,7 +170,7 @@ public partial class WebServerService
         if (count == 0)
             return 0;
         _blockedIps.Clear();
-        ServerStatusChanged?.Invoke();
+        RaiseServerStatusChanged();
         return count;
     }
 
@@ -232,7 +241,7 @@ public partial class WebServerService
         }
 
         await Task.WhenAll(closeTasks).ConfigureAwait(false);
-        ServerStatusChanged?.Invoke();
+        RaiseServerStatusChanged();
         return true;
     }
 
@@ -255,7 +264,7 @@ public partial class WebServerService
         }
         if (closeTasks.Count > 0)
             await Task.WhenAll(closeTasks).ConfigureAwait(false);
-        ServerStatusChanged?.Invoke();
+        RaiseServerStatusChanged();
         return closeTasks.Count;
     }
 

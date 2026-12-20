@@ -199,9 +199,15 @@ public sealed class SystemHealthMonitorService : IDisposable
                 summary,
                 sampledAt);
 
+            bool currentStripEnabled;
+            lock (ConfigService.StateSyncRoot)
+                currentStripEnabled = _configService.Current.EnableHealthMiniStrip;
+
+            if (Volatile.Read(ref _disposed) != 0 || (!currentStripEnabled && !forceNetworkProbe))
+                return ProcessNetworkHealthSnapshot.Empty;
+
             _current = snap;
-            if (Volatile.Read(ref _disposed) == 0)
-                RaiseHealthUpdated(snap);
+            RaiseHealthUpdated(snap);
             return snap;
         }
         finally
@@ -272,20 +278,35 @@ public sealed class SystemHealthMonitorService : IDisposable
             matched.Refresh();
             int pid = matched.Id;
             string name = matched.ProcessName;
-            TimeSpan cpuTime = matched.TotalProcessorTime;
-            double workingSetMb = matched.WorkingSet64 / (1024.0 * 1024.0);
-            double privateMb = matched.PrivateMemorySize64 / (1024.0 * 1024.0);
+            double workingSetMb = 0.0;
+            double privateMb = 0.0;
+            try { workingSetMb = matched.WorkingSet64 / (1024.0 * 1024.0); } catch { }
+            try { privateMb = matched.PrivateMemorySize64 / (1024.0 * 1024.0); } catch { }
             DateTimeOffset now = DateTimeOffset.UtcNow;
 
             double cpuPct = 0.0;
-            lock (_sync)
+            try
             {
-                if (_lastPid == pid && _lastCpuSampleUtc != default)
-                    cpuPct = ComputeCpuPercent(_lastCpuTime, cpuTime, now - _lastCpuSampleUtc, Environment.ProcessorCount);
+                TimeSpan cpuTime = matched.TotalProcessorTime;
+                lock (_sync)
+                {
+                    if (_lastPid == pid && _lastCpuSampleUtc != default)
+                        cpuPct = ComputeCpuPercent(_lastCpuTime, cpuTime, now - _lastCpuSampleUtc, Environment.ProcessorCount);
 
-                _lastPid = pid;
-                _lastCpuTime = cpuTime;
-                _lastCpuSampleUtc = now;
+                    _lastPid = pid;
+                    _lastCpuTime = cpuTime;
+                    _lastCpuSampleUtc = now;
+                }
+            }
+            catch
+            {
+                // Elevated game process may deny TotalProcessorTime when HUDnopy runs unelevated.
+                lock (_sync)
+                {
+                    _lastPid = pid;
+                    _lastCpuTime = TimeSpan.Zero;
+                    _lastCpuSampleUtc = default;
+                }
             }
 
             return (true, name, pid, cpuPct, workingSetMb, privateMb);

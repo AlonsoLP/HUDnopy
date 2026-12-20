@@ -16,7 +16,7 @@
                     <TextBlock Text="MISIONES ACTIVAS" local:UiText.Key="missionsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" />
                     <TextBlock x:Name="TxtMissionsStatus" Text="Esperando datos del Journal." Foreground="{DynamicResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,5,0,0" />
                     <TextBlock x:Name="TxtMissionsGroupedSummary" Visibility="Collapsed" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0" />
-                    <TextBlock x:Name="TxtMissionsCargoWarning" Visibility="Collapsed" Foreground="#FFB020" FontWeight="Bold" TextWrapping="Wrap" Margin="0,4,0,0" />
+                    <TextBlock x:Name="TxtMissionsCargoWarning" Visibility="Collapsed" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" TextWrapping="Wrap" Margin="0,4,0,0" />
                 </StackPanel>
                     <Border x:Name="CommunityGoalsCard" DockPanel.Dock="Bottom" Visibility="Collapsed" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10" Margin="0,12,0,0">
                         <StackPanel>
@@ -25,8 +25,8 @@
                                 <TextBlock Text="OBJETIVOS COMUNITARIOS ACTIVOS (Frontier cAPI)" local:UiText.Key="communityGoalsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
                             </DockPanel>
                             <DataGrid x:Name="GridCommunityGoals" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="220"
-                                      Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                                      AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                      Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                      AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                                       ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="Objetivo comunitario" local:TableHeader.Key="goalTitle" Binding="{Binding Title}" Width="*" MinWidth="170" />
@@ -43,11 +43,11 @@
                 <DataGrid x:Name="GridMissions"
                           AutoGenerateColumns="False"
                           IsReadOnly="True"
-                          Background="#090C10"
+                          Background="{DynamicResource HudBgBrush}"
                           Foreground="{DynamicResource HudTextBrush}"
-                          RowBackground="#0E131A"
-                          AlternatingRowBackground="#131922"
-                          BorderBrush="#22FFFFFF"
+                          RowBackground="{DynamicResource HudPanelBrush}"
+                          AlternatingRowBackground="{DynamicResource HudPanelAltBrush}"
+                          BorderBrush="{DynamicResource HudBorderBrush}"
                           HeadersVisibility="Column"
                           ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}"
                           CellStyle="{StaticResource HudDataGridCellStyle}">
@@ -72,8 +72,8 @@
                         <TextBlock x:Name="TxtPassengerCabinsSummary" Foreground="{DynamicResource HudTextBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,4" />
                         <TextBlock x:Name="TxtPassengerRiskBanner" Visibility="Collapsed" Foreground="{DynamicResource HudDangerBrush}" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" />
                         <DataGrid x:Name="GridPassengerStops" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="165"
-                                  Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                  AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                                   ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Sistema" local:TableHeader.Key="system" Binding="{Binding DestinationSystem}" Width="165" MinWidth="120" />
@@ -86,8 +86,8 @@
                     </StackPanel>
                 </Border>
                 <DataGrid x:Name="GridPassengers" AutoGenerateColumns="False" IsReadOnly="True"
-                          Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                          AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                          Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                          AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                           ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Misión" local:TableHeader.Key="mission" Binding="{Binding Type}" Width="*" MinWidth="140" />
@@ -123,19 +123,19 @@
                         </Border>
                         <WrapPanel Margin="0,0,0,8">
                             <TextBlock Text="Minerales objetivo:" local:UiText.Key="miningTargetsLabel" Foreground="{DynamicResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,6" />
-                            <TextBox x:Name="TxtMiningTargets" Width="260" MinHeight="38" Margin="0,0,8,6" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" />
+                            <TextBox x:Name="TxtMiningTargets" Width="260" MinHeight="38" Margin="0,0,8,6" Padding="6,4" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" />
                             <TextBlock Text="Mín. %:" local:UiText.Key="miningMinPctLabel" Foreground="{DynamicResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,6" />
-                            <TextBox x:Name="TxtMiningMinPercent" Width="56" MinHeight="38" MaxLength="3" local:InputConstraint.Mode="Int" local:InputConstraint.Min="1" local:InputConstraint.Max="100" Margin="0,0,8,6" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" />
+                            <TextBox x:Name="TxtMiningMinPercent" Width="56" MinHeight="38" MaxLength="3" local:InputConstraint.Mode="Int" local:InputConstraint.Min="1" local:InputConstraint.Max="100" Margin="0,0,8,6" Padding="6,4" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" />
                             <TextBlock Text="Núcleos objetivo:" local:UiText.Key="miningCoresLabel" Foreground="{DynamicResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,6" />
-                            <TextBox x:Name="TxtMiningTargetCores" Width="170" MinHeight="38" Margin="0,0,8,6" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" />
+                            <TextBox x:Name="TxtMiningTargetCores" Width="170" MinHeight="38" Margin="0,0,8,6" Padding="6,4" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" />
                             <Button x:Name="BtnSaveMiningFilter" Content="✔" local:UiText.TooltipKey="miningApplyFilter" Style="{StaticResource HudButtonStyle}" Margin="0,0,6,6" MinHeight="38" MinWidth="38" Padding="8,4" Click="BtnSaveMiningFilter_Click" />
                             <Button x:Name="BtnResetMiningSession" Content="🔄" local:UiText.TooltipKey="miningResetSession" Style="{StaticResource HudButtonStyle}" Margin="0,0,0,6" MinHeight="38" MinWidth="38" Padding="8,4" Click="BtnResetMiningSession_Click" />
                         </WrapPanel>
                         <TextBlock x:Name="TxtMiningSessionStats" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,6" />
                         <controls:SegmentedBarControl x:Name="MiningRefinedBar" Margin="0,0,0,8" Visibility="Collapsed" />
                         <DataGrid x:Name="GridMiningRefined" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="320"
-                                  Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                  AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                                   ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Mineral" local:TableHeader.Key="mineral" Binding="{Binding Mineral}" Width="*" MinWidth="140" />
@@ -161,8 +161,8 @@
                             </WrapPanel>
                             <TextBlock x:Name="TxtSpanshMiningStatus" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6" />
                             <DataGrid x:Name="GridSpanshMiningRings" AutoGenerateColumns="False" IsReadOnly="True" Visibility="Collapsed" MaxHeight="340"
-                                      Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                                      AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                      Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                      AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                                       ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}"
                                       MouseDoubleClick="GridSpanshMiningRings_MouseDoubleClick">
                                 <DataGrid.Columns>
@@ -176,23 +176,23 @@
                         </StackPanel>
                     </Border>
                 </Grid>
-                <Border x:Name="AsteroidRespawnsCard" Background="#0A0E14" BorderBrush="#22FFFFFF" BorderThickness="1" Padding="12" Margin="0,12,0,0">
+                <Border x:Name="AsteroidRespawnsCard" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
                     <StackPanel>
                         <DockPanel Margin="0,0,0,6">
                             <TextBlock x:Name="LblAsteroidRespawnTitle" DockPanel.Dock="Left" Text="ASTEROID RESPAWN TRACKER (LASER 2H / CORE 6D)" local:UiText.Key="asteroidRespawnTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
                             <TextBlock x:Name="TxtAsteroidRespawnSummary" Foreground="{DynamicResource HudMutedBrush}" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center" TextWrapping="Wrap" Margin="10,0,0,0" />
                         </DockPanel>
                         <WrapPanel Margin="0,0,0,8">
-                            <TextBox x:Name="TxtRespawnRing" Width="210" MinHeight="38" Margin="0,0,8,6" Padding="8,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" />
-                            <TextBox x:Name="TxtRespawnMineral" Width="160" MinHeight="38" Margin="0,0,8,6" Padding="8,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" />
+                            <TextBox x:Name="TxtRespawnRing" Width="210" MinHeight="38" Margin="0,0,8,6" Padding="8,4" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" />
+                            <TextBox x:Name="TxtRespawnMineral" Width="160" MinHeight="38" Margin="0,0,8,6" Padding="8,4" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" />
                             <Button x:Name="BtnMarkLaserRespawn" Content="⏱ Marcar Láser (2h)" local:UiText.Key="asteroidRespawnMarkLaserBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Click="BtnMarkLaserRespawn_Click" />
                             <Button x:Name="BtnMarkCoreRespawn" Content="💎 Marcar Núcleo (6d)" local:UiText.Key="asteroidRespawnMarkCoreBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Click="BtnMarkCoreRespawn_Click" />
                             <Button x:Name="BtnDeleteRespawn" Content="🗑 Eliminar" local:UiText.Key="asteroidRespawnDeleteBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Click="BtnDeleteRespawn_Click" />
                             <Button x:Name="BtnClearReadyRespawns" Content="🧹 Limpiar listos" local:UiText.Key="asteroidRespawnClearReadyBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,6" Click="BtnClearReadyRespawns_Click" />
                         </WrapPanel>
                         <DataGrid x:Name="GridAsteroidRespawns" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="200"
-                                  Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                  AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                                   ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Modo" local:TableHeader.Key="modeCol" Binding="{Binding ModeBadge}" Width="115" MinWidth="95" />
@@ -219,8 +219,8 @@
                 <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
                     <TextBlock x:Name="TxtColonisationSupplierStatus" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" Visibility="Collapsed" />
                     <DataGrid x:Name="GridColonisationSuppliers" AutoGenerateColumns="False" IsReadOnly="True" Visibility="Collapsed"
-                              Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                              AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                              Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                              AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                               ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}"
                               MouseDoubleClick="GridColonisationSuppliers_MouseDoubleClick">
                         <DataGrid.Columns>
@@ -234,8 +234,8 @@
                 </StackPanel>
                 <controls:SegmentedBarControl x:Name="ColonisationProgressBar" DockPanel.Dock="Top" Margin="0,0,0,8" Visibility="Collapsed" />
                 <DataGrid x:Name="GridColonisationResources" AutoGenerateColumns="False" IsReadOnly="True"
-                          Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                          AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                          Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                          AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                           ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Recurso" local:TableHeader.Key="resource" Binding="{Binding DisplayName}" Width="*" />

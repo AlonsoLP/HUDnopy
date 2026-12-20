@@ -5,9 +5,10 @@
 ## Operations (**Missions, Passengers, Mining & Colonisation**)
 
 - **Missions (`operations → missions`):** Groups active missions by destination star system, tracks expiring deadlines (`MissionExpiryWarningHours` / `MissionExpiryCriticalHours`), and hosts configurable **Aviation Pre-Flight Checklists** (`FlightChecklistService`).
-- **Passengers (`operations → passengers`):** Displays cabin manifests, VIP flags, and **Wanted Passenger** security warnings (`passenger-alert` fires cleanly by `MissionID`).
-- **Mining (`operations → mining`):**
+- **Passengers & Tourism Advisor (`operations → passengers`, `PassengerAdvisorService`):** Parses installed passenger cabins and seat counts (`ModulesInfo.json`), flags **`Wanted`** and **`Secretive`** scan risks on `DockingRequested`/`Scanned`, and groups tourist beacons/stops by destination system with expiry countdowns (`passenger-alert` fires cleanly by `MissionID`).
+- **Mining & Asteroid Respawn Tracker (`operations → mining`):**
   - **Asteroid Prospector Thresholds (`MiningProspectorEvaluator`):** Configure per-mineral yield thresholds (`Platinum:25, Osmium:15`, editable in Desktop & Web via `POST /api/mining/filter`), optional motherlode core mineral allowlists (`MiningTargetCores`), and depleted asteroid detection (`Remaining <= 0.01`). Emits live Desktop/Web verdict badges, alerts, and deduplicated `mining-prospect` COVAS announcements.
+  - **Asteroid Respawn Tracker (`AsteroidRespawnService`):** Persists per-CMDR Laser Mining (**`2 h`**) and Core Mining (**`6 d`**) ring cooldowns (`asteroid-respawns.json`), auto-capturing `AsteroidCracked` (30-min dedupe) and post-refining ring exits, plus manual marking, removal, and ready-entry cleanup (`GET/POST /api/mining/respawns`).
   - Built-in **Spansh Pristine Mining Rings** finder (8 target minerals; see [Spansh, GalNet & Galpedia](Spansh-GalNet-and-Galpedia.md)).
 - **Colonisation (`operations → colonisation`):**
   - Tracks live active Starport / Outpost Construction Depot tonnage (`MarketID`-scoped matching) and automatically subtracts onboard **Ship (`CargoInventory`) + Fleet Carrier (`CarrierCargo`)** holdings to compute net remaining `NetToBuyAmount`.
@@ -26,25 +27,31 @@
 
 ## Inventory (**Cargo, Materials, Wishlist, Backpack, Market, Outfitting & Shipyard**)
 
-- **Cargo, Smuggling Protocol & Rare Goods Route Planner (`inventory → cargo`, `SmugglingAndRareGoodsService`):**
+- **Cargo, Bulk Sales Tax Warning, Smuggling Protocol & Rare Goods (`inventory → cargo`):**
   - Separates Legal vs Stolen inventory, tracks active market demand/profit, highlights **Colonisation** requirements, and provides 1-tap **Ardent Market** profit search.
-  - **Preventive Smuggling Protocol:** Monitors stolen cargo tons, wanted passenger counts, and heatsink launcher ammo to emit preventive silent-running reminders on High/Medium security `FSDTarget` / `StartJump` and station `SupercruiseExit`.
+  - **Bulk Sales Tax Warning (`BulkSalesTaxEvaluator`):** Cross-references docked `Cargo.json` with `Market.json` (excluding Fleet Carriers and 0-demand items) to flag commodities exceeding **`25%`** (warning) or **`50%`** (critical) of station demand, emits alert **`bulk-sales-tax`**, and links 1-tap **Ardent** searches filtered by `minDemand`.
+  - **Preventive Smuggling Protocol (`SmugglingAndRareGoodsService`):** Monitors stolen cargo tons, wanted passenger counts, and heatsink launcher ammo to emit preventive silent-running reminders on High/Medium security `FSDTarget` / `StartJump` and station `SupercruiseExit`.
   - **Rare Goods Tracker (`RareGoodsCatalog`):** Persists purchased Rare Goods lots (`rare-goods.json`) per CMDR and raises an alert once distance from origin reaches the **`~160 LY` optimal sell plateau** (`/api/trade/smuggling-rares`, `/api/trade/rares/clear`).
-- **Materials (`inventory → materials`), Ship Locker / Backpack (`inventory → backpack`) & Cheatsheet:**
+- **Materials, Synthesis Advisor (`inventory → materials`), Ship Locker / Backpack (`inventory → backpack`) & Cheatsheet:**
   - Displays Raw, Manufactured, and Encoded bins (`G1–G5`) with exact bin capacities and `material-full` alerts at `100%`.
+  - **Synthesis Advisor (`SynthesisAdvisorService`):** Cross-references live materials across **18 core recipes** (FSD Jumponium 25%/50%/100%, AFMU B/S/P, Life Support O₂, SRV survival, limpets, and munitions), identifies the limiting ingredient, and warns on sparse-sector FSD reserves.
   - **Offline Material Farming Cheatsheet (`MaterialFarmingCatalog`):** Instant guidance on high-efficiency sites/signals (*Jameson Crash Site*, *Crystalline Shards*, *HGE*, *Dav's Hope*, etc.) available in Desktop, Web HUD (`/api/materials/cheatsheet`), and COVAS (`how to farm <material>`).
   - Reads live Odyssey `Backpack.json` + `ShipLocker.json` and uses **`OdysseyMaterialCatalog`** to tag items **`SAFE SELL`**, **`UNLOCK`**, **`WISHLIST`**, or **`ENG`** so **Bartender Safe-Sell** never sells Engineer unlocks or wishlist items.
 - **Market (`inventory → market`), Outfitting & Shipyard (`inventory → shipyard`):**
   - Reads docked `Market.json`, `Outfitting.json`, and `Shipyard.json` (with **EDSM Shipyard Fallback**) plus **Ardent Insight**, the **`Colonisation Only`** market toggle, and the **Spansh 4-Hop Trade Route Planner**.
+  - **Station Quick-Flip Bargains (`StationQuickFlipEvaluator`):** Highlights docked commodities priced significantly below galactic `MeanPrice` (`>=15%` or `>=2,000 CR/t` discount) scaled to free cargo capacity, paired with anti-bulk-tax Ardent buyer lookups (`minDemand >= loadTons * 4`).
+  - **Stored Modules Optimizer (`StoredModulesOptimizerService`):** Indexes `StoredModules` / cAPI data to locate engineered modules across stations and Fleet Carriers, flag the **200-slot limit** and unengineered duplicate excess, and display transfer cost & time estimates.
   - **Outfitting Build Comparator (`OutfittingBuildComparatorService`):** Decodes compressed **EDSY** (`#/I=...`), **Coriolis** (`?data=...`), raw Loadout JSON, or internal module IDs (bounded `256 KiB` GZip limit), cross-matches missing or non-engineered stock upgrades (`SafeUpgradeFamilies`, deliberately excluding D-rated Sensors/Life Support downgrades) against live station `Outfitting.json`, and raises deduplicated `outfitting-match` alerts (`/api/outfitting/compare`, `/api/outfitting/target`).
+  - **Ship Structural Integrity Tracker & 0% Paintjob Trophy Guard (`ShipIntegrityService`):** Tracks per-ship supercruise wear (`ship-integrity.json`, reducing effective hull resistance down to `70%`), intentionally ignores `RepairAll`, resets on `Repair(Item="wear")`, `Died`, or manual reset (`POST /api/ship/integrity/reset`), raises **`ship-integrity-wear`** alerts when docked, and offers a per-ship **`ProtectZeroPaintjob`** toggle (`POST /api/ship/integrity/paint-guard`) warning pilots not to repair worn 0% paint in Advanced Maintenance.
   - **Ship Autonomy (`ShipAutonomyService`):** Calculates cargo-weighted jump range, remaining full jumps, continuous EWMA `FuelMain + FuelReservoir` burn rate (paused when docked/scooping/jumping), active MW power draw, and live thermal state (`Nominal`, `SCO Overdrive`, `Silent Running`, `Overheating`) via `/api/ship/autonomy`.
-  - **Rebuy Auditor (`RebuyAuditService`):** Combines official `Loadout.Rebuy` (`ShipRebuyCost`) and onboard `CargoValueAtRiskCredits` against configurable `RebuySafetyMultiplier` to display `safe` / `warning` / `critical` insurance coverage and raise cooldown-gated `rebuy-risk` alerts (`/api/ship/rebuy`).
+  - **At-Risk Capital Counter & Rebuy Auditor (`RebuyAuditService`):** Aggregates `TotalAtRiskCredits` (rebuy + cargo + unsold cartography + unsold exobiology + combat bounties) with High-G (`>= 1.5 G`) risk flags alongside `safe` / `warning` / `critical` insurance coverage and cooldown-gated `rebuy-risk` alerts (`/api/ship/rebuy`).
 
 ---
 
-## Engineers & Curated Engineering Wishlist (`inventory → engineers`)
+## Engineers, Tech Brokers Unlock Roadmap & Wishlist (`inventory → engineers`)
 
-Track Engineer invite/unlock progress (restored automatically from the **20 most recent historical Journal files** on startup so Engineers stay populated even in Part 2+ journals) alongside HUDnopy's **Engineering Wishlist**:
+Track Engineer invite/unlock progress (restored automatically from the **20 most recent historical Journal files** on startup so Engineers stay populated even in Part 2+ journals) alongside HUDnopy's **Unlock Roadmap** and **Engineering Wishlist**:
+- **Unlock Roadmap (`UnlockRoadmapService`):** Cross-references **15 curated Bubble/Colonia/Odyssey Engineers** and **8 Guardian / Human Tech Broker recipes** against `EngineerProgress`, `MaterialsInventory`, `CargoInventory`, and `ShipLockerInventory` to surface ready-to-unlock milestones and exact missing items.
 - Evaluates missing materials across **Ship Materials + Odyssey Ship Locker + Backpack** simultaneously (supporting up to **256 wishlist entries**, target roll counts `1–300`, synchronized under `ConfigService.StateSyncRoot`).
 - Warns automatically via the **`wishlist-material`** alert whenever a prospected asteroid, mission reward, or signal drops a material you are missing!
 

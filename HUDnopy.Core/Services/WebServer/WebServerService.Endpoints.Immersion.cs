@@ -225,10 +225,28 @@ public partial class WebServerService
                     await WriteJsonAsync(context, new { ok = false, message = "Galpedia is disabled in Settings" });
                     return;
                 }
-                using var doc = await TryReadJsonBodyAsync(context);
-                string station = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "station")?.Trim() ?? "") : "";
+                var (_, _, hideLocGalp, _, _, _, _) = GetWebPrivacyFlags();
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                string station;
+                using (doc)
+                {
+                    if (!isValidBody)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, message = "Invalid JSON payload." });
+                        return;
+                    }
+                    station = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "station")?.Trim() ?? "") : "";
+                }
                 if (string.IsNullOrWhiteSpace(station))
+                {
+                    if (hideLocGalp)
+                    {
+                        await WriteJsonAsync(context, new { ok = false, message = "Hidden by Streamer Privacy mode." });
+                        return;
+                    }
                     station = _fileWatcher.State.StationName;
+                }
                 var entry = await Galpedia.LookupStationAsync(station, _configService.Current.InterfaceLanguage, context.RequestAborted);
                 await WriteJsonAsync(context, new { ok = true, entry });
             });
@@ -237,15 +255,32 @@ public partial class WebServerService
             {
                 if (_alertSpeech is null)
                 {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
                     await WriteJsonAsync(context, new { ok = false, speaking = false });
                     return;
                 }
-                using var doc = await TryReadJsonBodyAsync(context);
-                bool stop = doc is not null && GetOptionalBool(doc.RootElement, "stop") == true;
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                bool stop;
+                using (doc)
+                {
+                    if (!isValidBody)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, speaking = false, message = "Invalid JSON payload." });
+                        return;
+                    }
+                    stop = doc is not null && GetOptionalBool(doc.RootElement, "stop") == true;
+                }
                 if (stop)
                 {
                     _alertSpeech.StopSpeaking();
                     await WriteJsonAsync(context, new { ok = true, speaking = false });
+                    return;
+                }
+                var (_, _, hideLocSpeak, _, _, _, redactTts) = GetWebPrivacyFlags();
+                if (hideLocSpeak && redactTts)
+                {
+                    await WriteJsonAsync(context, new { ok = false, speaking = false, message = "Hidden by Streamer Privacy mode." });
                     return;
                 }
                 var entry = Galpedia?.CurrentEntry;
@@ -297,8 +332,18 @@ public partial class WebServerService
 
             app.MapPost("/api/alerts/dismiss", async (HttpContext context) =>
             {
-                using var doc = await TryReadJsonBodyAsync(context);
-                string? id = doc is not null ? JsonElementExtensions.GetStr(doc.RootElement, "id")?.Trim() : null;
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                string? id;
+                using (doc)
+                {
+                    if (!isValidBody)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, message = "Invalid JSON payload." });
+                        return;
+                    }
+                    id = doc is not null ? JsonElementExtensions.GetStr(doc.RootElement, "id")?.Trim() : null;
+                }
                 bool dismissed = !string.IsNullOrWhiteSpace(id)
                     ? _alertService.DismissActiveAlert(id)
                     : _alertService.DismissAllActiveAlerts() > 0;
@@ -327,9 +372,9 @@ public partial class WebServerService
                 string msg = (JsonElementExtensions.GetStr(doc.RootElement, "message") ?? "Unknown Web HUD error").Replace('\r', ' ').Replace('\n', ' ').Trim();
                 string source = (JsonElementExtensions.GetStr(doc.RootElement, "source") ?? "").Replace('\r', ' ').Replace('\n', ' ').Trim();
                 string stack = (JsonElementExtensions.GetStr(doc.RootElement, "stack") ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Trim();
-                if (msg.Length > 300) msg = msg[..300];
-                if (source.Length > 160) source = source[..160];
-                if (stack.Length > 800) stack = stack[..800];
+                msg = TruncateSafe(msg, 300);
+                source = TruncateSafe(source, 160);
+                stack = TruncateSafe(stack, 800);
 
                 AppDiagnosticsLogger.Warn(
                     "WebHUD",
@@ -370,7 +415,7 @@ public partial class WebServerService
                     lock (ConfigService.StateSyncRoot)
                         _configService.Current.AiVoiceMacros = VoiceMacroDefinition.CreateDefaults();
                     _configService.Save();
-                    VoiceMacrosUpdated?.Invoke();
+                    RaiseVoiceMacrosUpdated();
                     await WriteJsonAsync(context, new { success = true, message = "Voice macros reset." });
                     return;
                 }
@@ -394,7 +439,7 @@ public partial class WebServerService
                         return;
                     }
                     _configService.Save();
-                    VoiceMacrosUpdated?.Invoke();
+                    RaiseVoiceMacrosUpdated();
                     await WriteJsonAsync(context, new { success = true, message = "Macro removed." });
                     return;
                 }
@@ -415,6 +460,7 @@ public partial class WebServerService
                 }
 
                 bool limitReached = false;
+                bool invalidUpdateIndex = false;
                 lock (ConfigService.StateSyncRoot)
                 {
                     var list = _configService.Current.AiVoiceMacros ??= new List<VoiceMacroDefinition>();
@@ -422,14 +468,29 @@ public partial class WebServerService
                     {
                         TriggerPhrase = trigger,
                         Steps = normalizedSteps,
-                        SpokenConfirmation = confirm.Length > 200 ? confirm[..200] : confirm
+                        SpokenConfirmation = TruncateSafe(confirm, 200)
                     };
-                    if (action == "update" && index >= 0 && index < list.Count)
-                        list[index] = entry;
+                    if (action == "update")
+                    {
+                        if (index < 0 || index >= list.Count)
+                        {
+                            invalidUpdateIndex = true;
+                        }
+                        else
+                        {
+                            list[index] = entry;
+                        }
+                    }
                     else if (list.Count >= 24)
                         limitReached = true;
                     else
                         list.Add(entry);
+                }
+                if (invalidUpdateIndex)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, message = "Macro index not found." });
+                    return;
                 }
                 if (limitReached)
                 {
@@ -438,7 +499,7 @@ public partial class WebServerService
                     return;
                 }
                 _configService.Save();
-                VoiceMacrosUpdated?.Invoke();
+                RaiseVoiceMacrosUpdated();
                 await WriteJsonAsync(context, new { success = true, message = "Macro saved." });
             });
 
@@ -451,30 +512,56 @@ public partial class WebServerService
                     return;
                 }
 
-                using var doc = await TryReadJsonBodyAsync(context);
-                string scope = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "scope") ?? "session") : "session";
-                bool useAi = doc is not null &&
-                             doc.RootElement.TryGetProperty("useAi", out var aiProp) &&
-                             aiProp.ValueKind == JsonValueKind.True;
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                string scope;
+                bool useAi;
+                using (doc)
+                {
+                    if (!isValidBody)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Invalid JSON payload." });
+                        return;
+                    }
+                    scope = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "scope") ?? "session") : "session";
+                    useAi = doc is not null &&
+                            doc.RootElement.TryGetProperty("useAi", out var aiProp) &&
+                            aiProp.ValueKind == JsonValueKind.True;
+                }
 
                 var (ok, entry, msg) = await CommanderLogbook.GenerateEntryAsync(scope, useAi, context.RequestAborted);
-                _ = BroadcastStateAsync();
-                await WriteJsonAsync(context, new { success = ok, entry, message = msg }, camelCase: true);
+                var (_, _, hideLocLog, _, hideTargetsLog, hideCreditsLog, _) = GetWebPrivacyFlags();
+                bool hideLogContent = hideLocLog || hideTargetsLog || hideCreditsLog;
+                await WriteJsonAsync(context, new
+                {
+                    success = ok,
+                    entry = hideLogContent ? null : entry,
+                    message = hideLogContent && ok ? "Logbook entry saved (hidden by Streamer Privacy mode)." : msg
+                }, camelCase: true);
             });
 
             app.MapPost("/api/logbook/delete", async (HttpContext context) =>
             {
                 if (CommanderLogbook is null)
                 {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
                     await WriteJsonAsync(context, new { success = false });
                     return;
                 }
 
-                using var doc = await TryReadJsonBodyAsync(context);
-                string? id = doc is not null ? JsonElementExtensions.GetStr(doc.RootElement, "id") : null;
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                string? id;
+                using (doc)
+                {
+                    if (!isValidBody || doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Invalid JSON payload." });
+                        return;
+                    }
+                    id = JsonElementExtensions.GetStr(doc.RootElement, "id");
+                }
                 bool deleted = CommanderLogbook.DeleteEntry(id);
-                if (deleted)
-                    _ = BroadcastStateAsync();
                 await WriteJsonAsync(context, new { success = deleted });
             });
 
@@ -486,7 +573,8 @@ public partial class WebServerService
 
             app.MapGet("/api/vision/mission-board", async (HttpContext context) =>
             {
-                await WriteJsonAsync(context, new { success = true, result = SpecializedVision?.LastMissionScan }, camelCase: true);
+                var (_, _, hideLocVis, _, _, hideCreditsVis, _) = GetWebPrivacyFlags();
+                await WriteJsonAsync(context, new { success = true, result = (hideLocVis || hideCreditsVis) ? null : SpecializedVision?.LastMissionScan }, camelCase: true);
             });
 
             app.MapPost("/api/vision/mission-board", async (HttpContext context) =>
@@ -499,16 +587,20 @@ public partial class WebServerService
                 }
 
                 var (ok, summary, result) = await SpecializedVision.ScanMissionBoardAsync(speakSummary: false, context.RequestAborted).ConfigureAwait(false);
-                await WriteJsonAsync(context, new { ok, summary, result }, camelCase: true);
+                var (_, _, hideLocVis, _, _, hideCreditsVis, _) = GetWebPrivacyFlags();
+                bool hideVis = hideLocVis || hideCreditsVis;
+                await WriteJsonAsync(context, new { ok, summary = hideVis ? StreamerPrivacyService.RedactedTag : summary, result = hideVis ? null : result }, camelCase: true);
             });
 
             app.MapGet("/api/vision/pioneer-finds", async (HttpContext context) =>
             {
+                var (_, _, hideLocPio, _, _, hideCreditsPio, _) = GetWebPrivacyFlags();
+                bool hidePio = hideLocPio || hideCreditsPio;
                 await WriteJsonAsync(context, new
                 {
                     success = true,
-                    lastScan = SpecializedVision?.LastPioneerScan,
-                    items = SpecializedVision?.SavedPioneerFinds ?? Array.Empty<PioneerShopItem>()
+                    lastScan = hidePio ? null : SpecializedVision?.LastPioneerScan,
+                    items = hidePio ? Array.Empty<PioneerShopItem>() : (SpecializedVision?.SavedPioneerFinds ?? Array.Empty<PioneerShopItem>())
                 }, camelCase: true);
             });
 
@@ -522,7 +614,9 @@ public partial class WebServerService
                 }
 
                 var (ok, summary, result) = await SpecializedVision.ScanPioneerOrBartenderAsync(speakSummary: false, context.RequestAborted).ConfigureAwait(false);
-                await WriteJsonAsync(context, new { ok, summary, result }, camelCase: true);
+                var (_, _, hideLocPio, _, _, hideCreditsPio, _) = GetWebPrivacyFlags();
+                bool hidePio = hideLocPio || hideCreditsPio;
+                await WriteJsonAsync(context, new { ok, summary = hidePio ? StreamerPrivacyService.RedactedTag : summary, result = hidePio ? null : result }, camelCase: true);
             });
 
             app.MapPost("/api/vision/pioneer-share", async (HttpContext context) =>
@@ -534,8 +628,18 @@ public partial class WebServerService
                     return;
                 }
 
-                using var doc = await TryReadJsonBodyAsync(context);
-                string itemId = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "itemId") ?? "") : "";
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                string itemId;
+                using (doc)
+                {
+                    if (!isValidBody || doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, message = "Invalid JSON payload." }, camelCase: true);
+                        return;
+                    }
+                    itemId = JsonElementExtensions.GetStr(doc.RootElement, "itemId") ?? "";
+                }
                 var (ok, message) = await SpecializedVision.SharePioneerFindToDiscordAsync(itemId, context.RequestAborted).ConfigureAwait(false);
                 await WriteJsonAsync(context, new { ok, message }, camelCase: true);
             });
@@ -561,11 +665,21 @@ public partial class WebServerService
                     return;
                 }
 
-                using var doc = await TryReadJsonBodyAsync(context);
-                string action = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "") : "";
-                string profileId = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "profileId") ?? "") : "";
-                string itemId = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "itemId") ?? "") : "";
-                string label = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "label") ?? "") : "";
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                string action, profileId, itemId, label;
+                using (doc)
+                {
+                    if (!isValidBody || doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, message = "Invalid JSON payload." }, camelCase: true);
+                        return;
+                    }
+                    action = JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "";
+                    profileId = JsonElementExtensions.GetStr(doc.RootElement, "profileId") ?? "";
+                    itemId = JsonElementExtensions.GetStr(doc.RootElement, "itemId") ?? "";
+                    label = JsonElementExtensions.GetStr(doc.RootElement, "label") ?? "";
+                }
 
                 bool ok = true;
                 switch (action.Trim().ToLowerInvariant())
@@ -588,6 +702,10 @@ public partial class WebServerService
                     case "clear-custom":
                         FlightChecklist.ClearCustomItems();
                         break;
+                    default:
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, message = "Unknown checklist action." }, camelCase: true);
+                        return;
                 }
 
                 await WriteJsonAsync(context, new { ok, checklist = FlightChecklist.Current }, camelCase: true);
@@ -595,10 +713,11 @@ public partial class WebServerService
 
             app.MapGet("/api/commanders", async (HttpContext context) =>
             {
+                var (_, _, hideLocCmdr, _, hideTargetsCmdr, _, _) = GetWebPrivacyFlags();
                 await WriteJsonAsync(context, new
                 {
                     success = true,
-                    commanderProfiles = CommanderProfiles?.CurrentSnapshot ?? MultiCommanderSnapshot.Empty
+                    commanderProfiles = MaskCommanderProfiles(CommanderProfiles?.CurrentSnapshot ?? MultiCommanderSnapshot.Empty, hideLocCmdr, hideTargetsCmdr)
                 }, camelCase: true);
             });
 
@@ -611,8 +730,9 @@ public partial class WebServerService
                     return;
                 }
 
-                var snap = CommanderProfiles.ScanJournalFolder();
-                await WriteJsonAsync(context, new { ok = true, commanderProfiles = snap }, camelCase: true);
+                var snap = await Task.Run(() => CommanderProfiles.ScanJournalFolder(), context.RequestAborted).ConfigureAwait(false);
+                var (_, _, hideLocCmdr, _, hideTargetsCmdr, _, _) = GetWebPrivacyFlags();
+                await WriteJsonAsync(context, new { ok = true, commanderProfiles = MaskCommanderProfiles(snap, hideLocCmdr, hideTargetsCmdr) }, camelCase: true);
             });
 
             app.MapPost("/api/commanders/switch", async (HttpContext context) =>
@@ -624,23 +744,35 @@ public partial class WebServerService
                     return;
                 }
 
-                using var doc = await TryReadJsonBodyAsync(context);
-                string fid = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "fid") ?? "") : "";
-                var (ok, msg) = CommanderProfiles.SwitchCommander(fid);
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                string fid;
+                using (doc)
+                {
+                    if (!isValidBody || doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, message = "Invalid JSON payload." }, camelCase: true);
+                        return;
+                    }
+                    fid = JsonElementExtensions.GetStr(doc.RootElement, "fid") ?? "";
+                }
+                var (ok, msg) = await Task.Run(() => CommanderProfiles.SwitchCommander(fid), context.RequestAborted).ConfigureAwait(false);
+                var (_, _, hideLocCmdr, _, hideTargetsCmdr, _, _) = GetWebPrivacyFlags();
                 await WriteJsonAsync(context, new
                 {
                     ok,
-                    message = msg,
-                    commanderProfiles = CommanderProfiles.CurrentSnapshot
+                    message = (hideLocCmdr || hideTargetsCmdr) ? StreamerPrivacyService.RedactedTag : msg,
+                    commanderProfiles = MaskCommanderProfiles(CommanderProfiles.CurrentSnapshot, hideLocCmdr, hideTargetsCmdr)
                 }, camelCase: true);
             });
 
             app.MapGet("/api/field-notes", async (HttpContext context) =>
             {
+                var (_, _, hideLocFn, _, hideTargetsFn, _, _) = GetWebPrivacyFlags();
                 await WriteJsonAsync(context, new
                 {
                     success = true,
-                    fieldNotes = FieldNotes?.CurrentSnapshot ?? FieldNotesSnapshot.Empty
+                    fieldNotes = (hideLocFn || hideTargetsFn) ? FieldNotesSnapshot.Empty : (FieldNotes?.CurrentSnapshot ?? FieldNotesSnapshot.Empty)
                 }, camelCase: true);
             });
 
@@ -653,15 +785,27 @@ public partial class WebServerService
                     return;
                 }
 
-                using var doc = await TryReadJsonBodyAsync(context);
-                string text = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "text") ?? "") : "";
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                string text;
+                using (doc)
+                {
+                    if (!isValidBody || doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, message = "Invalid JSON payload." }, camelCase: true);
+                        return;
+                    }
+                    text = JsonElementExtensions.GetStr(doc.RootElement, "text") ?? "";
+                }
                 var (ok, note, msg) = FieldNotes.AddNote(text);
+                var (_, _, hideLocFn, _, hideTargetsFn, _, _) = GetWebPrivacyFlags();
+                bool hideFn = hideLocFn || hideTargetsFn;
                 await WriteJsonAsync(context, new
                 {
                     ok,
-                    message = msg,
-                    note,
-                    fieldNotes = FieldNotes.CurrentSnapshot
+                    message = hideFn && ok ? "Note saved." : msg,
+                    note = hideFn ? null : note,
+                    fieldNotes = hideFn ? FieldNotesSnapshot.Empty : FieldNotes.CurrentSnapshot
                 }, camelCase: true);
             });
 
@@ -674,13 +818,24 @@ public partial class WebServerService
                     return;
                 }
 
-                using var doc = await TryReadJsonBodyAsync(context);
-                string id = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "id") ?? "") : "";
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                string id;
+                using (doc)
+                {
+                    if (!isValidBody || doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, message = "Invalid JSON payload." }, camelCase: true);
+                        return;
+                    }
+                    id = JsonElementExtensions.GetStr(doc.RootElement, "id") ?? "";
+                }
                 bool ok = FieldNotes.DeleteNote(id);
+                var (_, _, hideLocFn, _, hideTargetsFn, _, _) = GetWebPrivacyFlags();
                 await WriteJsonAsync(context, new
                 {
                     ok,
-                    fieldNotes = FieldNotes.CurrentSnapshot
+                    fieldNotes = (hideLocFn || hideTargetsFn) ? FieldNotesSnapshot.Empty : FieldNotes.CurrentSnapshot
                 }, camelCase: true);
             });
 
@@ -693,9 +848,20 @@ public partial class WebServerService
                     return;
                 }
 
-                using var doc = await TryReadJsonBodyAsync(context);
-                string action = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "play") : "play";
-                int? idx = doc is not null ? JsonElementExtensions.GetInt(doc.RootElement, "index") : null;
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                string action;
+                int? idx;
+                using (doc)
+                {
+                    if (!isValidBody)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, message = "Invalid JSON payload." }, camelCase: true);
+                        return;
+                    }
+                    action = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "play") : "play";
+                    idx = doc is not null ? JsonElementExtensions.GetInt(doc.RootElement, "index") : null;
+                }
 
                 var (ok, msg) = action.Trim().ToLowerInvariant() switch
                 {
@@ -723,8 +889,18 @@ public partial class WebServerService
                     return;
                 }
 
-                using var doc = await TryReadJsonBodyAsync(context);
-                string cueId = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "cueId") ?? "") : "";
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                string cueId;
+                using (doc)
+                {
+                    if (!isValidBody || doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, message = "Invalid JSON payload." }, camelCase: true);
+                        return;
+                    }
+                    cueId = JsonElementExtensions.GetStr(doc.RootElement, "cueId") ?? "";
+                }
                 bool ok = CockpitSoundboard.PreviewCue(cueId);
                 await WriteJsonAsync(context, new
                 {
@@ -742,10 +918,20 @@ public partial class WebServerService
                     return;
                 }
 
-                using var doc = await TryReadJsonBodyAsync(context);
-                bool enabled = doc is not null && GetOptionalBool(doc.RootElement, "enabled") is bool b
-                    ? b
-                    : !CockpitSoundboard.CurrentSnapshot.Enabled;
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                bool enabled;
+                using (doc)
+                {
+                    if (!isValidBody)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, message = "Invalid JSON payload." }, camelCase: true);
+                        return;
+                    }
+                    enabled = doc is not null && GetOptionalBool(doc.RootElement, "enabled") is bool b
+                        ? b
+                        : !CockpitSoundboard.CurrentSnapshot.Enabled;
+                }
                 CockpitSoundboard.SetEnabled(enabled);
                 await WriteJsonAsync(context, new
                 {
@@ -831,20 +1017,6 @@ public partial class WebServerService
                 }, camelCase: true);
             });
 
-            app.MapGet("/api/journals/archive/preview", async (HttpContext context) =>
-            {
-                var archiver = JournalArchiver;
-                if (archiver is null)
-                {
-                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-                    await WriteJsonAsync(context, new { ok = false }, camelCase: true);
-                    return;
-                }
-
-                var preview = await Task.Run(() => archiver.PreviewArchive(), context.RequestAborted);
-                await WriteJsonAsync(context, new { ok = true, preview }, camelCase: true);
-            });
-
             app.MapPost("/api/journals/archive/run", async (HttpContext context) =>
             {
                 var archiver = JournalArchiver;
@@ -857,7 +1029,8 @@ public partial class WebServerService
 
                 var result = await archiver.ArchiveOldJournalsAsync(ct: context.RequestAborted);
                 var preview = await Task.Run(() => archiver.PreviewArchive(), context.RequestAborted);
-                await WriteJsonAsync(context, new { ok = result.Success, result, preview }, camelCase: true);
+                var safePreview = preview with { ArchiveDirectory = string.IsNullOrWhiteSpace(preview.ArchiveDirectory) ? "" : Path.GetFileName(preview.ArchiveDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) };
+                await WriteJsonAsync(context, new { ok = result.Success, result, preview = safePreview }, camelCase: true);
             });
 
             app.MapPost("/api/journals/archive/restore", async (HttpContext context) =>
@@ -884,7 +1057,8 @@ public partial class WebServerService
                 if (!result.Success)
                     context.Response.StatusCode = StatusCodes.Status400BadRequest;
                 var preview = await Task.Run(() => archiver.PreviewArchive(), context.RequestAborted);
-                await WriteJsonAsync(context, new { ok = result.Success, result, preview }, camelCase: true);
+                var safePreview = preview with { ArchiveDirectory = string.IsNullOrWhiteSpace(preview.ArchiveDirectory) ? "" : Path.GetFileName(preview.ArchiveDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) };
+                await WriteJsonAsync(context, new { ok = result.Success, result, preview = safePreview }, camelCase: true);
             });
 
 
@@ -918,13 +1092,15 @@ public partial class WebServerService
                     ? await svc.SendQuickReplyByIdAsync(presetId, context.RequestAborted).ConfigureAwait(false)
                     : await svc.SendCustomChatAsync(channel, message ?? "", context.RequestAborted).ConfigureAwait(false);
 
-                bool maskSender = _streamerPrivacy?.IsActiveForSurface("web") == true &&
-                                  _streamerPrivacy.GetSettings().HideTargetsAndCmdr;
+                var (commsPrivacy, commsPrivacyActive, hideLocComms, hideCarrierComms, hideTargetsComms, _, _) = GetWebPrivacyFlags();
+                string safeCommsStatus = commsPrivacyActive
+                    ? StreamerPrivacyService.RedactFreeText(status, _fileWatcher.State, commsPrivacy, "web")
+                    : status;
                 await WriteJsonAsync(context, new
                 {
                     success = ok,
-                    message = status,
-                    commsHub = svc.GetSnapshot(maskSender, _fileWatcher.State)
+                    message = safeCommsStatus,
+                    commsHub = svc.GetSnapshot(hideTargetsComms, _fileWatcher.State, maskBody: hideLocComms || hideCarrierComms)
                 }, camelCase: true);
             });
 
@@ -983,10 +1159,8 @@ public partial class WebServerService
                 if (!string.IsNullOrWhiteSpace(addMessage))
                     svc.SaveQuickReplyPreset(null, addLabel ?? "", addChannel ?? "/l", addMessage, addVoiceTrigger);
 
-                OnBroadcastRequested();
-                bool maskSender = _streamerPrivacy?.IsActiveForSurface("web") == true &&
-                                  _streamerPrivacy.GetSettings().HideTargetsAndCmdr;
-                await WriteJsonAsync(context, new { success = true, commsHub = svc.GetSnapshot(maskSender, _fileWatcher.State) }, camelCase: true);
+                var (_, _, hideLocCommsS, hideCarrierCommsS, hideTargetsCommsS, _, _) = GetWebPrivacyFlags();
+                await WriteJsonAsync(context, new { success = true, commsHub = svc.GetSnapshot(hideTargetsCommsS, _fileWatcher.State, maskBody: hideLocCommsS || hideCarrierCommsS) }, camelCase: true);
             });
 
             app.MapPost("/api/screenshots/discovery-card", async (HttpContext context) =>
@@ -999,8 +1173,15 @@ public partial class WebServerService
                 }
 
                 bool shareDiscord = false;
-                using (var doc = await TryReadJsonBodyAsync(context))
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                using (doc)
                 {
+                    if (!isValidBody)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, ok = false, message = "Invalid JSON payload." }, camelCase: true);
+                        return;
+                    }
                     if (doc is not null && doc.RootElement.ValueKind == JsonValueKind.Object &&
                         doc.RootElement.TryGetProperty("shareDiscord", out var sd) &&
                         sd.ValueKind == JsonValueKind.True)
@@ -1009,8 +1190,8 @@ public partial class WebServerService
                     }
                 }
 
-                var privacy = _streamerPrivacy;
-                bool hideInfo = privacy?.IsActiveForSurface("web") == true;
+                var (_, _, hideLocCard, _, hideTargetsCard, _, _) = GetWebPrivacyFlags();
+                bool hideInfo = hideLocCard || hideTargetsCard;
                 string accent = _configService.ResolveActiveColorPalette().AccentHex;
                 var result = await ScreenshotManager.GenerateDiscoveryCardAsync(
                     sourceImagePath: null,
@@ -1018,12 +1199,21 @@ public partial class WebServerService
                     accentHex: accent,
                     shareToDiscord: shareDiscord,
                     ct: context.RequestAborted).ConfigureAwait(false);
+                var safeResult = result with { OutputPath = "" };
                 OnBroadcastRequested();
-                await WriteJsonAsync(context, new { success = result.Success, ok = result.Success, discoveryCard = result }, camelCase: true);
+                await WriteJsonAsync(context, new { success = safeResult.Success, ok = safeResult.Success, discoveryCard = safeResult }, camelCase: true);
             });
 
             app.MapGet("/api/screenshots/discovery-card/latest", async (HttpContext context) =>
             {
+                var (_, privacyActiveCard, hideLocCardLatest, _, hideTargetsCardLatest, _, _) = GetWebPrivacyFlags();
+                if (privacyActiveCard && (hideLocCardLatest || hideTargetsCardLatest) &&
+                    ScreenshotManager?.LastDiscoveryCardHiddenSensitive != true)
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+
                 string cardPath = ScreenshotManager?.LastDiscoveryCardPath ?? "";
                 if (string.IsNullOrWhiteSpace(cardPath) ||
                     !File.Exists(cardPath) ||
@@ -1035,7 +1225,7 @@ public partial class WebServerService
 
                 context.Response.StatusCode = StatusCodes.Status200OK;
                 context.Response.ContentType = "image/png";
-                context.Response.Headers["Content-Disposition"] = $"inline; filename=\"{Path.GetFileName(cardPath)}\"";
+                context.Response.Headers["Content-Disposition"] = "inline; filename=\"hudnopy-discovery-card.png\"";
                 await context.Response.SendFileAsync(cardPath, context.RequestAborted);
             });
 
@@ -1051,8 +1241,15 @@ public partial class WebServerService
                 bool reset = false;
                 bool? enabled = null;
                 bool? speakTts = null;
-                using (var doc = await TryReadJsonBodyAsync(context))
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                using (doc)
                 {
+                    if (!isValidBody)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, ok = false, message = "Invalid JSON payload." }, camelCase: true);
+                        return;
+                    }
                     if (doc is not null && doc.RootElement.ValueKind == JsonValueKind.Object)
                     {
                         var r = doc.RootElement;

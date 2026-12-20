@@ -29,6 +29,7 @@ public sealed class FieldNotesService : ICommanderScopedService
 {
     private const int MaxNotes = 500;
     private const int MaxNoteLength = 500;
+    private const long MaxPersistedBytes = 4 * 1024 * 1024;
 
     private readonly EliteFileWatcherService _watcher;
     private readonly Lock _sync = new();
@@ -130,14 +131,13 @@ public sealed class FieldNotesService : ICommanderScopedService
     /// <summary>
     /// Pins a new field note automatically tagged with live system, body, and surface Lat/Lon if available.
     /// </summary>
-    public (bool Ok, FieldNoteItem? Note, string Message) AddNote(string? text)
+    public (bool Ok, FieldNoteItem? Note, string Message) AddNote(string? text, bool hideSensitiveLocation = false)
     {
         string clean = (text ?? "").Trim();
         if (string.IsNullOrWhiteSpace(clean))
             return (false, null, "Note text cannot be empty.");
 
-        if (clean.Length > MaxNoteLength)
-            clean = clean[..MaxNoteLength].TrimEnd();
+        clean = TruncateSafe(clean, MaxNoteLength).TrimEnd();
 
         var state = _watcher.State;
         string sys = state is not null && !string.IsNullOrWhiteSpace(state.CurrentSystem) && state.CurrentSystem != "---"
@@ -180,8 +180,12 @@ public sealed class FieldNotesService : ICommanderScopedService
 
         PublishSnapshot(snap);
 
-        var createdItem = snap.Notes.FirstOrDefault(n => string.Equals(n.Id, entry.Id, StringComparison.Ordinal));
-        string loc = createdItem?.LocationDisplay ?? sys;
+        var createdItem = snap.Notes.Count > 0 && string.Equals(snap.Notes[0].Id, entry.Id, StringComparison.Ordinal)
+            ? snap.Notes[0]
+            : snap.Notes.FirstOrDefault(n => string.Equals(n.Id, entry.Id, StringComparison.Ordinal));
+        string loc = hideSensitiveLocation
+            ? StreamerPrivacyService.RedactedTag
+            : (createdItem?.LocationDisplay ?? sys);
         return (true, createdItem, $"Pinned field note at {loc}.");
     }
 
@@ -216,14 +220,15 @@ public sealed class FieldNotesService : ICommanderScopedService
     }
 
     /// <summary>Builds a concise voice summary of recent pinned notes for COVAS queries.</summary>
-    public string BuildVoiceSummary()
+    public string BuildVoiceSummary(bool hideSensitiveLocation = false)
     {
         var snap = CurrentSnapshot;
         if (snap.TotalCount == 0)
             return "No field notes pinned for the current commander.";
 
         var latest = snap.Notes[0];
-        return $"You have {snap.TotalCount} field note(s). Latest at {latest.LocationDisplay}: {latest.NoteText}";
+        string loc = hideSensitiveLocation ? StreamerPrivacyService.RedactedTag : latest.LocationDisplay;
+        return $"You have {snap.TotalCount} field note(s). Latest at {loc}: {latest.NoteText}";
     }
 
     private FieldNotesSnapshot BuildSnapshotLocked()
@@ -267,17 +272,18 @@ public sealed class FieldNotesService : ICommanderScopedService
 
     private FieldNotesPersistenceDto SnapshotPersistenceLocked() => new()
     {
-        Notes = _notes.Select(n => new FieldNotePersistedItem
-        {
-            Id = n.Id,
-            CreatedUtc = n.CreatedUtc,
-            StarSystem = n.StarSystem,
-            BodyName = n.BodyName,
-            Latitude = n.Latitude,
-            Longitude = n.Longitude,
-            NoteText = n.NoteText
-        }).ToList()
+        Notes = new List<FieldNotePersistedItem>(_notes)
     };
+
+    private static string TruncateSafe(string text, int maxLength)
+    {
+        if (text.Length <= maxLength)
+            return text;
+        int len = maxLength;
+        if (len > 0 && char.IsHighSurrogate(text[len - 1]))
+            len--;
+        return text[..len];
+    }
 
     private static List<FieldNotePersistedItem> ReadNotesFromPath(string path)
     {
@@ -286,6 +292,13 @@ public sealed class FieldNotesService : ICommanderScopedService
         {
             if (!File.Exists(path))
                 return loaded;
+
+            var fi = new FileInfo(path);
+            if (fi.Length > MaxPersistedBytes)
+            {
+                AppDiagnosticsLogger.Warn("FieldNotes", $"Skipping oversized field-notes.json ({fi.Length} bytes).");
+                return loaded;
+            }
 
             string json = File.ReadAllText(path, Encoding.UTF8);
             var dto = JsonSerializer.Deserialize(json, CoreJsonContext.Default.FieldNotesPersistenceDto);
@@ -299,9 +312,7 @@ public sealed class FieldNotesService : ICommanderScopedService
                 if (n is null || string.IsNullOrWhiteSpace(n.NoteText))
                     continue;
 
-                string cleanText = n.NoteText.Trim();
-                if (cleanText.Length > MaxNoteLength)
-                    cleanText = cleanText[..MaxNoteLength].TrimEnd();
+                string cleanText = TruncateSafe(n.NoteText.Trim(), MaxNoteLength).TrimEnd();
 
                 string id = !string.IsNullOrWhiteSpace(n.Id) ? n.Id.Trim() : Guid.NewGuid().ToString("N")[..12];
                 string sys = string.IsNullOrWhiteSpace(n.StarSystem) ? "Unknown System" : n.StarSystem.Trim();
@@ -344,13 +355,13 @@ public sealed class FieldNotesService : ICommanderScopedService
     private static string ResolveInitialDirectory(ConfigService configService, string? overrideDir)
     {
         if (!string.IsNullOrWhiteSpace(overrideDir))
-            return overrideDir.Trim();
+            return Path.GetFullPath(overrideDir.Trim());
 
         string? cfgDir = Path.GetDirectoryName(configService.ConfigFilePath);
         if (!string.IsNullOrWhiteSpace(cfgDir))
-            return cfgDir;
+            return Path.GetFullPath(cfgDir);
 
-        return HttpClientHeaderDefaults.GetLocalDataPath("FieldNotes");
+        return Path.GetFullPath(HttpClientHeaderDefaults.GetLocalDataPath("FieldNotes"));
     }
 
     private void PublishSnapshot(FieldNotesSnapshot snap)

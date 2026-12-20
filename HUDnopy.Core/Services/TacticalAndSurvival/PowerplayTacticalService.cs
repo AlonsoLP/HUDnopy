@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/PowerplayTacticalService.cs
+// File:        Services/TacticalAndSurvival/PowerplayTacticalService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -96,9 +96,9 @@ public sealed class PowerplayTacticalService : IDisposable
             ? 0
             : Math.Max(1, Math.Max(currentRank, derivedRank));
 
-        int nextRank = effectiveRank <= 0 ? 2 : effectiveRank + 1;
+        int nextRank = effectiveRank <= 0 ? 2 : (effectiveRank == int.MaxValue ? int.MaxValue : effectiveRank + 1);
         long floorMerits = ThresholdForRank(Math.Max(1, effectiveRank));
-        long nextRankMerits = ThresholdForRank(nextRank);
+        long nextRankMerits = effectiveRank == int.MaxValue ? clampedMerits : ThresholdForRank(nextRank);
         long meritsToNext = Math.Max(0, nextRankMerits - clampedMerits);
         long tierSpan = Math.Max(1, nextRankMerits - floorMerits);
         double progressPct = Math.Clamp(Math.Round((clampedMerits - floorMerits) * 100.0 / tierSpan, 1), 0.0, 100.0);
@@ -265,19 +265,15 @@ public sealed class PowerplayTacticalService : IDisposable
         };
     }
 
-    public void ResetSession()
+    public PowerplayTacticalSnapshot GetSnapshot(bool hideLocation)
     {
-        PowerplayTacticalSnapshot snapshot;
-        lock (_syncLock)
+        var snap = Volatile.Read(ref _current);
+        if (!hideLocation || string.IsNullOrWhiteSpace(snap.CurrentSystem.SystemName))
+            return snap;
+        return snap with
         {
-            if (Volatile.Read(ref _disposed) != 0)
-                return;
-            _sessionMerits = 0;
-            _sessionStartedUtc = null;
-            snapshot = BuildSnapshotLocked(DateTimeOffset.UtcNow);
-            Volatile.Write(ref _current, snapshot);
-        }
-        SnapshotUpdated?.Invoke(snapshot);
+            CurrentSystem = snap.CurrentSystem with { SystemName = StreamerPrivacyService.RedactedTag }
+        };
     }
 
     /// <summary>
@@ -302,7 +298,7 @@ public sealed class PowerplayTacticalService : IDisposable
             snapshot = BuildSnapshotLocked(DateTimeOffset.UtcNow);
             Volatile.Write(ref _current, snapshot);
         }
-        SnapshotUpdated?.Invoke(snapshot);
+        PublishSnapshot(snapshot);
     }
 
     public string BuildCopilotContextSummary()
@@ -376,8 +372,8 @@ public sealed class PowerplayTacticalService : IDisposable
                         string toPower = JsonElementExtensions.GetStr(data, "ToPower") ?? "";
                         if (!string.IsNullOrWhiteSpace(toPower))
                             _pledgedPower = toPower;
-                        _rank = JsonElementExtensions.GetInt(data, "Rank") ?? 1;
-                        _totalMerits = JsonElementExtensions.GetLong(data, "Merits") ?? 0;
+                        _rank = Math.Max(0, JsonElementExtensions.GetInt(data, "Rank") ?? 1);
+                        _totalMerits = Math.Max(0, JsonElementExtensions.GetLong(data, "Merits") ?? 0);
                         _timePledgedSeconds = 0;
                         _sessionMerits = 0;
                         _weeklyCycleMerits = 0;
@@ -433,7 +429,7 @@ public sealed class PowerplayTacticalService : IDisposable
                         int? under = JsonElementExtensions.GetInt(data, "PowerplayStateUndermining");
                         string economy = JsonElementExtensions.GetStr(data, "SystemEconomy_Localised")
                             ?? JsonElementExtensions.GetStr(data, "SystemEconomy")
-                            ?? _currentEconomy;
+                            ?? "";
                         _currentEconomy = economy;
 
                         string conflict = ParseConflictSummary(data);
@@ -468,7 +464,18 @@ public sealed class PowerplayTacticalService : IDisposable
         }
 
         if (updated is not null && Volatile.Read(ref _disposed) == 0)
-            SnapshotUpdated?.Invoke(updated);
+            PublishSnapshot(updated);
+    }
+
+    private void PublishSnapshot(PowerplayTacticalSnapshot snapshot)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        foreach (var handler in Delegate.EnumerateInvocationList(SnapshotUpdated))
+        {
+            try { handler(snapshot); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("PowerplayTactical", $"Snapshot subscriber failed: {ex.Message}"); }
+        }
     }
 
     private void EnsureActiveCycleLocked(DateTimeOffset evtUtc)

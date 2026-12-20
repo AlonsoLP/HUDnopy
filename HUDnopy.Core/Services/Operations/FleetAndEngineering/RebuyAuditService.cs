@@ -28,11 +28,42 @@ public sealed class RebuyAuditService : IDisposable
     private readonly Lock _syncLock = new();
 
     private RebuyAuditSnapshot _current = RebuyAuditSnapshot.Empty;
+    private RebuyInputKey? _lastInputs;
     private string _lastAlertKey = "";
     private DateTimeOffset _lastAlertUtc = DateTimeOffset.MinValue;
     private int _disposed;
 
+    private readonly record struct RebuyInputKey(
+        long Credits,
+        long RebuyCost,
+        int MinMult,
+        long CargoValue,
+        long CartoValue,
+        long ExoValue,
+        long BountiesValue,
+        double GravityG);
+
     public RebuyAuditSnapshot Current => Volatile.Read(ref _current);
+
+    public RebuyAuditSnapshot GetSnapshot(bool hideCredits)
+    {
+        var snap = Volatile.Read(ref _current);
+        if (!hideCredits)
+            return snap;
+        return snap with
+        {
+            Credits = 0,
+            RebuyCost = 0,
+            CoverageRatio = 0,
+            CargoValueAtRisk = 0,
+            CartographyAtRisk = 0,
+            ExobiologyAtRisk = 0,
+            BountiesAtRisk = 0,
+            TotalAtRiskCredits = 0,
+            SummaryText = StreamerPrivacyService.RedactedTag,
+            AtRiskSummary = StreamerPrivacyService.RedactedTag
+        };
+    }
 
     /// <summary>
     /// Raised outside internal locks whenever the rebuy audit snapshot updates.
@@ -92,8 +123,8 @@ public sealed class RebuyAuditService : IDisposable
         long safeCarto = Math.Max(0, cartographyAtRisk);
         long safeExo = Math.Max(0, exobiologyAtRisk);
         long safeBounties = Math.Max(0, bountiesAtRisk);
-        long totalAtRisk = safeRebuy + safeCargo + safeCarto + safeExo + safeBounties;
-        bool highGravWarn = approachGravityG is >= 1.5 && totalAtRisk >= 10_000_000;
+        long totalAtRisk = SaturatingAdd(safeRebuy, safeCargo, safeCarto, safeExo, safeBounties);
+        bool highGravWarn = approachGravityG is double g && double.IsFinite(g) && g >= 1.5 && totalAtRisk >= 10_000_000;
 
         string gravSuffix = highGravWarn
             ? string.Create(CultureInfo.InvariantCulture, $" · ⚠ High-G ({approachGravityG!.Value:0.0}G)")
@@ -165,6 +196,20 @@ public sealed class RebuyAuditService : IDisposable
 
         lock (_syncLock)
         {
+            double gravKey = state.ApproachBodyGravityG is double g && double.IsFinite(g) ? g : double.NaN;
+            var key = new RebuyInputKey(
+                state.Credits,
+                state.ShipRebuyCost,
+                minMult,
+                state.CargoValueAtRiskCredits,
+                state.UnsoldCartographyCredits,
+                state.UnsoldExobiologyCredits,
+                state.CombatSession.PendingCredits,
+                gravKey);
+            if (!allowAlert && _lastInputs.HasValue && _lastInputs.Value.Equals(key))
+                return _current;
+
+            _lastInputs = key;
             var prev = _current;
             snap = Evaluate(
                 state.Credits,
@@ -196,11 +241,29 @@ public sealed class RebuyAuditService : IDisposable
         if (Volatile.Read(ref _disposed) == 0)
         {
             if (snapshotChanged)
-                SnapshotUpdated?.Invoke(snap);
+            {
+                foreach (var handler in Delegate.EnumerateInvocationList(SnapshotUpdated))
+                {
+                    try { handler(snap); }
+                    catch (Exception ex) { AppDiagnosticsLogger.Warn("RebuyAudit", $"Snapshot subscriber failed: {ex.Message}"); }
+                }
+            }
             if (shouldAlert)
-                RiskDetected?.Invoke(snap);
+            {
+                foreach (var handler in Delegate.EnumerateInvocationList(RiskDetected))
+                {
+                    try { handler(snap); }
+                    catch (Exception ex) { AppDiagnosticsLogger.Warn("RebuyAudit", $"RiskDetected subscriber failed: {ex.Message}"); }
+                }
+            }
         }
         return snap;
+    }
+
+    private static long SaturatingAdd(long a, long b, long c, long d, long e)
+    {
+        decimal sum = (decimal)a + b + c + d + e;
+        return sum >= long.MaxValue ? long.MaxValue : (long)sum;
     }
 
     private void OnShipStateUpdated(ShipState _)

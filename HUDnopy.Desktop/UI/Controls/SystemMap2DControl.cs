@@ -28,7 +28,6 @@ namespace HUDnopy.UI.Controls;
 /// </summary>
 public sealed class SystemMap2DControl : Border
 {
-    private static readonly SolidColorBrush BgBrush = CreateFrozenBrush(255, 8, 11, 16);
     private static readonly SolidColorBrush SpineBrush = CreateFrozenBrush(85, 255, 255, 255);
     private static readonly SolidColorBrush LeftTreeBrush = CreateFrozenBrush(145, 226, 232, 240);
     private static readonly SolidColorBrush BracketBrush = CreateFrozenBrush(145, 255, 195, 75);
@@ -118,15 +117,19 @@ public sealed class SystemMap2DControl : Border
         return col;
     }
 
+    private const int MaxBrushCacheEntries = 256;
+
     private static SolidColorBrush GetAlphaBrush(System.Windows.Media.Color c, byte alpha)
     {
         uint key = ((uint)alpha << 24) | ((uint)c.R << 16) | ((uint)c.G << 8) | c.B;
+        if (AlphaBrushCache.Count >= MaxBrushCacheEntries && !AlphaBrushCache.ContainsKey(key))
+            AlphaBrushCache.Clear();
         return AlphaBrushCache.GetOrAdd(key, k => CreateFrozenBrush((byte)(k >> 24), (byte)(k >> 16), (byte)(k >> 8), (byte)k));
     }
 
     public SystemMap2DControl()
     {
-        Background = BgBrush;
+        SetResourceReference(BackgroundProperty, "HudBgBrush");
         BorderThickness = new Thickness(1);
         SetResourceReference(BorderBrushProperty, "HudBorderBrush");
         Padding = new Thickness(8);
@@ -152,6 +155,8 @@ public sealed class SystemMap2DControl : Border
         _lastSystemName = systemName;
         if (bodies is null || bodies.Count == 0)
         {
+            _pressPoint = null;
+            _pressedBody = null;
             _canvas.Children.Clear();
             _canvas.Width = double.NaN;
             _canvas.Height = 150;
@@ -215,6 +220,8 @@ public sealed class SystemMap2DControl : Border
 
         var layout = SystemMapLayoutBuilder.Build(bodies, systemName);
         var nodes = layout.Nodes;
+        _pressPoint = null;
+        _pressedBody = null;
         _canvas.Children.Clear();
         if (_isOrreryMode)
         {
@@ -603,7 +610,10 @@ public sealed class SystemMap2DControl : Border
             Canvas.SetLeft(starOrb, sx - sr);
             Canvas.SetTop(starOrb, sy - sr);
             _canvas.Children.Add(starOrb);
-            AddInteractiveHitTarget(sx, sy, Math.Max(38, sr * 2), $"{star.Body.BodyName} ({star.Body.BodyType})", star.Body);
+            string starTip = $"{star.Body.BodyName} ({star.Body.BodyType}) [{star.Body.DataSource}]";
+            if (!string.IsNullOrWhiteSpace(star.StationsSummary))
+                starTip += $"\n⬡ {star.StationsSummary}";
+            AddInteractiveHitTarget(sx, sy, Math.Max(32, sr * 2.2), starTip, star.Body);
         }
 
         double maxOrbit = Math.Min(w, h) * 0.44;
@@ -671,7 +681,10 @@ public sealed class SystemMap2DControl : Border
                 Canvas.SetTop(bioRing, py - pr - 3.5);
                 _canvas.Children.Add(bioRing);
             }
-            AddInteractiveHitTarget(px, py, 38, $"{p.Body.BodyName} ({p.Body.BodyType})", p.Body);
+            string planetTip = $"{p.Body.BodyName} ({p.Body.BodyType}) [{p.Body.DataSource}]";
+            if (!string.IsNullOrWhiteSpace(p.StationsSummary))
+                planetTip += $"\n⬡ {p.StationsSummary}";
+            AddInteractiveHitTarget(px, py, Math.Max(26, pr * 2.4), planetTip, p.Body);
         }
 
         // Render moons & sub-moons in ascending IndentLevel order so parent coordinates resolve cleanly
@@ -704,7 +717,11 @@ public sealed class SystemMap2DControl : Border
             Canvas.SetLeft(mOrb, mx - halfSize);
             Canvas.SetTop(mOrb, my - halfSize);
             _canvas.Children.Add(mOrb);
-            AddInteractiveHitTarget(mx, my, 38, $"{m.Body.BodyName} ({m.Body.BodyType})", m.Body);
+            double moonHit = m.IndentLevel > 1 ? 12.0 : 16.0;
+            string moonTip = $"{m.Body.BodyName} ({m.Body.BodyType}) [{m.Body.DataSource}]";
+            if (!string.IsNullOrWhiteSpace(m.StationsSummary))
+                moonTip += $"\n⬡ {m.StationsSummary}";
+            AddInteractiveHitTarget(mx, my, moonHit, moonTip, m.Body);
         }
     }
 
@@ -846,6 +863,8 @@ public sealed class SystemMap2DControl : Border
     {
         if (string.IsNullOrWhiteSpace(hex))
             return FallbackGrayBrush;
+        if (ParsedBrushCache.Count >= MaxBrushCacheEntries && !ParsedBrushCache.ContainsKey(hex))
+            ParsedBrushCache.Clear();
         return ParsedBrushCache.GetOrAdd(hex, static h =>
         {
             try

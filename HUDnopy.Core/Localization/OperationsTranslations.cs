@@ -28,7 +28,7 @@ internal static class OperationsTranslations
     {
         var text = ForLanguage(language);
         if (!expiry.HasValue) return text["noExpiry"];
-        TimeSpan remaining = expiry.Value - DateTimeOffset.Now;
+        TimeSpan remaining = expiry.Value - DateTimeOffset.UtcNow;
         if (remaining <= TimeSpan.Zero) return text["expired"];
         if (remaining.TotalDays >= 1) return $"{(int)remaining.TotalDays} {text["days"]} {remaining.Hours} {text["hours"]}";
         if (remaining.TotalHours >= 1) return $"{(int)remaining.TotalHours} {text["hours"]} {remaining.Minutes} {text["minutes"]}";
@@ -46,6 +46,8 @@ internal static class OperationsTranslations
 
     public static string BackpackType(BackpackItem item, string language)
     {
+        if (string.IsNullOrWhiteSpace(item.Type))
+            return "";
         string? key = item.Type.ToUpperInvariant() switch
         {
             "ITEM" or "ITEMS" => "backpackItems",
@@ -72,7 +74,9 @@ internal static class OperationsTranslations
         var text = ForLanguage(language);
         if (!timestamp.HasValue) return text[unavailableKey];
         var culture = LanguageCatalog.GetCulture(language);
-        string location = string.Join(" · ", new[] { station, system }.Where(value => !string.IsNullOrWhiteSpace(value)));
+        bool hasStation = !string.IsNullOrWhiteSpace(station);
+        bool hasSystem = !string.IsNullOrWhiteSpace(system);
+        string location = hasStation && hasSystem ? $"{station} · {system}" : hasStation ? station : hasSystem ? system : "";
         string formatted = string.Format(culture, text["snapshotStatus"], Expiry(timestamp, language));
         return location.Length == 0 ? formatted : $"{location} · {formatted}";
     }

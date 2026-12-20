@@ -9,6 +9,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -29,6 +30,13 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
     public const string FileName = "cadet-milestones.json";
     public const int TotalMilestonesCatalog = 16;
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+    private static readonly FrozenSet<string> ValidMilestoneIds = new[]
+    {
+        "first-undock", "first-fsd-jump", "first-fuel-scoop", "first-overheat",
+        "first-interdiction", "first-high-g", "first-shields-down", "first-hull-damage",
+        "first-fss-scan", "first-dss-map", "first-docking-granted", "first-docked",
+        "first-crime", "first-canopy-breach", "first-srv-deploy", "first-low-fuel"
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private sealed record CadetStateRecord(
         HashSet<string> CompletedIds,
@@ -82,24 +90,15 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
         CadetStateRecord? adoptSnapshot = null;
         lock (_ioLock)
         {
-            var loaded = File.Exists(targetPath) ? ReadFromDisk(targetPath) : null;
+            var loaded = File.Exists(targetPath) ? ReadFromDiskUnsafe(targetPath) : null;
             lock (_syncLock)
             {
                 _storagePath = targetPath;
                 if (loaded is not null)
                 {
-                    _completed.Clear();
-                    if (loaded.CompletedIds is not null)
-                    {
-                        foreach (var id in loaded.CompletedIds)
-                        {
-                            if (!string.IsNullOrWhiteSpace(id))
-                                _completed.Add(id);
-                        }
-                    }
-                    _recentTips.Clear();
-                    if (loaded.RecentTips is not null)
-                        _recentTips.AddRange(loaded.RecentTips.Where(static t => t is not null).Take(20));
+                    ApplyLoadedStateLocked(loaded);
+                    if (!isInitialAdoption)
+                        Interlocked.Exchange(ref _lowFuelNotifiedThisFlight, 0);
                 }
                 else if (isInitialAdoption && _completed.Count > 0)
                 {
@@ -109,6 +108,7 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
                 {
                     _completed.Clear();
                     _recentTips.Clear();
+                    Interlocked.Exchange(ref _lowFuelNotifiedThisFlight, 0);
                 }
             }
 
@@ -142,17 +142,20 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
 
     public CadetTutorSnapshot ResetMilestones()
     {
-        string path;
-        lock (_syncLock)
+        lock (_ioLock)
         {
-            _completed.Clear();
-            _recentTips.Clear();
-            Interlocked.Exchange(ref _lowFuelNotifiedThisFlight, 0);
-            path = _storagePath;
-        }
+            string path;
+            lock (_syncLock)
+            {
+                _completed.Clear();
+                _recentTips.Clear();
+                Interlocked.Exchange(ref _lowFuelNotifiedThisFlight, 0);
+                path = _storagePath;
+            }
 
-        string json = JsonSerializer.Serialize(new CadetStateRecord(new HashSet<string>(StringComparer.OrdinalIgnoreCase), new List<CadetMilestoneTip>()), JsonOptions);
-        WriteToDisk(path, json);
+            string json = JsonSerializer.Serialize(new CadetStateRecord(new HashSet<string>(StringComparer.OrdinalIgnoreCase), new List<CadetMilestoneTip>()), JsonOptions);
+            WriteToDiskUnsafe(path, json);
+        }
         InvokeChangedSafe();
         return GetSnapshot();
     }
@@ -284,6 +287,16 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
 
     private void TryTriggerMilestone(string milestoneId, DateTimeOffset ts)
     {
+        if (!ValidMilestoneIds.Contains(milestoneId))
+            return;
+
+        // Fast-path check before acquiring ConfigService.StateSyncRoot or allocating localized tips.
+        lock (_syncLock)
+        {
+            if (_completed.Contains(milestoneId))
+                return;
+        }
+
         string lang;
         lock (ConfigService.StateSyncRoot)
             lang = _configService.Current.InterfaceLanguage;
@@ -291,23 +304,32 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
         var (title, body) = ResolveLocalizedTip(milestoneId, lang);
         var tip = new CadetMilestoneTip(milestoneId, title, body, ts);
 
-        string pathToSave;
-        CadetStateRecord snapshot;
-        lock (_syncLock)
+        bool triggered = false;
+        lock (_ioLock)
         {
-            if (!_completed.Add(milestoneId))
-                return;
-            _recentTips.Insert(0, tip);
-            if (_recentTips.Count > 20)
-                _recentTips.RemoveRange(20, _recentTips.Count - 20);
-            pathToSave = _storagePath;
-            snapshot = new CadetStateRecord(_completed.ToHashSet(StringComparer.OrdinalIgnoreCase), _recentTips.ToList());
+            string pathToSave;
+            CadetStateRecord snapshot;
+            lock (_syncLock)
+            {
+                if (!_completed.Add(milestoneId))
+                    return;
+                _recentTips.Insert(0, tip);
+                if (_recentTips.Count > 20)
+                    _recentTips.RemoveRange(20, _recentTips.Count - 20);
+                pathToSave = _storagePath;
+                snapshot = new CadetStateRecord(_completed.ToHashSet(StringComparer.OrdinalIgnoreCase), _recentTips.ToList());
+                triggered = true;
+            }
+
+            string jsonToSave = JsonSerializer.Serialize(snapshot, JsonOptions);
+            WriteToDiskUnsafe(pathToSave, jsonToSave);
         }
 
-        string jsonToSave = JsonSerializer.Serialize(snapshot, JsonOptions);
-        WriteToDisk(pathToSave, jsonToSave);
-        InvokeTipTriggeredSafe(tip);
-        InvokeChangedSafe();
+        if (triggered)
+        {
+            InvokeTipTriggeredSafe(tip);
+            InvokeChangedSafe();
+        }
     }
 
     private static (string Title, string Explanation) ResolveLocalizedTip(string id, string lang)
@@ -441,26 +463,44 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
         _ => ("Reserva de Combustível", "Seu tanque principal caiu abaixo de 20%. Busque já uma estrela KGBFOAM ou estação — ou acione os Fuel Rats antes de secar.")
     };
 
-    private void LoadFromDisk()
+    private void ApplyLoadedStateLocked(CadetStateRecord loaded)
     {
-        string path;
-        lock (_syncLock) path = _storagePath;
-        var loaded = ReadFromDisk(path);
-        if (loaded is null) return;
-        lock (_syncLock)
+        _completed.Clear();
+        if (loaded.CompletedIds is not null)
         {
-            _completed.Clear();
-            if (loaded.CompletedIds is not null)
+            foreach (var id in loaded.CompletedIds)
             {
-                foreach (var id in loaded.CompletedIds)
+                if (!string.IsNullOrWhiteSpace(id) && ValidMilestoneIds.Contains(id.Trim()))
+                    _completed.Add(id.Trim());
+            }
+        }
+        _recentTips.Clear();
+        if (loaded.RecentTips is not null)
+        {
+            foreach (var tip in loaded.RecentTips)
+            {
+                if (tip is not null &&
+                    !string.IsNullOrWhiteSpace(tip.MilestoneId) &&
+                    ValidMilestoneIds.Contains(tip.MilestoneId.Trim()))
                 {
-                    if (!string.IsNullOrWhiteSpace(id))
-                        _completed.Add(id);
+                    _recentTips.Add(tip);
+                    if (_recentTips.Count >= 20)
+                        break;
                 }
             }
-            _recentTips.Clear();
-            if (loaded.RecentTips is not null)
-                _recentTips.AddRange(loaded.RecentTips.Where(static t => t is not null).Take(20));
+        }
+    }
+
+    private void LoadFromDisk()
+    {
+        lock (_ioLock)
+        {
+            string path;
+            lock (_syncLock) path = _storagePath;
+            var loaded = ReadFromDiskUnsafe(path);
+            if (loaded is null) return;
+            lock (_syncLock)
+                ApplyLoadedStateLocked(loaded);
         }
     }
 
@@ -488,30 +528,24 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
         }
     }
 
-    private CadetStateRecord? ReadFromDisk(string path)
+    private static CadetStateRecord? ReadFromDiskUnsafe(string path)
     {
-        lock (_ioLock)
+        try
         {
-            try
-            {
-                if (!File.Exists(path)) return null;
-                return JsonSerializer.Deserialize<CadetStateRecord>(File.ReadAllText(path), JsonOptions);
-            }
-            catch (Exception ex)
-            {
-                AppDiagnosticsLogger.Warn("CadetTutor", $"Failed reading '{path}': {ex.Message}");
-                return null;
-            }
+            if (!File.Exists(path)) return null;
+            return JsonSerializer.Deserialize<CadetStateRecord>(File.ReadAllText(path), JsonOptions);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("CadetTutor", $"Failed reading '{path}': {ex.Message}");
+            return null;
         }
     }
 
-    private void WriteToDisk(string path, string json)
+    private static void WriteToDiskUnsafe(string path, string json)
     {
-        lock (_ioLock)
-        {
-            try { JournalEventHelpers.AtomicWriteUtf8File(path, json); }
-            catch (Exception ex) { AppDiagnosticsLogger.Warn("CadetTutor", $"Failed saving '{path}': {ex.Message}"); }
-        }
+        try { JournalEventHelpers.AtomicWriteUtf8File(path, json); }
+        catch (Exception ex) { AppDiagnosticsLogger.Warn("CadetTutor", $"Failed saving '{path}': {ex.Message}"); }
     }
 
     public void Dispose()

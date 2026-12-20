@@ -9,7 +9,7 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { formatText, safeStorageGet, safeStorageSet, showToast, switchTab, updateSectionTabs } from './utils.js';
+import { formatText, navigateToTabSection, safeStorageGet, safeStorageSet, showToast, switchTab } from './utils.js';
 
 const STORAGE_KEY = 'hudnopy_web_mfd_layout_v1';
 
@@ -214,7 +214,21 @@ function renderHiddenTray(hiddenSet) {
   const tray = document.getElementById('webLayoutHiddenTray');
   if (!tray) return;
   tray.replaceChildren();
-  if (hiddenSet.size === 0) {
+  const chips = [];
+  for (const card of getAllLayoutCards()) {
+    const id = getCardId(card);
+    if (!hiddenSet.has(id) || card.hidden) continue;
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'deck-button layout-hidden-chip';
+    chip.style.minHeight = '38px';
+    chip.dataset.action = 'layout-show-card';
+    chip.dataset.cardId = id;
+    chip.textContent = `+ ${getCardTitle(id, card)}`;
+    chips.push(chip);
+  }
+  const chipsAdded = chips.length;
+  if (chipsAdded === 0) {
     tray.hidden = true;
     return;
   }
@@ -223,23 +237,10 @@ function renderHiddenTray(hiddenSet) {
   label.style.color = 'var(--hud-muted)';
   label.style.fontSize = '0.82rem';
   label.textContent = (state.flightTranslations && state.flightTranslations.webLayoutHiddenLabel) || 'Hidden:';
-  tray.append(label);
-
-  for (const card of getAllLayoutCards()) {
-    const id = getCardId(card);
-    if (!hiddenSet.has(id)) continue;
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'deck-button layout-hidden-chip';
-    chip.style.minHeight = '38px';
-    chip.dataset.action = 'layout-show-card';
-    chip.dataset.cardId = id;
-    chip.textContent = `+ ${getCardTitle(id, card)}`;
-    tray.append(chip);
-  }
+  tray.append(label, ...chips);
 }
 
-export function applySavedWebLayout() {
+function applySavedWebLayout() {
   const host = getDashboardOverview();
   if (!host) return;
   ensureCardIdsAndToolbars();
@@ -300,8 +301,20 @@ function snapshotDomToPrefs(presetName) {
   updateActivePresetHighlight(finalPreset);
 }
 
+function cancelActiveDrag() {
+  if (!_dragState) return;
+  const { card, target, handle, pointerId } = _dragState;
+  card.classList.remove('layout-dragging');
+  if (target) target.classList.remove('layout-drop-target');
+  if (handle && pointerId !== undefined) {
+    try { handle.releasePointerCapture(pointerId); } catch { }
+  }
+  _dragState = null;
+}
+
 export function toggleWebLayoutEditor(forceState) {
   _editMode = typeof forceState === 'boolean' ? forceState : !_editMode;
+  if (!_editMode) cancelActiveDrag();
   ensureCardIdsAndToolbars();
   document.body.classList.toggle('layout-edit-mode', _editMode);
   const bar = document.getElementById('webLayoutEditorBar');
@@ -332,21 +345,21 @@ export function moveWebLayoutCard(cardId, delta) {
   const ref = visibleCards[targetIdx];
   if (delta < 0) host.insertBefore(moving, ref);
   else host.insertBefore(moving, ref.nextSibling);
-  snapshotDomToPrefs();
+  snapshotDomToPrefs('custom');
 }
 
 export function toggleWebLayoutCardSize(cardId) {
   const card = getAllLayoutCards().find(c => getCardId(c) === cardId);
   if (!card) return;
   card.classList.toggle('wide-card');
-  snapshotDomToPrefs();
+  snapshotDomToPrefs('custom');
 }
 
 export function setWebLayoutCardVisibility(cardId, visible) {
   const card = getAllLayoutCards().find(c => getCardId(c) === cardId);
   if (!card) return;
   card.classList.toggle('layout-user-hidden', !visible);
-  snapshotDomToPrefs();
+  snapshotDomToPrefs('custom');
   renderHiddenTray(new Set(readLayoutPrefs().hidden));
 }
 
@@ -361,7 +374,10 @@ export function resetWebLayout() {
 
 export function copyDesktopLayoutToWeb() {
   const desk = state.lastPayload?.desktopDashboardLayout;
-  if (!desk || typeof desk !== 'object') return false;
+  if (!desk || typeof desk !== 'object') {
+    showToast('⚠ Desktop layout not loaded yet.');
+    return false;
+  }
   const preset = typeof desk.preset === 'string' && desk.preset ? desk.preset : 'default';
   const order = Array.isArray(desk.order) ? [...desk.order] : [];
   const hidden = Array.isArray(desk.hidden) ? [...desk.hidden] : [];
@@ -398,16 +414,7 @@ export function applyWebLayoutPreset(preset) {
   applySavedWebLayout();
 
   if (!_editMode && cfg.tab) {
-    const tabBtn = document.querySelector(`.tabs button[data-arg="${cfg.tab}"]`);
-    if (tabBtn) switchTab(cfg.tab, tabBtn);
-    if (cfg.section) {
-      const sec = document.querySelector(`#tab-${cfg.tab} .module-section[data-section-key="${cfg.section}"]`);
-      if (sec) {
-        document.querySelectorAll(`#tab-${cfg.tab} .module-section`).forEach(s => s.classList.remove('active'));
-        sec.classList.add('active');
-        updateSectionTabs(cfg.tab);
-      }
-    }
+    navigateToTabSection(cfg.tab, cfg.section || null);
   }
 
   const label = fl[cfg.labelKey] || cfg.fallbackLabel;
@@ -422,19 +429,19 @@ export function initWebLayoutEditor() {
   if (host && !host.dataset.dragBound) {
     host.dataset.dragBound = '1';
     host.addEventListener('pointerdown', e => {
-      if (!_editMode) return;
+      if (!_editMode || !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
       const handle = e.target instanceof Element ? e.target.closest('[data-layout-drag]') : null;
       if (!handle) return;
       const card = handle.closest('.hud-card');
       if (!card) return;
       e.preventDefault();
       try { handle.setPointerCapture(e.pointerId); } catch { }
-      _dragState = { card, id: getCardId(card), target: null };
+      _dragState = { card, id: getCardId(card), target: null, handle, pointerId: e.pointerId };
       card.classList.add('layout-dragging');
     });
 
     host.addEventListener('pointermove', e => {
-      if (!_dragState) return;
+      if (!_editMode || !_dragState || e.pointerId !== _dragState.pointerId) return;
       const dragged = _dragState.card;
       const prevPe = dragged.style.pointerEvents;
       dragged.style.pointerEvents = 'none';
@@ -453,10 +460,13 @@ export function initWebLayoutEditor() {
       }
     });
 
-    const endDrag = () => {
-      if (!_dragState) return;
-      const { card, target } = _dragState;
+    const endDrag = (e) => {
+      if (!_dragState || (e && e.pointerId !== undefined && e.pointerId !== _dragState.pointerId)) return;
+      const { card, target, handle, pointerId } = _dragState;
       card.classList.remove('layout-dragging');
+      if (handle && pointerId !== undefined) {
+        try { handle.releasePointerCapture(pointerId); } catch { }
+      }
       if (target) {
         target.classList.remove('layout-drop-target');
         const cards = getAllLayoutCards();
@@ -464,13 +474,14 @@ export function initWebLayoutEditor() {
         const toIdx = cards.indexOf(target);
         if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
           host.insertBefore(card, fromIdx < toIdx ? target.nextSibling : target);
-          snapshotDomToPrefs();
+          snapshotDomToPrefs('custom');
         }
       }
       _dragState = null;
     };
-    host.addEventListener('pointerup', endDrag);
-    host.addEventListener('pointercancel', endDrag);
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('pointercancel', endDrag);
+    host.addEventListener('lostpointercapture', endDrag);
   }
 
   if (!document.body.dataset.layoutEscBound) {

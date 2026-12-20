@@ -57,6 +57,7 @@ public sealed class AlertSpeechService : IDisposable
         public string? DspModeOverride { get; } = DspModeOverride;
         public string? PiperVoiceIdOverride { get; } = PiperVoiceIdOverride;
         public bool PreSynthesizing { get; set; }
+        public bool PendingDispose { get; set; }
         public Task<byte[]?>? PreSynthesizedWavTask { get; set; }
         public CancellationToken CancellationToken => _cts.Token;
         public bool IsCancellationRequested => _cts.IsCancellationRequested;
@@ -88,16 +89,20 @@ public sealed class AlertSpeechService : IDisposable
 
     internal string ResolveEffectivePiperVoiceId(string? overrideVoiceId = null)
     {
+        string configuredVoice;
+        lock (ConfigService.StateSyncRoot)
+            configuredVoice = _configService.Current.PiperVoiceId;
+
         string candidate = !string.IsNullOrWhiteSpace(overrideVoiceId)
             ? overrideVoiceId.Trim()
-            : (EffectivePiperVoiceProvider?.Invoke()?.Trim() ?? _configService.Current.PiperVoiceId);
+            : (EffectivePiperVoiceProvider?.Invoke()?.Trim() ?? configuredVoice);
         if (string.IsNullOrWhiteSpace(candidate) ||
             candidate.Equals("auto", StringComparison.OrdinalIgnoreCase))
         {
-            return _configService.Current.PiperVoiceId;
+            return configuredVoice;
         }
         // Never stall or download silently: fall back to global configured voice if profile voice is not installed
-        return _piperTts.IsVoiceInstalled(candidate) ? candidate : _configService.Current.PiperVoiceId;
+        return _piperTts.IsVoiceInstalled(candidate) ? candidate : configuredVoice;
     }
 
     internal string ResolveEffectiveVoiceDspMode(string? overrideDspMode = null)
@@ -105,9 +110,10 @@ public sealed class AlertSpeechService : IDisposable
         string? raw = !string.IsNullOrWhiteSpace(overrideDspMode)
             ? overrideDspMode
             : EffectiveVoiceDspProvider?.Invoke();
-        return string.IsNullOrWhiteSpace(raw)
-            ? _configService.Current.AudioVoiceDspMode
-            : AudioPlaybackHelper.NormalizeVoiceDspMode(raw);
+        if (!string.IsNullOrWhiteSpace(raw))
+            return AudioPlaybackHelper.NormalizeVoiceDspMode(raw);
+        lock (ConfigService.StateSyncRoot)
+            return _configService.Current.AudioVoiceDspMode;
     }
 
     private readonly Lock _voiceVizLock = new();
@@ -258,7 +264,10 @@ public sealed class AlertSpeechService : IDisposable
             exception is InvalidOperationException or PlatformNotSupportedException or
                 System.Runtime.InteropServices.COMException)
         {
-            string msg = string.Format(SettingsTranslations.ForLanguage(_configService.Current.InterfaceLanguage)["voicesQueryError"], exception.Message);
+            string language;
+            lock (ConfigService.StateSyncRoot)
+                language = _configService.Current.InterfaceLanguage;
+            string msg = string.Format(SettingsTranslations.ForLanguage(language)["voicesQueryError"], exception.Message);
             AppDiagnosticsLogger.Warn("Speech", msg);
             RaiseSpeechFailed(msg);
             return Array.Empty<string>();
@@ -269,8 +278,11 @@ public sealed class AlertSpeechService : IDisposable
     {
         if (_disposed)
             return;
+        string language;
+        lock (ConfigService.StateSyncRoot)
+            language = _configService.Current.InterfaceLanguage;
         EnqueueSpeech(new SpeechRequest(
-            AlertControlTranslations.ForLanguage(_configService.Current.InterfaceLanguage)["speechTest"],
+            AlertControlTranslations.ForLanguage(language)["speechTest"],
             AlertId: null,
             NotificationId: null,
             Severity: AlertSeverity.Critical,
@@ -283,9 +295,14 @@ public sealed class AlertSpeechService : IDisposable
         ArgumentNullException.ThrowIfNull(definition);
         if (_disposed)
             return;
-        string language = _configService.Current.InterfaceLanguage;
+        string text;
+        lock (ConfigService.StateSyncRoot)
+        {
+            string language = _configService.Current.InterfaceLanguage;
+            text = AlertSpeechTranslations.FormatPreview(definition, _configService.Current, language);
+        }
         EnqueueSpeech(new SpeechRequest(
-            AlertSpeechTranslations.FormatPreview(definition, _configService.Current, language),
+            text,
             AlertId: definition.Id,
             NotificationId: null,
             Severity: AlertSeverity.Critical,
@@ -328,12 +345,20 @@ public sealed class AlertSpeechService : IDisposable
             PiperVoiceIdOverride: piperVoiceIdOverride));
     }
 
-    private static void CancelAndDisposeRequest(SpeechRequest req)
+    private void CancelAndDisposeRequest(SpeechRequest req)
     {
         req.Cancel();
-        if (req.PreSynthesizing)
-            return;
-        var preTask = req.PreSynthesizedWavTask;
+        Task<byte[]?>? preTask;
+        lock (_queueLock)
+        {
+            if (req.PreSynthesizing)
+            {
+                req.PendingDispose = true;
+                return;
+            }
+            preTask = req.PreSynthesizedWavTask;
+        }
+
         if (preTask is not null && !preTask.IsCompleted)
         {
             _ = preTask.ContinueWith(static (t, state) =>
@@ -350,7 +375,7 @@ public sealed class AlertSpeechService : IDisposable
         }
     }
 
-    private static void CancelAndDisposeAll(List<SpeechRequest>? requests)
+    private void CancelAndDisposeAll(List<SpeechRequest>? requests)
     {
         if (requests is null || requests.Count == 0)
             return;
@@ -380,7 +405,9 @@ public sealed class AlertSpeechService : IDisposable
     {
         if (preferences.VoiceEnabled)
         {
-            string language = _configService.Current.InterfaceLanguage;
+            string language;
+            lock (ConfigService.StateSyncRoot)
+                language = _configService.Current.InterfaceLanguage;
             EnqueueSpeech(new SpeechRequest(
                 AlertSpeechTranslations.FormatAlert(alert, language),
                 AlertId: alert.AlertId,
@@ -414,13 +441,21 @@ public sealed class AlertSpeechService : IDisposable
         CancelAndDisposeAll(obsolete);
     }
 
-    private string GetQueueMode() =>
-        _configService.Current.SpeechQueueMode is "immediate" or "sequential"
-            ? _configService.Current.SpeechQueueMode
-            : "tactical";
+    private string GetQueueMode()
+    {
+        lock (ConfigService.StateSyncRoot)
+        {
+            return _configService.Current.SpeechQueueMode is "immediate" or "sequential"
+                ? _configService.Current.SpeechQueueMode
+                : "tactical";
+        }
+    }
 
-    private TimeSpan GetTransientExpiration() =>
-        TimeSpan.FromSeconds(Math.Clamp(_configService.Current.SpeechQueueExpirationSeconds, 2, 15));
+    private TimeSpan GetTransientExpiration()
+    {
+        lock (ConfigService.StateSyncRoot)
+            return TimeSpan.FromSeconds(Math.Clamp(_configService.Current.SpeechQueueExpirationSeconds, 2, 15));
+    }
 
     private void ClearPendingRequestsLocked(List<SpeechRequest> removed)
     {
@@ -509,7 +544,10 @@ public sealed class AlertSpeechService : IDisposable
             request.Text = cleaned;
         }
 
-        if (_disposed || AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "voice") <= 0.001f)
+        float voiceGainCheck;
+        lock (ConfigService.StateSyncRoot)
+            voiceGainCheck = AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "voice");
+        if (_disposed || voiceGainCheck <= 0.001f)
         {
             request.Dispose();
             return;
@@ -686,6 +724,11 @@ public sealed class AlertSpeechService : IDisposable
                 }
                 finally
                 {
+                    lock (_queueLock)
+                    {
+                        if (ReferenceEquals(_currentRequest, next))
+                            _currentRequest = null;
+                    }
                     CancelAndDisposeRequest(next);
                 }
             }
@@ -715,7 +758,20 @@ public sealed class AlertSpeechService : IDisposable
 
     private void TryPreSynthesizeNextQueued()
     {
-        if (_disposed || !string.Equals(_configService.Current.SpeechEngine, "piper", StringComparison.OrdinalIgnoreCase))
+        if (_disposed)
+            return;
+
+        string speechEngine;
+        string lang;
+        int rate;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            speechEngine = cfg.SpeechEngine;
+            lang = cfg.InterfaceLanguage;
+            rate = Math.Clamp(cfg.SpeechRate, -5, 5);
+        }
+        if (!string.Equals(speechEngine, "piper", StringComparison.OrdinalIgnoreCase))
             return;
 
         SpeechRequest? upcoming = null;
@@ -741,8 +797,6 @@ public sealed class AlertSpeechService : IDisposable
         try
         {
             string voiceId = ResolveEffectivePiperVoiceId(upcoming.PiperVoiceIdOverride);
-            string lang = _configService.Current.InterfaceLanguage;
-            int rate = Math.Clamp(_configService.Current.SpeechRate, -5, 5);
             synthTask = _piperTts.TrySynthesizeWavAsync(upcoming.Text, voiceId, lang, rate, upcomingToken);
         }
         catch
@@ -755,17 +809,32 @@ public sealed class AlertSpeechService : IDisposable
         {
             upcoming.PreSynthesizing = false;
             upcoming.PreSynthesizedWavTask ??= synthTask;
-            if (upcoming.IsCancellationRequested && !_pendingRequests.Contains(upcoming))
+            if (upcoming.PendingDispose ||
+                (upcoming.IsCancellationRequested &&
+                 !ReferenceEquals(_currentRequest, upcoming) &&
+                 !_pendingRequests.Contains(upcoming)))
+            {
+                upcoming.PendingDispose = false;
                 shouldDisposeOnComplete = true;
+            }
         }
 
         if (shouldDisposeOnComplete)
         {
-            _ = synthTask.ContinueWith(static (t, state) =>
+            if (!synthTask.IsCompleted)
             {
-                _ = t.Exception;
-                ((SpeechRequest)state!).Dispose();
-            }, upcoming, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                _ = synthTask.ContinueWith(static (t, state) =>
+                {
+                    _ = t.Exception;
+                    ((SpeechRequest)state!).Dispose();
+                }, upcoming, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+            else
+            {
+                if (synthTask.IsFaulted)
+                    _ = synthTask.Exception;
+                upcoming.Dispose();
+            }
         }
     }
 
@@ -787,19 +856,33 @@ public sealed class AlertSpeechService : IDisposable
         if (_disposed || request.IsCancellationRequested)
             return;
 
-        float initialGain = AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "voice");
+        float initialGain;
+        string speechEngine;
+        string selectedVoice;
+        string interfaceLanguage;
+        int speechRate;
+        bool rogerBeepEnabled;
+        string voiceOutputDeviceId;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            initialGain = AudioPlaybackHelper.ComputeChannelGain(cfg, "voice");
+            speechEngine = cfg.SpeechEngine;
+            selectedVoice = cfg.SpeechVoiceName;
+            interfaceLanguage = cfg.InterfaceLanguage;
+            speechRate = Math.Clamp(cfg.SpeechRate, -5, 5);
+            rogerBeepEnabled = cfg.AudioRogerBeepEnabled;
+            voiceOutputDeviceId = cfg.AudioVoiceOutputDeviceId;
+        }
         if (initialGain <= 0.001f)
             return;
-
-        string selectedVoice = _configService.Current.SpeechVoiceName;
-        int speechRate = Math.Clamp(_configService.Current.SpeechRate, -5, 5);
 
         MemoryStream? audioStream = null;
         try
         {
             bool synthesizedWithPiper = false;
 
-            if (string.Equals(_configService.Current.SpeechEngine, "piper", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(speechEngine, "piper", StringComparison.OrdinalIgnoreCase))
             {
                 string effectiveVoiceId = ResolveEffectivePiperVoiceId(request.PiperVoiceIdOverride);
                 byte[]? piperWav = request.PreSynthesizedWavTask is not null
@@ -807,7 +890,7 @@ public sealed class AlertSpeechService : IDisposable
                     : await _piperTts.TrySynthesizeWavAsync(
                         request.Text,
                         effectiveVoiceId,
-                        _configService.Current.InterfaceLanguage,
+                        interfaceLanguage,
                         speechRate,
                         request.CancellationToken).ConfigureAwait(false);
                 if (piperWav is { Length: > 44 })
@@ -845,7 +928,7 @@ public sealed class AlertSpeechService : IDisposable
                         if (!knownVoices.Contains(selectedVoice))
                         {
                             throw new InvalidOperationException(string.Format(
-                                SettingsTranslations.ForLanguage(_configService.Current.InterfaceLanguage)["voiceUnavailable"], selectedVoice));
+                                SettingsTranslations.ForLanguage(interfaceLanguage)["voiceUnavailable"], selectedVoice));
                         }
 
                         synthesizer.SelectVoice(selectedVoice);
@@ -903,7 +986,9 @@ public sealed class AlertSpeechService : IDisposable
                 return;
 
             audioStream.Position = 0;
-            float voiceGain = AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "voice");
+            float voiceGain;
+            lock (ConfigService.StateSyncRoot)
+                voiceGain = AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "voice");
             if (voiceGain <= 0.001f)
                 return;
 
@@ -915,9 +1000,9 @@ public sealed class AlertSpeechService : IDisposable
                 reader.ToSampleProvider(),
                 ResolveEffectiveVoiceDspMode(request.DspModeOverride),
                 voiceGain,
-                _configService.Current.AudioRogerBeepEnabled);
+                rogerBeepEnabled);
 
-            using var output = AudioPlaybackHelper.CreateAndInitOutputPlayer(voiceDsp, latencyMs: 80, deviceId: _configService.Current.AudioVoiceOutputDeviceId);
+            using var output = AudioPlaybackHelper.CreateAndInitOutputPlayer(voiceDsp, latencyMs: 80, deviceId: voiceOutputDeviceId);
 
             var tcs = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
             output.PlaybackStopped += (_, e) => tcs.TrySetResult(e.Exception);
@@ -971,7 +1056,7 @@ public sealed class AlertSpeechService : IDisposable
         {
             if (!request.IsCancellationRequested)
             {
-                string msg = string.Format(SettingsTranslations.ForLanguage(_configService.Current.InterfaceLanguage)["speechError"], exception.Message);
+                string msg = string.Format(SettingsTranslations.ForLanguage(interfaceLanguage)["speechError"], exception.Message);
                 AppDiagnosticsLogger.Warn("Speech", msg);
                 RaiseSpeechFailed(msg);
             }

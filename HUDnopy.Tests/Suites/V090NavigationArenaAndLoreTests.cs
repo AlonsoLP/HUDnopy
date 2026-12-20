@@ -129,6 +129,7 @@ internal static partial class Program
         // 3. E.3 Pad Size Guard (including SCO catalog checks, CraterOutpost=L, Imperial Cutter=L, bounded stackalloc, Spansh Outpost station lookup, and privacy redaction)
         Assert(ShipPadSizeCatalog.ResolveShipPadSize("mandalay") == "M" &&
                ShipPadSizeCatalog.ResolveShipPadSize("cobramkv") == "S" &&
+               ShipPadSizeCatalog.ResolveShipPadSize("Cobra-Mk.V") == "S" &&
                ShipPadSizeCatalog.ResolveShipPadSize("panthermkii") == "L" &&
                ShipPadSizeCatalog.ResolveShipPadSize("anaconda") == "L" &&
                ShipPadSizeCatalog.ResolveShipPadSize("Imperial Cutter") == "L" &&

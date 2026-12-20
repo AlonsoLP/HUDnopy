@@ -28,7 +28,6 @@ namespace HUDnopy.UI.Controls;
 /// </summary>
 public sealed class RouteStarMapControl : Border
 {
-    private static readonly SolidColorBrush BgBrush = CreateFrozenBrush(255, 7, 10, 15);
     private static readonly SolidColorBrush RouteLineBrush = CreateFrozenBrush(150, 56, 189, 248);
     private static readonly SolidColorBrush TrailLineBrush = CreateFrozenBrush(85, 148, 163, 184);
     private static readonly SolidColorBrush ScoopBrush = CreateFrozenBrush(255, 34, 197, 94);
@@ -37,8 +36,6 @@ public sealed class RouteStarMapControl : Border
     private static readonly SolidColorBrush DssaBrush = CreateFrozenBrush(255, 251, 191, 36);
     private static readonly SolidColorBrush UnknownBrush = CreateFrozenBrush(255, 203, 213, 225);
     private static readonly SolidColorBrush CurrentRingBrush = CreateFrozenBrush(255, 255, 255, 255);
-    private static readonly SolidColorBrush LabelBrush = CreateFrozenBrush(220, 226, 232, 240);
-    private static readonly SolidColorBrush WarnBrush = CreateFrozenBrush(255, 248, 113, 113);
     private static readonly DoubleCollection DashTrail = CreateFrozenDash(3, 3);
 
     private readonly Canvas _canvas;
@@ -59,10 +56,10 @@ public sealed class RouteStarMapControl : Border
     private List<StarPoint> _cachedPoints = new();
     private List<StarPoint> _cachedRoutePts = new();
     private List<StarPoint> _cachedTrailPts = new();
+    private readonly List<(StarPoint Point, double Px, double Py, double Depth)> _projectedScratch = new();
     private double _cachedCx, _cachedCy, _cachedCz, _cachedSpan;
     private string _cachedSummaryText = "";
     private bool _cachedWarn;
-    private int _cachedDssaCount;
 
     public bool UseSpanshRoute => _useSpansh;
 
@@ -82,7 +79,7 @@ public sealed class RouteStarMapControl : Border
 
     public RouteStarMapControl()
     {
-        Background = BgBrush;
+        SetResourceReference(BackgroundProperty, "HudBgBrush");
         BorderThickness = new Thickness(1);
         SetResourceReference(BorderBrushProperty, "HudBorderBrush");
         Padding = new Thickness(6);
@@ -92,7 +89,6 @@ public sealed class RouteStarMapControl : Border
         _canvas = new Canvas { Background = System.Windows.Media.Brushes.Transparent, ClipToBounds = true };
         _summaryText = new TextBlock
         {
-            Foreground = LabelBrush,
             FontFamily = new System.Windows.Media.FontFamily("Consolas"),
             FontSize = 11,
             Margin = new Thickness(6, 4, 6, 4),
@@ -100,15 +96,16 @@ public sealed class RouteStarMapControl : Border
             HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
             IsHitTestVisible = false
         };
+        _summaryText.SetResourceReference(TextBlock.ForegroundProperty, "HudTextBrush");
         _emptyText = new TextBlock
         {
-            Foreground = LabelBrush,
             Opacity = 0.65,
             FontSize = 11.5,
             HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             IsHitTestVisible = false
         };
+        _emptyText.SetResourceReference(TextBlock.ForegroundProperty, "HudMutedBrush");
 
         grid.Children.Add(_canvas);
         grid.Children.Add(_summaryText);
@@ -123,7 +120,7 @@ public sealed class RouteStarMapControl : Border
         };
         MouseMove += (_, e) =>
         {
-            if (_dragStart is not { } start || e.LeftButton != MouseButtonState.Pressed)
+            if (_dragStart is not { } start || e.LeftButton != MouseButtonState.Pressed || _cachedPoints.Count == 0)
                 return;
             var cur = e.GetPosition(this);
             _yaw += (cur.X - start.X) * 0.012;
@@ -139,6 +136,8 @@ public sealed class RouteStarMapControl : Border
         LostMouseCapture += (_, _) => _dragStart = null;
         MouseWheel += (_, e) =>
         {
+            if (_cachedPoints.Count == 0)
+                return;
             _zoom = Math.Clamp(_zoom * (e.Delta > 0 ? 1.15 : 0.87), 0.5, 3.5);
             e.Handled = true;
             Render();
@@ -150,18 +149,23 @@ public sealed class RouteStarMapControl : Border
         if (_useSpansh == useSpansh)
             return;
         _useSpansh = useSpansh;
-        RebuildCachedPoints(_cachedDataHash);
+        int nextHash = ComputeDataHash(_navRoute, _spanshRoute, _recentVisited, _dssa, _currentSystem, _useSpansh);
+        RebuildCachedPoints(nextHash);
         Render();
     }
 
     public void ZoomIn()
     {
+        if (_cachedPoints.Count == 0)
+            return;
         _zoom = Math.Clamp(_zoom * 1.25, 0.5, 3.5);
         Render();
     }
 
     public void ZoomOut()
     {
+        if (_cachedPoints.Count == 0)
+            return;
         _zoom = Math.Clamp(_zoom / 1.25, 0.5, 3.5);
         Render();
     }
@@ -187,16 +191,11 @@ public sealed class RouteStarMapControl : Border
         var nextDssa = dssaCarriers ?? Array.Empty<DssaCarrierItem>();
         string nextSys = currentSystem ?? "";
 
-        int hash = ComputeDataHash(nextNav, nextSpansh, nextVisited, nextDssa, nextSys);
-        if (hash == _cachedDataHash &&
-            ReferenceEquals(_navRoute, nextNav) &&
-            ReferenceEquals(_spanshRoute, nextSpansh) &&
-            ReferenceEquals(_recentVisited, nextVisited) &&
-            ReferenceEquals(_dssa, nextDssa) &&
-            string.Equals(_currentSystem, nextSys, StringComparison.Ordinal))
-        {
+        int hash = ComputeDataHash(nextNav, nextSpansh, nextVisited, nextDssa, nextSys, _useSpansh);
+        if (hash == _cachedDataHash && _cachedPoints.Count > 0)
             return;
-        }
+        if (hash == _cachedDataHash && nextNav.Count == 0 && nextSpansh.Count == 0 && nextVisited.Count == 0 && nextDssa.Count == 0)
+            return;
 
         _navRoute = nextNav;
         _spanshRoute = nextSpansh;
@@ -212,15 +211,19 @@ public sealed class RouteStarMapControl : Border
         IReadOnlyList<SpanshRouteWaypoint> spanshRoute,
         IReadOnlyList<VisitedSystemPoint> recentVisited,
         IReadOnlyList<DssaCarrierItem> dssa,
-        string currentSystem)
+        string currentSystem,
+        bool useSpansh)
     {
         var hc = new HashCode();
+        hc.Add(useSpansh);
         hc.Add(currentSystem, StringComparer.OrdinalIgnoreCase);
         hc.Add(navRoute.Count);
         foreach (var wp in navRoute)
         {
             hc.Add(wp.StarSystem, StringComparer.Ordinal);
+            hc.Add(wp.StarClass, StringComparer.Ordinal);
             hc.Add(wp.IsCurrentSystem);
+            hc.Add(wp.IsFuelStar);
             hc.Add(wp.X);
             hc.Add(wp.Y);
             hc.Add(wp.Z);
@@ -229,6 +232,7 @@ public sealed class RouteStarMapControl : Border
         foreach (var wp in spanshRoute)
         {
             hc.Add(wp.SystemName, StringComparer.Ordinal);
+            hc.Add(wp.StarClass, StringComparer.Ordinal);
             hc.Add(wp.Completed);
             hc.Add(wp.IsNeutron);
             hc.Add(wp.X);
@@ -236,14 +240,25 @@ public sealed class RouteStarMapControl : Border
             hc.Add(wp.Z);
         }
         hc.Add(recentVisited.Count);
-        if (recentVisited.Count > 0)
+        foreach (var v in recentVisited)
         {
-            hc.Add(recentVisited[0].SystemName, StringComparer.Ordinal);
-            hc.Add(recentVisited[^1].SystemName, StringComparer.Ordinal);
+            hc.Add(v.SystemName, StringComparer.Ordinal);
+            hc.Add(v.X);
+            hc.Add(v.Y);
+            hc.Add(v.Z);
         }
-        hc.Add(dssa.Count);
-        if (dssa.Count > 0)
-            hc.Add(dssa[0].Callsign, StringComparer.Ordinal);
+        int dssaLimit = Math.Min(5, dssa.Count);
+        hc.Add(dssaLimit);
+        for (int i = 0; i < dssaLimit; i++)
+        {
+            var d = dssa[i];
+            hc.Add(d.Callsign, StringComparer.Ordinal);
+            hc.Add(d.SystemName, StringComparer.Ordinal);
+            hc.Add(double.IsFinite(d.DistanceLy) ? Math.Round(d.DistanceLy, 1) : -1);
+            hc.Add(d.X);
+            hc.Add(d.Y);
+            hc.Add(d.Z);
+        }
         return hc.ToHashCode();
     }
 
@@ -300,7 +315,7 @@ public sealed class RouteStarMapControl : Border
 
                 var pt = new StarPoint(
                     wp.StarSystem, wx, wy, wz, kind, wp.IsCurrentSystem,
-                    $"#{wp.Index} {wp.StarSystem} [{wp.StarClass}] {wp.StepDistanceLy.ToString("0.0", CultureInfo.InvariantCulture)} AL");
+                    $"#{wp.Index} {wp.StarSystem} [{wp.StarClass}] {wp.StepDistanceLy.ToString("0.0", CultureInfo.InvariantCulture)} LY");
                 routePts.Add(pt);
                 points.Add(pt);
             }
@@ -322,14 +337,16 @@ public sealed class RouteStarMapControl : Border
                 break;
             if (!double.IsFinite(d.X) || !double.IsFinite(d.Y) || !double.IsFinite(d.Z))
                 continue;
-            points.Add(new StarPoint(d.SystemName, d.X, d.Y, d.Z, "dssa", false, $"DSSA {d.Name} · {d.SystemName} ({d.DistanceLy:0} AL)"));
+            string distTxt = double.IsFinite(d.DistanceLy)
+                ? d.DistanceLy.ToString("0", CultureInfo.InvariantCulture)
+                : "?";
+            points.Add(new StarPoint(d.SystemName, d.X, d.Y, d.Z, "dssa", false, $"DSSA {d.Name} · {d.SystemName} ({distTxt} LY)"));
             dssaAdded++;
         }
 
         _cachedPoints = points;
         _cachedRoutePts = routePts;
         _cachedTrailPts = trailPts;
-        _cachedDssaCount = dssaAdded;
         _cachedWarn = maxDryStreak >= 2;
         string srcLabel = _useSpansh ? "Spansh" : "NavRoute";
         string warn = maxDryStreak >= 2 ? $"  ⚠ {maxDryStreak}× No-Scoop" : "";
@@ -383,7 +400,7 @@ public sealed class RouteStarMapControl : Border
 
         _emptyText.Text = "";
         _summaryText.Text = _cachedSummaryText;
-        _summaryText.Foreground = _cachedWarn ? WarnBrush : LabelBrush;
+        _summaryText.SetResourceReference(TextBlock.ForegroundProperty, _cachedWarn ? "HudDangerBrush" : "HudTextBrush");
 
         double cx = _cachedCx, cy = _cachedCy, cz = _cachedCz;
         double span = _cachedSpan > 0 ? _cachedSpan : 10.0;
@@ -434,12 +451,17 @@ public sealed class RouteStarMapControl : Border
             _canvas.Children.Add(poly);
         }
 
-        var projected = points
-            .Select(p => (Point: p, Proj: Project(p)))
-            .OrderBy(static item => item.Proj.Depth)
-            .ToList();
+        _projectedScratch.Clear();
+        if (_projectedScratch.Capacity < points.Count)
+            _projectedScratch.Capacity = points.Count;
+        foreach (var p in points)
+        {
+            var (px, py, depth) = Project(p);
+            _projectedScratch.Add((p, px, py, depth));
+        }
+        _projectedScratch.Sort(static (a, b) => a.Depth.CompareTo(b.Depth));
 
-        foreach (var (pt, proj) in projected)
+        foreach (var (pt, projPx, projPy, _) in _projectedScratch)
         {
             if (pt.Kind == "dssa")
             {
@@ -448,10 +470,10 @@ public sealed class RouteStarMapControl : Border
                 {
                     Points = new PointCollection
                     {
-                        new System.Windows.Point(proj.Px, proj.Py - s),
-                        new System.Windows.Point(proj.Px + s, proj.Py),
-                        new System.Windows.Point(proj.Px, proj.Py + s),
-                        new System.Windows.Point(proj.Px - s, proj.Py)
+                        new System.Windows.Point(projPx, projPy - s),
+                        new System.Windows.Point(projPx + s, projPy),
+                        new System.Windows.Point(projPx, projPy + s),
+                        new System.Windows.Point(projPx - s, projPy)
                     },
                     Fill = DssaBrush,
                     ToolTip = pt.Tooltip
@@ -476,8 +498,8 @@ public sealed class RouteStarMapControl : Border
                 Fill = brush,
                 ToolTip = pt.Tooltip
             };
-            Canvas.SetLeft(dot, proj.Px - r);
-            Canvas.SetTop(dot, proj.Py - r);
+            Canvas.SetLeft(dot, projPx - r);
+            Canvas.SetTop(dot, projPy - r);
             _canvas.Children.Add(dot);
 
             if (pt.IsCurrent)
@@ -490,8 +512,8 @@ public sealed class RouteStarMapControl : Border
                     StrokeThickness = 1.4,
                     IsHitTestVisible = false
                 };
-                Canvas.SetLeft(ring, proj.Px - r - 3.2);
-                Canvas.SetTop(ring, proj.Py - r - 3.2);
+                Canvas.SetLeft(ring, projPx - r - 3.2);
+                Canvas.SetTop(ring, projPy - r - 3.2);
                 _canvas.Children.Add(ring);
             }
         }

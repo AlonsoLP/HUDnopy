@@ -27,6 +27,9 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
     public const double SecondsPerPoint = 7200.0;
     public const int MaxNotoriety = 10;
     public const string FileName = "notoriety-tracker.json";
+    private const long MaxFileBytes = 2L * 1024 * 1024;
+    private static readonly TimeSpan PersistInterval = TimeSpan.FromSeconds(30);
+    private const int IdleTickIntervalMs = 15_000;
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
@@ -35,12 +38,19 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
     private readonly Func<string>? _getLanguage;
     private readonly Lock _syncLock = new();
     private readonly Lock _ioLock = new();
+    private readonly Timer _idleTimer;
 
     private string _storagePath;
     private int _notorietyLevel;
     private double _remainingDecaySeconds;
     private DateTimeOffset _lastTickUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastPersistUtc = DateTimeOffset.MinValue;
+    private int _lastPublishedLevel = -1;
+    private long _lastPublishedDisplaySec = -1;
+    private bool _dirty;
+    private long _saveVersion;
     private bool _lastGameActive;
+    private bool _timerDisposed;
     private int _disposed;
 
     /// <summary>Raised outside locks whenever notoriety level or decay state updates.</summary>
@@ -58,8 +68,10 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
         _storagePath = string.IsNullOrWhiteSpace(storageDirectory)
             ? HttpClientHeaderDefaults.GetRoamingDataPath(FileName)
             : Path.Combine(Path.GetFullPath(storageDirectory.Trim()), FileName);
+        _idleTimer = new Timer(_ => OnIdleTick(), null, Timeout.Infinite, Timeout.Infinite);
 
         LoadFromDisk();
+        UpdateIdleTimer();
         _fileWatcher.StateUpdated += OnShipStateUpdated;
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
     }
@@ -70,37 +82,44 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
             return;
 
         string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), FileName);
-        string currentPath;
         lock (_syncLock)
-            currentPath = _storagePath;
+        {
+            if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                return;
+        }
 
-        if (string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
-            return;
+        PersistIfDirty();
 
-        string? jsonToAdopt = null;
         lock (_ioLock)
         {
-            NotorietyStateRecord? loaded = File.Exists(targetPath) ? ReadFromDisk(targetPath) : null;
+            bool exists = File.Exists(targetPath);
+            NotorietyStateRecord? loaded = exists ? ReadFromDiskLocked(targetPath) : null;
+            string? jsonToAdopt = null;
+
             lock (_syncLock)
             {
+                if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                    return;
+
                 _storagePath = targetPath;
                 _lastTickUtc = DateTimeOffset.MinValue;
                 _lastGameActive = false;
+                _dirty = false;
+                _saveVersion++;
 
                 if (loaded is not null)
                 {
                     _notorietyLevel = Math.Clamp(loaded.NotorietyLevel, 0, MaxNotoriety);
-                    _remainingDecaySeconds = _notorietyLevel > 0
-                        ? Math.Clamp(loaded.RemainingDecaySeconds, 0.0, SecondsPerPoint)
-                        : 0.0;
+                    double rem = double.IsFinite(loaded.RemainingDecaySeconds) ? loaded.RemainingDecaySeconds : SecondsPerPoint;
+                    _remainingDecaySeconds = _notorietyLevel > 0 ? Math.Clamp(rem, 0.0, SecondsPerPoint) : 0.0;
                 }
-                else if (isInitialAdoption && _notorietyLevel > 0)
+                else if (isInitialAdoption && !exists && _notorietyLevel > 0)
                 {
                     jsonToAdopt = JsonSerializer.Serialize(
                         new NotorietyStateRecord(_notorietyLevel, _remainingDecaySeconds, DateTimeOffset.UtcNow),
                         JsonOptions);
                 }
-                else if (!isInitialAdoption)
+                else if (!isInitialAdoption && !exists)
                 {
                     _notorietyLevel = 0;
                     _remainingDecaySeconds = 0.0;
@@ -114,15 +133,33 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
             }
         }
 
-        Changed?.Invoke();
+        UpdateIdleTimer();
+        PublishChanged();
     }
 
     public NotorietySnapshot AdjustNotoriety(int delta)
     {
-        int target;
-        lock (_syncLock)
-            target = Math.Clamp(_notorietyLevel + delta, 0, MaxNotoriety);
-        return SetNotoriety(target);
+        if (Volatile.Read(ref _disposed) != 0)
+            return GetSnapshot();
+
+        lock (_ioLock)
+        {
+            string path;
+            string json;
+            lock (_syncLock)
+            {
+                int target = Math.Clamp(_notorietyLevel + delta, 0, MaxNotoriety);
+                ApplyLevelLocked(target);
+                path = _storagePath;
+                json = SerializeAndMarkCleanLocked();
+            }
+            WriteToDiskLocked(path, json);
+        }
+
+        UpdateIdleTimer();
+        var snap = GetSnapshot();
+        PublishChanged();
+        return snap;
     }
 
     public NotorietySnapshot SetNotoriety(int level)
@@ -130,30 +167,49 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
         if (Volatile.Read(ref _disposed) != 0)
             return GetSnapshot();
 
-        string json;
-        string path;
-        lock (_syncLock)
+        lock (_ioLock)
         {
-            int clamped = Math.Clamp(level, 0, MaxNotoriety);
-            if (clamped == 0)
+            string path;
+            string json;
+            lock (_syncLock)
             {
-                _notorietyLevel = 0;
-                _remainingDecaySeconds = 0;
+                ApplyLevelLocked(level);
+                path = _storagePath;
+                json = SerializeAndMarkCleanLocked();
             }
-            else
-            {
-                if (_notorietyLevel == 0 || _remainingDecaySeconds <= 0)
-                    _remainingDecaySeconds = SecondsPerPoint;
-                _notorietyLevel = clamped;
-            }
-            json = JsonSerializer.Serialize(new NotorietyStateRecord(_notorietyLevel, _remainingDecaySeconds, DateTimeOffset.UtcNow), JsonOptions);
-            path = _storagePath;
+            WriteToDiskLocked(path, json);
         }
 
-        WriteToDisk(path, json);
+        UpdateIdleTimer();
         var snap = GetSnapshot();
-        Changed?.Invoke();
+        PublishChanged();
         return snap;
+    }
+
+    private void ApplyLevelLocked(int level)
+    {
+        int clamped = Math.Clamp(level, 0, MaxNotoriety);
+        if (clamped == 0)
+        {
+            _notorietyLevel = 0;
+            _remainingDecaySeconds = 0;
+        }
+        else
+        {
+            if (_notorietyLevel == 0 || _remainingDecaySeconds <= 0)
+                _remainingDecaySeconds = SecondsPerPoint;
+            _notorietyLevel = clamped;
+        }
+        _dirty = true;
+        _saveVersion++;
+    }
+
+    private string SerializeAndMarkCleanLocked()
+    {
+        var now = DateTimeOffset.UtcNow;
+        _lastPersistUtc = now;
+        _dirty = false;
+        return JsonSerializer.Serialize(new NotorietyStateRecord(_notorietyLevel, _remainingDecaySeconds, now), JsonOptions);
     }
 
     public NotorietySnapshot ResetNotoriety() => SetNotoriety(0);
@@ -163,14 +219,16 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
         if (!double.IsFinite(seconds) || seconds <= 0 || !isGameActive)
             return GetSnapshot(isGameActiveOverride: isGameActive);
 
-        bool changed = false;
-        string? jsonToWrite = null;
-        string? pathToWrite = null;
+        bool levelChanged = false;
+        bool shouldPersist = false;
+        bool shouldNotify = false;
+        DateTimeOffset now = DateTimeOffset.UtcNow;
 
         lock (_syncLock)
         {
             if (_notorietyLevel > 0)
             {
+                int prevLevel = _notorietyLevel;
                 double rem = _remainingDecaySeconds > 0 ? _remainingDecaySeconds : SecondsPerPoint;
                 rem -= seconds;
                 while (rem <= 0 && _notorietyLevel > 0)
@@ -179,18 +237,30 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
                     rem = _notorietyLevel > 0 ? rem + SecondsPerPoint : 0.0;
                 }
                 _remainingDecaySeconds = _notorietyLevel > 0 ? Math.Clamp(rem, 0.0, SecondsPerPoint) : 0.0;
-                changed = true;
-                jsonToWrite = JsonSerializer.Serialize(new NotorietyStateRecord(_notorietyLevel, _remainingDecaySeconds, DateTimeOffset.UtcNow), JsonOptions);
-                pathToWrite = _storagePath;
+                _dirty = true;
+                _saveVersion++;
+
+                levelChanged = _notorietyLevel != prevLevel;
+                shouldPersist = levelChanged || (now - _lastPersistUtc) >= PersistInterval;
+
+                long dispSec = _notorietyLevel > 0 ? (long)Math.Ceiling(_remainingDecaySeconds) : 0;
+                if (levelChanged || _notorietyLevel != _lastPublishedLevel || dispSec != _lastPublishedDisplaySec)
+                {
+                    _lastPublishedLevel = _notorietyLevel;
+                    _lastPublishedDisplaySec = dispSec;
+                    shouldNotify = true;
+                }
             }
         }
 
-        if (changed && jsonToWrite is not null && pathToWrite is not null)
-            WriteToDisk(pathToWrite, jsonToWrite);
+        if (shouldPersist)
+            PersistIfDirty();
+        if (levelChanged)
+            UpdateIdleTimer();
 
         var snap = GetSnapshot(isGameActiveOverride: isGameActive);
-        if (changed)
-            Changed?.Invoke();
+        if (shouldNotify)
+            PublishChanged();
         return snap;
     }
 
@@ -250,7 +320,14 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
             return;
 
         if (_fileWatcher.IsReplayMode)
+        {
+            lock (_syncLock)
+            {
+                _lastGameActive = false;
+                _lastTickUtc = DateTimeOffset.MinValue;
+            }
             return;
+        }
 
         DateTimeOffset now = DateTimeOffset.UtcNow;
         bool active = state.IsGameDetected;
@@ -258,26 +335,83 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
 
         lock (_syncLock)
         {
+            bool preserveAnchor = false;
             if (active && _lastGameActive && _lastTickUtc > DateTimeOffset.MinValue)
             {
                 double dt = (now - _lastTickUtc).TotalSeconds;
-                if (dt >= 0.5 && dt <= 60.0)
+                if (dt >= 0.0 && dt < 0.5)
+                    preserveAnchor = true;
+                else if (dt >= 0.5 && dt <= 60.0)
                     elapsedToApply = dt;
             }
             _lastGameActive = active;
-            _lastTickUtc = now;
+            if (!preserveAnchor)
+                _lastTickUtc = now;
         }
 
         if (elapsedToApply > 0)
             AdvanceActiveGameSeconds(elapsedToApply, isGameActive: true);
     }
 
-    private void OnJournalEventReceived(GameJournalEvent ev)
+    private void OnIdleTick()
     {
-        if (Volatile.Read(ref _disposed) != 0 || ev.IsHistorical || ev.IsReplay || _fileWatcher.IsReplayMode)
+        if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode)
             return;
 
-        if (string.Equals(ev.EventType, "CommitCrime", StringComparison.OrdinalIgnoreCase))
+        bool active = _fileWatcher.State.IsGameDetected;
+        if (!active)
+        {
+            lock (_syncLock)
+            {
+                _lastGameActive = false;
+                _lastTickUtc = DateTimeOffset.MinValue;
+            }
+            return;
+        }
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        double elapsed = 0;
+        lock (_syncLock)
+        {
+            if (_notorietyLevel <= 0)
+                return;
+            if (_lastGameActive && _lastTickUtc > DateTimeOffset.MinValue)
+            {
+                double dt = (now - _lastTickUtc).TotalSeconds;
+                if (dt >= 1.0 && dt <= 120.0)
+                    elapsed = dt;
+            }
+            _lastGameActive = true;
+            _lastTickUtc = now;
+        }
+
+        if (elapsed > 0)
+            AdvanceActiveGameSeconds(elapsed, isGameActive: true);
+    }
+
+    private void UpdateIdleTimer()
+    {
+        lock (_syncLock)
+        {
+            if (_timerDisposed || Volatile.Read(ref _disposed) != 0)
+                return;
+            try
+            {
+                if (_notorietyLevel > 0)
+                    _idleTimer.Change(IdleTickIntervalMs, IdleTickIntervalMs);
+                else
+                    _idleTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            }
+            catch (ObjectDisposedException) { }
+        }
+    }
+
+    private void OnJournalEventReceived(GameJournalEvent ev)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || ev.IsReplay || _fileWatcher.IsReplayMode)
+            return;
+
+        if (!ev.IsHistorical && string.Equals(ev.EventType, "CommitCrime", StringComparison.OrdinalIgnoreCase))
         {
             string? crimeType = JsonElementExtensions.GetStr(ev.Data, "CrimeType");
             if (!string.IsNullOrWhiteSpace(crimeType) && crimeType.Contains("murder", StringComparison.OrdinalIgnoreCase))
@@ -286,13 +420,35 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
         }
 
         if (string.Equals(ev.EventType, "Statistics", StringComparison.OrdinalIgnoreCase) &&
+            ev.Data.ValueKind == JsonValueKind.Object &&
             ev.Data.TryGetProperty("Crime", out var crimeObj) &&
             crimeObj.ValueKind == JsonValueKind.Object &&
             crimeObj.TryGetProperty("Notoriety", out var notProp) &&
             notProp.ValueKind == JsonValueKind.Number &&
             notProp.TryGetInt32(out int statNotoriety))
         {
-            SetNotoriety(statNotoriety);
+            if (!ev.IsHistorical)
+            {
+                SetNotoriety(statNotoriety);
+            }
+            else
+            {
+                int clamped = Math.Clamp(statNotoriety, 0, MaxNotoriety);
+                bool raised = false;
+                lock (_syncLock)
+                {
+                    if (clamped > _notorietyLevel)
+                    {
+                        ApplyLevelLocked(clamped);
+                        raised = true;
+                    }
+                }
+                if (raised)
+                {
+                    UpdateIdleTimer();
+                    PublishChanged();
+                }
+            }
         }
     }
 
@@ -300,53 +456,100 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
     {
         if (!double.IsFinite(totalSeconds) || totalSeconds <= 0)
             return "00:00:00";
-        var ts = TimeSpan.FromSeconds(Math.Ceiling(totalSeconds));
+        var ts = TimeSpan.FromSeconds(Math.Clamp(Math.Ceiling(totalSeconds), 0, 99 * 3600));
         int totalHours = (int)ts.TotalHours;
-        return $"{totalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}";
+        return string.Create(CultureInfo.InvariantCulture, $"{totalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}");
     }
 
     private void LoadFromDisk()
     {
-        string path;
-        lock (_syncLock)
-            path = _storagePath;
-        var loaded = ReadFromDisk(path);
-        if (loaded is null)
-            return;
-        lock (_syncLock)
+        lock (_ioLock)
         {
-            _notorietyLevel = Math.Clamp(loaded.NotorietyLevel, 0, MaxNotoriety);
-            _remainingDecaySeconds = _notorietyLevel > 0
-                ? Math.Clamp(loaded.RemainingDecaySeconds, 0.0, SecondsPerPoint)
-                : 0.0;
+            string path;
+            lock (_syncLock)
+                path = _storagePath;
+            var loaded = ReadFromDiskLocked(path);
+            if (loaded is null)
+                return;
+            lock (_syncLock)
+            {
+                _notorietyLevel = Math.Clamp(loaded.NotorietyLevel, 0, MaxNotoriety);
+                double rem = double.IsFinite(loaded.RemainingDecaySeconds) ? loaded.RemainingDecaySeconds : SecondsPerPoint;
+                _remainingDecaySeconds = _notorietyLevel > 0 ? Math.Clamp(rem, 0.0, SecondsPerPoint) : 0.0;
+            }
         }
     }
 
-    private NotorietyStateRecord? ReadFromDisk(string path)
+    private void PersistIfDirty()
     {
         lock (_ioLock)
         {
-            try
+            string path;
+            string json;
+            long version;
+            lock (_syncLock)
             {
-                if (!File.Exists(path))
-                    return null;
-                string json = File.ReadAllText(path);
-                return JsonSerializer.Deserialize<NotorietyStateRecord>(json, JsonOptions);
+                if (!_dirty)
+                    return;
+                path = _storagePath;
+                version = _saveVersion;
+                json = JsonSerializer.Serialize(new NotorietyStateRecord(_notorietyLevel, _remainingDecaySeconds, DateTimeOffset.UtcNow), JsonOptions);
             }
-            catch (Exception ex)
+            if (WriteToDiskLocked(path, json))
             {
-                AppDiagnosticsLogger.Warn("NotorietyTracker", $"Failed reading '{path}': {ex.Message}");
+                lock (_syncLock)
+                {
+                    if (_saveVersion == version && string.Equals(_storagePath, path, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _dirty = false;
+                        _lastPersistUtc = DateTimeOffset.UtcNow;
+                    }
+                }
+            }
+        }
+    }
+
+    private static NotorietyStateRecord? ReadFromDiskLocked(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
                 return null;
-            }
+            var info = new FileInfo(path);
+            if (info.Length <= 0 || info.Length > MaxFileBytes)
+                return null;
+            string json = File.ReadAllText(path);
+            return JsonSerializer.Deserialize<NotorietyStateRecord>(json, JsonOptions);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("NotorietyTracker", $"Failed reading '{path}': {ex.Message}");
+            return null;
         }
     }
 
-    private void WriteToDisk(string path, string json)
+    private static bool WriteToDiskLocked(string path, string json)
     {
-        lock (_ioLock)
+        try
         {
-            try { JournalEventHelpers.AtomicWriteUtf8File(path, json); }
-            catch (Exception ex) { AppDiagnosticsLogger.Warn("NotorietyTracker", $"Failed saving '{path}': {ex.Message}"); }
+            JournalEventHelpers.AtomicWriteUtf8File(path, json);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("NotorietyTracker", $"Failed saving '{path}': {ex.Message}");
+            return false;
+        }
+    }
+
+    private void PublishChanged()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        foreach (var handler in Delegate.EnumerateInvocationList(Changed))
+        {
+            try { handler(); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("NotorietyTracker", $"Changed subscriber failed: {ex.Message}"); }
         }
     }
 
@@ -356,5 +559,15 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
             return;
         _fileWatcher.StateUpdated -= OnShipStateUpdated;
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
+        lock (_syncLock)
+        {
+            _timerDisposed = true;
+            try { _idleTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
+        }
+        PersistIfDirty();
+        lock (_syncLock)
+        {
+            try { _idleTimer.Dispose(); } catch { }
+        }
     }
 }

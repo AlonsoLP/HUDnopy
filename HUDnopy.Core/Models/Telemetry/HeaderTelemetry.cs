@@ -191,11 +191,14 @@ public static class HeaderTelemetry
             string pipSysLbl = dashboard["pipSys"];
             string pipEngLbl = dashboard["pipEng"];
             string pipWepLbl = dashboard["pipWep"];
+            double sysPip = double.IsFinite(state.PipsSys) ? Math.Clamp(state.PipsSys, 0, 4) : 0;
+            double engPip = double.IsFinite(state.PipsEng) ? Math.Clamp(state.PipsEng, 0, 4) : 0;
+            double wepPip = double.IsFinite(state.PipsWep) ? Math.Clamp(state.PipsWep, 0, 4) : 0;
             string pipsSummary = state.HasStatusTelemetry
-                ? string.Create(culture, $"{pipSysLbl} {state.PipsSys:0.#} · {pipEngLbl} {state.PipsEng:0.#} · {pipWepLbl} {state.PipsWep:0.#}")
+                ? string.Create(culture, $"{pipSysLbl} {sysPip:0.#} · {pipEngLbl} {engPip:0.#} · {pipWepLbl} {wepPip:0.#}")
                 : "---";
             string pipsData = string.Create(CultureInfo.InvariantCulture,
-                $"{Math.Clamp(state.PipsSys, 0, 4):0.#}|{Math.Clamp(state.PipsEng, 0, 4):0.#}|{Math.Clamp(state.PipsWep, 0, 4):0.#}|{pipSysLbl}|{pipEngLbl}|{pipWepLbl}");
+                $"{sysPip:0.#}|{engPip:0.#}|{wepPip:0.#}|{pipSysLbl}|{pipEngLbl}|{pipWepLbl}");
 
             modules.Add(new HeaderModule(
                 "pips",

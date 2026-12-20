@@ -42,6 +42,17 @@ public static class ShipLoadoutExportService
     }
 
     /// <summary>
+    /// Builds both EDSY and Coriolis import URLs in a single JSON parse and GZip compression pass.
+    /// </summary>
+    public static (string? EdsyUrl, string? CoriolisUrl) BuildExportUrls(string? loadoutJson)
+    {
+        string? encoded = CompressAndEncodeLoadout(loadoutJson);
+        return encoded is null
+            ? (null, null)
+            : (EdsyImportPrefix + encoded, CoriolisImportPrefix + encoded);
+    }
+
+    /// <summary>
     /// Minifies, GZip-compresses, Base64-encodes, and URI-escapes the raw Loadout JSON payload.
     /// </summary>
     private static string? CompressAndEncodeLoadout(string? loadoutJson)
@@ -51,16 +62,19 @@ public static class ShipLoadoutExportService
 
         try
         {
-            // Validate, strip cosmetic/livery slots, and minify the JSON payload to keep the resulting URL compact.
             using var doc = JsonDocument.Parse(loadoutJson);
-            byte[]? utf8 = SerializeCompactLoadout(doc.RootElement);
-            if (utf8 is null)
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                (!root.TryGetProperty("Ship", out _) && !root.TryGetProperty("Modules", out _)))
+            {
                 return null;
+            }
 
             using var output = new MemoryStream();
             using (var gzip = new GZipStream(output, CompressionLevel.Optimal, leaveOpen: true))
+            using (var writer = new Utf8JsonWriter(gzip))
             {
-                gzip.Write(utf8, 0, utf8.Length);
+                WriteCompactLoadout(writer, root);
             }
 
             string base64 = output.TryGetBuffer(out ArraySegment<byte> seg)
@@ -74,45 +88,35 @@ public static class ShipLoadoutExportService
         }
     }
 
-    private static byte[]? SerializeCompactLoadout(JsonElement root)
+    private static void WriteCompactLoadout(Utf8JsonWriter writer, JsonElement root)
     {
-        if (root.ValueKind != JsonValueKind.Object)
-            return null;
-        if (!root.TryGetProperty("Ship", out _) && !root.TryGetProperty("Modules", out _))
-            return null;
-
-        using var ms = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(ms))
+        writer.WriteStartObject();
+        foreach (var prop in root.EnumerateObject())
         {
-            writer.WriteStartObject();
-            foreach (var prop in root.EnumerateObject())
+            if (string.Equals(prop.Name, "Modules", StringComparison.Ordinal) &&
+                prop.Value.ValueKind == JsonValueKind.Array)
             {
-                if (string.Equals(prop.Name, "Modules", StringComparison.Ordinal) &&
-                    prop.Value.ValueKind == JsonValueKind.Array)
+                writer.WritePropertyName(prop.Name);
+                writer.WriteStartArray();
+                foreach (var mod in prop.Value.EnumerateArray())
                 {
-                    writer.WritePropertyName(prop.Name);
-                    writer.WriteStartArray();
-                    foreach (var mod in prop.Value.EnumerateArray())
+                    if (mod.ValueKind == JsonValueKind.Object &&
+                        mod.TryGetProperty("Slot", out var slotProp) &&
+                        slotProp.ValueKind == JsonValueKind.String &&
+                        IsCosmeticSlot(slotProp.GetString()))
                     {
-                        if (mod.ValueKind == JsonValueKind.Object &&
-                            mod.TryGetProperty("Slot", out var slotProp) &&
-                            slotProp.ValueKind == JsonValueKind.String &&
-                            IsCosmeticSlot(slotProp.GetString()))
-                        {
-                            continue;
-                        }
-                        mod.WriteTo(writer);
+                        continue;
                     }
-                    writer.WriteEndArray();
+                    mod.WriteTo(writer);
                 }
-                else
-                {
-                    prop.WriteTo(writer);
-                }
+                writer.WriteEndArray();
             }
-            writer.WriteEndObject();
+            else
+            {
+                prop.WriteTo(writer);
+            }
         }
-        return ms.ToArray();
+        writer.WriteEndObject();
     }
 
     private static bool IsCosmeticSlot(string? slot)
@@ -124,7 +128,6 @@ public static class ShipLoadoutExportService
                slot.StartsWith("Decal", StringComparison.OrdinalIgnoreCase) ||
                slot.StartsWith("ShipKit", StringComparison.OrdinalIgnoreCase) ||
                slot.StartsWith("Bobble", StringComparison.OrdinalIgnoreCase) ||
-               slot.StartsWith("ShipNameplate", StringComparison.OrdinalIgnoreCase) ||
                slot.StartsWith("ShipName", StringComparison.OrdinalIgnoreCase) ||
                slot.StartsWith("ShipID", StringComparison.OrdinalIgnoreCase) ||
                slot.StartsWith("ShipCockpit", StringComparison.OrdinalIgnoreCase) ||

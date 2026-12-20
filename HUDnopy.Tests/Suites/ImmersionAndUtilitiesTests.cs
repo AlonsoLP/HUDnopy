@@ -502,6 +502,8 @@ internal static partial class Program
             srcCfg.Current.EdsmApiKey = "SRC_SECRET_EDSM";
             srcCfg.Current.RavenColonialApiKey = "SRC_SECRET_RAVEN";
             await File.WriteAllTextAsync(Path.Combine(srcAppDir, "commander-logbook.json"), """[{"Title":"Voyage"}]""");
+            Directory.CreateDirectory(Path.Combine(srcAppDir, "Logbook"));
+            await File.WriteAllTextAsync(Path.Combine(srcAppDir, "Logbook", "logbook-entries.json"), """[{"Id":"1","Title":"Beagle"}]""");
             string bundleZip = Path.Combine(tempDir, "profile.zip");
 
             var expRes = ProfileBundleService.ExportBundleZip(bundleZip, srcCfg, srcAppDir);
@@ -511,6 +513,8 @@ internal static partial class Program
             {
                 var cfgEntry = zipCheck.GetEntry("config.portable.json");
                 Assert(cfgEntry is not null, "Bundle must contain config.portable.json.");
+                Assert(zipCheck.GetEntry("Logbook/logbook-entries.json") is not null,
+                    "Bundle must include Logbook/logbook-entries.json when present.");
                 using var sr = new StreamReader(cfgEntry!.Open(), Encoding.UTF8);
                 string portableText = await sr.ReadToEndAsync();
                 Assert(!portableText.Contains("SRC_SECRET_EDSM", StringComparison.Ordinal) &&
@@ -529,8 +533,9 @@ internal static partial class Program
             Assert(impRes.Success &&
                    dstCfg.Current.ThemeAccentHex == "#11AAFF" &&
                    dstCfg.Current.EdsmApiKey == "DST_LOCAL_SECRET" &&
-                   File.Exists(Path.Combine(dstAppDir, "commander-logbook.json")),
-                $"Imported bundle must apply portable settings + companions and preserve destination secrets: {impRes.Message}");
+                   File.Exists(Path.Combine(dstAppDir, "commander-logbook.json")) &&
+                   File.Exists(Path.Combine(dstAppDir, "Logbook", "logbook-entries.json")),
+                $"Imported bundle must apply portable settings + companions + logbook and preserve destination secrets: {impRes.Message}");
 
             // Reject Zip-Slip malicious archive
             string evilZip = Path.Combine(tempDir, "evil.zip");
@@ -575,8 +580,12 @@ internal static partial class Program
                    !DeclarativePluginService.IsSafeExternalWebhookUrl("https://100.64.1.1/hook") &&
                    !DeclarativePluginService.IsSafeExternalWebhookUrl("https://user:pass@hooks.example.org/hook") &&
                    !DeclarativePluginService.IsSafeExternalWebhookUrl("https://localhost/hook") &&
+                   !DeclarativePluginService.IsSafeExternalWebhookUrl("https://localhost./hook") &&
+                   !DeclarativePluginService.IsSafeExternalWebhookUrl("https://sub.localhost/hook") &&
+                   !DeclarativePluginService.IsSafeExternalWebhookUrl("https://api.internal/hook") &&
+                   !DeclarativePluginService.IsSafeExternalWebhookUrl("https://[64:ff9b::1]/hook") &&
                    !DeclarativePluginService.IsSafeExternalWebhookUrl("https://192.168.1.5/hook"),
-                "SSRF webhook validator must enforce HTTPS, reject userinfo, and reject loopback/CGNAT/IPv4-mapped/private hosts.");
+                "SSRF webhook validator must enforce HTTPS, reject userinfo, and reject loopback/CGNAT/NAT64/internal/IPv4-mapped/private hosts.");
 
             string samplePath = plugins.CreateSamplePlugin();
             Assert(File.Exists(samplePath) &&
@@ -633,14 +642,18 @@ internal static partial class Program
                    alerts.Alerts.Count(static a => a.AlertId == "plugin-alert") == pluginAlertsBeforeReplay,
                 "DeclarativePluginService must ignore IsReplay events (no alerts or webhooks).");
 
-            // Non-object JSON data + throwing subscriber must not crash rule evaluation or block subsequent handlers
+            // Non-object JSON data + null rule/widget entries + null AlertMessage webhook + throwing subscriber must not crash rule evaluation
             await File.WriteAllTextAsync(Path.Combine(pluginsDir, "field-check.plugin.json"), """
             {
               "id": "field-check",
               "name": "Field Check",
               "eventRules": [
-                { "eventType": "Shutdown", "fieldName": "Reason", "fieldEquals": "Normal", "alertTitle": "FieldHit", "alertMessage": "Hit {CurrentSystem}" }
-              ]
+                null,
+                { "eventType": "Shutdown", "fieldName": "Reason", "fieldEquals": "Normal", "alertTitle": "FieldHit", "alertMessage": "Hit {CurrentSystem}" },
+                { "eventType": "Shutdown", "alertMessage": null, "webhookUrl": "https://hooks.example.org/null-msg" }
+              ],
+              "voiceCommands": [ null ],
+              "widgets": [ null, { "title": "SafeWidget", "template": "OK {CurrentSystem}" } ]
             }
             """);
             plugins.ReloadPlugins();
@@ -669,7 +682,8 @@ internal static partial class Program
             var recStart = recorder.StartRecording(recFile);
             Assert(recStart.Success, $"StartRecording failed: {recStart.Message}");
 
-            // Write an FSDJump recorded frame while keeping external upload count reset before replay
+            // Write an FSDJump recorded frame with EDDN paused so the pre-replay live frame cannot race with the replay assertion below
+            dstCfg.Current.EnableEddnUpload = false;
             using (var jumpDoc = JsonDocument.Parse("""{"timestamp":"2026-12-06T12:25:00Z","event":"FSDJump","StarSystem":"Beagle Point","StarPos":[-1111, -134, 65269],"StarClass":"K"}"""))
             {
                 hub.Publish(new GameJournalEvent("FSDJump", DateTimeOffset.UtcNow, jumpDoc.RootElement.Clone(), IsHistorical: false));
@@ -679,6 +693,7 @@ internal static partial class Program
                 $"Expected 1 recorded frame, got success={recStop.Success}, frames={recStop.FramesRecorded}.");
 
             Interlocked.Exchange(ref externalUploadCalls, 0);
+            dstCfg.Current.EnableEddnUpload = true;
             watcher.ApplyCapiEnrichment(s => s.CurrentSystem = "Sol");
             dstCfg.Current.AlertPreferences["jump-arrival"].VisualEnabled = true;
 
@@ -1109,6 +1124,20 @@ internal static partial class Program
             ht.IngestSampleForTest(new HeadPoseSample(0, 0, 0, 10.0, 0, 0, DateTimeOffset.UtcNow));
             Assert(!ht.CurrentState.IsLookingAtSidePanel && Math.Abs(ht.CurrentState.TargetOpacityFactor - 1.0) < 0.001,
                 "Returning gaze to Yaw=10° must restore opacity factor to 1.0.");
+
+            // Sub-1.5° jitter while GuiPanelOpen && SignalActive must not bypass StateChanged throttle
+            cfg.Current.OverlayDimOnGuiFocus = true;
+            watcher.ApplyCapiEnrichment(s => s.GuiFocus = 1);
+            ht.IngestSampleForTest(new HeadPoseSample(0, 0, 0, 5.0, 0, 0, DateTimeOffset.UtcNow));
+            int jitterEvents = 0;
+            Action<HeadTrackingOverlayState> onHtJitter = _ => jitterEvents++;
+            ht.StateChanged += onHtJitter;
+            ht.IngestSampleForTest(new HeadPoseSample(0, 0, 0, 5.2, 0, 0, DateTimeOffset.UtcNow));
+            ht.IngestSampleForTest(new HeadPoseSample(0, 0, 0, 5.4, 0, 0, DateTimeOffset.UtcNow));
+            ht.StateChanged -= onHtJitter;
+            Assert(jitterEvents == 0,
+                $"HeadTrackingService must throttle sub-1.5° jitter even when GuiPanelOpen is true (got {jitterEvents} events).");
+            watcher.ApplyCapiEnrichment(s => s.GuiFocus = 0);
 
             // 3. SpecializedVisionService: Mission Board & Pioneer Supplies / Bartender vision + persistence + voice triggers
             using var galpedia = new GalpediaService(null, Path.Combine(tempDir, "galpedia.json"));
@@ -1558,6 +1587,13 @@ internal static partial class Program
                    reservedNameProfile.Profile.Id == "profile-con",
                 $"SaveCurrentAsProfile must prefix Windows reserved device names ('{reservedNameProfile.Profile?.Id}').");
             vault.DeleteProfile("profile-con");
+
+            // Residual .tmp / .old staging directories must never show up as profiles
+            Directory.CreateDirectory(Path.Combine(vaultDir, "profiles", "orphan.12345.tmp"));
+            Directory.CreateDirectory(Path.Combine(vaultDir, "profiles", "orphan.12345.old"));
+            vault.RefreshConfig();
+            Assert(vault.Current.Profiles.All(static p => !p.Id.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) && !p.Id.EndsWith(".old", StringComparison.OrdinalIgnoreCase)),
+                "BindsProfileLauncherService must ignore residual .tmp and .old staging directories.");
             string origCreatedUtc = savedHotas.Profile!.CreatedUtc;
             string expectedCreatedUtc = "2025-01-01 00:00:00 UTC";
             string profileJsonPath = Path.Combine(savedHotas.Profile.ProfileDirectory, "profile.json");

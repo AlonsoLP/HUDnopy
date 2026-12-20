@@ -589,10 +589,16 @@ internal static partial class Program
             "EngineeringWishlistService must use accurate G5 ship recipes and post-18.08 Odyssey upgrade counts.");
 
         var wishState = new ShipState();
-        wishState.MaterialsInventory.Add(new MaterialItem { Name = "shieldsoakanalysis", DisplayName = "Untypical Shield Scans", Category = "Encoded", Count = 4 });
+        wishState.MaterialsInventory.Add(new MaterialItem { Name = "shielddensityreports", DisplayName = "Untypical Shield Scans", Category = "Encoded", Count = 4 });
         var shieldRows = EngineeringWishlistService.Evaluate(new[] { "shield_thermal_g5" }, wishState);
         Assert(shieldRows.Any(r => r.MaterialName == "Untypical Shield Scans" && r.Owned == 4 && r.Missing == 1),
-            "EngineeringWishlistService must map internal 'shieldsoakanalysis' token to Untypical Shield Scans.");
+            "EngineeringWishlistService must map internal 'shielddensityreports' token to Untypical Shield Scans.");
+
+        var wrongAliasState = new ShipState();
+        wrongAliasState.MaterialsInventory.Add(new MaterialItem { Name = "shieldsoakanalysis", DisplayName = "Distorted Shield Cycle Recordings", Category = "Encoded", Count = 4 });
+        var wrongAliasRows = EngineeringWishlistService.Evaluate(new[] { "shield_thermal_g5" }, wrongAliasState);
+        Assert(wrongAliasRows.Any(r => r.MaterialName == "Untypical Shield Scans" && r.Owned == 0 && r.Missing == 5),
+            "EngineeringWishlistService must NOT map 'shieldsoakanalysis' to Untypical Shield Scans.");
 
         // 2. ExobiologyPredictor: DSS genus refinement, AnalysedSpecies precedence, null temp, No volcanism, sort-before-take, airless scaling
         var dssStratumBody = new ExplorationBodyItem
@@ -1012,6 +1018,155 @@ internal static partial class Program
         using var shotDoc = JsonDocument.Parse("""{"Filename":"\\ED_Pictures\\TestShot.bmp","System":"SecretSys","Body":"SecretSys 1"}""");
         var (shotOk, _, shotMsg) = await regShots.ProcessScreenshotEventAsync(shotDoc.RootElement, DateTimeOffset.UtcNow);
         Assert(shotOk, $"ProcessScreenshotEventAsync failed: {shotMsg}");
+
+        // 9. Second-pass Block 5 regressions
+        // 9a. CodexTracker: raw "$Codex_RegionName_18;" priority over localized label + privacy redaction
+        string codexP2Dir = Path.Combine(b5RegScope.Path, "codex-p2");
+        Directory.CreateDirectory(codexP2Dir);
+        using var codexP2 = new CodexTrackerService(codexP2Dir, regStack.Watcher, regStack.Hub, () => "es-ES");
+        using (var codexEvDoc = JsonDocument.Parse("""{"Region":"$Codex_RegionName_18;","Region_Localised":"Espolón de Orión interior","Category":"$Codex_Category_Biology;","Name":"Tubus Compagibus","System":"Sol"}"""))
+        {
+            regStack.Hub.Publish(new GameJournalEvent("CodexEntry", DateTimeOffset.UtcNow, codexEvDoc.RootElement.Clone(), IsHistorical: false));
+        }
+        var codexPrivSnap = codexP2.GetSnapshot(hideSensitiveLocation: true);
+        Assert(codexPrivSnap.CurrentRegion == StreamerPrivacyService.RedactedTag &&
+               codexPrivSnap.CurrentRegionMissingSummary == StreamerPrivacyService.RedactedTag &&
+               !codexPrivSnap.Summary.Contains("Inner Orion Spur", StringComparison.Ordinal) &&
+               codexPrivSnap.Regions.All(static r => !r.IsCurrentRegion),
+            "CodexTracker must redact CurrentRegion/missing/current flag when hideSensitiveLocation is true.");
+        var codexRawSnap = codexP2.GetSnapshot(hideSensitiveLocation: false);
+        Assert(codexRawSnap.Regions.First(static r => r.RegionName == "Inner Orion Spur").DiscoveredCount == 1,
+            "CodexTracker must prefer raw $Codex_RegionName_18; over localized Region_Localised.");
+
+        // 9b. LoreRadar: privacy redaction, CarrierJump auto-visit, and nearestUnvisited across full catalog
+        string loreP2Dir = Path.Combine(b5RegScope.Path, "lore-p2");
+        Directory.CreateDirectory(loreP2Dir);
+        regStack.Watcher.ApplyCapiEnrichment(s => { s.StarPos = [-13.19, -22.28, -51.41]; });
+        using var loreP2 = new LoreRadarService(loreP2Dir, regStack.Watcher, regStack.Hub, () => "en-GB");
+        var lorePriv = loreP2.GetSnapshot(hideSensitiveLocation: true);
+        Assert(lorePriv.AlertBanner == "" &&
+               lorePriv.NearbyUnvisitedCount == 0 &&
+               lorePriv.NearestLandmarks.All(static l =>
+                   l.Name == StreamerPrivacyService.RedactedTag &&
+                   l.SystemName == StreamerPrivacyService.RedactedTag &&
+                   l.LoreTeaser == StreamerPrivacyService.RedactedTag &&
+                   l.DistanceLy == 999999.0 &&
+                   !l.WithinAlertRadius),
+            "LoreRadar must redact names, teasers, distances, and alert banners under privacy.");
+        using (var cjDoc = JsonDocument.Parse("""{"StarSystem":"Alaunus"}"""))
+        {
+            regStack.Hub.Publish(new GameJournalEvent("CarrierJump", DateTimeOffset.UtcNow, cjDoc.RootElement.Clone(), IsHistorical: false));
+        }
+        var loreAfterCj = loreP2.GetSnapshot(hideSensitiveLocation: false);
+        Assert(loreAfterCj.TotalVisitedCount >= 1, "LoreRadar must mark sites visited on CarrierJump.");
+
+        // 9c. RouteFeeder: UTF-8 BOM + Neutron Star column + semicolon CSV with embedded comma + TTS privacy
+        var neutronBom = RouteFeederService.ParseRouteText("\uFEFFSystem Name;Distance;Neutron Star;Description\nEol Prou;42.5;Yes;Main, stop");
+        Assert(neutronBom.Count == 1 && neutronBom[0].IsNeutron &&
+               neutronBom[0].Details.Contains("Neutron", StringComparison.Ordinal) &&
+               !neutronBom[0].Details.Contains("Refuel", StringComparison.Ordinal),
+            $"RouteFeeder BOM/semicolon/Neutron parse failed: {neutronBom.FirstOrDefault()?.Details}");
+        string? spokeRoute = null;
+        regCfg.Current.RouteFeederAutoCopy = true;
+        regCfg.Current.RouteFeederVoiceAnnounce = true;
+        regCfg.Current.StreamerPrivacyEnabled = true;
+        regCfg.Current.StreamerPrivacyScope = "global";
+        regCfg.Current.StreamerPrivacyHideLocation = true;
+        regCfg.Current.StreamerPrivacyRedactAlertsAndTts = true;
+        regFeeder.VoiceAnnouncementRequested += msg => spokeRoute = msg;
+        regFeeder.ImportRouteText("AlphaSecret\nBetaSecret", "PrivacyRoute");
+        regFeeder.AdvanceForSystem("AlphaSecret", allowVoice: true);
+        Assert(spokeRoute is not null && !spokeRoute.Contains("BetaSecret", StringComparison.OrdinalIgnoreCase),
+            $"RouteFeeder TTS must redact destination system under privacy (spoke='{spokeRoute}').");
+
+        // 9d. ScreenshotManager: leading-dash reserved Windows device names
+        Assert(ScreenshotManagerService.SanitizePathSegment("-NUL", 32) == "_NUL" &&
+               ScreenshotManagerService.FormatTemplateFilename("-CON-", DateTimeOffset.UtcNow, "Sol", "", null, null, "C", "S") == "_CON",
+            "ScreenshotManager must neutralize leading-dash reserved Windows names without stripping the added underscore.");
+
+        // 9e. ExplorationValueEstimator: 2^63 overflow guard & "Earth-like body" alias
+        var overflowBody = new ExplorationBodyItem
+        {
+            BodyName = "Huge",
+            StarType = "H",
+            StellarMass = 1e305
+        };
+        ExplorationValueEstimator.UpdateEstimate(overflowBody, updateInsights: false);
+        Assert(overflowBody.EstimatedCredits is null, "ExplorationValueEstimator must reject values >= 2^63.");
+        var elwAlias = new ExplorationBodyItem
+        {
+            BodyName = "AliasELW",
+            PlanetClass = "Earth-like body",
+            MassEarth = 1.0
+        };
+        ExplorationValueEstimator.UpdateEstimate(elwAlias, updateInsights: false);
+        Assert(elwAlias.EstimatedCredits > 100_000, "ExplorationValueEstimator must recognize 'Earth-like body' alias.");
+
+        // 9f. ExplorationAnomalyEngine: binary moon with Null barycentre must not fall back to ringed grandparent
+        var ringedParent = new ExplorationBodyItem
+        {
+            BodyId = 10,
+            BodyName = "RingedGP",
+            PlanetClass = "Gas giant",
+            Rings = [new ExplorationRingItem { Name = "A Ring", InnerRadiusMeters = 100_000, OuterRadiusMeters = 500_000 }]
+        };
+        var binaryMoon = new ExplorationBodyItem
+        {
+            BodyId = 21,
+            DirectParentBodyId = 20, // Null barycentre not present as a body
+            ParentPlanetBodyId = 10,
+            BodyName = "BinMoon",
+            SemiMajorAxisMeters = 300_000,
+            Eccentricity = 0.0
+        };
+        var binHits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(binaryMoon, [ringedParent, binaryMoon]);
+        Assert(!binHits.Any(static h => h.Code is "shepherd-moon" or "ring-grazing"),
+            "ExplorationAnomalyEngine must not fall back from Null DirectParentBodyId to grandparent ringed planet.");
+
+        // 9g. ExobiologyPredictor: localized genus distance aliases + blank genus list fallback
+        Assert(ExobiologyPredictor.GetRequiredDistanceMeters("Clypéus") == 150 &&
+               ExobiologyPredictor.GetRequiredDistanceMeters("Bactérie") == 500 &&
+               ExobiologyPredictor.GetRequiredDistanceMeters("Bakterium") == 500,
+            "ExobiologyPredictor must recognize localized genus distance aliases.");
+        var blankGenusBody = new ExplorationBodyItem
+        {
+            BodyName = "BlankBio",
+            Landable = true,
+            BiologicalSignalCount = 1,
+            PlanetClass = "Rocky body",
+            AtmosphereType = "CarbonDioxide",
+            SurfaceTemperatureKelvin = 200,
+            Genuses = ["", "   "]
+        };
+        ExobiologyPredictor.UpdateBodyInsights(blankGenusBody);
+        Assert(blankGenusBody.EstimatedExobiologyCredits > 0 &&
+               !string.IsNullOrWhiteSpace(blankGenusBody.PredictedExobiology) &&
+               blankGenusBody.PredictedExobiology.Contains("Aleoida", StringComparison.OrdinalIgnoreCase),
+            $"ExobiologyPredictor must fall back to heuristic prediction when Genuses are blank (got '{blankGenusBody.PredictedExobiology}').");
+
+        // 9h. SurfaceNavigationService: polar bearing guards + invariant FormatDistance
+        Assert(SurfaceNavigationService.CalculateBearingDegrees(90.0, 0.0, 0.0, 45.0) == 180.0 &&
+               SurfaceNavigationService.CalculateBearingDegrees(-90.0, 0.0, 0.0, 45.0) == 0.0 &&
+               SurfaceNavigationService.FormatDistance(1500.0) == "1.50 km",
+            "SurfaceNavigationService must guard polar azimuth singularities and format distances invariantly.");
+
+        // 9i. SystemMapLayoutBuilder: null ReserveLevel/Rings + NaN eccentricity sanitization
+        var nanBodyMap = SystemMapLayoutBuilder.Build(new List<ExplorationBodyItem>
+        {
+            new ExplorationBodyItem
+            {
+                BodyId = 1,
+                BodyName = "Sys 1",
+                PlanetClass = "Rocky body",
+                ReserveLevel = null!,
+                Rings = null!,
+                Eccentricity = double.NaN
+            }
+        }, "Sys");
+        Assert(nanBodyMap.Nodes.Count == 1 &&
+               !nanBodyMap.Nodes[0].IsPristineRing &&
+               nanBodyMap.Nodes[0].Eccentricity is null,
+            "SystemMapLayoutBuilder must handle null ReserveLevel/Rings and strip NaN orbital parameters.");
     }
 
     private sealed class B5ThrowingDiscoveryCardRenderer : IDiscoveryCardRenderer

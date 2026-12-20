@@ -148,13 +148,17 @@ public sealed partial class SpanshSystemDataService
         {
             throw;
         }
+        catch (OperationCanceledException) when (_lifetimeToken.IsCancellationRequested)
+        {
+            return (false, new List<SpanshRouteWaypoint>(), "Spansh service disposed.");
+        }
         catch (ObjectDisposedException)
         {
             return (false, new List<SpanshRouteWaypoint>(), "Spansh service disposed.");
         }
         catch (Exception ex)
         {
-            return (false, new List<SpanshRouteWaypoint>(), $"Spansh: {ex.Message}");
+            return (false, new List<SpanshRouteWaypoint>(), $"Spansh: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 
@@ -179,6 +183,7 @@ public sealed partial class SpanshSystemDataService
         int clampedCargo = Math.Clamp(cargoCapacity > 0 ? cargoCapacity : 100, 1, 794);
         long clampedBudget = Math.Clamp(maxBudget > 0 ? maxBudget : 10_000_000, 10_000, 500_000_000);
         string cacheKey = $"trade|{fromSystem.Trim().ToUpperInvariant()}|{(fromStation ?? "").Trim().ToUpperInvariant()}|{clampedCargo}|{clampedBudget}|{clampedJump.ToString("0.0", CultureInfo.InvariantCulture)}|{(requireLargePad ? 1 : 0)}";
+        int startGen = Volatile.Read(ref _cacheGeneration);
         if (TryGetCachedSearch<SpanshTradeHopItem>(cacheKey, forceRefresh, out var cachedList, out string cachedMsg))
             return (true, cachedList, cachedMsg);
 
@@ -220,7 +225,7 @@ public sealed partial class SpanshSystemDataService
             {
                 var hops = ParseTradeRouteHops(resultDoc.RootElement);
                 string msg = $"Spansh: {hops.Count} tramos";
-                StoreCachedSearch(cacheKey, hops, msg, DynamicSearchCacheTtl);
+                StoreCachedSearch(cacheKey, hops, msg, DynamicSearchCacheTtl, startGen);
                 return (true, hops, msg);
             }
         }
@@ -228,13 +233,17 @@ public sealed partial class SpanshSystemDataService
         {
             throw;
         }
+        catch (OperationCanceledException) when (_lifetimeToken.IsCancellationRequested)
+        {
+            return (false, new List<SpanshTradeHopItem>(), "Spansh service disposed.");
+        }
         catch (ObjectDisposedException)
         {
             return (false, new List<SpanshTradeHopItem>(), "Spansh service disposed.");
         }
         catch (Exception ex)
         {
-            return (false, new List<SpanshTradeHopItem>(), $"Spansh: {ex.Message}");
+            return (false, new List<SpanshTradeHopItem>(), $"Spansh: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 
@@ -255,7 +264,7 @@ public sealed partial class SpanshSystemDataService
             string srcSta = GetStr(hop, "source", "station") ?? "";
             string dstSys = GetStr(hop, "destination", "system") ?? "";
             string dstSta = GetStr(hop, "destination", "station") ?? "";
-            double dist = Math.Round(GetDouble(hop, "distance") ?? 0, 1);
+            double dist = Math.Round(Math.Max(0.0, GetDouble(hop, "distance") ?? 0), 1);
             long profit = GetLong(hop, "total_profit") ?? 0;
 
             string commSummary = "";
@@ -277,8 +286,23 @@ public sealed partial class SpanshSystemDataService
         return hops;
     }
 
+    internal static bool IsSafeSpanshJobId(string? jobId)
+    {
+        if (string.IsNullOrEmpty(jobId) || jobId.Length > 128)
+            return false;
+        foreach (char c in jobId)
+        {
+            if (!char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_'))
+                return false;
+        }
+        return true;
+    }
+
     private async Task<(JsonDocument? Doc, string? Error)> PollSpanshJobAsync(string jobId, CancellationToken ct = default)
     {
+        if (!IsSafeSpanshJobId(jobId))
+            return (null, "Spansh devolvió un job ID inválido.");
+
         string url = $"https://spansh.co.uk/api/results/{Uri.EscapeDataString(jobId)}";
         using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadlineCts.CancelAfter(TimeSpan.FromSeconds(50));
@@ -289,6 +313,8 @@ public sealed partial class SpanshSystemDataService
             for (int attempt = 0; attempt < 25; attempt++)
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(1200), _timeProvider, pollCt).ConfigureAwait(false);
+                if (!_configService.Current.EnableSpanshSystemData)
+                    return (null, "Spansh está desactivado en Ajustes -> Integraciones.");
                 HttpResponseMessage resp;
                 try
                 {
@@ -305,11 +331,15 @@ public sealed partial class SpanshSystemDataService
                     int code = (int)resp.StatusCode;
                     if (!resp.IsSuccessStatusCode)
                     {
+                        if (code is >= 300 and < 400)
+                            return (null, $"Spansh HTTP {code}");
                         if (code == 429)
                         {
                             TimeSpan wait = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromSeconds(15), _timeProvider)
                                 ?? TimeSpan.FromSeconds(3);
                             await Task.Delay(wait, _timeProvider, pollCt).ConfigureAwait(false);
+                            if (!_configService.Current.EnableSpanshSystemData)
+                                return (null, "Spansh está desactivado en Ajustes -> Integraciones.");
                             continue;
                         }
                         if (code >= 400 && code < 500)
@@ -431,31 +461,21 @@ public sealed partial class SpanshSystemDataService
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
             return list;
 
-        try
-        {
-            var info = new FileInfo(filePath);
-            if (info.Length > 10 * 1024 * 1024)
-            {
-                AppDiagnosticsLogger.Warn("Spansh", $"Refused oversized CSV route file ({info.Length} bytes).");
-                return list;
-            }
-        }
-        catch
-        {
-            return list;
-        }
+        const int MaxCsvColumns = 128;
+        const int MaxCsvLineLength = 64 * 1024;
 
-        static string[] SplitCsv(string line)
+        static int SplitCsvInto(string line, List<string> target, StringBuilder sb)
         {
-            var res = new List<string>();
-            var sb = new StringBuilder();
+            target.Clear();
+            sb.Clear();
             bool inQuotes = false;
-            for (int i = 0; i < line.Length; i++)
+            int len = Math.Min(line.Length, MaxCsvLineLength);
+            for (int i = 0; i < len; i++)
             {
                 char c = line[i];
                 if (c == '"')
                 {
-                    if (inQuotes && i + 1 < line.Length && line[i + 1] == '"')
+                    if (inQuotes && i + 1 < len && line[i + 1] == '"')
                     {
                         sb.Append('"');
                         i++;
@@ -468,23 +488,35 @@ public sealed partial class SpanshSystemDataService
                 }
                 if (c == ',' && !inQuotes)
                 {
-                    res.Add(sb.ToString().Trim());
+                    if (target.Count >= MaxCsvColumns - 1)
+                        break;
+                    target.Add(sb.ToString().Trim());
                     sb.Clear();
                     continue;
                 }
                 sb.Append(c);
             }
-            res.Add(sb.ToString().Trim());
-            return res.ToArray();
+            target.Add(sb.ToString().Trim());
+            return target.Count;
         }
 
         try
         {
-            using var enumerator = File.ReadLines(filePath).GetEnumerator();
-            if (!enumerator.MoveNext())
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (fs.Length > 10 * 1024 * 1024)
+            {
+                AppDiagnosticsLogger.Warn("Spansh", $"Refused oversized CSV route file ({fs.Length} bytes).");
+                return list;
+            }
+            using var reader = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            string? headerLine = reader.ReadLine();
+            if (headerLine is null)
                 return list;
 
-            string[] headers = SplitCsv(enumerator.Current);
+            var cols = new List<string>(32);
+            var sb = new StringBuilder(256);
+            SplitCsvInto(headerLine, cols, sb);
+            string[] headers = cols.ToArray();
             int sysIdx = Array.FindIndex(headers, static h => h.Contains("System", StringComparison.OrdinalIgnoreCase));
             if (sysIdx < 0) sysIdx = 0;
 
@@ -521,20 +553,20 @@ public sealed partial class SpanshSystemDataService
 
             int idx = 1;
             int rows = 0;
-            while (enumerator.MoveNext() && rows < 10_000)
+            string? line;
+            while ((line = reader.ReadLine()) is not null && rows < 10_000)
             {
                 rows++;
-                string line = enumerator.Current;
                 if (string.IsNullOrWhiteSpace(line)) continue;
-                string[] cols = SplitCsv(line);
-                if (sysIdx >= cols.Length || string.IsNullOrWhiteSpace(cols[sysIdx])) continue;
+                int colCount = SplitCsvInto(line, cols, sb);
+                if (sysIdx >= colCount || string.IsNullOrWhiteSpace(cols[sysIdx])) continue;
 
                 string sys = cols[sysIdx];
-                string dist = distIdx >= 0 && distIdx < cols.Length && !string.IsNullOrWhiteSpace(cols[distIdx])
+                string dist = distIdx >= 0 && distIdx < colCount && !string.IsNullOrWhiteSpace(cols[distIdx])
                     ? $"{cols[distIdx]} {(distIsArrivalLs ? "LS" : "AL")}"
                     : "—";
 
-                bool isNeutron = neutronIdx >= 0 && neutronIdx < cols.Length &&
+                bool isNeutron = neutronIdx >= 0 && neutronIdx < colCount &&
                     (cols[neutronIdx].Equals("true", StringComparison.OrdinalIgnoreCase) ||
                      cols[neutronIdx].Equals("yes", StringComparison.OrdinalIgnoreCase) ||
                      cols[neutronIdx].Equals("1", StringComparison.Ordinal));
@@ -542,9 +574,9 @@ public sealed partial class SpanshSystemDataService
                 var details = new List<string>();
                 if (isNeutron)
                     details.Add("⚡ Neutrones");
-                if (bodyIdx >= 0 && bodyIdx < cols.Length && !string.IsNullOrWhiteSpace(cols[bodyIdx]))
+                if (bodyIdx >= 0 && bodyIdx < colCount && !string.IsNullOrWhiteSpace(cols[bodyIdx]))
                     details.Add(cols[bodyIdx]);
-                if (fuelIdx >= 0 && fuelIdx < cols.Length && !string.IsNullOrWhiteSpace(cols[fuelIdx]))
+                if (fuelIdx >= 0 && fuelIdx < colCount && !string.IsNullOrWhiteSpace(cols[fuelIdx]))
                     details.Add($"{fuelLabel}: {cols[fuelIdx]} t");
 
                 list.Add(new SpanshRouteWaypoint(idx++, sys, dist, string.Join(" · ", details), isNeutron, false));
@@ -567,6 +599,7 @@ public sealed partial class SpanshSystemDataService
     private async Task<RouteSystemSpanshSummary?> TryBuildRouteSummaryFromLocalCacheAsync(
         string systemName,
         DateTimeOffset now,
+        int expectedCacheGen,
         CancellationToken ct)
     {
         SpanshSystemSnapshot? snap = null;
@@ -586,7 +619,7 @@ public sealed partial class SpanshSystemDataService
             }
             if (cachedId64 != 0)
             {
-                var diskOrMem = await ReadCacheAsync(cachedId64, ct).ConfigureAwait(false);
+                var diskOrMem = await ReadCacheAsync(cachedId64, expectedCacheGen, ct).ConfigureAwait(false);
                 if (diskOrMem is not null &&
                     string.Equals(diskOrMem.Name.Trim(), systemName, StringComparison.OrdinalIgnoreCase) &&
                     now - diskOrMem.FetchedAtUtc < CacheLifetime)
@@ -603,7 +636,7 @@ public sealed partial class SpanshSystemDataService
         var topStations = new List<string>(4);
         foreach (var st in snap.Stations)
         {
-            if (st.Type.Contains("Fleet Carrier", StringComparison.OrdinalIgnoreCase))
+            if (st is null || IsFleetCarrierStationType(st.Type))
                 continue;
             stationCount++;
             if (topStations.Count < 4 && !string.IsNullOrWhiteSpace(st.Name))
@@ -635,13 +668,14 @@ public sealed partial class SpanshSystemDataService
             return null;
 
         string key = systemName.Trim();
+        int startGen = Volatile.Read(ref _cacheGeneration);
         DateTimeOffset now = _timeProvider.GetUtcNow();
         if (_routeSpanshCache.TryGetValue(key, out var cached) && now - cached.CachedAtUtc < RouteSummaryCacheTtl)
             return cached.Summary;
 
-        if (await TryBuildRouteSummaryFromLocalCacheAsync(key, now, ct).ConfigureAwait(false) is { } localSummary)
+        if (await TryBuildRouteSummaryFromLocalCacheAsync(key, now, startGen, ct).ConfigureAwait(false) is { } localSummary)
         {
-            if (IsEnabled)
+            if (IsEnabled && Volatile.Read(ref _cacheGeneration) == startGen)
                 _routeSpanshCache[key] = new CachedRouteSpansh(localSummary, now);
             return localSummary;
         }
@@ -649,12 +683,21 @@ public sealed partial class SpanshSystemDataService
         {
             try
             {
-                foreach (string k in _routeSpanshCache.Where(kv => now - kv.Value.CachedAtUtc >= RouteSummaryCacheTtl).Select(static kv => kv.Key).ToList())
-                    _routeSpanshCache.TryRemove(k, out _);
+                foreach (var kv in _routeSpanshCache)
+                {
+                    if (now - kv.Value.CachedAtUtc >= RouteSummaryCacheTtl)
+                        _routeSpanshCache.TryRemove(kv);
+                }
                 if (_routeSpanshCache.Count >= 250)
                 {
-                    foreach (string k in _routeSpanshCache.OrderBy(static kv => kv.Value.CachedAtUtc).Take(50).Select(static kv => kv.Key).ToList())
-                        _routeSpanshCache.TryRemove(k, out _);
+                    int removed = 0;
+                    foreach (var kv in _routeSpanshCache)
+                    {
+                        if (removed >= 50)
+                            break;
+                        if (_routeSpanshCache.TryRemove(kv))
+                            removed++;
+                    }
                 }
             }
             finally
@@ -665,6 +708,8 @@ public sealed partial class SpanshSystemDataService
 
         try
         {
+            if (!IsEnabled)
+                return null;
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
             var token = timeoutCts.Token;
@@ -696,12 +741,12 @@ public sealed partial class SpanshSystemDataService
             if (!string.Equals(matchedName.Trim(), key, StringComparison.OrdinalIgnoreCase))
                 return null;
 
-            int bodyCount = GetInt(sys, "body_count") ?? 0;
+            int bodyCount = Math.Max(0, GetInt(sys, "body_count") ?? 0);
             string allegiance = GetStr(sys, "allegiance") ?? "";
             string government = GetStr(sys, "government") ?? "";
             string economy = GetStr(sys, "primary_economy") ?? "";
             string security = GetStr(sys, "security") ?? "";
-            long population = GetLong(sys, "population") ?? 0;
+            long population = Math.Max(0L, GetLong(sys, "population") ?? 0L);
 
             string power = GetStr(sys, "controlling_power") ?? "";
             string powerState = GetStr(sys, "power_state") ?? "";
@@ -718,7 +763,7 @@ public sealed partial class SpanshSystemDataService
                     if (st.ValueKind != JsonValueKind.Object)
                         continue;
                     string stType = GetStr(st, "type") ?? "";
-                    if (stType.Contains("Fleet Carrier", StringComparison.OrdinalIgnoreCase))
+                    if (IsFleetCarrierStationType(stType))
                         continue;
                     stationCount++;
                     if (topStations.Count < 4)
@@ -741,7 +786,7 @@ public sealed partial class SpanshSystemDataService
                 security,
                 population,
                 powerInfo);
-            if (IsEnabled)
+            if (IsEnabled && Volatile.Read(ref _cacheGeneration) == startGen)
                 _routeSpanshCache[key] = new CachedRouteSpansh(summary, now);
             return summary;
         }

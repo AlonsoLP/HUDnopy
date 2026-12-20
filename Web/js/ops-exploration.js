@@ -8,7 +8,7 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { postWebJson, renderTableRows, runWebTableQuery, showToast } from './utils.js';
+import { copyWebQuickText, postWebJson, renderTableRows, runWebTableQuery, showToast } from './utils.js';
 
 export async function fetchWebNearestDssa() {
   await runWebTableQuery(
@@ -55,10 +55,7 @@ export function renderWebBoxelSurvey(boxelInfo) {
 export function copyNextWebBoxel() {
   const next = state.lastBoxelInfo?.nextCandidate;
   if (!next) return;
-  navigator.clipboard?.writeText(next).then(
-    () => showToast(`📋 ${next}`),
-    () => showToast(next)
-  );
+  copyWebQuickText(next, `📋 ${next}`);
 }
 
 export async function checkWebBoxelSpansh() {
@@ -77,7 +74,7 @@ export async function checkWebBoxelSpansh() {
         c => c.statusBadge
       ], '');
       if (data.nextCandidate) {
-        navigator.clipboard?.writeText(data.nextCandidate).catch(() => {});
+        copyWebQuickText(data.nextCandidate, null, true);
         showToast(`✓ ${data.nextCandidate}`);
       }
     } else {
@@ -110,23 +107,25 @@ export function applyWebJumpSandboxPreset(preset) {
   const fuelInp = document.getElementById('webJumpSandboxFuel');
   if (!cargoInp || !fuelInp) return;
   const cap = tel ? Number(tel.CargoCapacityTons ?? tel.cargoCapacityTons ?? 64) : Number(cargoInp.max || 64);
-  const maxFuel = tel ? Number(tel.FuelMaxTons ?? tel.fuelMaxTons ?? 32) : Number(fuelInp.max || 32);
+  const rawMaxFuel = tel ? Number(tel.FuelMaxTons ?? tel.fuelMaxTons ?? 32) : Number(fuelInp.max || 32);
+  const maxFuel = Number.isFinite(rawMaxFuel) && rawMaxFuel > 0 ? rawMaxFuel : 1;
   const curCargo = tel ? Number(tel.CurrentCargoTons ?? tel.currentCargoTons ?? 0) : 0;
   const curFuel = tel ? Number(tel.FuelMainTons ?? tel.fuelMainTons ?? 8) : 8;
-  const perJump = tel ? Number(tel.FsdMaxFuelPerJumpTons ?? tel.fsdMaxFuelPerJumpTons ?? 5) : 5;
+  const rawPerJump = tel ? Number(tel.FsdMaxFuelPerJumpTons ?? tel.fsdMaxFuelPerJumpTons ?? 5) : 5;
+  const perJump = Number.isFinite(rawPerJump) && rawPerJump > 0.1 ? rawPerJump : 5;
   if (preset === 'empty') {
     cargoInp.value = '0';
-    fuelInp.value = String(maxFuel);
+    fuelInp.value = maxFuel.toFixed(1);
   } else if (preset === 'full') {
-    cargoInp.value = String(cap);
-    fuelInp.value = String(maxFuel);
+    cargoInp.value = String(Math.max(0, Math.round(Number.isFinite(cap) ? cap : 64)));
+    fuelInp.value = maxFuel.toFixed(1);
   } else if (preset === 'half') {
     fuelInp.value = (maxFuel * 0.5).toFixed(1);
   } else if (preset === 'fume') {
     fuelInp.value = Math.min(maxFuel, Math.max(0.5, perJump)).toFixed(1);
   } else {
-    cargoInp.value = String(Math.min(cap, Math.max(0, curCargo)));
-    fuelInp.value = String(Math.min(maxFuel, Math.max(0, curFuel)));
+    cargoInp.value = String(Math.min(Math.max(0, cap), Math.max(0, curCargo)));
+    fuelInp.value = Math.min(maxFuel, Math.max(0, curFuel)).toFixed(1);
   }
 }
 

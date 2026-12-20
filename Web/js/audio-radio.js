@@ -147,29 +147,70 @@ export function applyWebLiveSpectrum(boxId, barsId, bands) {
 
 
 
+export function playWebAfkSirenBeep() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!state.webLocalAudioCtx) state.webLocalAudioCtx = new Ctx();
+    const ctx = state.webLocalAudioCtx;
+    const playTone = () => {
+      if (ctx.state !== 'running') return;
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(880, now);
+      osc.frequency.exponentialRampToValueAtTime(520, now + 0.28);
+      gain.gain.setValueAtTime(0.16, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.onended = () => {
+        try { osc.disconnect(); } catch { }
+        try { gain.disconnect(); } catch { }
+      };
+      osc.start(now);
+      osc.stop(now + 0.32);
+    };
+    if (ctx.state === 'suspended') {
+      ctx.resume().then(playTone).catch(() => { });
+    } else {
+      playTone();
+    }
+  } catch { }
+}
+
 export function playWebLocalClickSfx() {
   if (!state.webLocalSfxEnabled) return;
   try {
     const Ctx = window.AudioContext || window.webkitAudioContext;
     if (!Ctx) return;
     if (!state.webLocalAudioCtx) state.webLocalAudioCtx = new Ctx();
-    if (state.webLocalAudioCtx.state === 'suspended') state.webLocalAudioCtx.resume().catch(() => { });
-    const now = state.webLocalAudioCtx.currentTime;
-    const osc = state.webLocalAudioCtx.createOscillator();
-    const gain = state.webLocalAudioCtx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(1820, now);
-    osc.frequency.exponentialRampToValueAtTime(880, now + 0.028);
-    gain.gain.setValueAtTime(0.08, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
-    osc.connect(gain);
-    gain.connect(state.webLocalAudioCtx.destination);
-    osc.onended = () => {
-      try { osc.disconnect(); } catch { }
-      try { gain.disconnect(); } catch { }
+    const ctx = state.webLocalAudioCtx;
+    const playTone = () => {
+      if (ctx.state !== 'running') return;
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(1820, now);
+      osc.frequency.exponentialRampToValueAtTime(880, now + 0.028);
+      gain.gain.setValueAtTime(0.08, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.onended = () => {
+        try { osc.disconnect(); } catch { }
+        try { gain.disconnect(); } catch { }
+      };
+      osc.start(now);
+      osc.stop(now + 0.035);
     };
-    osc.start(now);
-    osc.stop(now + 0.035);
+    if (ctx.state === 'suspended') {
+      ctx.resume().then(playTone).catch(() => { });
+    } else {
+      playTone();
+    }
   } catch { }
 }
 
@@ -293,10 +334,12 @@ export function stepWebSlider(id, delta, onApply) {
   if (!el) return;
   const min = Number(el.min || 0);
   const max = Number(el.max || 100);
-  const next = Math.max(min, Math.min(max, (Number(el.value) || 0) + delta));
+  const next = Math.max(min, Math.min(max, Math.round((Number(el.value) || 0) + delta)));
   el.value = String(next);
-  state.webAudioLocalLockUntil.set('radioVolume', Date.now() + 800);
-  if (state.webAudioMixerState) state.webAudioMixerState.radioVolume = next;
+  if (id === 'webRadioVolume') {
+    state.webAudioLocalLockUntil.set('radioVolume', Date.now() + 800);
+    if (state.webAudioMixerState) state.webAudioMixerState.radioVolume = next;
+  }
   const valEl = document.getElementById(`${id}Val`);
   if (valEl) valEl.textContent = `${next} %`;
   if (typeof onApply === 'function') onApply(next);
@@ -306,11 +349,19 @@ export async function toggleWebAudioMute(channel) {
   if (state.webAudioMuteBusy) return;
   state.webAudioMuteBusy = true;
   const key = `${channel}Muted`;
-  const nextMuted = !state.webAudioMixerState[key];
+  const prevMuted = !!state.webAudioMixerState[key];
+  const nextMuted = !prevMuted;
   state.webAudioMixerState[key] = nextMuted;
   state.webAudioLocalLockUntil.set(key, Date.now() + 800);
   try {
-    await setWebAudioMixer({ [key]: nextMuted });
+    const res = await setWebAudioMixer({ [key]: nextMuted });
+    if (!res || res.success === false || res.ok === false) {
+      state.webAudioMixerState[key] = prevMuted;
+      state.webAudioLocalLockUntil.delete(key);
+    }
+  } catch {
+    state.webAudioMixerState[key] = prevMuted;
+    state.webAudioLocalLockUntil.delete(key);
   } finally {
     state.webAudioMuteBusy = false;
   }
@@ -321,6 +372,12 @@ export async function stepWebRadioStation(dir) {
 }
 
 export async function playWebRadioPreset(stationId) {
+  if (state.webLocalRadioAutoplayBlockedUrl) {
+    const audioEl = document.getElementById('webLocalRadioAudio');
+    if (audioEl && audioEl.paused && audioEl.src) {
+      audioEl.play().then(() => { state.webLocalRadioAutoplayBlockedUrl = ''; }).catch(() => { });
+    }
+  }
   return postWebJson('/api/radio', { action: 'play', stationId });
 }
 
@@ -358,6 +415,12 @@ export async function toggleWebRadio() {
   const btn = document.getElementById('btnWebRadioToggle');
   if (btn) btn.disabled = true;
   try {
+    if (state.webLocalRadioAutoplayBlockedUrl) {
+      const audioEl = document.getElementById('webLocalRadioAudio');
+      if (audioEl && audioEl.paused && audioEl.src) {
+        audioEl.play().then(() => { state.webLocalRadioAutoplayBlockedUrl = ''; }).catch(() => { });
+      }
+    }
     const sel = document.getElementById('webRadioStation');
     const stationId = sel ? sel.value : '';
     await postWebJson('/api/radio', { action: state.webRadioIsPlaying ? 'stop' : 'play', stationId });
@@ -375,7 +438,7 @@ export async function changeWebRadioStation() {
 }
 
 export function setWebRadioVolume(val) {
-  const num = Math.max(0, Math.min(100, Number(val) || 0));
+  const num = Math.max(0, Math.min(100, Math.round(Number(val) || 0)));
   state.webAudioLocalLockUntil.set('radioVolume', Date.now() + 800);
   if (state.webAudioMixerState) state.webAudioMixerState.radioVolume = num;
   if (_radioVolumeSyncTimer) clearTimeout(_radioVolumeSyncTimer);
@@ -562,6 +625,10 @@ export function initWebPwaTools() {
     }
   });
   window.addEventListener('pagehide', () => {
+    if (_radioVolumeSyncTimer) {
+      clearTimeout(_radioVolumeSyncTimer);
+      _radioVolumeSyncTimer = null;
+    }
     if (state.webLocalAudioCtx && typeof state.webLocalAudioCtx.close === 'function') {
       try { state.webLocalAudioCtx.close(); } catch { }
       state.webLocalAudioCtx = null;

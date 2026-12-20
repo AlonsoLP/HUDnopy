@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build and publish (e.g. v0.8.0)'
+        description: 'Release tag to build and publish (e.g. v0.9.0)'
         required: true
       allow_overwrite:
         description: 'Allow updating an existing GitHub Release for this tag'
@@ -140,7 +140,16 @@ jobs:
             -p:Version=$env:RELEASE_VERSION `
             -p:InformationalVersion=$env:RELEASE_VERSION `
             -o publish/win-x64
-          foreach ($req in @('publish/win-x64/HUDnopy.exe', 'publish/win-x64/Web/index.html', 'publish/win-x64/Audio/alert-sound-library.json')) {
+          foreach ($req in @(
+            'publish/win-x64/HUDnopy.exe',
+            'publish/win-x64/Web/index.html',
+            'publish/win-x64/Web/manifest.json',
+            'publish/win-x64/Web/icon-192.png',
+            'publish/win-x64/Web/icon-512.png',
+            'publish/win-x64/Web/apple-touch-icon.png',
+            'publish/win-x64/Web/js/layout-editor.js',
+            'publish/win-x64/Audio/alert-sound-library.json'
+          )) {
             if (-not (Test-Path $req)) { throw "Missing required publish artifact: $req" }
           }
 
@@ -222,12 +231,12 @@ jobs:
 
           __BANNER__### Highlights
           - **Two-Layer Modular Architecture & Touch-First UX (Desktop WPF + Web MFD Parity):**
-            - Strictly isolated headless core (`HUDnopy.Core` with zero WPF/WinForms dependencies) + modular Desktop WPF views (`HUDnopy.Desktop/UI/Views/*`, `HUDnopy.Desktop/UI/Themes/*`, `HUDnopy.Desktop/UI/Controls/*`) and ES module Web HUD (`Web/js/*.js`) with hardened `hudnopy-shell-v1` PWA caching.
-            - Universal Touch Detail Inspector across **7 Dashboard KPI cards**, **14 Header Telemetry Modules**, all **DataGrid/table rows**, the bottom status bar, and External Services Health cards, plus 100% **6-language** localization (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`).
+            - Strictly isolated headless core (`HUDnopy.Core` with zero WPF/WinForms dependencies) + modular Desktop WPF views (`HUDnopy.Desktop/UI/Views/*`, `HUDnopy.Desktop/UI/Themes/*`, `HUDnopy.Desktop/UI/Controls/*`) and 19 acyclic ES module Web HUD scripts (`Web/js/*.js`) with real installable `hudnopy-shell-v2` PWA caching and visual panel layout editors.
+            - Universal Touch Detail Inspector across **10 customizable Dashboard KPI cards**, **14 Header Telemetry Modules**, all **DataGrid/table rows**, the bottom status bar, and External Services Health cards, plus 100% **6-language** localization (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`).
           - **COVAS AI Copilot Level 3, Voice Ergonomics & Audio/Radio Suite:**
             - Secret-free `QueryAppConfigAudit()` + whitelisted Level 3 Config Proposals (`1/N` FIFO queue, 6-language Hands-Free voice confirm/dismiss), 18-band mic equalizer, WhatsApp-style bubbles, Screen Vision, hot-plug mic handling, fuzzy Wake Word, Resident Offline Whisper STT, warm Piper Neural TTS daemon (14 voices), and 21-station Cockpit Radio with 4-channel WASAPI mixer.
-          - **Deep Security, Reliability & Installer Hardening (68 Automated CI Suites):**
-            - Windows DPAPI secret protection + `SecretInputBox` masking, single-instance `Mutex` + clean Inno Setup upgrades preserving pairing certificates & user config, hardened Kestrel WebSocket queues/TOCTOU/CSP/IPv6 `/64` rate limiting, strict OAuth callback relay (`docs/callback.html` + `callback.js`), and full 68-suite regression coverage verified on every release.
+          - **Deep Security, Reliability & Installer Hardening (79 Automated CI Suites):**
+            - Windows DPAPI secret protection + `SecretInputBox` masking, single-instance `Mutex` + clean Inno Setup upgrades preserving pairing certificates & user config, hardened Kestrel WebSocket queues/TOCTOU/CSP/IPv6 `/64` rate limiting, strict OAuth callback relay (`docs/callback.html` + `callback.js`), and full 79-suite regression coverage verified on every release.
 
           ### Downloads
           - **Windows Installer (`HUDnopy-__TAG__-Setup.exe`):** Per-user installer (no admin prompt required, Windows 10/11 x64) with Start Menu and optional Desktop shortcuts.

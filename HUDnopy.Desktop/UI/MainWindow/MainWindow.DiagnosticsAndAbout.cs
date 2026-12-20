@@ -41,9 +41,12 @@ public partial class MainWindow
         if (sv.CmbThemePresets.SelectedItem is ThemePresetOption option)
         {
             var preset = option.Preset;
-            _configService.Current.ThemeName = preset.Name;
-            _configService.Current.ThemeAccentHex = preset.AccentHex;
-            _configService.Current.ThemeSecondaryHex = preset.SecondaryHex;
+            lock (ConfigService.StateSyncRoot)
+            {
+                _configService.Current.ThemeName = preset.Name;
+                _configService.Current.ThemeAccentHex = preset.AccentHex;
+                _configService.Current.ThemeSecondaryHex = preset.SecondaryHex;
+            }
             bool prevSuppress = _suppressEvents;
             _suppressEvents = true;
             try
@@ -57,7 +60,7 @@ public partial class MainWindow
             }
             TrySaveConfig("Theme Preset");
             _fileWatcher.RefreshState();
-            RenderCockpitSystemCards(_fileWatcher.State);
+            RenderCockpitSystemCards(GetDesktopSanitizedState());
         }
     }
 
@@ -392,7 +395,12 @@ public partial class MainWindow
                 }
 
                 if (sv?.TxtUpdateNotesStatus is { } stOk)
-                    stOk.Text = $"{dl.Message} · SHA-256: {dl.Sha256[..16]}…";
+                {
+                    string shortSha = string.IsNullOrEmpty(dl.Sha256)
+                        ? "—"
+                        : (dl.Sha256.Length > 16 ? $"{dl.Sha256[..16]}…" : dl.Sha256);
+                    stOk.Text = $"{dl.Message} · SHA-256: {shortSha}";
+                }
                 SetStatusBarMessage($"✓ {dl.Message}");
 
                 var answer = MessageBox.Show(
@@ -518,7 +526,7 @@ public partial class MainWindow
             return;
         try
         {
-            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+            using var _ = Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
         }
         catch (Exception ex)
         {
@@ -566,13 +574,16 @@ public partial class MainWindow
 
             bool exactPreset = matchedPreset is not null &&
                 string.Equals(matchedPreset.SecondaryHex, secondaryHex, StringComparison.OrdinalIgnoreCase);
-            _configService.Current.ThemeName = exactPreset ? matchedPreset!.Name : "Personalizado";
-            _configService.Current.ThemeAccentHex = hex;
-            _configService.Current.ThemeSecondaryHex = secondaryHex;
+            lock (ConfigService.StateSyncRoot)
+            {
+                _configService.Current.ThemeName = exactPreset ? matchedPreset!.Name : "Personalizado";
+                _configService.Current.ThemeAccentHex = hex;
+                _configService.Current.ThemeSecondaryHex = secondaryHex;
+            }
             UpdateThemePresetOptions();
             TrySaveConfig("Custom Theme Color");
             _fileWatcher.RefreshState();
-            RenderCockpitSystemCards(_fileWatcher.State);
+            RenderCockpitSystemCards(GetDesktopSanitizedState());
             SetStatusBarMessage(string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["colorChanged"], hex));
         }
         catch (Exception ex)
@@ -838,7 +849,7 @@ public partial class MainWindow
 
         try
         {
-            Process.Start(new ProcessStartInfo
+            using var _ = Process.Start(new ProcessStartInfo
             {
                 FileName = path,
                 UseShellExecute = true
@@ -856,7 +867,7 @@ public partial class MainWindow
         {
             string dir = AppDiagnosticsLogger.LogsDirectory;
             Directory.CreateDirectory(dir);
-            Process.Start(new ProcessStartInfo
+            using var _ = Process.Start(new ProcessStartInfo
             {
                 FileName = dir,
                 UseShellExecute = true
@@ -874,7 +885,7 @@ public partial class MainWindow
                 string zipPath = await Task.Run(() => AppDiagnosticsLogger.ExportSupportBundle(_configService.Current), _windowLifetimeCts.Token);
                 if (_isExplicitExit || Dispatcher.HasShutdownStarted)
                     return;
-                Process.Start(new ProcessStartInfo
+                using var _ = Process.Start(new ProcessStartInfo
                 {
                     FileName = "explorer.exe",
                     Arguments = $"/select,\"{zipPath}\"",
@@ -1008,32 +1019,53 @@ public partial class MainWindow
         SetStatusBarMessage(SettingsTranslations.ForLanguage(_uiLanguage)["diagIssuesCleared"]);
     }
 
+    private int _journalArchiverBusy;
+
+    private void SetJournalArchiverButtonsEnabled(bool enabled)
+    {
+        if (_settingsView is not { } sv) return;
+        if (sv.BtnPreviewJournalArchive is not null) sv.BtnPreviewJournalArchive.IsEnabled = enabled;
+        if (sv.BtnRunJournalArchive is not null) sv.BtnRunJournalArchive.IsEnabled = enabled;
+        if (sv.BtnRestoreJournalArchive is not null) sv.BtnRestoreJournalArchive.IsEnabled = enabled;
+    }
+
     internal void JournalArchiverOption_Changed(object sender, TextChangedEventArgs e)
     {
         if (_settingsView is not { } sv || _suppressEvents || _configService is null)
             return;
 
         bool changed = false;
-        if (int.TryParse(sv.TxtJournalArchiveDays?.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int days))
+        lock (ConfigService.StateSyncRoot)
         {
-            _configService.Current.JournalArchiveRetainDays = Math.Clamp(days, 7, 3650);
-            changed = true;
-        }
-        if (int.TryParse(sv.TxtJournalArchiveMinFiles?.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int minFiles))
-        {
-            _configService.Current.JournalArchiveRetainMinFiles = Math.Clamp(minFiles, 5, 500);
-            changed = true;
+            if (int.TryParse(sv.TxtJournalArchiveDays?.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int days))
+            {
+                int clampedDays = Math.Clamp(days, 7, 3650);
+                if (_configService.Current.JournalArchiveRetainDays != clampedDays)
+                {
+                    _configService.Current.JournalArchiveRetainDays = clampedDays;
+                    changed = true;
+                }
+            }
+            if (int.TryParse(sv.TxtJournalArchiveMinFiles?.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int minFiles))
+            {
+                int clampedMin = Math.Clamp(minFiles, 5, 500);
+                if (_configService.Current.JournalArchiveRetainMinFiles != clampedMin)
+                {
+                    _configService.Current.JournalArchiveRetainMinFiles = clampedMin;
+                    changed = true;
+                }
+            }
         }
         if (changed)
-            TrySaveConfig("Journal Archiver Thresholds");
+            ScheduleDebouncedConfigSave("Journal Archiver Thresholds");
     }
 
-    internal void RefreshJournalArchiverPreviewUi()
+    internal void RefreshJournalArchiverPreviewUi(JournalArchivePreview? precomputed = null)
     {
         if (_settingsView is not { } sv || _journalArchiver is null)
             return;
 
-        var preview = _journalArchiver.PreviewArchive();
+        var preview = precomputed ?? _journalArchiver.PreviewArchive();
         var text = SettingsTranslations.ForLanguage(_uiLanguage);
         if (sv.TxtJournalArchiverStatus is not null)
         {
@@ -1053,42 +1085,66 @@ public partial class MainWindow
     internal async void BtnPreviewJournalArchive_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Journal Archive Preview", async () =>
         {
-            var preview = await Task.Run(() => _journalArchiver.PreviewArchive(), _windowLifetimeCts.Token);
-            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+            if (Interlocked.CompareExchange(ref _journalArchiverBusy, 1, 0) != 0)
                 return;
-            RefreshJournalArchiverPreviewUi();
-            SetStatusBarMessage($"✓ {preview.CandidateFileCount} old log(s) eligible across {preview.MonthBucketCount} month(s).");
+            SetJournalArchiverButtonsEnabled(false);
+            try
+            {
+                var preview = await Task.Run(() => _journalArchiver.PreviewArchive(), _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                RefreshJournalArchiverPreviewUi(preview);
+                SetStatusBarMessage($"✓ {preview.CandidateFileCount} old log(s) eligible across {preview.MonthBucketCount} month(s).");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _journalArchiverBusy, 0);
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                    SetJournalArchiverButtonsEnabled(true);
+            }
         });
 
     internal async void BtnRunJournalArchive_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Archive Old Journals", async () =>
         {
-            var preview = await Task.Run(() => _journalArchiver.PreviewArchive(), _windowLifetimeCts.Token);
-            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+            if (Interlocked.CompareExchange(ref _journalArchiverBusy, 1, 0) != 0)
                 return;
-            if (preview.CandidateFileCount == 0)
+            SetJournalArchiverButtonsEnabled(false);
+            try
             {
+                var preview = await Task.Run(() => _journalArchiver.PreviewArchive(), _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                if (preview.CandidateFileCount == 0)
+                {
+                    RefreshJournalArchiverPreviewUi(preview);
+                    SetStatusBarMessage("No eligible old journal logs to archive.");
+                    return;
+                }
+
+                var text = SettingsTranslations.ForLanguage(_uiLanguage);
+                var confirm = System.Windows.MessageBox.Show(
+                    this,
+                    string.Format(UiCulture, text["journalArchiveConfirmBody"], preview.CandidateFileCount, preview.TotalRawBytes / (1024.0 * 1024.0), preview.MonthBucketCount),
+                    text["journalArchiveConfirmTitle"],
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Question);
+                if (confirm != MessageBoxResult.Yes)
+                    return;
+
+                var res = await _journalArchiver.ArchiveOldJournalsAsync(ct: _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
                 RefreshJournalArchiverPreviewUi();
-                SetStatusBarMessage("No eligible old journal logs to archive.");
-                return;
+                RefreshJournalHistoryList();
+                SetStatusBarMessage(res.Success ? $"✓ {res.Message}" : $"⚠ {res.Message}");
             }
-
-            var text = SettingsTranslations.ForLanguage(_uiLanguage);
-            var confirm = System.Windows.MessageBox.Show(
-                this,
-                string.Format(UiCulture, text["journalArchiveConfirmBody"], preview.CandidateFileCount, preview.TotalRawBytes / (1024.0 * 1024.0), preview.MonthBucketCount),
-                text["journalArchiveConfirmTitle"],
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Question);
-            if (confirm != MessageBoxResult.Yes)
-                return;
-
-            var res = await _journalArchiver.ArchiveOldJournalsAsync(ct: _windowLifetimeCts.Token);
-            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
-                return;
-            RefreshJournalArchiverPreviewUi();
-            RefreshJournalHistoryList();
-            SetStatusBarMessage(res.Success ? $"✓ {res.Message}" : $"⚠ {res.Message}");
+            finally
+            {
+                Interlocked.Exchange(ref _journalArchiverBusy, 0);
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                    SetJournalArchiverButtonsEnabled(true);
+            }
         });
 
     internal async void BtnRestoreJournalArchive_Click(object sender, RoutedEventArgs e) =>
@@ -1099,13 +1155,24 @@ public partial class MainWindow
                 SetStatusBarMessage("Select a monthly archive row first.");
                 return;
             }
-
-            var res = await _journalArchiver.RestoreArchiveMonthAsync(selected.FileName, ct: _windowLifetimeCts.Token);
-            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+            if (Interlocked.CompareExchange(ref _journalArchiverBusy, 1, 0) != 0)
                 return;
-            RefreshJournalArchiverPreviewUi();
-            RefreshJournalHistoryList();
-            SetStatusBarMessage(res.Success ? $"✓ {res.Message}" : $"⚠ {res.Message}");
+            SetJournalArchiverButtonsEnabled(false);
+            try
+            {
+                var res = await _journalArchiver.RestoreArchiveMonthAsync(selected.FileName, ct: _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                RefreshJournalArchiverPreviewUi();
+                RefreshJournalHistoryList();
+                SetStatusBarMessage(res.Success ? $"✓ {res.Message}" : $"⚠ {res.Message}");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _journalArchiverBusy, 0);
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                    SetJournalArchiverButtonsEnabled(true);
+            }
         });
 
     // =========================================================================

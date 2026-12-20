@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/WpfScreenshotImageConverter.cs
+// File:        UI/Platform/WpfScreenshotImageConverter.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -33,6 +33,12 @@ public sealed class WpfScreenshotImageConverter : IScreenshotImageConverter
         errorMessage = "";
         try
         {
+            if (string.IsNullOrWhiteSpace(sourceBmpPath) || !File.Exists(sourceBmpPath))
+            {
+                errorMessage = "Source screenshot file not found.";
+                return false;
+            }
+
             BitmapSource decodedFrame;
             using (var srcStream = new FileStream(sourceBmpPath, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
@@ -76,6 +82,10 @@ public sealed class WpfScreenshotImageConverter : IScreenshotImageConverter
 
             encoder.Frames.Add(BitmapFrame.Create(decodedFrame, thumbnail: null, metadata: meta, colorContexts: null));
 
+            string? targetDir = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrEmpty(targetDir))
+                Directory.CreateDirectory(targetDir);
+
             string tempPath = $"{targetPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
             try
             {
@@ -101,8 +111,8 @@ public sealed class WpfScreenshotImageConverter : IScreenshotImageConverter
 
     private static string BuildMetadataComment(ScreenshotMetadata m)
     {
-        string coords = m.Latitude.HasValue && m.Longitude.HasValue
-            ? $" ({m.Latitude.Value.ToString("0.000", CultureInfo.InvariantCulture)}, {m.Longitude.Value.ToString("0.000", CultureInfo.InvariantCulture)})"
+        string coords = m.Latitude is double lat && double.IsFinite(lat) && m.Longitude is double lon && double.IsFinite(lon)
+            ? $" ({lat.ToString("0.000", CultureInfo.InvariantCulture)}, {lon.ToString("0.000", CultureInfo.InvariantCulture)})"
             : "";
         string body = string.IsNullOrWhiteSpace(m.BodyName) ? "" : $" | Body: {m.BodyName}";
         return $"CMDR {m.CommanderName} | Ship: {m.ShipName} | System: {m.SystemName}{body}{coords} | UTC: {m.TimestampUtc:yyyy-MM-dd HH:mm:ss}";

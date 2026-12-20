@@ -102,6 +102,7 @@ public sealed class CommanderLogbookService
             return false;
 
         bool removed;
+        string trimmedId = id.Trim();
         lock (_ioSync)
         {
             EnsureLoadedUnderIoLock();
@@ -110,7 +111,7 @@ public sealed class CommanderLogbookService
             {
                 var list = _cachedEntries!;
                 int countBefore = list.Count;
-                list.RemoveAll(e => string.Equals(e.Id, id.Trim(), StringComparison.OrdinalIgnoreCase));
+                list.RemoveAll(e => string.Equals(e.Id, trimmedId, StringComparison.OrdinalIgnoreCase));
                 removed = list.Count != countBefore;
                 if (removed)
                     jsonToSave = SerializeEntriesLocked(list);
@@ -155,7 +156,8 @@ public sealed class CommanderLogbookService
         if (useAiNarrative && (_aiCopilot is null || !enableAi))
             return (false, null, ops["logbookAiDisabled"]);
 
-        string? activeFid = _fileWatcher.State.CommanderFid;
+        ShipState state = _fileWatcher.State;
+        string activeFid = CommanderProfileService.SanitizeFid(state.CommanderFid);
         var summary = await Task.Run(
             () => ExtractMilestones(journalFolder, notesSnapshot, activeFid, normalizedScope, ct),
             ct).ConfigureAwait(false);
@@ -171,7 +173,7 @@ public sealed class CommanderLogbookService
         };
 
         string commander = string.IsNullOrWhiteSpace(summary.CommanderName)
-            ? (string.IsNullOrWhiteSpace(_fileWatcher.State.CommanderName) ? "Unknown" : _fileWatcher.State.CommanderName)
+            ? (string.IsNullOrWhiteSpace(state.CommanderName) ? "Unknown" : state.CommanderName)
             : summary.CommanderName;
         string period = summary.EarliestUtc.HasValue && summary.LatestUtc.HasValue
             ? $"{summary.EarliestUtc.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)} → {summary.LatestUtc.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}"
@@ -198,6 +200,7 @@ public sealed class CommanderLogbookService
         string markdown = BuildMarkdown(title, commander, period, scopeLabel, aiUsed, narrativeText, summary, ops);
         string bbCode = BuildInaraBbCode(title, commander, period, scopeLabel, aiUsed, narrativeText, summary, ops);
 
+        double totalDist = double.IsFinite(summary.TotalDistanceLy) ? Math.Round(summary.TotalDistanceLy, 1) : 0.0;
         var entry = new CommanderLogbookEntry(
             Id: Guid.NewGuid().ToString("N")[..10],
             CreatedUtc: DateTimeOffset.UtcNow,
@@ -206,7 +209,7 @@ public sealed class CommanderLogbookService
             Period: period,
             SystemsVisited: summary.UniqueSystems.Count,
             TotalJumps: summary.TotalJumps,
-            TotalDistanceLy: Math.Round(summary.TotalDistanceLy, 1),
+            TotalDistanceLy: totalDist,
             IsAiNarrative: aiUsed,
             Markdown: markdown,
             InaraBbCode: bbCode);
@@ -218,10 +221,14 @@ public sealed class CommanderLogbookService
             lock (_sync)
             {
                 var list = _cachedEntries!;
-                list.Insert(0, entry);
-                if (list.Count > MaxStoredEntries)
-                    list.RemoveRange(MaxStoredEntries, list.Count - MaxStoredEntries);
-                entriesJson = SerializeEntriesLocked(list);
+                var candidate = new List<CommanderLogbookEntry>(Math.Min(list.Count + 1, MaxStoredEntries)) { entry };
+                int takeExisting = Math.Min(list.Count, MaxStoredEntries - 1);
+                for (int i = 0; i < takeExisting; i++)
+                    candidate.Add(list[i]);
+
+                // Serialize before mutating cached list so any serialization error leaves in-memory state clean.
+                entriesJson = SerializeEntriesLocked(candidate);
+                _cachedEntries = candidate;
             }
 
             SaveEntriesJsonLocked(_entriesFilePath, entriesJson);
@@ -274,27 +281,55 @@ public sealed class CommanderLogbookService
             "session" => 1,
             "7d" => 60,
             "30d" => 150,
-            _ => 100
+            _ => 250
         };
 
         List<JournalSourceEntry> files;
         try
         {
             var allJournals = JournalArchiverService.EnumerateAllJournals(folder, includeArchives: true);
-            IEnumerable<JournalSourceEntry> query = allJournals;
+            var sessionFidCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            files = new List<JournalSourceEntry>(Math.Min(maxFiles, 64));
 
-            if (scope is "7d" or "30d")
-                query = query.Where(f => f.LastWriteUtc >= cutoff);
-
-            if (!string.IsNullOrWhiteSpace(activeFid))
+            foreach (var f in allJournals)
             {
-                string targetFid = activeFid;
-                query = query.Where(f =>
-                    EliteFileWatcherService.TryResolveJournalSessionFid(folder, f, allJournals, out string fileFid) &&
-                    string.Equals(fileFid, targetFid, StringComparison.OrdinalIgnoreCase));
+                ct.ThrowIfCancellationRequested();
+                if (files.Count >= maxFiles)
+                    break;
+                if (scope is "7d" or "30d" && f.LastWriteUtc < cutoff)
+                    continue;
+
+                if (!string.IsNullOrEmpty(activeFid))
+                {
+                    int partIdx = f.FileName.LastIndexOf('.');
+                    string sessionStem = partIdx > 3 ? f.FileName[..f.FileName.LastIndexOf('.', partIdx - 1)] : f.FileName;
+                    bool resolved;
+                    string fileFid;
+                    if (sessionFidCache.TryGetValue(sessionStem, out string? cachedFid))
+                    {
+                        resolved = !string.IsNullOrEmpty(cachedFid);
+                        fileFid = cachedFid ?? "";
+                    }
+                    else
+                    {
+                        resolved = EliteFileWatcherService.TryResolveJournalSessionFid(folder, f, allJournals, out fileFid);
+                        if (resolved && !string.IsNullOrEmpty(fileFid))
+                            sessionFidCache[sessionStem] = fileFid;
+                    }
+
+                    if (!resolved || !string.Equals(fileFid, activeFid, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                }
+
+                files.Add(f);
             }
 
-            files = query.Take(maxFiles).OrderBy(static f => f.LastWriteUtc).ToList();
+            // EnumerateAllJournals returns newest-first; reversing preserves chronological order with deterministic tie-breaking.
+            files.Reverse();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -302,20 +337,23 @@ public sealed class CommanderLogbookService
             return summary;
         }
 
-        summary.JournalCount = files.Count;
         foreach (var entry in files)
         {
             ct.ThrowIfCancellationRequested();
             try
             {
+                bool readAny = false;
                 foreach (string line in JournalArchiverService.ReadJournalLines(entry, ct))
                 {
+                    readAny = true;
                     ct.ThrowIfCancellationRequested();
                     if (string.IsNullOrWhiteSpace(line) || line[0] != '{' || !line.AsSpan().ContainsAny(MilestoneMarkers))
                         continue;
 
                     ParseJournalLine(line, summary);
                 }
+                if (readAny || entry.Length == 0)
+                    summary.JournalCount++;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -391,8 +429,14 @@ public sealed class CommanderLogbookService
 
                 case "FSDJump":
                     s.TotalJumps++;
-                    if (root.TryGetProperty("JumpDist", out var jd) && jd.ValueKind == JsonValueKind.Number && jd.TryGetDouble(out double d) && double.IsFinite(d) && d >= 0)
+                    if (root.TryGetProperty("JumpDist", out var jd) &&
+                        jd.ValueKind == JsonValueKind.Number &&
+                        jd.TryGetDouble(out double d) &&
+                        double.IsFinite(d) && d >= 0 &&
+                        double.IsFinite(s.TotalDistanceLy + d))
+                    {
                         s.TotalDistanceLy += d;
+                    }
                     RecordSystemVisit(s, JsonElementExtensions.GetStr(root, "StarSystem"));
                     break;
 
@@ -648,16 +692,36 @@ public sealed class CommanderLogbookService
         try
         {
             var fileInfo = new FileInfo(_entriesFilePath);
-            if (fileInfo.Exists && fileInfo.Length <= MaxEntriesFileBytes)
+            if (fileInfo.Exists && fileInfo.Length > MaxEntriesFileBytes)
+            {
+                AppDiagnosticsLogger.Warn("Logbook", $"Skipping oversized logbook-entries.json ({fileInfo.Length} bytes).");
+                return new List<CommanderLogbookEntry>();
+            }
+            if (fileInfo.Exists)
             {
                 string json = File.ReadAllText(_entriesFilePath, Encoding.UTF8);
                 var parsed = JsonSerializer.Deserialize(json, CommanderLogbookJsonContext.Default.ListCommanderLogbookEntry);
                 if (parsed is not null)
                 {
-                    return parsed
-                        .Where(static e => e is not null && !string.IsNullOrWhiteSpace(e.Id))
-                        .Take(MaxStoredEntries)
-                        .ToList();
+                    var normalized = new List<CommanderLogbookEntry>(Math.Min(parsed.Count, MaxStoredEntries));
+                    foreach (var e in parsed)
+                    {
+                        if (normalized.Count >= MaxStoredEntries)
+                            break;
+                        if (e is null || string.IsNullOrWhiteSpace(e.Id))
+                            continue;
+                        normalized.Add(e with
+                        {
+                            Id = e.Id.Trim(),
+                            Scope = NormalizeScope(e.Scope),
+                            Title = e.Title ?? "",
+                            Period = e.Period ?? "",
+                            TotalDistanceLy = double.IsFinite(e.TotalDistanceLy) && e.TotalDistanceLy >= 0 ? e.TotalDistanceLy : 0.0,
+                            Markdown = e.Markdown ?? "",
+                            InaraBbCode = e.InaraBbCode ?? ""
+                        });
+                    }
+                    return normalized;
                 }
             }
         }

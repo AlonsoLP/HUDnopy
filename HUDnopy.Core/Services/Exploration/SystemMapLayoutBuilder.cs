@@ -305,19 +305,21 @@ public static partial class SystemMapLayoutBuilder
             barycentreBandByKey[baryKey] = newBand;
 
             // Placement rule matching Elite Dangerous (e.g., Carener and 69 Upsilon Tauri):
-            // 1. If the constituent stars start with an inner binary pair (e.g., Stars A and B sharing a direct
-            //    inner Null barycentre like Null:1, while Star C only joins at outer Null:0), Elite Dangerous
-            //    places Stars A and B together at the top-left, then places the circumbinary × row immediately
-            //    BELOW Star B (the 2nd star of the inner binary pair), and places Star C below the circumbinary block!
-            // 2. Otherwise, place the × row after the last constituent star of the binary pair.
+            // Map root star letters to their current band index once to avoid repeated linear scans.
+            var starIndexByLetter = new Dictionary<char, int>(bands.Count);
+            for (int bi = 0; bi < bands.Count; bi++)
+            {
+                var band = bands[bi];
+                if (!band.IsBarycentre && band.Key.Length == 1)
+                    starIndexByLetter.TryAdd(char.ToUpperInvariant(band.Key[0]), bi);
+            }
+
             int anchorIdx = -1;
             for (int k = 0; k < baryKey.Length - 1; k++)
             {
-                string firstKey = baryKey[k].ToString();
-                string secondKey = baryKey[k + 1].ToString();
-                int idx1 = bands.FindIndex(b => !b.IsBarycentre && string.Equals(b.Key, firstKey, StringComparison.OrdinalIgnoreCase));
-                int idx2 = bands.FindIndex(b => !b.IsBarycentre && string.Equals(b.Key, secondKey, StringComparison.OrdinalIgnoreCase));
-                if (idx1 >= 0 && idx2 > idx1)
+                if (starIndexByLetter.TryGetValue(char.ToUpperInvariant(baryKey[k]), out int idx1) &&
+                    starIndexByLetter.TryGetValue(char.ToUpperInvariant(baryKey[k + 1]), out int idx2) &&
+                    idx2 > idx1)
                 {
                     var b1 = bands[idx1];
                     var b2 = bands[idx2];
@@ -330,9 +332,7 @@ public static partial class SystemMapLayoutBuilder
             {
                 for (int k = baryKey.Length - 1; k >= 0; k--)
                 {
-                    string starLetter = baryKey[k].ToString();
-                    int idx = bands.FindIndex(b => !b.IsBarycentre && string.Equals(b.Key, starLetter, StringComparison.OrdinalIgnoreCase));
-                    if (idx > anchorIdx)
+                    if (starIndexByLetter.TryGetValue(char.ToUpperInvariant(baryKey[k]), out int idx) && idx > anchorIdx)
                         anchorIdx = idx;
                 }
             }
@@ -486,8 +486,7 @@ public static partial class SystemMapLayoutBuilder
                     string shortBeltLabel = StripSystemPrefix(beltName, sysPrefix);
                     if (string.IsNullOrWhiteSpace(shortBeltLabel))
                         shortBeltLabel = "Belt";
-                    if (shortBeltLabel.Length > 10)
-                        shortBeltLabel = shortBeltLabel[..10];
+                    shortBeltLabel = TruncateLabelSafe(shortBeltLabel, 10);
 
                     var syntheticBeltBody = new ExplorationBodyItem
                     {
@@ -595,12 +594,17 @@ public static partial class SystemMapLayoutBuilder
                 if (rightmostX + 70 > maxX)
                     maxX = rightmostX + 70;
 
-                // Advance X: binary pairs sit slightly closer unless the first member has wide sub-columns
+                // Advance X: binary pairs sit slightly closer unless either member is ringed/large or has wide sub-columns.
                 bool nextIsBinaryPartner = hIdx + 1 < horiz.Count && IsExclusiveHorizontalBinaryPair(hIdx, hIdx + 1);
+                bool compactBinaryAllowed = false;
+                if (nextIsBinaryPartner && maxSubRightX <= colX && !curNode.HasRings && curNode.RadiusPx <= 12.0)
+                {
+                    var nextEntry = horiz[hIdx + 1];
+                    compactBinaryAllowed = !HasRealRings(nextEntry.Body) &&
+                                           ResolveBodyRadiusPx(nextEntry.Body, nextEntry.IsStar, isRootStar: false, isMoon: false) <= 12.0;
+                }
 
-                double step = nextIsBinaryPartner && maxSubRightX <= colX
-                    ? BinaryPairStepX
-                    : PlanetStepX;
+                double step = compactBinaryAllowed ? BinaryPairStepX : PlanetStepX;
                 colX = rightmostX + step;
             }
 
@@ -939,6 +943,11 @@ public static partial class SystemMapLayoutBuilder
                 return null;
             }
         }
+        else if (b.ParentPlanetBodyId.HasValue && byBodyId.TryGetValue(b.ParentPlanetBodyId.Value, out var fallbackPlanet) &&
+                 !fallbackPlanet.IsRootStar)
+        {
+            return fallbackPlanet;
+        }
 
         return null;
     }
@@ -950,16 +959,13 @@ public static partial class SystemMapLayoutBuilder
         if (string.IsNullOrEmpty(rel))
             return null;
 
-        string[] parts = rel.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length >= 2)
+        ReadOnlySpan<char> trimmed = rel.AsSpan().TrimEnd();
+        int lastSpace = trimmed.LastIndexOf(' ');
+        if (lastSpace > 0 && trimmed.Length - lastSpace - 1 == 1 && char.IsLetter(trimmed[lastSpace + 1]))
         {
-            string last = parts[^1];
-            if (last.Length == 1 && char.IsLetter(last[0]))
-            {
-                string parentRel = string.Join(' ', parts[..^1]);
-                if (byRelName.TryGetValue(parentRel, out var namedParent) && !namedParent.IsRootStar)
-                    return namedParent;
-            }
+            string parentRel = trimmed[..lastSpace].TrimEnd().ToString();
+            if (byRelName.TryGetValue(parentRel, out var namedParent) && !namedParent.IsRootStar)
+                return namedParent;
         }
 
         return null;
@@ -1019,14 +1025,14 @@ public static partial class SystemMapLayoutBuilder
                                !string.IsNullOrWhiteSpace(body.TerraformState) &&
                                !body.TerraformState.Equals("Not terraformable", StringComparison.OrdinalIgnoreCase);
         bool hasGeo = !isStar && body.GeologicalSignalCount > 0;
-        bool isPristine = !isStar && body.HasPristineRing;
+        bool hasRings = HasRealRings(body);
+        bool isPristine = !isStar && hasRings && body.HasPristineRing;
         bool isFirstDisc = body.WasDiscovered == false;
 
         string bodyType = body.BodyType ?? "";
         bool isEarthLike = !isStar &&
                            (bodyType.Contains("Earth-like", StringComparison.OrdinalIgnoreCase) ||
                             bodyType.Contains("Earthlike", StringComparison.OrdinalIgnoreCase));
-        bool hasRings = HasRealRings(body);
         string? atmosphereHalo = isStar ? null : ResolveAtmosphereHaloHex(body.AtmosphereType, body.Atmosphere);
 
         string fill = ResolveBodyFillHex(body, isStar, isTerraformable);
@@ -1041,12 +1047,21 @@ public static partial class SystemMapLayoutBuilder
         string shortLabel = StripSystemPrefix(body.BodyName ?? "", sysPrefix);
         if (string.IsNullOrWhiteSpace(shortLabel))
             shortLabel = isStar ? (string.IsNullOrWhiteSpace(body.StarType) ? "★" : body.StarType) : (body.BodyName ?? "");
-        if (shortLabel.Length > 10)
-            shortLabel = shortLabel[..10];
+        shortLabel = TruncateLabelSafe(shortLabel, 10);
 
-        int stationCount = body.Stations?.Count ?? 0;
+        List<string>? validStations = null;
+        if (body.Stations is { Count: > 0 })
+        {
+            validStations = new List<string>(body.Stations.Count);
+            foreach (string st in body.Stations)
+            {
+                if (!string.IsNullOrWhiteSpace(st))
+                    validStations.Add(st.Trim());
+            }
+        }
+        int stationCount = validStations?.Count ?? 0;
         string? stationsSummary = stationCount > 0
-            ? string.Join(", ", body.Stations!.Take(4))
+            ? string.Join(", ", validStations!.Take(4))
             : null;
 
         return new SystemMapNode(
@@ -1077,10 +1092,23 @@ public static partial class SystemMapLayoutBuilder
             HasGeoSignals: hasGeo,
             IsPristineRing: isPristine,
             IsFirstDiscoveryCandidate: isFirstDisc,
-            SemiMajorAxisMeters: body.SemiMajorAxisMeters,
-            Eccentricity: body.Eccentricity,
-            OrbitalPeriodSeconds: body.OrbitalPeriodSeconds,
-            PeriapsisDeg: body.Periapsis);
+            SemiMajorAxisMeters: FiniteOrNull(body.SemiMajorAxisMeters),
+            Eccentricity: FiniteOrNull(body.Eccentricity),
+            OrbitalPeriodSeconds: FiniteOrNull(body.OrbitalPeriodSeconds),
+            PeriapsisDeg: FiniteOrNull(body.Periapsis));
+    }
+
+    private static double? FiniteOrNull(double? value) =>
+        value is double d && double.IsFinite(d) ? d : null;
+
+    private static string TruncateLabelSafe(string text, int maxLen)
+    {
+        if (text.Length <= maxLen)
+            return text;
+        int len = maxLen;
+        if (len > 0 && char.IsHighSurrogate(text[len - 1]))
+            len--;
+        return text[..len];
     }
 
     /// <summary>

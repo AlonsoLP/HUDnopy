@@ -94,6 +94,18 @@ public sealed class SpanshFactionsDumpService : IDisposable
             }
             return read;
         }
+        public override int Read(Span<byte> buffer)
+        {
+            ct.ThrowIfCancellationRequested();
+            int read = inner.Read(buffer);
+            if (read > 0)
+            {
+                _bytesRead += read;
+                if (_bytesRead > maxBytes)
+                    throw new InvalidDataException($"Spansh factions stream exceeded max allowed size ({maxBytes} bytes).");
+            }
+            return read;
+        }
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
@@ -101,7 +113,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
             int read;
-            if (stallTimeout > TimeSpan.Zero && (cancellationToken == default || cancellationToken == ct) && _reusableCts is not null && _reusableCts.TryReset())
+            if (stallTimeout > TimeSpan.Zero && (cancellationToken == default || cancellationToken == ct) && _reusableCts is not null && !_reusableCts.IsCancellationRequested)
             {
                 _reusableCts.CancelAfter(stallTimeout);
                 try
@@ -287,6 +299,8 @@ public sealed class SpanshFactionsDumpService : IDisposable
 
         CancellationTokenSource? downloadCts = null;
         bool lockTaken = false;
+        bool success = false;
+        string resultMsg = "";
         try
         {
             using var linkedOuter = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
@@ -294,12 +308,18 @@ public sealed class SpanshFactionsDumpService : IDisposable
             if (!lockTaken)
                 return (false, GetStatus(), "Factions dump download already in progress.");
 
-            if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableSpanshFactionsDump)
-                return (false, GetStatus(), "Spansh factions dump is disabled in Settings.");
-
             downloadCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             lock (_indexLock)
+            {
+                if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableSpanshFactionsDump)
+                {
+                    downloadCts.Dispose();
+                    downloadCts = null;
+                    resultMsg = "Spansh factions dump is disabled in Settings.";
+                    return (false, GetStatus(), resultMsg);
+                }
                 _activeDownloadCts = downloadCts;
+            }
             _isDownloading = true;
             _lastMessage = "Downloading factions.json.gz...";
             RaiseStatusChanged();
@@ -317,111 +337,117 @@ public sealed class SpanshFactionsDumpService : IDisposable
                 if (WriteMetadata(refreshedMeta, downloadCts.Token))
                 {
                     _lastMessage = $"Up to date ({refreshedMeta.FactionCount:N0} factions)";
-                    return (true, GetStatus(), _lastMessage);
+                    success = true;
+                    resultMsg = _lastMessage;
                 }
-                _lastMessage = "Cancelled";
-                return (false, GetStatus(), _lastMessage);
+                else
+                {
+                    _lastMessage = "Cancelled";
+                    resultMsg = _lastMessage;
+                }
             }
-
-            if (!response.IsSuccessStatusCode)
+            else if (!response.IsSuccessStatusCode)
             {
                 _lastMessage = $"HTTP {(int)response.StatusCode}";
-                return (false, GetStatus(), _lastMessage);
+                resultMsg = _lastMessage;
             }
-
-            if (response.Content.Headers.ContentLength is long cl && cl > MaxCompressedDumpBytes)
+            else if (response.Content.Headers.ContentLength is long cl && cl > MaxCompressedDumpBytes)
             {
                 _lastMessage = $"Dump too large ({cl} bytes)";
-                return (false, GetStatus(), _lastMessage);
+                resultMsg = _lastMessage;
             }
-
-            var records = new List<SpanshFactionRecord>(65536);
-            var byName = new Dictionary<string, SpanshFactionRecord>(65536, StringComparer.OrdinalIgnoreCase);
-            int presenceCount = 0;
-
-            await using var rawStream = await response.Content.ReadAsStreamAsync(downloadCts.Token).ConfigureAwait(false);
-            await using var boundedCompressedStream = new BoundedTimeoutStream(rawStream, MaxCompressedDumpBytes, StreamStallTimeout, downloadCts.Token);
-            await using var gzipStream = new GZipStream(boundedCompressedStream, CompressionMode.Decompress);
-            await using var boundedDecompressedStream = new BoundedTimeoutStream(gzipStream, MaxDecompressedDumpBytes, TimeSpan.Zero, downloadCts.Token);
-
-            await foreach (SpanshDumpFactionDto? dto in JsonSerializer.DeserializeAsyncEnumerable<SpanshDumpFactionDto>(
-                boundedDecompressedStream, JsonOptions, downloadCts.Token).ConfigureAwait(false))
+            else
             {
-                if (dto is null)
-                    continue;
-                if (ParseFactionDto(dto) is { } parsed && !byName.ContainsKey(parsed.Name))
+                var records = new List<SpanshFactionRecord>(65536);
+                var byName = new Dictionary<string, SpanshFactionRecord>(65536, StringComparer.OrdinalIgnoreCase);
+                int presenceCount = 0;
+
+                await using var rawStream = await response.Content.ReadAsStreamAsync(downloadCts.Token).ConfigureAwait(false);
+                await using var boundedCompressedStream = new BoundedTimeoutStream(rawStream, MaxCompressedDumpBytes, StreamStallTimeout, downloadCts.Token);
+                await using var gzipStream = new GZipStream(boundedCompressedStream, CompressionMode.Decompress);
+                await using var boundedDecompressedStream = new BoundedTimeoutStream(gzipStream, MaxDecompressedDumpBytes, TimeSpan.Zero, downloadCts.Token);
+
+                await foreach (SpanshDumpFactionDto? dto in JsonSerializer.DeserializeAsyncEnumerable<SpanshDumpFactionDto>(
+                    boundedDecompressedStream, JsonOptions, downloadCts.Token).ConfigureAwait(false))
                 {
-                    if (records.Count >= MaxFactionRecords)
-                        throw new InvalidDataException($"Spansh factions dump exceeded max record count ({MaxFactionRecords}).");
-                    byName[parsed.Name] = parsed;
-                    records.Add(parsed);
-                    presenceCount += parsed.Systems.Count;
+                    if (dto is null)
+                        continue;
+                    if (ParseFactionDto(dto) is { } parsed && !byName.ContainsKey(parsed.Name))
+                    {
+                        if (records.Count >= MaxFactionRecords)
+                            throw new InvalidDataException($"Spansh factions dump exceeded max record count ({MaxFactionRecords}).");
+                        byName[parsed.Name] = parsed;
+                        records.Add(parsed);
+                        presenceCount += parsed.Systems.Count;
+                    }
+                }
+
+                if (records.Count == 0)
+                {
+                    _lastMessage = "Factions dump contained no valid records.";
+                    resultMsg = _lastMessage;
+                }
+                else
+                {
+                    downloadCts.Token.ThrowIfCancellationRequested();
+                    if (!_configService.Current.EnableSpanshFactionsDump || Volatile.Read(ref _disposed) != 0)
+                    {
+                        _lastMessage = "Cancelled";
+                        resultMsg = _lastMessage;
+                    }
+                    else
+                    {
+                        records.Sort(static (a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+                        var pendingMeta = new DumpMetadata(
+                            ETag: response.Headers.ETag?.ToString(),
+                            LastModified: response.Content.Headers.LastModified?.ToString("R", CultureInfo.InvariantCulture),
+                            DownloadedAtUtc: _timeProvider.GetUtcNow(),
+                            FactionCount: records.Count,
+                            PresenceCount: presenceCount,
+                            IndexSizeBytes: 0);
+                        long indexBytes = await WriteCompactIndexAndMetadataAsync(records, pendingMeta, downloadCts.Token).ConfigureAwait(false);
+                        if (indexBytes < 0)
+                        {
+                            _lastMessage = "Cancelled";
+                            resultMsg = _lastMessage;
+                        }
+                        else
+                        {
+                            Interlocked.Exchange(ref _lastManualDownloadTicks, _timeProvider.GetUtcNow().UtcTicks);
+
+                            lock (_indexLock)
+                            {
+                                if (_configService.Current.EnableSpanshFactionsDump && Volatile.Read(ref _disposed) == 0 && !downloadCts.IsCancellationRequested)
+                                {
+                                    Interlocked.Increment(ref _indexGeneration);
+                                    _records = records;
+                                    _byName = byName;
+                                }
+                            }
+
+                            _lastMessage = $"Indexed {records.Count:N0} factions";
+                            success = true;
+                            resultMsg = _lastMessage;
+                        }
+                    }
                 }
             }
-
-            if (records.Count == 0)
-            {
-                _lastMessage = "Factions dump contained no valid records.";
-                return (false, GetStatus(), _lastMessage);
-            }
-
-            downloadCts.Token.ThrowIfCancellationRequested();
-            if (!_configService.Current.EnableSpanshFactionsDump || Volatile.Read(ref _disposed) != 0)
-            {
-                _lastMessage = "Cancelled";
-                return (false, GetStatus(), _lastMessage);
-            }
-
-            records.Sort(static (a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
-            long indexBytes = await WriteCompactIndexAsync(records, downloadCts.Token).ConfigureAwait(false);
-            if (indexBytes < 0)
-            {
-                _lastMessage = "Cancelled";
-                return (false, GetStatus(), _lastMessage);
-            }
-
-            var newMeta = new DumpMetadata(
-                ETag: response.Headers.ETag?.ToString(),
-                LastModified: response.Content.Headers.LastModified?.ToString("R", CultureInfo.InvariantCulture),
-                DownloadedAtUtc: _timeProvider.GetUtcNow(),
-                FactionCount: records.Count,
-                PresenceCount: presenceCount,
-                IndexSizeBytes: indexBytes);
-            if (!WriteMetadata(newMeta, downloadCts.Token))
-            {
-                _lastMessage = "Cancelled";
-                return (false, GetStatus(), _lastMessage);
-            }
-            Interlocked.Exchange(ref _lastManualDownloadTicks, _timeProvider.GetUtcNow().UtcTicks);
-
-            lock (_indexLock)
-            {
-                if (_configService.Current.EnableSpanshFactionsDump && Volatile.Read(ref _disposed) == 0 && !downloadCts.IsCancellationRequested)
-                {
-                    Interlocked.Increment(ref _indexGeneration);
-                    _records = records;
-                    _byName = byName;
-                }
-            }
-
-            _lastMessage = $"Indexed {records.Count:N0} factions";
-            return (true, GetStatus(), _lastMessage);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested || _lifetimeToken.IsCancellationRequested || (downloadCts?.IsCancellationRequested ?? false))
         {
             _lastMessage = "Cancelled";
-            return (false, GetStatus(), _lastMessage);
+            resultMsg = _lastMessage;
         }
         catch (ObjectDisposedException)
         {
             _lastMessage = "Cancelled";
-            return (false, GetStatus(), _lastMessage);
+            resultMsg = _lastMessage;
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidDataException or IOException or UnauthorizedAccessException or UriFormatException or OperationCanceledException)
         {
             AppDiagnosticsLogger.ExternalFailure("Spansh.Factions", "Factions dump update failed", ex);
             _lastMessage = AppDiagnosticsLogger.SanitizeText(ex.Message);
-            return (false, GetStatus(), _lastMessage);
+            resultMsg = _lastMessage;
         }
         finally
         {
@@ -429,7 +455,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
             {
                 lock (_indexLock)
                 {
-                    if (ReferenceEquals(_activeDownloadCts, downloadCts))
+                    if (downloadCts is not null && ReferenceEquals(_activeDownloadCts, downloadCts))
                         _activeDownloadCts = null;
                 }
                 downloadCts?.Dispose();
@@ -438,6 +464,9 @@ public sealed class SpanshFactionsDumpService : IDisposable
                 RaiseStatusChanged();
             }
         }
+
+        // Build status AFTER finally clears _isDownloading so callers never observe IsDownloading == true on completion.
+        return (success, GetStatus(), resultMsg);
     }
 
     private async Task<HttpResponseMessage> SendValidatedGetAsync(Uri initialUri, DumpMetadata? meta, CancellationToken ct)
@@ -575,7 +604,8 @@ public sealed class SpanshFactionsDumpService : IDisposable
             {
                 prefixMatches.Add(r);
             }
-            else if (r.Name.Contains(q, StringComparison.OrdinalIgnoreCase))
+            else if (exactMatches.Count + prefixMatches.Count < cap &&
+                     r.Name.Contains(q, StringComparison.OrdinalIgnoreCase))
             {
                 containsMatches.Add(r);
             }
@@ -704,19 +734,22 @@ public sealed class SpanshFactionsDumpService : IDisposable
             try { toCancel.Cancel(); } catch (ObjectDisposedException) { }
         }
 
-        lock (_metaLock)
+        lock (_indexLoadLock)
         {
-            _cachedMeta = null;
-            _metaLoaded = false;
+            lock (_metaLock)
+            {
+                _cachedMeta = null;
+                _metaLoaded = false;
 
-            try
-            {
-                if (File.Exists(_indexPath)) File.Delete(_indexPath);
-                if (File.Exists(_metaPath)) File.Delete(_metaPath);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                AppDiagnosticsLogger.Warn("Spansh.Factions", $"Failed to clear factions dump files: {ex.Message}");
+                try
+                {
+                    if (File.Exists(_indexPath)) File.Delete(_indexPath);
+                    if (File.Exists(_metaPath)) File.Delete(_metaPath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    AppDiagnosticsLogger.Warn("Spansh.Factions", $"Failed to clear factions dump files: {ex.Message}");
+                }
             }
         }
 
@@ -793,15 +826,22 @@ public sealed class SpanshFactionsDumpService : IDisposable
 
                 lock (_indexLock)
                 {
-                    if (Volatile.Read(ref _disposed) == 0 &&
-                        _configService.Current.EnableSpanshFactionsDump &&
-                        Interlocked.Read(ref _indexGeneration) == loadStartGen)
+                    if (Volatile.Read(ref _disposed) == 0 && _configService.Current.EnableSpanshFactionsDump)
                     {
-                        _records ??= cleanRecords;
-                        _byName ??= map;
-                        records = _records;
-                        byName = _byName;
-                        return true;
+                        if (_records is not null && _byName is not null)
+                        {
+                            records = _records;
+                            byName = _byName;
+                            return true;
+                        }
+                        if (Interlocked.Read(ref _indexGeneration) == loadStartGen)
+                        {
+                            _records = cleanRecords;
+                            _byName = map;
+                            records = cleanRecords;
+                            byName = map;
+                            return true;
+                        }
                     }
                 }
             }
@@ -816,29 +856,50 @@ public sealed class SpanshFactionsDumpService : IDisposable
         return false;
     }
 
-    private async Task<long> WriteCompactIndexAsync(List<SpanshFactionRecord> records, CancellationToken ct)
+    private async Task<long> WriteCompactIndexAndMetadataAsync(List<SpanshFactionRecord> records, DumpMetadata pendingMeta, CancellationToken ct)
     {
         Directory.CreateDirectory(_cacheDir);
-        string tmpPath = _indexPath + $".{Guid.NewGuid():N}.tmp";
+        string tmpIndexPath = _indexPath + $".{Guid.NewGuid():N}.tmp";
+        string tmpMetaPath = _metaPath + $".{Guid.NewGuid():N}.tmp";
         try
         {
-            await using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 32 * 1024, FileOptions.Asynchronous))
-            await using (var gz = new GZipStream(fs, CompressionLevel.Fastest, leaveOpen: true))
+            long indexBytes;
+            await using (var fs = new FileStream(tmpIndexPath, FileMode.Create, FileAccess.Write, FileShare.None, 32 * 1024, FileOptions.Asynchronous))
             {
-                await JsonSerializer.SerializeAsync(gz, records, JsonOptions, ct).ConfigureAwait(false);
-                await gz.FlushAsync(ct).ConfigureAwait(false);
+                await using (var gz = new GZipStream(fs, CompressionLevel.Fastest, leaveOpen: true))
+                {
+                    await JsonSerializer.SerializeAsync(gz, records, JsonOptions, ct).ConfigureAwait(false);
+                    await gz.FlushAsync(ct).ConfigureAwait(false);
+                }
+                indexBytes = fs.Length;
             }
-            if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableSpanshFactionsDump)
-                return -1;
+            var finalMeta = pendingMeta with { IndexSizeBytes = indexBytes };
+            await File.WriteAllTextAsync(tmpMetaPath, JsonSerializer.Serialize(finalMeta, JsonOptions), ct).ConfigureAwait(false);
 
-            File.Move(tmpPath, _indexPath, overwrite: true);
-            return new FileInfo(_indexPath).Length;
+            lock (_indexLoadLock)
+            {
+                lock (_metaLock)
+                {
+                    if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableSpanshFactionsDump)
+                        return -1;
+
+                    File.Move(tmpIndexPath, _indexPath, overwrite: true);
+                    File.Move(tmpMetaPath, _metaPath, overwrite: true);
+                    _cachedMeta = finalMeta;
+                    _metaLoaded = true;
+                    return indexBytes;
+                }
+            }
         }
         finally
         {
-            if (File.Exists(tmpPath))
+            if (File.Exists(tmpIndexPath))
             {
-                try { File.Delete(tmpPath); } catch { }
+                try { File.Delete(tmpIndexPath); } catch { }
+            }
+            if (File.Exists(tmpMetaPath))
+            {
+                try { File.Delete(tmpMetaPath); } catch { }
             }
         }
     }

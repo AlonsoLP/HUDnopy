@@ -743,7 +743,7 @@ public sealed class PiperTtsService : IDisposable
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
 
-            string jsonLine = JsonSerializer.Serialize(new { text = cleanLine, output_file = tempWav });
+            string jsonLine = BuildDaemonRequestJsonLine(cleanLine, tempWav);
             await procToUse.StandardInput.WriteLineAsync(jsonLine.AsMemory(), timeoutCts.Token).ConfigureAwait(false);
             await procToUse.StandardInput.FlushAsync(timeoutCts.Token).ConfigureAwait(false);
 
@@ -910,6 +910,19 @@ public sealed class PiperTtsService : IDisposable
             psi.ArgumentList.Add(outputWavPath);
         }
         return psi;
+    }
+
+    private static string BuildDaemonRequestJsonLine(string text, string outputFile)
+    {
+        var buffer = new ArrayBufferWriter<byte>(Math.Max(128, text.Length + outputFile.Length + 48));
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("text", text);
+            writer.WriteString("output_file", outputFile);
+            writer.WriteEndObject();
+        }
+        return Utf8NoBom.GetString(buffer.WrittenSpan);
     }
 
     private void StopDaemonProc()

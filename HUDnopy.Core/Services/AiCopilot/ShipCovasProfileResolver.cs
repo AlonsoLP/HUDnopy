@@ -10,7 +10,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -61,28 +60,28 @@ public static class ShipCovasProfileResolver
 
         foreach (var mod in modules)
         {
-            string item = (mod.Item ?? "").ToLowerInvariant();
-            string slot = (mod.Slot ?? "").ToLowerInvariant();
+            string item = mod.Item ?? "";
+            string slot = mod.Slot ?? "";
 
-            if (item.Contains("refinery", StringComparison.Ordinal))
+            if (item.Contains("refinery", StringComparison.OrdinalIgnoreCase))
                 hasRefinery = true;
-            if (item.Contains("mininglaser", StringComparison.Ordinal) ||
-                item.Contains("abrasionblaster", StringComparison.Ordinal) ||
-                item.Contains("subsurfacedisplacementmissile", StringComparison.Ordinal) ||
-                item.Contains("seismicchargelauncher", StringComparison.Ordinal) ||
-                item.Contains("prospector", StringComparison.Ordinal))
+            if (item.Contains("mininglaser", StringComparison.OrdinalIgnoreCase) ||
+                item.Contains("abrasionblaster", StringComparison.OrdinalIgnoreCase) ||
+                item.Contains("subsurfacedisplacementmissile", StringComparison.OrdinalIgnoreCase) ||
+                item.Contains("seismicchargelauncher", StringComparison.OrdinalIgnoreCase) ||
+                item.Contains("prospector", StringComparison.OrdinalIgnoreCase))
                 miningTools++;
 
-            if (item.Contains("detailedsurfacescanner", StringComparison.Ordinal))
+            if (item.Contains("detailedsurfacescanner", StringComparison.OrdinalIgnoreCase))
                 hasDss = true;
-            if (item.Contains("fuelscoop", StringComparison.Ordinal))
+            if (item.Contains("fuelscoop", StringComparison.OrdinalIgnoreCase))
                 hasFuelScoop = true;
-            if (item.Contains("buggybay", StringComparison.Ordinal))
+            if (item.Contains("buggybay", StringComparison.OrdinalIgnoreCase))
                 hasSrv = true;
 
-            if (slot.Contains("hardpoint", StringComparison.Ordinal) &&
-                !slot.Contains("tiny", StringComparison.Ordinal) &&
-                !item.Contains("mining", StringComparison.Ordinal) &&
+            if (slot.Contains("hardpoint", StringComparison.OrdinalIgnoreCase) &&
+                !slot.Contains("tiny", StringComparison.OrdinalIgnoreCase) &&
+                !item.Contains("mining", StringComparison.OrdinalIgnoreCase) &&
                 !item.Contains("abrasion", StringComparison.Ordinal) &&
                 !item.Contains("subsurface", StringComparison.Ordinal) &&
                 !item.Contains("seismic", StringComparison.Ordinal))
@@ -156,14 +155,68 @@ public static class ShipCovasProfileResolver
         ArgumentNullException.ThrowIfNull(cfg);
         ArgumentNullException.ThrowIfNull(state);
 
-        string globalPersonality = string.IsNullOrWhiteSpace(cfg.AiPersonality) ? "covas" : cfg.AiPersonality;
-        string globalCustom = cfg.AiCustomPersonality ?? "";
-        string globalVerbosity = string.IsNullOrWhiteSpace(cfg.AiVerbosity) ? "normal" : cfg.AiVerbosity;
-        string globalDsp = AudioPlaybackHelper.NormalizeVoiceDspMode(cfg.AudioVoiceDspMode);
-        string globalVoice = string.IsNullOrWhiteSpace(cfg.PiperVoiceId) ? "auto" : cfg.PiperVoiceId;
         string role = DetectRole(state);
+        string globalPersonality;
+        string globalCustom;
+        string globalVerbosity;
+        string globalDsp;
+        string globalVoice;
+        bool profilesEnabled;
+        string source = $"role:{role}";
+        string? matchedPersonality = null;
+        string? matchedCustom = null;
+        string? matchedVerbosity = null;
+        string? matchedDsp = null;
+        string? matchedVoice = null;
 
-        if (!cfg.EnableShipCovasProfiles)
+        lock (ConfigService.StateSyncRoot)
+        {
+            globalPersonality = string.IsNullOrWhiteSpace(cfg.AiPersonality) ? "covas" : cfg.AiPersonality;
+            globalCustom = cfg.AiCustomPersonality ?? "";
+            globalVerbosity = string.IsNullOrWhiteSpace(cfg.AiVerbosity) ? "normal" : cfg.AiVerbosity;
+            globalDsp = AudioPlaybackHelper.NormalizeVoiceDspMode(cfg.AudioVoiceDspMode);
+            globalVoice = string.IsNullOrWhiteSpace(cfg.PiperVoiceId) ? "auto" : cfg.PiperVoiceId;
+            profilesEnabled = cfg.EnableShipCovasProfiles;
+
+            if (profilesEnabled)
+            {
+                ShipCovasProfile? matched = null;
+                if (cfg.ShipSpecificCovasProfiles is { Count: > 0 } specific)
+                {
+                    if (!string.IsNullOrWhiteSpace(state.ShipName) &&
+                        specific.TryGetValue(state.ShipName.Trim(), out var byName) &&
+                        byName is not null)
+                    {
+                        matched = byName;
+                        source = $"ship:{state.ShipName.Trim()}";
+                    }
+                    else if (!string.IsNullOrWhiteSpace(state.ShipType) &&
+                             specific.TryGetValue(state.ShipType.Trim(), out var byType) &&
+                             byType is not null)
+                    {
+                        matched = byType;
+                        source = $"ship:{state.ShipType.Trim()}";
+                    }
+                }
+
+                if (matched is null && cfg.ShipRoleCovasProfiles is { Count: > 0 } byRoles)
+                {
+                    if (!byRoles.TryGetValue(role, out matched))
+                        byRoles.TryGetValue("general", out matched);
+                }
+
+                if (matched is not null)
+                {
+                    matchedPersonality = matched.Personality;
+                    matchedCustom = matched.CustomPrompt;
+                    matchedVerbosity = matched.Verbosity;
+                    matchedDsp = matched.VoiceDspMode;
+                    matchedVoice = matched.PiperVoiceId;
+                }
+            }
+        }
+
+        if (!profilesEnabled)
         {
             return new ResolvedCovasProfile(
                 Enabled: false,
@@ -176,37 +229,7 @@ public static class ShipCovasProfileResolver
                 PiperVoiceId: globalVoice);
         }
 
-        ShipCovasProfile? matched = null;
-        string source = $"role:{role}";
-
-        lock (ConfigService.StateSyncRoot)
-        {
-            if (cfg.ShipSpecificCovasProfiles is { Count: > 0 } specific)
-            {
-                if (!string.IsNullOrWhiteSpace(state.ShipName) &&
-                    specific.TryGetValue(state.ShipName.Trim(), out var byName) &&
-                    byName is not null)
-                {
-                    matched = byName;
-                    source = $"ship:{state.ShipName.Trim()}";
-                }
-                else if (!string.IsNullOrWhiteSpace(state.ShipType) &&
-                         specific.TryGetValue(state.ShipType.Trim(), out var byType) &&
-                         byType is not null)
-                {
-                    matched = byType;
-                    source = $"ship:{state.ShipType.Trim()}";
-                }
-            }
-
-            if (matched is null && cfg.ShipRoleCovasProfiles is { Count: > 0 } byRoles)
-            {
-                if (!byRoles.TryGetValue(role, out matched))
-                    byRoles.TryGetValue("general", out matched);
-            }
-        }
-
-        if (matched is null)
+        if (matchedPersonality is null && matchedCustom is null && matchedVerbosity is null && matchedDsp is null && matchedVoice is null)
         {
             return new ResolvedCovasProfile(
                 Enabled: true,
@@ -223,12 +246,12 @@ public static class ShipCovasProfileResolver
             Enabled: true,
             RoleKey: role,
             Source: source,
-            Personality: string.IsNullOrWhiteSpace(matched.Personality) ? globalPersonality : matched.Personality.Trim(),
-            CustomPrompt: string.IsNullOrWhiteSpace(matched.CustomPrompt) ? globalCustom : matched.CustomPrompt.Trim(),
-            Verbosity: string.IsNullOrWhiteSpace(matched.Verbosity) ? globalVerbosity : matched.Verbosity.Trim(),
-            VoiceDspMode: string.IsNullOrWhiteSpace(matched.VoiceDspMode)
+            Personality: string.IsNullOrWhiteSpace(matchedPersonality) ? globalPersonality : matchedPersonality.Trim(),
+            CustomPrompt: string.IsNullOrWhiteSpace(matchedCustom) ? globalCustom : matchedCustom.Trim(),
+            Verbosity: string.IsNullOrWhiteSpace(matchedVerbosity) ? globalVerbosity : matchedVerbosity.Trim(),
+            VoiceDspMode: string.IsNullOrWhiteSpace(matchedDsp)
                 ? globalDsp
-                : AudioPlaybackHelper.NormalizeVoiceDspMode(matched.VoiceDspMode),
-            PiperVoiceId: string.IsNullOrWhiteSpace(matched.PiperVoiceId) ? globalVoice : matched.PiperVoiceId.Trim());
+                : AudioPlaybackHelper.NormalizeVoiceDspMode(matchedDsp),
+            PiperVoiceId: string.IsNullOrWhiteSpace(matchedVoice) ? globalVoice : matchedVoice.Trim());
     }
 }

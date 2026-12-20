@@ -282,6 +282,15 @@ public sealed class HeaderMiniGaugeControl : Canvas
     private static readonly DependencyProperty SecondaryBrushHookProperty = DependencyProperty.Register(
         "SecondaryBrushHook", typeof(Brush), typeof(HeaderMiniGaugeControl), new PropertyMetadata(null, OnThemeBrushChanged));
 
+    private static readonly DependencyProperty OkBrushHookProperty = DependencyProperty.Register(
+        "OkBrushHook", typeof(Brush), typeof(HeaderMiniGaugeControl), new PropertyMetadata(null, OnThemeBrushChanged));
+
+    private static readonly DependencyProperty DangerBrushHookProperty = DependencyProperty.Register(
+        "DangerBrushHook", typeof(Brush), typeof(HeaderMiniGaugeControl), new PropertyMetadata(null, OnThemeBrushChanged));
+
+    private static readonly DependencyProperty BgBrushHookProperty = DependencyProperty.Register(
+        "BgBrushHook", typeof(Brush), typeof(HeaderMiniGaugeControl), new PropertyMetadata(null, OnThemeBrushChanged));
+
     private static readonly DropShadowEffect MiniTextHalo = CreateMiniTextHalo();
     private static readonly Geometry MiniShipGeo = AvionicsBrushHelper.FreezeGeometry("M 22,13 L 30,27 L 24.5,25.5 L 22,28 L 19.5,25.5 L 14,27 Z");
     private static readonly Geometry MiniSrvGeo = AvionicsBrushHelper.FreezeGeometry("M 15,25 L 18,18 L 26,18 L 29,25 Z M 14,26 L 17,26 L 17,28 L 14,28 Z M 27,26 L 30,26 L 30,28 L 27,28 Z");
@@ -316,6 +325,9 @@ public sealed class HeaderMiniGaugeControl : Canvas
         ClipToBounds = false;
         SetResourceReference(AccentBrushHookProperty, "HudAccentBrush");
         SetResourceReference(SecondaryBrushHookProperty, "HudSecondaryBrush");
+        SetResourceReference(OkBrushHookProperty, "HudOkBrush");
+        SetResourceReference(DangerBrushHookProperty, "HudDangerBrush");
+        SetResourceReference(BgBrushHookProperty, "HudBgBrush");
         Loaded += (_, _) => Redraw(force: true);
     }
 
@@ -636,11 +648,12 @@ public sealed class SurfaceHsiCompassControl : Canvas
         Color ok = AvionicsBrushHelper.ResolveColor(this, "HudOkBrush", Color.FromRgb(0, 230, 118));
         Color muted = AvionicsBrushHelper.ResolveColor(this, "HudMutedBrush", Color.FromRgb(138, 150, 168));
         Color text = AvionicsBrushHelper.ResolveColor(this, "HudTextBrush", Colors.White);
+        Color bg = AvionicsBrushHelper.ResolveColor(this, "HudBgBrush", Color.FromRgb(7, 10, 15));
         string cN = labels is not null && labels.TryGetValue("compassNorth", out var vN) ? vN : "N";
         string cE = labels is not null && labels.TryGetValue("compassEast", out var vE) ? vE : "E";
         string cS = labels is not null && labels.TryGetValue("compassSouth", out var vS) ? vS : "S";
         string cW = labels is not null && labels.TryGetValue("compassWest", out var vW) ? vW : "W";
-        string sig = $"{accent}|{secondary}|{ok}|{muted}|{text}|{displayHdg}|{displayBrg}|{distanceText}|{cN}{cE}{cS}{cW}";
+        string sig = $"{accent}|{secondary}|{ok}|{muted}|{text}|{bg}|{displayHdg}|{displayBrg}|{distanceText}|{cN}{cE}{cS}{cW}";
         if (string.Equals(sig, _lastSig, StringComparison.Ordinal))
             return;
         _lastSig = sig;
@@ -654,7 +667,7 @@ public sealed class SurfaceHsiCompassControl : Canvas
             Height = r * 2,
             Stroke = AvionicsBrushHelper.AlphaBrush(accent, 140),
             StrokeThickness = 1.4,
-            Fill = AvionicsBrushHelper.AlphaBrush(Color.FromRgb(7, 10, 15), 255)
+            Fill = AvionicsBrushHelper.AlphaBrush(bg, 255)
         };
         SetLeft(ring, cx - r);
         SetTop(ring, cy - r);
@@ -792,8 +805,31 @@ public sealed class RouteFlightStripControl : Canvas
         string fuelTip = labels is not null && labels.TryGetValue("routeFuelStar", out var fTip) ? fTip : "Fuel star";
         string noFuelTip = labels is not null && labels.TryGetValue("routeNonScoopable", out var nfTip) ? nfTip : "Non-scoopable";
         Visibility = Visibility.Visible;
-        var slice = route.Count > 14 ? route.Take(14).ToList() : route.ToList();
-        string sig = $"{accent}|{ok}|{danger}|{muted}|{text}|{fuelTip}|{noFuelTip}|" + string.Join("|", slice.Select(static r => $"{r.Index}:{r.StarSystem}:{r.StarClass}:{r.IsCurrentSystem}:{r.IsFuelStar}"));
+        int currentIdx = 0;
+        for (int i = 0; i < route.Count; i++)
+        {
+            if (route[i].IsCurrentSystem)
+            {
+                currentIdx = i;
+                break;
+            }
+        }
+        int startIdx = route.Count <= 14 ? 0 : Math.Clamp(currentIdx - 2, 0, route.Count - 14);
+        int sliceCount = Math.Min(14, route.Count - startIdx);
+
+        var sigBuilder = new System.Text.StringBuilder(160);
+        sigBuilder.Append(accent).Append('|').Append(ok).Append('|').Append(danger).Append('|')
+                  .Append(muted).Append('|').Append(text).Append('|')
+                  .Append(fuelTip).Append('|').Append(noFuelTip).Append('|')
+                  .Append(startIdx).Append(':').Append(sliceCount);
+        for (int i = 0; i < sliceCount; i++)
+        {
+            var r = route[startIdx + i];
+            sigBuilder.Append('|').Append(r.Index).Append(':').Append(r.StarSystem).Append(':')
+                      .Append(r.StarClass).Append(':').Append(r.IsCurrentSystem ? '1' : '0')
+                      .Append(':').Append(r.IsFuelStar ? '1' : '0');
+        }
+        string sig = sigBuilder.ToString();
         if (string.Equals(sig, _lastSig, StringComparison.Ordinal))
             return;
         _lastSig = sig;
@@ -801,12 +837,12 @@ public sealed class RouteFlightStripControl : Canvas
         Children.Clear();
 
         double stepX = 56;
-        Width = Math.Max(320, slice.Count * stepX + 24);
+        Width = Math.Max(320, sliceCount * stepX + 24);
         double cy = 24;
 
-        for (int i = 0; i < slice.Count; i++)
+        for (int i = 0; i < sliceCount; i++)
         {
-            var wp = slice[i];
+            var wp = route[startIdx + i];
             double cx = 24 + i * stepX;
 
             if (i > 0)
@@ -921,10 +957,19 @@ public sealed class SegmentedBarControl : StackPanel
             return;
         }
 
-        var validSegments = segments.Where(static s => double.IsFinite(s.Value) && s.Value > 0).ToList();
-        double sum = validSegments.Sum(static s => s.Value);
+        double sum = 0;
+        int validCount = 0;
+        for (int i = 0; i < segments.Count; i++)
+        {
+            double val = segments[i].Value;
+            if (double.IsFinite(val) && val > 0)
+            {
+                sum += val;
+                validCount++;
+            }
+        }
         double total = totalOverride is double ov && double.IsFinite(ov) && ov > sum ? ov : sum;
-        if (!double.IsFinite(total) || total <= 0)
+        if (validCount == 0 || !double.IsFinite(total) || total <= 0)
         {
             if (Children.Count > 0)
                 Children.Clear();
@@ -939,7 +984,22 @@ public sealed class SegmentedBarControl : StackPanel
         Color danger = AvionicsBrushHelper.ResolveColor(this, "HudDangerBrush", Color.FromRgb(255, 46, 76));
         Color muted = AvionicsBrushHelper.ResolveColor(this, "HudMutedBrush", Color.FromRgb(138, 150, 168));
         Color text = AvionicsBrushHelper.ResolveColor(this, "HudTextBrush", Colors.White);
-        string sig = $"{accent}|{secondary}|{ok}|{danger}|{muted}|{text}|{total:0.##}|" + string.Join("|", validSegments.Select(static s => $"{s.Label}:{s.Value:0.##}:{s.CustomColor?.ToString() ?? ""}"));
+        Color bg = AvionicsBrushHelper.ResolveColor(this, "HudBgBrush", Color.FromRgb(8, 10, 14));
+        var sigBuilder = new System.Text.StringBuilder(160);
+        sigBuilder.Append(accent).Append('|').Append(secondary).Append('|').Append(ok).Append('|')
+                  .Append(danger).Append('|').Append(muted).Append('|').Append(text).Append('|')
+                  .Append(bg).Append('|').Append(total.ToString("0.##", CultureInfo.InvariantCulture));
+        for (int i = 0; i < segments.Count; i++)
+        {
+            var seg = segments[i];
+            if (!double.IsFinite(seg.Value) || seg.Value <= 0)
+                continue;
+            sigBuilder.Append('|').Append(seg.Label).Append(':')
+                      .Append(seg.Value.ToString("0.##", CultureInfo.InvariantCulture)).Append(':');
+            if (seg.CustomColor.HasValue)
+                sigBuilder.Append(seg.CustomColor.Value);
+        }
+        string sig = sigBuilder.ToString();
         if (string.Equals(sig, _lastSig, StringComparison.Ordinal))
             return;
         _lastSig = sig;
@@ -959,16 +1019,20 @@ public sealed class SegmentedBarControl : StackPanel
 
         var barGrid = new Grid { Height = 12, Margin = new Thickness(0, 0, 0, 5) };
         var legend = new WrapPanel { Orientation = Orientation.Horizontal };
+        var sepBrush = AvionicsBrushHelper.AlphaBrush(bg, 255);
 
         int idx = 0;
-        foreach (var seg in validSegments)
+        for (int i = 0; i < segments.Count; i++)
         {
+            var seg = segments[i];
+            if (!double.IsFinite(seg.Value) || seg.Value <= 0)
+                continue;
             Color col = seg.CustomColor ?? palette[idx % palette.Length];
             barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(seg.Value, GridUnitType.Star) });
             var rect = new Border
             {
                 Background = AvionicsBrushHelper.AlphaBrush(col, 220),
-                BorderBrush = AvionicsBrushHelper.AlphaBrush(Color.FromRgb(8, 10, 14), 255),
+                BorderBrush = sepBrush,
                 BorderThickness = new Thickness(0, 0, 1, 0),
                 ToolTip = $"{seg.Label}: {seg.Value:0.#} ({seg.Value / total * 100:0.#}%)"
             };
@@ -1031,7 +1095,15 @@ public sealed class AudioSpectrumVisualizerControl : Border
     private static readonly DependencyProperty SecondaryBrushHookProperty = DependencyProperty.Register(
         "SecondaryBrushHook", typeof(Brush), typeof(AudioSpectrumVisualizerControl), new PropertyMetadata(null, OnThemeBrushChanged));
 
-    private static readonly SolidColorBrush SpectrumBgBrush = AvionicsBrushHelper.AlphaBrush(Color.FromRgb(7, 10, 15), 255);
+    private static readonly DependencyProperty OkBrushHookProperty = DependencyProperty.Register(
+        "OkBrushHook", typeof(Brush), typeof(AudioSpectrumVisualizerControl), new PropertyMetadata(null, OnThemeBrushChanged));
+
+    private static readonly DependencyProperty DangerBrushHookProperty = DependencyProperty.Register(
+        "DangerBrushHook", typeof(Brush), typeof(AudioSpectrumVisualizerControl), new PropertyMetadata(null, OnThemeBrushChanged));
+
+    private static readonly DependencyProperty BgBrushHookProperty = DependencyProperty.Register(
+        "BgBrushHook", typeof(Brush), typeof(AudioSpectrumVisualizerControl), new PropertyMetadata(null, OnThemeBrushChanged));
+
     private static readonly SolidColorBrush SpectrumDefaultBorderBrush = AvionicsBrushHelper.AlphaBrush(Color.FromRgb(255, 255, 255), 60);
 
     private readonly Canvas _canvas;
@@ -1072,7 +1144,7 @@ public sealed class AudioSpectrumVisualizerControl : Border
         CornerRadius = new CornerRadius(4);
         BorderThickness = new Thickness(1);
         Padding = new Thickness(10, 6, 10, 6);
-        Background = SpectrumBgBrush;
+        SetResourceReference(BackgroundProperty, "HudBgBrush");
         BorderBrush = SpectrumDefaultBorderBrush;
 
         var root = new DockPanel();
@@ -1121,6 +1193,9 @@ public sealed class AudioSpectrumVisualizerControl : Border
         _timer.Tick += (_, _) => StepAnimation();
         SetResourceReference(AccentBrushHookProperty, "HudAccentBrush");
         SetResourceReference(SecondaryBrushHookProperty, "HudSecondaryBrush");
+        SetResourceReference(OkBrushHookProperty, "HudOkBrush");
+        SetResourceReference(DangerBrushHookProperty, "HudDangerBrush");
+        SetResourceReference(BgBrushHookProperty, "HudBgBrush");
         Loaded += (_, _) =>
         {
             if (IsVisible && _active && !_timer.IsEnabled)

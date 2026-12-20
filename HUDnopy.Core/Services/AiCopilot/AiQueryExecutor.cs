@@ -46,6 +46,7 @@ internal sealed class AiQueryExecutor
     private readonly Action<string> _onCopySystem;
     private readonly Func<SpanshFactionsDumpService?>? _getSpanshFactionsDump;
     private readonly Action? _onLlmTurn;
+    private readonly Func<StreamerPrivacyService?>? _getStreamerPrivacy;
 
     private readonly Dictionary<string, (DateTimeOffset ExpiresUtc, string Result)> _queryCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _externalQueryLock = new();
@@ -77,7 +78,8 @@ internal sealed class AiQueryExecutor
         Func<string?> getWebHudStatus,
         Action<string> onCopySystem,
         Func<SpanshFactionsDumpService?>? getSpanshFactionsDump = null,
-        Action? onLlmTurn = null)
+        Action? onLlmTurn = null,
+        Func<StreamerPrivacyService?>? getStreamerPrivacy = null)
     {
         _configService = configService;
         _fileWatcher = fileWatcher;
@@ -97,10 +99,48 @@ internal sealed class AiQueryExecutor
         _onCopySystem = onCopySystem;
         _getSpanshFactionsDump = getSpanshFactionsDump;
         _onLlmTurn = onLlmTurn;
+        _getStreamerPrivacy = getStreamerPrivacy;
+    }
+
+    private StreamerPrivacySettings? GetPrivacySettingsSnapshot() =>
+        _getStreamerPrivacy?.Invoke()?.GetSettingsSnapshot();
+
+    private bool IsPrivacyDesktopActive(out StreamerPrivacySettings settings)
+    {
+        if (GetPrivacySettingsSnapshot() is { } ps && StreamerPrivacyService.ShouldRedact(ps, "desktop"))
+        {
+            settings = ps;
+            return true;
+        }
+        settings = default;
+        return false;
+    }
+
+    private ShipState GetEffectiveState(out bool privacyActive, out StreamerPrivacySettings privacy)
+    {
+        var raw = _fileWatcher.State;
+        if (_getStreamerPrivacy?.Invoke() is { } sp)
+        {
+            privacy = sp.GetSettingsSnapshot();
+            if (StreamerPrivacyService.ShouldRedact(privacy, "desktop"))
+            {
+                privacyActive = true;
+                return sp.CreateSanitizedSnapshot(raw, privacy, "desktop");
+            }
+        }
+        else
+        {
+            privacy = default;
+        }
+        privacyActive = false;
+        return raw;
     }
 
     internal string? GetRecentExternalQuerySummary()
     {
+        if (IsPrivacyDesktopActive(out var ps) && (ps.HideLocation || ps.HideCarrier || ps.HideTargetsAndCmdr || ps.HideCredits))
+            return null;
+
         lock (_externalQueryLock)
         {
             if (!string.IsNullOrWhiteSpace(_lastExternalQuerySummary) &&
@@ -130,7 +170,14 @@ internal sealed class AiQueryExecutor
             || result.Contains("desactivado en Ajustes", StringComparison.OrdinalIgnoreCase)
             || result.Contains("no está conectado", StringComparison.OrdinalIgnoreCase)
             || result.Contains("Could not ", StringComparison.OrdinalIgnoreCase)
-            || result.Contains("No EDSM ", StringComparison.OrdinalIgnoreCase);
+            || result.Contains("No EDSM ", StringComparison.OrdinalIgnoreCase)
+            || result.Contains(" HTTP ", StringComparison.OrdinalIgnoreCase)
+            || result.Contains("cooling down", StringComparison.OrdinalIgnoreCase)
+            || result.Contains(" error ", StringComparison.OrdinalIgnoreCase)
+            || result.Contains("cancelled", StringComparison.OrdinalIgnoreCase)
+            || result.Contains("disposed", StringComparison.OrdinalIgnoreCase)
+            || result.Contains("unavailable", StringComparison.OrdinalIgnoreCase)
+            || result.Contains("vacío", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -146,26 +193,29 @@ internal sealed class AiQueryExecutor
         CancellationToken ct = default,
         int? maxTokensOverride = null)
     {
-        var matches = AiTextUtilities.QueryCaptureRegex().Matches(firstReply)
-            .Cast<Match>()
-            .Take(3)
-            .ToList();
-
-        if (matches.Count == 0)
+        var rawMatches = AiTextUtilities.QueryCaptureRegex().Matches(firstReply);
+        if (rawMatches.Count == 0)
             return AiTextUtilities.QueryTagRegex().Replace(firstReply, "").Trim();
 
-        var tasks = matches.Select(m => ExecuteQueryAsync(
-            m.Groups[1].Value.Trim().ToUpperInvariant(),
-            m.Groups[2].Success ? AiTextUtilities.TrimOuterQuotes(m.Groups[2].Value) : "",
-            ct)).ToArray();
+        int count = Math.Min(rawMatches.Count, 3);
+        var parsedQueries = new (string Kind, string Param)[count];
+        var tasks = new Task<string>[count];
+        for (int i = 0; i < count; i++)
+        {
+            var m = rawMatches[i];
+            string kind = m.Groups[1].Value.Trim().ToUpperInvariant();
+            string param = m.Groups[2].Success ? AiTextUtilities.TrimOuterQuotes(m.Groups[2].Value) : "";
+            parsedQueries[i] = (kind, param);
+            tasks[i] = ExecuteQueryAsync(kind, param, ct);
+        }
 
         string[] results = await Task.WhenAll(tasks);
         ct.ThrowIfCancellationRequested();
 
         var sb = new StringBuilder();
         sb.AppendLine("[RESULTADOS DE CONSULTA EN VIVO]");
-        for (int i = 0; i < matches.Count; i++)
-            sb.AppendLine($"- {matches[i].Groups[1].Value.ToUpperInvariant()}({(matches[i].Groups[2].Success ? AiTextUtilities.TrimOuterQuotes(matches[i].Groups[2].Value) : "")}): {results[i]}");
+        for (int i = 0; i < count; i++)
+            sb.AppendLine($"- {parsedQueries[i].Kind}({parsedQueries[i].Param}): {results[i]}");
         sb.AppendLine("Responde ahora directamente al comandante usando estos datos exactos, sin emitir nuevas etiquetas [[QUERY:...]].");
 
         var followUpMessages = new List<(string Role, string Content)>(baseMessages)
@@ -184,21 +234,25 @@ internal sealed class AiQueryExecutor
 
     private async Task<string> ExecuteQueryAsync(string kind, string param, CancellationToken ct = default)
     {
-        var stSnap = _fileWatcher.State;
+        var rawState = _fileWatcher.State;
+        var stSnap = GetEffectiveState(out bool privacyActive, out var privacy);
+        bool hideLocation = privacyActive && privacy.HideLocation;
+        bool hideCredits = privacyActive && privacy.HideCredits;
+        bool hideCmdr = privacyActive && privacy.HideTargetsAndCmdr;
         bool isRemote = CacheableRemoteQueries.Contains(kind);
         string upperKind = kind.ToUpperInvariant();
-        string extraScope = upperKind switch
+        string cacheKey = "";
+        if (isRemote && !privacyActive)
         {
-            "STATION" => $"|{stSnap.StationName}|{stSnap.Docked}",
-            "CARGO_BEST_SELL" => stSnap.CargoInventory.OrderByDescending(static c => c.Count).FirstOrDefault() is { } topCargo
-                ? $"|{topCargo.Name}:{topCargo.Count}"
-                : "|empty",
-            "FUEL_EMERGENCY" => $"|{(int)Math.Round(stSnap.FuelMain)}",
-            _ => ""
-        };
-        string cacheKey = $"{kind}|{param.Trim()}|{stSnap.CurrentSystem}{extraScope}";
-        if (isRemote)
-        {
+            string extraScope = upperKind switch
+            {
+                "CARGO_BEST_SELL" => stSnap.CargoInventory.OrderByDescending(static c => c.Count).FirstOrDefault() is { } topCargo
+                    ? $"|{topCargo.Name}:{topCargo.Count}"
+                    : "|empty",
+                "SPANSH_TRADE" => $"|{stSnap.StationName}|{stSnap.CargoCapacity}",
+                _ => ""
+            };
+            cacheKey = $"{upperKind}|{param.Trim()}|{stSnap.CurrentSystem}{extraScope}";
             lock (_queryCache)
             {
                 if (_queryCache.TryGetValue(cacheKey, out var cached) && cached.ExpiresUtc > DateTimeOffset.UtcNow)
@@ -206,26 +260,42 @@ internal sealed class AiQueryExecutor
             }
         }
 
+        bool isLocationAnchoredEmpty = string.IsNullOrWhiteSpace(param) ||
+            param.Trim().Equals("now", StringComparison.OrdinalIgnoreCase);
+
         try
         {
             ct.ThrowIfCancellationRequested();
+            if (hideLocation &&
+                (upperKind is "SPANSH" or "SPANSH_BODIES" or "SPANSH_CARRIERS" or "SPANSH_TRADE" or "SPANSH_MINING" or
+                              "DSSA" or "ARDENT" or "CARGO_BEST_SELL" or "BGS" or "SPANSH_SYSTEM" or "FUEL_EMERGENCY" ||
+                 (upperKind is "SYSTEM" or "EDSM_TRAFFIC" or "EDSM_DISTANCE" or "EDSM_DISCOVERY" or "EDSM_STATIONS" or "EDSM_NEARBY" or "GALPEDIA" &&
+                  isLocationAnchoredEmpty)))
+            {
+                return $"Consulta {upperKind} ocultada por Modo Streamer Privacy (ubicación protegida).";
+            }
+            if (hideCmdr && upperKind == "INARA")
+                return "Consulta INARA ocultada por Modo Streamer Privacy (identidad protegida).";
+
             (bool Cacheable, string Result) outcome = upperKind switch
             {
-                "MATERIAL" => (false, QueryMaterialInventory(param)),
-                "EXPLORATION" => (false, QueryExplorationReport(param)),
-                "MISSIONS" => (false, QueryMissionsReport(param)),
-                "REPORT" => (false, QueryOperationalReport(param)),
-                "PROFILE" => (false, QueryProfileReport(param)),
-                "FLEET" => (false, QueryFleetReport(param)),
-                "CARGO_PROFIT" => (false, QueryCargoProfitReport()),
-                "WISHLIST" => (false, QueryWishlistReport()),
-                "SURFACE" => (false, QuerySurfaceReport()),
-                "PASSENGERS" => (false, QueryPassengersReport()),
+                "MATERIAL" => (false, QueryMaterialInventory(param, stSnap)),
+                "EXPLORATION" => (false, QueryExplorationReport(param, stSnap)),
+                "MISSIONS" => (false, QueryMissionsReport(param, stSnap)),
+                "REPORT" => (false, QueryOperationalReport(param, stSnap)),
+                "PROFILE" => (false, QueryProfileReport(param, stSnap)),
+                "FLEET" => (false, QueryFleetReport(param, stSnap)),
+                "CARGO_PROFIT" => (false, QueryCargoProfitReport(stSnap)),
+                "WISHLIST" => (false, QueryWishlistReport(stSnap)),
+                "SURFACE" => (false, QuerySurfaceReport(stSnap)),
+                "PASSENGERS" => (false, QueryPassengersReport(stSnap)),
                 "SERVER" => (false, QueryServerAndIntegrationsStatus()),
                 "ALERTS" => (false, QueryActiveAlertsReport()),
-                "LANDING_PAD" => (false, QueryLandingPadReport()),
+                "LANDING_PAD" => (false, QueryLandingPadReport(stSnap)),
                 "FUEL_EMERGENCY" => (false, await QueryFuelEmergencyAsync(ct).ConfigureAwait(false)),
-                "EXPEDITION" => (false, await QueryExpeditionSummaryAsync(ct).ConfigureAwait(false)),
+                "EXPEDITION" => (hideLocation || hideCredits)
+                    ? (false, "Resumen de expedición ocultado por Modo Streamer Privacy.")
+                    : (false, await QueryExpeditionSummaryAsync(ct).ConfigureAwait(false)),
                 "WEB_HUD" => (false, QueryWebHudStatus()),
                 "COMMUNITY_GOALS" => await QueryCommunityGoalsAsync(ct).ConfigureAwait(false),
                 "SPANSH_SYSTEM" => (false, QuerySpanshSystemDump()),
@@ -246,24 +316,28 @@ internal sealed class AiQueryExecutor
                 "BGS" => await QueryEliteBgsWatchlistAsync(ct).ConfigureAwait(false),
                 "FACTION" => (false, QuerySpanshFactionReport(param)),
                 "INARA" => await QueryInaraReadAsync(param, ct).ConfigureAwait(false),
-                "LOGBOOK" => (false, SanitizeExternalText(await ExpeditionAnalyticsService.QueryLogbookAsync(_configService.Current.JournalFolderPath, param, commanderFidFilter: stSnap.CommanderFid, ct: ct).ConfigureAwait(false))),
-                "CAPI_JOURNAL" => (false, SanitizeExternalText(await QueryCapiJournalHistoryAsync(param, ct).ConfigureAwait(false))),
-                "STATION" => (false, SanitizeExternalText(await QueryStationSnapshotAsync(param, ct).ConfigureAwait(false))),
+                "LOGBOOK" => (hideLocation || hideCredits)
+                    ? (false, "Bitácora ocultada por Modo Streamer Privacy.")
+                    : (false, SanitizeExternalText(await ExpeditionAnalyticsService.QueryLogbookAsync(_configService.Current.JournalFolderPath, param, commanderFidFilter: rawState.CommanderFid, ct: ct).ConfigureAwait(false))),
+                "CAPI_JOURNAL" => (hideLocation || hideCredits)
+                    ? (false, "Historial cAPI ocultado por Modo Streamer Privacy.")
+                    : (false, SanitizeExternalText(await QueryCapiJournalHistoryAsync(param, ct).ConfigureAwait(false))),
+                "STATION" => (false, SanitizeExternalText(await QueryStationSnapshotAsync(param, stSnap, allowEdsmFallback: !hideLocation, ct: ct).ConfigureAwait(false))),
                 "SYNTHESIS" => (false, QuerySynthesisReadiness()),
-                "ODYSSEY_GEAR" => (false, QueryOdysseyGearReport()),
-                "EXOBIO_VALUE" => (false, QueryExobioAndCartoValueReport()),
-                "RECENT_EVENTS" => (false, QueryRecentEventsReport(param)),
+                "ODYSSEY_GEAR" => (false, QueryOdysseyGearReport(stSnap)),
+                "EXOBIO_VALUE" => (false, QueryExobioAndCartoValueReport(stSnap)),
+                "RECENT_EVENTS" => (false, QueryRecentEventsReport(param, stSnap)),
                 "GALPEDIA" => (false, await QueryGalpediaAsync(param, ct).ConfigureAwait(false)),
-                "LOADOUT" => (false, QueryShipLoadoutModules(param)),
-                "TARGET" => (false, QueryCurrentTargetReport()),
+                "LOADOUT" => (false, QueryShipLoadoutModules(param, stSnap)),
+                "TARGET" => (false, QueryCurrentTargetReport(stSnap)),
                 "SERVICES_HEALTH" => (false, QueryServicesHealthReport()),
                 "RADIO" => (false, QueryRadioStatusReport()),
-                "BOOKMARKS" => (false, QueryBookmarksAndNotesReport()),
+                "BOOKMARKS" => (false, QueryBookmarksAndNotesReport(stSnap)),
                 _ => (false, $"Consulta no soportada: {kind}")
             };
 
             string result = outcome.Result;
-            if (isRemote && outcome.Cacheable && !IsNonCacheableResult(result))
+            if (isRemote && !privacyActive && outcome.Cacheable && !IsNonCacheableResult(result))
             {
                 var now = DateTimeOffset.UtcNow;
                 lock (_queryCache)
@@ -279,7 +353,7 @@ internal sealed class AiQueryExecutor
                 }
                 lock (_externalQueryLock)
                 {
-                    _lastExternalQuerySummary = $"{kind}({param}): {AiTextUtilities.Truncate(result, 420)}";
+                    _lastExternalQuerySummary = $"{upperKind}({param}): {AiTextUtilities.Truncate(result, 420)}";
                     _lastExternalQueryUtc = now;
                 }
             }
@@ -308,8 +382,16 @@ internal sealed class AiQueryExecutor
         var counts = SynthesisAdvisorService.BuildMaterialCounts(inventory);
         int CountOf(string name) => counts.TryGetValue(name, out int count) ? count : 0;
 
-        int Craftable(params (string Mat, int Req)[] reqs) =>
-            reqs.Min(r => CountOf(r.Mat) / r.Req);
+        int Craftable(params ReadOnlySpan<(string Mat, int Req)> reqs)
+        {
+            int min = int.MaxValue;
+            foreach (var (mat, req) in reqs)
+            {
+                int count = CountOf(mat) / req;
+                if (count < min) min = count;
+            }
+            return min == int.MaxValue ? 0 : min;
+        }
 
         int fsdBasic = Craftable(("vanadium", 2), ("germanium", 1));
         int fsdStd = Craftable(("vanadium", 1), ("germanium", 1), ("cadmium", 2), ("niobium", 1));
@@ -552,14 +634,18 @@ internal sealed class AiQueryExecutor
         else
             parts.Add("Sin telemetría activa de superficie.");
 
+        bool hideLocation = IsPrivacyDesktopActive(out var privacy) && privacy.HideLocation;
         if (s.ExobiologyTracker is { } exo)
             parts.Add($"Exobiología activa: {exo.Species} ({exo.SamplesCollected}/3 muestras, distancia {exo.CurrentDistanceMeters:0}/{exo.RequiredDistanceMeters} m)");
 
-        List<SurfaceBookmarkItem> bms;
-        lock (ConfigService.StateSyncRoot)
-            bms = _configService.Current.SurfaceBookmarks?.ToList() ?? new List<SurfaceBookmarkItem>();
-        if (bms.Count > 0)
-            parts.Add($"Marcadores ({bms.Count}): {string.Join(", ", bms.Take(5).Select(static b => $"{b.Label}@{b.BodyName}"))}");
+        if (!hideLocation)
+        {
+            List<SurfaceBookmarkItem> bms;
+            lock (ConfigService.StateSyncRoot)
+                bms = _configService.Current.SurfaceBookmarks?.ToList() ?? new List<SurfaceBookmarkItem>();
+            if (bms.Count > 0)
+                parts.Add($"Marcadores ({bms.Count}): {string.Join(", ", bms.Take(5).Select(static b => $"{AiTextUtilities.StripInternalTags(b.Label)}@{AiTextUtilities.StripInternalTags(b.BodyName)}"))}");
+        }
 
         return string.Join(" | ", parts);
     }
@@ -639,6 +725,8 @@ internal sealed class AiQueryExecutor
 
     internal string QuerySpanshSystemDump()
     {
+        if (IsPrivacyDesktopActive(out var ps) && ps.HideLocation)
+            return "Volcado de Spansh ocultado por Modo Streamer Privacy.";
         if (!_configService.Current.EnableSpanshSystemData)
             return "Spansh System Data está desactivado en Ajustes -> Integraciones.";
         var snap = _spanshService.State.Snapshot;
@@ -650,6 +738,8 @@ internal sealed class AiQueryExecutor
 
     internal string? TryGetReadySpanshSystemSummary()
     {
+        if (IsPrivacyDesktopActive(out var ps) && ps.HideLocation)
+            return null;
         if (!_configService.Current.EnableSpanshSystemData)
             return null;
         var snap = _spanshService.State.Snapshot;
@@ -805,11 +895,19 @@ internal sealed class AiQueryExecutor
     private async Task<string> QueryFuelEmergencyAsync(CancellationToken ct = default)
     {
         var s = _fileWatcher.State;
-        double pct = s.FuelMax > 0 ? (s.FuelMain / s.FuelMax) * 100.0 : 0;
+        double pct = s.FuelMax > 0 && double.IsFinite(s.FuelMain) && double.IsFinite(s.FuelMax)
+            ? (s.FuelMain / s.FuelMax) * 100.0
+            : 0;
         var parts = new List<string>
         {
             $"Fuel: {s.FuelMain:0.0}/{s.FuelMax:0.0} t ({pct:0}%). Next scoopable on route: {(s.RouteHasNoFuelStar ? "NONE" : (s.JumpsToNextFuelStar?.ToString() ?? "N/A"))}."
         };
+
+        if (IsPrivacyDesktopActive(out var ps) && ps.HideLocation)
+        {
+            parts.Add("Nearest refuel carrier lookup skipped while Streamer Privacy location masking is active.");
+            return string.Join(" ", parts);
+        }
 
         if (_configService.Current.EnableSpanshSystemData)
         {
@@ -1208,6 +1306,8 @@ internal sealed class AiQueryExecutor
     {
         var s = stateOverride ?? _fileWatcher.State;
         string lower = string.IsNullOrWhiteSpace(param) ? "all" : param.Trim().ToLowerInvariant();
+        if (lower is not ("ranks" or "engineers" or "stats" or "all"))
+            lower = "all";
         var sections = new List<string>();
         bool hasCategoryKeys = s.CommanderProfile.Any(static p => !string.IsNullOrWhiteSpace(p.CategoryKey));
 
@@ -1369,31 +1469,36 @@ internal sealed class AiQueryExecutor
             return "El servicio de radio de cabina no está disponible.";
         var st = radio.GetStatus();
         var stations = radio.GetAllStations().Select(static s => s.Name).Take(8);
-        string track = string.IsNullOrWhiteSpace(st.NowPlaying) ? "" : $" · Sonando ahora: '{st.NowPlaying}'";
+        string stationName = AiTextUtilities.StripInternalTags(st.StationName);
+        string safeTrack = AiTextUtilities.StripInternalTags(st.NowPlaying);
+        string track = string.IsNullOrWhiteSpace(safeTrack) ? "" : $" · Sonando ahora: '{safeTrack}'";
         string sleep = st.SleepTimerRemainingMinutes > 0 ? $" · Temporizador: {st.SleepTimerRemainingMinutes} min" : "";
         string playing = st.IsPlaying
-            ? $"Reproduciendo '{st.StationName}' ({st.FrequencyMhz} MHz, DSP {st.DspMode}, vol {st.VolumePercent}%{track}{sleep})"
-            : $"Detenida (última: '{st.StationName}' {st.FrequencyMhz} MHz, vol {st.VolumePercent}%)";
+            ? $"Reproduciendo '{stationName}' ({st.FrequencyMhz} MHz, DSP {st.DspMode}, vol {st.VolumePercent}%{track}{sleep})"
+            : $"Detenida (última: '{stationName}' {st.FrequencyMhz} MHz, vol {st.VolumePercent}%)";
         return $"Radio de cabina: {playing}. Emisoras disponibles: {string.Join(", ", stations)}.";
     }
 
     internal string QueryBookmarksAndNotesReport(ShipState? stateOverride = null)
     {
+        bool hideLocation = IsPrivacyDesktopActive(out var ps) && ps.HideLocation;
         var s = stateOverride ?? _fileWatcher.State;
         var cfg = _configService.Current;
         var parts = new List<string>();
-        if (!string.IsNullOrWhiteSpace(s.CurrentSystemNote))
-            parts.Add($"Nota de {s.CurrentSystem}: {s.CurrentSystemNote}");
+        if (!hideLocation && !string.IsNullOrWhiteSpace(s.CurrentSystemNote))
+            parts.Add($"Nota de {s.CurrentSystem}: {AiTextUtilities.StripInternalTags(s.CurrentSystemNote)}");
         int notesCount;
         List<string> bodyMarks;
         lock (ConfigService.StateSyncRoot)
         {
             notesCount = cfg.SystemNotes?.Count ?? 0;
-            bodyMarks = cfg.SurfaceBookmarks?
-                .Where(b => string.IsNullOrWhiteSpace(s.BodyName) || b.BodyName.Equals(s.BodyName, StringComparison.OrdinalIgnoreCase))
-                .Take(8)
-                .Select(static b => $"{b.Label} ({b.BodyName}: {b.Latitude:0.000}, {b.Longitude:0.000})")
-                .ToList() ?? new List<string>();
+            bodyMarks = !hideLocation
+                ? (cfg.SurfaceBookmarks?
+                    .Where(b => string.IsNullOrWhiteSpace(s.BodyName) || b.BodyName.Equals(s.BodyName, StringComparison.OrdinalIgnoreCase))
+                    .Take(8)
+                    .Select(static b => $"{AiTextUtilities.StripInternalTags(b.Label)} ({AiTextUtilities.StripInternalTags(b.BodyName)}: {b.Latitude:0.000}, {b.Longitude:0.000})")
+                    .ToList() ?? new List<string>())
+                : new List<string>();
         }
         if (notesCount > 0)
             parts.Add($"Total de notas de sistema guardadas: {notesCount}");
@@ -1427,9 +1532,12 @@ internal sealed class AiQueryExecutor
 
             var stored = s.StoredShips
                 .Where(sh => string.IsNullOrWhiteSpace(normFilter) ||
-                             AiTextUtilities.NormalizeVoiceMatchText(sh.ShipType, null).Contains(normFilter, StringComparison.OrdinalIgnoreCase) ||
-                             AiTextUtilities.NormalizeVoiceMatchText(sh.ShipName, null).Contains(normFilter, StringComparison.OrdinalIgnoreCase) ||
-                             AiTextUtilities.NormalizeVoiceMatchText(sh.StarSystem, null).Contains(normFilter, StringComparison.OrdinalIgnoreCase))
+                             (sh.ShipType ?? "").Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                             (sh.ShipName ?? "").Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                             (sh.StarSystem ?? "").Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                             AiTextUtilities.NormalizeVoiceMatchText(sh.ShipType ?? "", null).Contains(normFilter, StringComparison.OrdinalIgnoreCase) ||
+                             AiTextUtilities.NormalizeVoiceMatchText(sh.ShipName ?? "", null).Contains(normFilter, StringComparison.OrdinalIgnoreCase) ||
+                             AiTextUtilities.NormalizeVoiceMatchText(sh.StarSystem ?? "", null).Contains(normFilter, StringComparison.OrdinalIgnoreCase))
                 .Take(40)
                 .Select(static sh => $"{sh.ShipType}{(string.IsNullOrWhiteSpace(sh.ShipName) ? "" : $" «{sh.ShipName}»")} en {sh.StarSystem} ({sh.StationName}, {sh.Value:N0} CR)");
             results.AddRange(stored);
@@ -1527,9 +1635,8 @@ internal sealed class AiQueryExecutor
         return (true, SanitizeExternalText(string.Join(" | ", top)));
     }
 
-    private async Task<string> QueryStationSnapshotAsync(string param, CancellationToken ct = default)
+    private async Task<string> QueryStationSnapshotAsync(string param, ShipState s, bool allowEdsmFallback, CancellationToken ct = default)
     {
-        var s = _fileWatcher.State;
         string[] parts = param.Split(new[] { '|', ':' }, 2, StringSplitOptions.TrimEntries);
         string kind = parts[0].ToLowerInvariant();
         string rawFilter = parts.Length > 1 ? parts[1].Trim() : "";
@@ -1546,7 +1653,7 @@ internal sealed class AiQueryExecutor
             }
 
             // Live EDSM fallback if local Shipyard.json is missing or hit the Odyssey 1-ship bug (only when EDSM is enabled)
-            if (_configService.Current.EnableEdsmSync && s.Docked && !string.IsNullOrWhiteSpace(s.CurrentSystem) && !string.IsNullOrWhiteSpace(s.StationName))
+            if (allowEdsmFallback && _configService.Current.EnableEdsmSync && s.Docked && !string.IsNullOrWhiteSpace(s.CurrentSystem) && !string.IsNullOrWhiteSpace(s.StationName))
             {
                 var edsm = await EliteFileWatcherService.FetchEdsmShipyardAsync(s.CurrentSystem, s.StationName, ct).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();

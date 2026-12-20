@@ -396,7 +396,8 @@ public static class InputConstraint
                 if (string.IsNullOrEmpty(trimmed) || trimmed == "-")
                     return allowEmpty;
                 return long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out long iv)
-                    && iv >= (long)min && iv <= (long)max;
+                    && (!double.IsFinite(min) || iv >= (long)Math.Round(Math.Clamp(min, int.MinValue, int.MaxValue)))
+                    && (!double.IsFinite(max) || iv <= (long)Math.Round(Math.Clamp(max, int.MinValue, int.MaxValue)));
 
             case InputConstraintMode.UDecimal:
             case InputConstraintMode.Decimal:
@@ -411,7 +412,7 @@ public static class InputConstraint
                 if (string.IsNullOrEmpty(trimmed))
                     return allowEmpty;
                 string hex = trimmed.StartsWith('#') ? trimmed : "#" + trimmed;
-                return hex.Length == 7 && hex[1..].All(Uri.IsHexDigit);
+                return hex.Length == 7 && hex[1..].All(IsHexDigit);
 
             case InputConstraintMode.Url:
                 if (string.IsNullOrEmpty(trimmed))

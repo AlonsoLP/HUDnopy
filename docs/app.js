@@ -191,7 +191,8 @@ function setLang(lang, persist = true) {
   try {
     const urlLang = new URLSearchParams(window.location.search).get('lang');
     const candidate = urlLang ? urlLang.toLowerCase().split(/[-_]/)[0] : '';
-    const saved = localStorage.getItem('hudnopy_lang') || '';
+    let saved = '';
+    try { saved = localStorage.getItem('hudnopy_lang') || ''; } catch (_) {}
     if (candidate && Object.prototype.hasOwnProperty.call(i18n, candidate)) {
       lang = candidate;
     } else if (saved && Object.prototype.hasOwnProperty.call(i18n, saved)) {

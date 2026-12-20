@@ -768,6 +768,57 @@ internal static partial class Program
                 Assert(testRadio.SelectStation("lave") && secondListenerCalled,
                     "CockpitRadioService.StatusChanged must isolate subscriber exceptions cleanly.");
             }
+
+            // Block 3 second-pass regressions:
+            // 1. Scan with TerraformState='Not terraformable' must not fire high-value-body; 'Terraformable' must.
+            int hvbBefore = alerts.Alerts.Count(a => a.AlertId == "high-value-body");
+            using (var nonTerraDoc = JsonDocument.Parse("""{"timestamp":"2026-12-20T12:00:00Z","event":"Scan","BodyName":"TestSys 1","StarSystem":"TestSys","PlanetClass":"High metal content body","TerraformState":"Not terraformable","WasDiscovered":true}"""))
+                hub.Publish(new GameJournalEvent("Scan", DateTimeOffset.UtcNow, nonTerraDoc.RootElement.Clone(), IsHistorical: false));
+            Assert(alerts.Alerts.Count(a => a.AlertId == "high-value-body") == hvbBefore,
+                "Scan with TerraformState='Not terraformable' must NOT trigger high-value-body.");
+
+            using (var terraDoc = JsonDocument.Parse("""{"timestamp":"2026-12-20T12:00:01Z","event":"Scan","BodyName":"TestSys 2","StarSystem":"TestSys","PlanetClass":"High metal content body","TerraformState":"Terraformable","WasDiscovered":true}"""))
+                hub.Publish(new GameJournalEvent("Scan", DateTimeOffset.UtcNow, terraDoc.RootElement.Clone(), IsHistorical: false));
+            Assert(alerts.Alerts.Count(a => a.AlertId == "high-value-body") == hvbBefore + 1,
+                "Scan with TerraformState='Terraformable' MUST trigger high-value-body.");
+
+            // 2. ReceiveText truncation must not split a UTF-16 surrogate pair (emoji) at index 116.
+            string msgWithEmoji = new string('A', 116) + "🚀" + " trailing text";
+            using (var msgDoc = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                timestamp = "2026-12-20T12:00:02Z",
+                @event = "ReceiveText",
+                Channel = "player",
+                From = "CMDR Test",
+                Message = msgWithEmoji
+            })))
+            {
+                hub.Publish(new GameJournalEvent("ReceiveText", DateTimeOffset.UtcNow, msgDoc.RootElement.Clone(), IsHistorical: false));
+            }
+            var playerMsgAlert = alerts.Alerts.FirstOrDefault(a => a.AlertId == "player-message");
+            Assert(playerMsgAlert is not null && !playerMsgAlert.Message.Any(char.IsSurrogate),
+                $"ReceiveText truncation must not leave unpaired UTF-16 surrogates (got '{playerMsgAlert?.Message}').");
+
+            // 3. ICY StreamTitle truncation must not split a UTF-16 surrogate pair at index 119.
+            string icyTitle = new string('B', 119) + "🚀" + " end";
+            string parsedIcy = CockpitRadioService.ParseIcyMetadataTitle($"StreamTitle='{icyTitle}';StreamUrl='';");
+            Assert(!parsedIcy.Any(char.IsSurrogate) && parsedIcy.EndsWith("…", StringComparison.Ordinal),
+                $"ParseIcyMetadataTitle must not split surrogate pair at index 119 (got '{parsedIcy}').");
+
+            // 4. TelemetrySoundboardService must not re-arm hull_critical_30 on frames without HasHullTelemetry.
+            lock (ConfigService.StateSyncRoot)
+                cfg.Current.EnableCockpitSoundboard = true;
+            var hullCues = new List<string>();
+            using (var sb = new TelemetrySoundboardService(cfg, watcher, hub, null))
+            {
+                sb.CuePlayed += cue => { if (cue == "hull_critical_30") hullCues.Add(cue); };
+                watcher.ApplyCapiEnrichment(s => { s.HasStatusTelemetry = true; s.RawFlags = (uint)EliteStatusFlags.InMainShip; s.HasHullTelemetry = true; s.HullHealth = 80.0; });
+                watcher.ApplyCapiEnrichment(s => { s.HasStatusTelemetry = true; s.RawFlags = (uint)EliteStatusFlags.InMainShip; s.HasHullTelemetry = true; s.HullHealth = 25.0; });
+                watcher.ApplyCapiEnrichment(s => { s.HasStatusTelemetry = true; s.RawFlags = (uint)EliteStatusFlags.InMainShip; s.HasHullTelemetry = false; s.HullHealth = 100.0; });
+                watcher.ApplyCapiEnrichment(s => { s.HasStatusTelemetry = true; s.RawFlags = (uint)EliteStatusFlags.InMainShip; s.HasHullTelemetry = true; s.HullHealth = 24.0; });
+            }
+            Assert(hullCues.Count == 1,
+                $"hull_critical_30 must not re-arm on frames with HasHullTelemetry=false (fired {hullCues.Count} times).");
         }
     }
 }

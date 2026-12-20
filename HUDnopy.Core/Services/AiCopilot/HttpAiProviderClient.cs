@@ -208,12 +208,32 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         CancellationToken ct = default,
         int? maxTokensOverride = null)
     {
-        string provider = (cfg.AiActiveProvider ?? "ollama").Trim().ToLowerInvariant();
+        string provider;
+        string openAiEndpoint;
+        string openAiKey;
+        string openAiModel;
+        string ollamaEndpoint;
+        string ollamaModel;
+        string geminiKey;
+        string geminiModel;
+        int defaultMaxTokens;
+        lock (ConfigService.StateSyncRoot)
+        {
+            provider = (cfg.AiActiveProvider ?? "ollama").Trim().ToLowerInvariant();
+            openAiEndpoint = cfg.AiOpenAiEndpoint;
+            openAiKey = cfg.AiOpenAiApiKey;
+            openAiModel = cfg.AiOpenAiModel;
+            ollamaEndpoint = cfg.AiOllamaEndpoint;
+            ollamaModel = cfg.AiOllamaModel;
+            geminiKey = cfg.AiGeminiApiKey;
+            geminiModel = cfg.AiGeminiModel;
+            defaultMaxTokens = AiTextUtilities.GetVerbosityMaxTokens(cfg);
+        }
         return provider switch
         {
-            "gemini" => await SendGeminiAsync(cfg, systemPrompt, messages, thinkingBudget, streamSpeaker, maxTokensOverride, ct).ConfigureAwait(false),
-            "openai" => await SendOpenAiCompatibleAsync(cfg, cfg.AiOpenAiEndpoint, cfg.AiOpenAiApiKey, cfg.AiOpenAiModel, systemPrompt, messages, isOllama: false, streamSpeaker: streamSpeaker, maxTokensOverride: maxTokensOverride, ct: ct).ConfigureAwait(false),
-            _ => await SendOpenAiCompatibleAsync(cfg, cfg.AiOllamaEndpoint, "", cfg.AiOllamaModel, systemPrompt, messages, isOllama: true, streamSpeaker: streamSpeaker, maxTokensOverride: maxTokensOverride, ct: ct).ConfigureAwait(false)
+            "gemini" => await SendGeminiAsync(cfg, geminiKey, geminiModel, systemPrompt, messages, thinkingBudget, streamSpeaker, maxTokensOverride ?? defaultMaxTokens, ct).ConfigureAwait(false),
+            "openai" => await SendOpenAiCompatibleAsync(openAiEndpoint, openAiKey, openAiModel, defaultMaxTokens, systemPrompt, messages, isOllama: false, streamSpeaker: streamSpeaker, maxTokensOverride: maxTokensOverride, ct: ct).ConfigureAwait(false),
+            _ => await SendOpenAiCompatibleAsync(ollamaEndpoint, "", ollamaModel, defaultMaxTokens, systemPrompt, messages, isOllama: true, streamSpeaker: streamSpeaker, maxTokensOverride: maxTokensOverride, ct: ct).ConfigureAwait(false)
         };
     }
 
@@ -226,9 +246,28 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         CancellationToken ct = default,
         int? maxTokensOverride = null)
     {
-        if (string.Equals(cfg.AiActiveProvider?.Trim(), "gemini", StringComparison.OrdinalIgnoreCase))
+        string provider;
+        string baseUrl;
+        string apiKey;
+        string model;
+        string geminiKey;
+        string geminiModel;
+        int defaultMaxTokens;
+        lock (ConfigService.StateSyncRoot)
         {
-            if (string.IsNullOrWhiteSpace(cfg.AiGeminiApiKey) || string.IsNullOrWhiteSpace(cfg.AiGeminiModel))
+            provider = (cfg.AiActiveProvider ?? "ollama").Trim().ToLowerInvariant();
+            geminiKey = cfg.AiGeminiApiKey;
+            geminiModel = cfg.AiGeminiModel;
+            bool isOpenAi = string.Equals(provider, "openai", StringComparison.Ordinal);
+            baseUrl = isOpenAi ? cfg.AiOpenAiEndpoint : cfg.AiOllamaEndpoint;
+            apiKey = isOpenAi ? cfg.AiOpenAiApiKey : "";
+            model = isOpenAi ? cfg.AiOpenAiModel : cfg.AiOllamaModel;
+            defaultMaxTokens = AiTextUtilities.GetVerbosityMaxTokens(cfg);
+        }
+
+        if (string.Equals(provider, "gemini", StringComparison.Ordinal))
+        {
+            if (string.IsNullOrWhiteSpace(geminiKey) || string.IsNullOrWhiteSpace(geminiModel))
                 return (false, "Configura tu Gemini API Key y modelo en AJUSTES.");
 
             string base64Gemini = Convert.ToBase64String(jpegBytes);
@@ -244,14 +283,11 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
                     }
                 }
             };
-            return await StreamGeminiInternalAsync(cfg, NormalizeGeminiModelName(cfg.AiGeminiModel), systemPrompt, contents, thinkingBudget: 0, streamSpeaker, isAudio: false, maxTokensOverride: maxTokensOverride, ct: ct).ConfigureAwait(false);
+            return await StreamGeminiInternalAsync(cfg, geminiKey, NormalizeGeminiModelName(geminiModel), systemPrompt, contents, thinkingBudget: 0, streamSpeaker, isAudio: false, maxTokensOverride: maxTokensOverride ?? defaultMaxTokens, ct: ct).ConfigureAwait(false);
         }
 
         // OpenAI / OpenRouter / Ollama vision-capable models (OpenAI multimodal schema)
-        bool isOllama = !string.Equals(cfg.AiActiveProvider?.Trim(), "openai", StringComparison.OrdinalIgnoreCase);
-        string baseUrl = isOllama ? cfg.AiOllamaEndpoint : cfg.AiOpenAiEndpoint;
-        string apiKey = isOllama ? "" : cfg.AiOpenAiApiKey;
-        string model = isOllama ? cfg.AiOllamaModel : cfg.AiOpenAiModel;
+        bool isOllama = !string.Equals(provider, "openai", StringComparison.Ordinal);
         if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(model))
             return (false, "Configura el endpoint y el modelo del proveedor IA en AJUSTES.");
 
@@ -280,7 +316,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
                 }
             },
             ["temperature"] = 0.5,
-            ["max_tokens"] = maxTokensOverride ?? AiTextUtilities.GetVerbosityMaxTokens(cfg),
+            ["max_tokens"] = maxTokensOverride ?? defaultMaxTokens,
             ["stream"] = useStream
         };
         if (isOllama)
@@ -297,8 +333,9 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         }
         catch (Exception ex)
         {
-            AppDiagnosticsLogger.ExternalFailure("AI.Vision", "Vision provider request failed", ex);
-            return (false, $"Error de visión IA: {SafeMessage(ex.Message, cleanKey)}");
+            string safeErr = SafeMessage(ex.Message, cleanKey);
+            AppDiagnosticsLogger.Warn("AI.Vision", $"Vision provider request failed: {safeErr}");
+            return (false, $"Error de visión IA: {safeErr}");
         }
     }
 
@@ -314,13 +351,26 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         int? maxTokensOverride = null,
         int? thinkingBudgetOverride = null)
     {
-        if (string.IsNullOrWhiteSpace(cfg.AiGeminiApiKey) || string.IsNullOrWhiteSpace(cfg.AiGeminiModel))
+        string geminiKey;
+        string geminiModel;
+        string thinkingMode;
+        string verbosity;
+        int defaultMaxTokens;
+        lock (ConfigService.StateSyncRoot)
+        {
+            geminiKey = cfg.AiGeminiApiKey;
+            geminiModel = cfg.AiGeminiModel;
+            thinkingMode = cfg.AiThinkingMode;
+            verbosity = cfg.AiVerbosity;
+            defaultMaxTokens = AiTextUtilities.GetVerbosityMaxTokens(cfg);
+        }
+        if (string.IsNullOrWhiteSpace(geminiKey) || string.IsNullOrWhiteSpace(geminiModel))
             return (false, "Configura tu Gemini API Key y modelo en AJUSTES.");
 
-        string model = NormalizeGeminiModelName(cfg.AiGeminiModel);
+        string model = NormalizeGeminiModelName(geminiModel);
         // Voice audio path defaults to fast thinking budget unless user explicitly forced "yes"
-        int thinkingBudget = thinkingBudgetOverride ?? (string.Equals(cfg.AiThinkingMode, "yes", StringComparison.OrdinalIgnoreCase)
-            ? (cfg.AiVerbosity == "detailed" ? 1024 : 512)
+        int thinkingBudget = thinkingBudgetOverride ?? (string.Equals(thinkingMode, "yes", StringComparison.OrdinalIgnoreCase)
+            ? (verbosity == "detailed" ? 1024 : 512)
             : 0);
 
         string audioInstruction = string.IsNullOrWhiteSpace(requiredWakeWord)
@@ -373,7 +423,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             }
         });
 
-        return await StreamGeminiInternalAsync(cfg, model, systemPrompt, contentsList.ToArray(), thinkingBudget, streamSpeaker, isAudio: true, maxTokensOverride: maxTokensOverride, ct: ct).ConfigureAwait(false);
+        return await StreamGeminiInternalAsync(cfg, geminiKey, model, systemPrompt, contentsList.ToArray(), thinkingBudget, streamSpeaker, isAudio: true, maxTokensOverride: maxTokensOverride ?? defaultMaxTokens, ct: ct).ConfigureAwait(false);
     }
 
     public async Task<(bool Success, string Transcript)> TranscribeWithWhisperAsync(
@@ -381,13 +431,26 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         byte[] wavBytes,
         CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(cfg.AiOpenAiEndpoint) || string.IsNullOrWhiteSpace(cfg.AiOpenAiApiKey))
+        string openAiEndpoint;
+        string openAiKey;
+        string interfaceLanguage;
+        string rawWakeWord;
+        List<VoiceMacroDefinition>? macroSnapshot;
+        lock (ConfigService.StateSyncRoot)
+        {
+            openAiEndpoint = cfg.AiOpenAiEndpoint;
+            openAiKey = cfg.AiOpenAiApiKey;
+            interfaceLanguage = cfg.InterfaceLanguage ?? "en-GB";
+            rawWakeWord = cfg.AiWakeWord;
+            macroSnapshot = cfg.AiVoiceMacros?.ToList();
+        }
+        if (string.IsNullOrWhiteSpace(openAiEndpoint) || string.IsNullOrWhiteSpace(openAiKey))
             return (false, "Configura el endpoint y la API Key en AJUSTES.");
 
-        if (!TryNormalizeApiKey(cfg.AiOpenAiApiKey, out string cleanKey, out string keyErr))
+        if (!TryNormalizeApiKey(openAiKey, out string cleanKey, out string keyErr))
             return (false, keyErr);
 
-        if (!AiTextUtilities.TryBuildAiEndpointUri(cfg.AiOpenAiEndpoint, "/audio/transcriptions", cleanKey, out Uri? endpointUri, out string uriErr) || endpointUri is null)
+        if (!AiTextUtilities.TryBuildAiEndpointUri(openAiEndpoint, "/audio/transcriptions", cleanKey, out Uri? endpointUri, out string uriErr) || endpointUri is null)
             return (false, uriErr);
 
         string whisperModel = endpointUri.Host.Equals("api.groq.com", StringComparison.OrdinalIgnoreCase) ||
@@ -397,17 +460,14 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
 
         try
         {
-            string isoLang = (cfg.InterfaceLanguage ?? "en-GB").Split('-')[0].Trim().ToLowerInvariant();
-            string wake = string.IsNullOrWhiteSpace(cfg.AiWakeWord) ? "COVAS" : cfg.AiWakeWord.Trim();
+            string isoLang = interfaceLanguage.Split('-')[0].Trim().ToLowerInvariant();
+            string wake = string.IsNullOrWhiteSpace(rawWakeWord) ? "COVAS" : rawWakeWord.Trim();
             var vocabTerms = new List<string>
             {
                 wake, "Elite Dangerous", "FSD", "Supercruise", "Hyperspace", "Spansh", "GalNet",
                 "EDSM", "Inara", "Tritium", "Limpets", "SRV", "AFMU", "Thargoid", "Guardian", "DSSA",
                 "Platinum", "Painite", "Monazite", "Sol", "Colonia", "Sagittarius A*", "Shinrarta Dezhra", "Jameson Memorial"
             };
-            List<VoiceMacroDefinition>? macroSnapshot;
-            lock (ConfigService.StateSyncRoot)
-                macroSnapshot = cfg.AiVoiceMacros?.ToList();
             if (macroSnapshot is { Count: > 0 })
             {
                 foreach (var macro in macroSnapshot.Take(8))
@@ -449,8 +509,9 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         }
         catch (Exception ex)
         {
-            AppDiagnosticsLogger.ExternalFailure("AI.Whisper", "Cloud Whisper transcription failed", ex);
-            return (false, $"Error Whisper: {SafeMessage(ex.Message, cleanKey)}");
+            string safeErr = SafeMessage(ex.Message, cleanKey);
+            AppDiagnosticsLogger.Warn("AI.Whisper", $"Cloud Whisper transcription failed: {safeErr}");
+            return (false, $"Error Whisper: {safeErr}");
         }
     }
 
@@ -745,16 +806,17 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         }
         catch (Exception ex)
         {
-            AppDiagnosticsLogger.ExternalFailure("AI.Models", $"Failed to fetch available models for provider '{provider}'", ex);
-            return (false, new List<string>(), $"Error al consultar modelos: {SafeMessage(ex.Message, activeKeyForRedaction)}");
+            string safeErr = SafeMessage(ex.Message, activeKeyForRedaction);
+            AppDiagnosticsLogger.Warn("AI.Models", $"Failed to fetch available models for provider '{provider}': {safeErr}");
+            return (false, new List<string>(), $"Error al consultar modelos: {safeErr}");
         }
     }
 
     private async Task<(bool Success, string Reply)> SendOpenAiCompatibleAsync(
-        AppConfig cfg,
         string baseUrl,
         string apiKey,
         string model,
+        int defaultMaxTokens,
         string systemPrompt,
         List<(string Role, string Content)> messages,
         bool isOllama,
@@ -781,7 +843,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             ["model"] = model.Trim(),
             ["messages"] = msgList,
             ["temperature"] = 0.6,
-            ["max_tokens"] = maxTokensOverride ?? AiTextUtilities.GetVerbosityMaxTokens(cfg),
+            ["max_tokens"] = maxTokensOverride ?? defaultMaxTokens,
             ["stream"] = useStream
         };
         if (isOllama)
@@ -798,8 +860,9 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         }
         catch (Exception ex)
         {
-            AppDiagnosticsLogger.ExternalFailure("AI.OpenAI", $"Provider request failed ({baseUrl})", ex);
-            return (false, $"Error de conexión IA: {SafeMessage(ex.Message, cleanKey)}");
+            string safeErr = SafeMessage(ex.Message, cleanKey);
+            AppDiagnosticsLogger.Warn("AI.OpenAI", $"Provider request failed ({endpointUri.GetLeftPart(UriPartial.Path)}): {safeErr}");
+            return (false, $"Error de conexión IA: {safeErr}");
         }
     }
 
@@ -881,7 +944,6 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
                                 string chunk = cp.GetString() ?? "";
                                 if (!string.IsNullOrEmpty(chunk))
                                 {
-                                    idleCts.CancelAfter(TimeSpan.FromSeconds(25));
                                     full.Append(chunk);
                                     streamSpeaker?.Append(chunk);
                                     if (full.Length >= MaxSseChars)
@@ -934,6 +996,8 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
 
     private async Task<(bool Success, string Reply)> SendGeminiAsync(
         AppConfig cfg,
+        string rawGeminiKey,
+        string rawGeminiModel,
         string systemPrompt,
         List<(string Role, string Content)> messages,
         int thinkingBudget = 0,
@@ -941,17 +1005,17 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         int? maxTokensOverride = null,
         CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(cfg.AiGeminiApiKey) || string.IsNullOrWhiteSpace(cfg.AiGeminiModel))
+        if (string.IsNullOrWhiteSpace(rawGeminiKey) || string.IsNullOrWhiteSpace(rawGeminiModel))
             return (false, "Configura tu Gemini API Key y modelo en AJUSTES.");
 
-        string model = NormalizeGeminiModelName(cfg.AiGeminiModel);
+        string model = NormalizeGeminiModelName(rawGeminiModel);
         var contents = messages.Select(m => new
         {
             role = m.Role == "assistant" ? "model" : "user",
             parts = new[] { new { text = m.Content } }
         }).ToArray();
 
-        return await StreamGeminiInternalAsync(cfg, model, systemPrompt, contents, thinkingBudget, streamSpeaker, isAudio: false, maxTokensOverride: maxTokensOverride, ct: ct).ConfigureAwait(false);
+        return await StreamGeminiInternalAsync(cfg, rawGeminiKey, model, systemPrompt, contents, thinkingBudget, streamSpeaker, isAudio: false, maxTokensOverride: maxTokensOverride, ct: ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -961,6 +1025,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
     /// </summary>
     private async Task<(bool Success, string Reply)> StreamGeminiInternalAsync(
         AppConfig cfg,
+        string rawGeminiKey,
         string model,
         string systemPrompt,
         object contents,
@@ -970,7 +1035,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         int? maxTokensOverride = null,
         CancellationToken ct = default)
     {
-        if (!TryNormalizeApiKey(cfg.AiGeminiApiKey, out string geminiKey, out string keyErr))
+        if (!TryNormalizeApiKey(rawGeminiKey, out string geminiKey, out string keyErr))
             return (false, keyErr);
 
         string url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(model)}:streamGenerateContent?alt=sse";
@@ -1027,7 +1092,6 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
                         string? delta = AiTextUtilities.ExtractGeminiReplyText(doc.RootElement, preserveWhitespace: true);
                         if (!string.IsNullOrEmpty(delta))
                         {
-                            idleCts.CancelAfter(TimeSpan.FromSeconds(20));
                             full.Append(delta);
                             streamSpeaker?.Append(delta);
                             if (full.Length >= MaxSseChars)
@@ -1060,7 +1124,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             {
                 result = await ExecuteOnceAsync(includeThinking: true, currentBudget: activeBudget).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested && activeBudget > 0 && (streamSpeaker is null || !streamSpeaker.SpokeAnySentence))
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested && activeBudget > 0)
             {
                 // First attempt timed out before speaking: retry once in fast zero-thinking mode
                 AppDiagnosticsLogger.Warn("AI.Gemini", $"{prefix} timed out on first attempt ({model}); retrying with zero thinking budget.");
@@ -1096,8 +1160,9 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         }
         catch (Exception ex)
         {
-            AppDiagnosticsLogger.ExternalFailure("AI.Gemini", $"{prefix} stream failed", ex);
-            return (false, $"Error de conexión {prefix}: {SafeMessage(ex.Message, geminiKey)}");
+            string safeErr = SafeMessage(ex.Message, geminiKey);
+            AppDiagnosticsLogger.Warn("AI.Gemini", $"{prefix} stream failed: {safeErr}");
+            return (false, $"Error de conexión {prefix}: {safeErr}");
         }
     }
 

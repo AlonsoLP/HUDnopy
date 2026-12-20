@@ -32,6 +32,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
     public const int MaxStoredReports = 12;
     public const double RollingWindowSeconds = 120.0;
     public const double DegradedModuleThresholdPercent = 85.0;
+    private const long MaxFileBytes = 2L * 1024 * 1024;
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
@@ -44,6 +45,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
     private readonly List<CombatTimelineEntry> _buffer = new();
     private readonly List<CombatPostMortemReport> _reports = new();
     private readonly List<string> _degradedModulesOrder = new();
+    private readonly HashSet<string> _degradedModulesSet = new(StringComparer.OrdinalIgnoreCase);
 
     private string _storagePath;
     private DateTimeOffset? _combatStartUtc;
@@ -90,35 +92,39 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
             return;
 
         string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), FileName);
-        string currentPath;
         lock (_syncLock)
-            currentPath = _storagePath;
+        {
+            if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                return;
+        }
 
-        if (string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
-            return;
-
-        string? jsonToAdopt = null;
         lock (_ioLock)
         {
-            List<CombatPostMortemReport>? loaded = File.Exists(targetPath) ? ReadFromDisk(targetPath) : null;
+            bool exists = File.Exists(targetPath);
+            List<CombatPostMortemReport>? loaded = exists ? ReadFromDiskLocked(targetPath) : null;
+            string? jsonToAdopt = null;
             lock (_syncLock)
             {
+                if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                    return;
+
                 _storagePath = targetPath;
                 if (loaded is not null)
                 {
                     _reports.Clear();
-                    _reports.AddRange(loaded.Take(MaxStoredReports));
+                    _reports.AddRange(loaded);
                 }
-                else if (isInitialAdoption && _reports.Count > 0)
+                else if (isInitialAdoption && !exists && _reports.Count > 0)
                 {
                     jsonToAdopt = JsonSerializer.Serialize(_reports, JsonOptions);
                 }
-                else if (!isInitialAdoption)
+                else if (!isInitialAdoption && !exists)
                 {
                     _reports.Clear();
                 }
 
                 ResetTransientIncidentLocked();
+                ResetLastKnownLocked();
             }
 
             if (jsonToAdopt is not null)
@@ -128,30 +134,36 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
             }
         }
 
-        Changed?.Invoke();
+        PublishChanged();
     }
 
     /// <summary>Clears all stored post-mortem reports and resets the active rolling combat window.</summary>
     public CombatPostMortemSnapshot ClearHistory()
     {
-        string path;
-        string json;
-        lock (_syncLock)
+        if (Volatile.Read(ref _disposed) != 0)
+            return GetSnapshot();
+
+        lock (_ioLock)
         {
-            _reports.Clear();
-            ResetTransientIncidentLocked();
-            path = _storagePath;
-            json = JsonSerializer.Serialize(_reports, JsonOptions);
+            string path;
+            string json;
+            lock (_syncLock)
+            {
+                _reports.Clear();
+                ResetTransientIncidentLocked();
+                path = _storagePath;
+                json = JsonSerializer.Serialize(_reports, JsonOptions);
+            }
+            WriteToDiskLocked(path, json);
         }
 
-        WriteToDisk(path, json);
         var snap = GetSnapshot();
-        Changed?.Invoke();
+        PublishChanged();
         return snap;
     }
 
     /// <summary>Returns an immutable snapshot of post-mortem reports, optionally applying streamer privacy redaction.</summary>
-    public CombatPostMortemSnapshot GetSnapshot(bool hideSensitiveLocation = false, string? language = null, bool hideTargetsAndCmdr = false)
+    public CombatPostMortemSnapshot GetSnapshot(bool hideSensitiveLocation = false, string? language = null, bool hideTargetsAndCmdr = false, bool hideCredits = false)
     {
         string lang = !string.IsNullOrWhiteSpace(language) ? language : (_getLanguage?.Invoke() ?? "en-GB");
         var ops = OperationsTranslations.ForLanguage(lang);
@@ -167,9 +179,9 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
             reportsCopy = _reports.ToList();
         }
 
-        if ((hideSensitiveLocation || hideTargetsAndCmdr) && reportsCopy.Count > 0)
+        if ((hideSensitiveLocation || hideTargetsAndCmdr || hideCredits) && reportsCopy.Count > 0)
         {
-            reportsCopy = reportsCopy.Select(r => RedactReport(r, rawState, hideSensitiveLocation, hideTargetsAndCmdr)).ToList();
+            reportsCopy = reportsCopy.Select(r => RedactReport(r, rawState, hideSensitiveLocation, hideTargetsAndCmdr, hideCredits)).ToList();
         }
 
         CombatPostMortemReport? latest = reportsCopy.Count > 0 ? reportsCopy[0] : null;
@@ -185,6 +197,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
             string fmt = ops.TryGetValue("postMortemSummaryFmt", out var fText)
                 ? fText
                 : "{0}: {1} in {2} · Shield {3} · Loss {4}";
+            string lossDisplay = hideCredits ? StreamerPrivacyService.RedactedTag : latest.LossDisplay;
             summary = string.Format(
                 CultureInfo.InvariantCulture,
                 fmt,
@@ -192,7 +205,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
                 string.IsNullOrWhiteSpace(latest.PrimaryAttacker) ? "Unknown" : latest.PrimaryAttacker,
                 latest.SystemName,
                 latest.ShieldSurvivalDisplay,
-                latest.LossDisplay);
+                lossDisplay);
         }
 
         return new CombatPostMortemSnapshot(
@@ -211,13 +224,14 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
 
         lock (_syncLock)
         {
+            bool aliveOrNoHull = !state.HasHullTelemetry || (double.IsFinite(state.HullHealth) && state.HullHealth > 0.01);
             if (state.ShipRebuyCost > 0)
                 _lastKnownRebuyCredits = state.ShipRebuyCost;
-            if (state.UnsoldCartographyCredits > 0 || state.HullHealth > 0.01)
+            if (state.UnsoldCartographyCredits > 0 || aliveOrNoHull)
                 _lastKnownCartographyCredits = state.UnsoldCartographyCredits;
-            if (state.UnsoldExobiologyCredits > 0 || state.HullHealth > 0.01)
+            if (state.UnsoldExobiologyCredits > 0 || aliveOrNoHull)
                 _lastKnownExobiologyCredits = state.UnsoldExobiologyCredits;
-            if (state.CombatSession.PendingCredits > 0 || state.HullHealth > 0.01)
+            if (state.CombatSession.PendingCredits > 0 || aliveOrNoHull)
                 _lastKnownBountiesCredits = state.CombatSession.PendingCredits;
 
             if (!string.IsNullOrWhiteSpace(state.CurrentSystem))
@@ -241,163 +255,205 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
             return;
 
         ShipState state = _fileWatcher.State;
-        CombatPostMortemReport? createdOrUpdated = null;
+        DateTimeOffset evUtc = ev.Timestamp == default ? DateTimeOffset.UtcNow : ev.Timestamp.ToUniversalTime();
         bool shouldSave = false;
-        string? pathToSave = null;
-        string? jsonToSave = null;
+        bool shouldNotify = false;
 
-        switch (ev.EventType)
+        lock (_ioLock)
         {
-            case "UnderAttack":
-            {
-                string target = JsonElementExtensions.GetStr(ev.Data, "Target") ?? "Hostile";
-                lock (_syncLock)
-                {
-                    PruneBufferLocked(ev.Timestamp);
-                    _hasActiveIncident = true;
-                    _combatStartUtc ??= ev.Timestamp;
-                    _lastAttacker = target;
-                    AppendEntryLocked(new CombatTimelineEntry(ev.Timestamp, "UnderAttack", $"Under attack ({target})", target));
-                }
-                Changed?.Invoke();
-                return;
-            }
-            case "ShieldState":
-            {
-                bool shieldsUp = ev.Data.TryGetProperty("ShieldsUp", out var su) &&
-                                 (su.ValueKind == JsonValueKind.True || su.ValueKind == JsonValueKind.False) &&
-                                 su.GetBoolean();
-                lock (_syncLock)
-                {
-                    PruneBufferLocked(ev.Timestamp);
-                    _hasActiveIncident = true;
-                    _combatStartUtc ??= ev.Timestamp;
-                    AppendEntryLocked(new CombatTimelineEntry(
-                        ev.Timestamp,
-                        "ShieldState",
-                        shieldsUp ? "Shields restored" : "Shields offline!",
-                        _lastAttacker,
-                        shieldsUp ? 100.0 : 0.0));
+            CombatPostMortemReport? createdOrUpdated = null;
+            string? pathToSave = null;
+            string? jsonToSave = null;
 
-                    if (!shieldsUp && _shieldWasUp)
+            switch (ev.EventType)
+            {
+                case "Docked":
+                case "FSDJump":
+                case "SupercruiseEntry":
+                case "LoadGame":
+                {
+                    lock (_syncLock)
                     {
-                        _shieldWasUp = false;
-                        _shieldsDownUtc ??= ev.Timestamp;
-                        createdOrUpdated = BuildReportLocked(ev.Timestamp, "Shield Collapse", state, killerOverride: null, includeCargoAndRiskLoss: false);
-                        InsertReportLocked(createdOrUpdated);
-                        pathToSave = _storagePath;
-                        jsonToSave = JsonSerializer.Serialize(_reports, JsonOptions);
-                        shouldSave = true;
-                    }
-                    else if (shieldsUp)
-                    {
-                        _shieldWasUp = true;
-                        _shieldsDownUtc = null;
-                    }
-                }
-                break;
-            }
-            case "HullDamage":
-            {
-                double healthPct = ev.Data.TryGetProperty("Health", out var hp) && hp.TryGetDouble(out double hVal)
-                    ? Math.Clamp(hVal * 100.0, 0.0, 100.0)
-                    : Math.Clamp(state.HullHealth * 100.0, 0.0, 100.0);
-                lock (_syncLock)
-                {
-                    PruneBufferLocked(ev.Timestamp);
-                    _hasActiveIncident = true;
-                    _combatStartUtc ??= ev.Timestamp;
-                    AppendEntryLocked(new CombatTimelineEntry(ev.Timestamp, "HullDamage", $"Hull integrity {healthPct:0}%", null, healthPct));
-                }
-                Changed?.Invoke();
-                return;
-            }
-            case "HeatDamage":
-            {
-                lock (_syncLock)
-                {
-                    PruneBufferLocked(ev.Timestamp);
-                    _hasActiveIncident = true;
-                    _combatStartUtc ??= ev.Timestamp;
-                    AppendEntryLocked(new CombatTimelineEntry(ev.Timestamp, "HeatDamage", "Thermal module damage", null, null));
-                }
-                Changed?.Invoke();
-                return;
-            }
-            case "CockpitBreached":
-            {
-                lock (_syncLock)
-                {
-                    PruneBufferLocked(ev.Timestamp);
-                    _hasActiveIncident = true;
-                    _combatStartUtc ??= ev.Timestamp;
-                    if (!_degradedModulesOrder.Any(m => m.Contains("Canopy", StringComparison.OrdinalIgnoreCase)))
-                        _degradedModulesOrder.Add("Canopy Breached");
-                    AppendEntryLocked(new CombatTimelineEntry(ev.Timestamp, "CockpitBreached", "Canopy breached", null, 0.0));
-                }
-                Changed?.Invoke();
-                return;
-            }
-            case "Died":
-            {
-                string killer = ParseKiller(ev.Data);
-                lock (_syncLock)
-                {
-                    PruneBufferLocked(ev.Timestamp);
-                    _hasActiveIncident = true;
-                    _combatStartUtc ??= ev.Timestamp;
-                    if (!string.IsNullOrWhiteSpace(killer))
-                        _lastAttacker = killer;
-                    AppendEntryLocked(new CombatTimelineEntry(
-                        ev.Timestamp,
-                        "Died",
-                        string.IsNullOrWhiteSpace(killer) ? "Ship destroyed" : $"Destroyed by {killer}",
-                        killer,
-                        0.0));
-                    createdOrUpdated = BuildReportLocked(ev.Timestamp, "Ship Destroyed", state, killerOverride: killer, includeCargoAndRiskLoss: true);
-                    InsertReportLocked(createdOrUpdated);
-                    ResetTransientIncidentLocked();
-                    pathToSave = _storagePath;
-                    jsonToSave = JsonSerializer.Serialize(_reports, JsonOptions);
-                    shouldSave = true;
-                }
-                break;
-            }
-            case "Resurrect":
-            {
-                long rebuyPaid = ev.Data.TryGetProperty("Cost", out var cProp) && cProp.TryGetInt64(out long cVal)
-                    ? Math.Max(0, cVal)
-                    : 0;
-                if (rebuyPaid <= 0)
-                    return;
-
-                lock (_syncLock)
-                {
-                    if (_reports.Count > 0 && string.Equals(_reports[0].Outcome, "Ship Destroyed", StringComparison.Ordinal))
-                    {
-                        var latest = _reports[0];
-                        long totalLoss = rebuyPaid + latest.LostCartographyCredits + latest.LostExobiologyCredits + latest.LostBountiesCredits;
-                        _reports[0] = latest with
+                        if (_hasActiveIncident || _buffer.Count > 0)
                         {
-                            RebuyCostCredits = rebuyPaid,
-                            EstimatedLossCredits = totalLoss
-                        };
+                            ResetTransientIncidentLocked();
+                            shouldNotify = true;
+                        }
+                    }
+                    break;
+                }
+                case "UnderAttack":
+                {
+                    string target = JsonElementExtensions.GetStr(ev.Data, "Target") ?? "Hostile";
+                    lock (_syncLock)
+                    {
+                        PruneBufferLocked(evUtc);
+                        _hasActiveIncident = true;
+                        _combatStartUtc ??= evUtc;
+                        _lastAttacker = target;
+                        AppendEntryLocked(new CombatTimelineEntry(evUtc, "UnderAttack", $"Under attack ({target})", target));
+                        shouldNotify = true;
+                    }
+                    break;
+                }
+                case "ShieldState":
+                {
+                    if (ev.Data.ValueKind != JsonValueKind.Object ||
+                        !ev.Data.TryGetProperty("ShieldsUp", out var su) ||
+                        (su.ValueKind != JsonValueKind.True && su.ValueKind != JsonValueKind.False))
+                    {
+                        break;
+                    }
+                    bool shieldsUp = su.GetBoolean();
+                    lock (_syncLock)
+                    {
+                        PruneBufferLocked(evUtc);
+                        bool inCombat = _hasActiveIncident || state.IsInDanger;
+                        if (!shieldsUp && _shieldWasUp && inCombat)
+                        {
+                            _hasActiveIncident = true;
+                            _combatStartUtc ??= evUtc;
+                            _shieldWasUp = false;
+                            _shieldsDownUtc ??= evUtc;
+                            AppendEntryLocked(new CombatTimelineEntry(evUtc, "ShieldState", "Shields offline!", _lastAttacker, 0.0));
+                            createdOrUpdated = BuildReportLocked(evUtc, "Shield Collapse", state, killerOverride: null, includeCargoAndRiskLoss: false);
+                            InsertReportLocked(createdOrUpdated);
+                            pathToSave = _storagePath;
+                            jsonToSave = JsonSerializer.Serialize(_reports, JsonOptions);
+                            shouldSave = true;
+                            shouldNotify = true;
+                        }
+                        else if (!shieldsUp)
+                        {
+                            _shieldWasUp = false;
+                        }
+                        else
+                        {
+                            _shieldWasUp = true;
+                            _shieldsDownUtc = null;
+                            if (_hasActiveIncident)
+                            {
+                                AppendEntryLocked(new CombatTimelineEntry(evUtc, "ShieldState", "Shields restored", _lastAttacker, 100.0));
+                                shouldNotify = true;
+                            }
+                        }
+                    }
+                    break;
+                }
+                case "HullDamage":
+                {
+                    double healthPct = ev.Data.ValueKind == JsonValueKind.Object &&
+                                       ev.Data.TryGetProperty("Health", out var hp) &&
+                                       hp.ValueKind == JsonValueKind.Number &&
+                                       hp.TryGetDouble(out double hVal) &&
+                                       double.IsFinite(hVal)
+                        ? Math.Clamp(hVal * 100.0, 0.0, 100.0)
+                        : (double.IsFinite(state.HullHealth) ? Math.Clamp(state.HullHealth, 0.0, 100.0) : 0.0);
+                    lock (_syncLock)
+                    {
+                        PruneBufferLocked(evUtc);
+                        _hasActiveIncident = true;
+                        _combatStartUtc ??= evUtc;
+                        AppendEntryLocked(new CombatTimelineEntry(evUtc, "HullDamage", string.Create(CultureInfo.InvariantCulture, $"Hull integrity {healthPct:0}%"), null, healthPct));
+                        shouldNotify = true;
+                    }
+                    break;
+                }
+                case "HeatDamage":
+                {
+                    lock (_syncLock)
+                    {
+                        PruneBufferLocked(evUtc);
+                        _hasActiveIncident = true;
+                        _combatStartUtc ??= evUtc;
+                        AppendEntryLocked(new CombatTimelineEntry(evUtc, "HeatDamage", "Thermal module damage", null, null));
+                        shouldNotify = true;
+                    }
+                    break;
+                }
+                case "CockpitBreached":
+                {
+                    lock (_syncLock)
+                    {
+                        PruneBufferLocked(evUtc);
+                        _hasActiveIncident = true;
+                        _combatStartUtc ??= evUtc;
+                        if (_degradedModulesSet.Add("Canopy Breached"))
+                            _degradedModulesOrder.Add("Canopy Breached");
+                        AppendEntryLocked(new CombatTimelineEntry(evUtc, "CockpitBreached", "Canopy breached", null, 0.0));
+                        shouldNotify = true;
+                    }
+                    break;
+                }
+                case "Died":
+                {
+                    string killer = ParseKiller(ev.Data);
+                    lock (_syncLock)
+                    {
+                        PruneBufferLocked(evUtc);
+                        _hasActiveIncident = true;
+                        _combatStartUtc ??= evUtc;
+                        if (!string.IsNullOrWhiteSpace(killer))
+                            _lastAttacker = killer;
+                        AppendEntryLocked(new CombatTimelineEntry(
+                            evUtc,
+                            "Died",
+                            string.IsNullOrWhiteSpace(killer) ? "Ship destroyed" : $"Destroyed by {killer}",
+                            killer,
+                            0.0));
+                        createdOrUpdated = BuildReportLocked(evUtc, "Ship Destroyed", state, killerOverride: killer, includeCargoAndRiskLoss: true);
+                        InsertReportLocked(createdOrUpdated);
+                        ResetTransientIncidentLocked();
+                        _lastKnownCartographyCredits = 0;
+                        _lastKnownExobiologyCredits = 0;
+                        _lastKnownBountiesCredits = 0;
                         pathToSave = _storagePath;
                         jsonToSave = JsonSerializer.Serialize(_reports, JsonOptions);
                         shouldSave = true;
+                        shouldNotify = true;
                     }
+                    break;
                 }
-                break;
+                case "Resurrect":
+                {
+                    long rebuyPaid = ev.Data.ValueKind == JsonValueKind.Object &&
+                                     ev.Data.TryGetProperty("Cost", out var cProp) &&
+                                     cProp.ValueKind == JsonValueKind.Number &&
+                                     cProp.TryGetInt64(out long cVal)
+                        ? Math.Max(0, cVal)
+                        : 0;
+                    if (rebuyPaid <= 0)
+                        return;
+
+                    lock (_syncLock)
+                    {
+                        if (_reports.Count > 0 && string.Equals(_reports[0].Outcome, "Ship Destroyed", StringComparison.Ordinal))
+                        {
+                            var latest = _reports[0];
+                            long totalLoss = SaturatingAddLoss(rebuyPaid, latest.LostCartographyCredits, latest.LostExobiologyCredits, latest.LostBountiesCredits);
+                            _reports[0] = latest with
+                            {
+                                RebuyCostCredits = rebuyPaid,
+                                EstimatedLossCredits = totalLoss
+                            };
+                            pathToSave = _storagePath;
+                            jsonToSave = JsonSerializer.Serialize(_reports, JsonOptions);
+                            shouldSave = true;
+                            shouldNotify = true;
+                        }
+                    }
+                    break;
+                }
+                default:
+                    return;
             }
-            default:
-                return;
+
+            if (shouldSave && pathToSave is not null && jsonToSave is not null)
+                WriteToDiskLocked(pathToSave, jsonToSave);
         }
 
-        if (shouldSave && pathToSave is not null && jsonToSave is not null)
-            WriteToDisk(pathToSave, jsonToSave);
-
-        if (createdOrUpdated is not null || shouldSave)
-            Changed?.Invoke();
+        if (shouldNotify)
+            PublishChanged();
     }
 
     private CombatPostMortemReport BuildReportLocked(
@@ -433,7 +489,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
             ? Math.Max(state.CombatSession.PendingCredits, _lastKnownBountiesCredits)
             : 0;
         long totalLoss = includeCargoAndRiskLoss
-            ? rebuy + lostCarto + lostExo + lostBounties
+            ? SaturatingAddLoss(rebuy, lostCarto, lostExo, lostBounties)
             : 0;
 
         return new CombatPostMortemReport(
@@ -455,17 +511,13 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
 
     private void TryRecordDegradedModuleLocked(ShipModuleItem mod)
     {
-        if (mod.HealthPercent >= DegradedModuleThresholdPercent)
+        if (mod is null || !double.IsFinite(mod.HealthPercent) || mod.HealthPercent >= DegradedModuleThresholdPercent)
             return;
         string label = !string.IsNullOrWhiteSpace(mod.DisplayName) ? mod.DisplayName : mod.Slot;
         if (string.IsNullOrWhiteSpace(label))
             return;
-        if (!_degradedModulesOrder.Any(m =>
-                m.StartsWith(label + " (", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(m, label, StringComparison.OrdinalIgnoreCase)))
-        {
-            _degradedModulesOrder.Add($"{label} ({mod.HealthPercent:0}%)");
-        }
+        if (_degradedModulesSet.Add(label))
+            _degradedModulesOrder.Add(string.Create(CultureInfo.InvariantCulture, $"{label} ({mod.HealthPercent:0}%)"));
     }
 
     private void InsertReportLocked(CombatPostMortemReport report)
@@ -485,14 +537,22 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
     private void PruneBufferLocked(DateTimeOffset nowUtc)
     {
         _buffer.RemoveAll(e => (nowUtc - e.TimestampUtc).TotalSeconds > RollingWindowSeconds);
-        if (_buffer.Count == 0 && !_hasActiveIncident)
+        if (_buffer.Count == 0 && _hasActiveIncident)
+        {
+            _hasActiveIncident = false;
             _combatStartUtc = null;
+            _shieldsDownUtc = null;
+            _lastAttacker = "";
+            _degradedModulesOrder.Clear();
+            _degradedModulesSet.Clear();
+        }
     }
 
     private void ResetTransientIncidentLocked()
     {
         _buffer.Clear();
         _degradedModulesOrder.Clear();
+        _degradedModulesSet.Clear();
         _combatStartUtc = null;
         _shieldsDownUtc = null;
         _lastAttacker = "";
@@ -500,8 +560,27 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
         _shieldWasUp = true;
     }
 
+    private void ResetLastKnownLocked()
+    {
+        _lastKnownRebuyCredits = 0;
+        _lastKnownCartographyCredits = 0;
+        _lastKnownExobiologyCredits = 0;
+        _lastKnownBountiesCredits = 0;
+        _lastKnownSystem = "—";
+        _lastKnownShipName = "—";
+        _lastKnownShipType = "";
+    }
+
+    private static long SaturatingAddLoss(long a, long b, long c, long d)
+    {
+        decimal sum = (decimal)Math.Max(0, a) + Math.Max(0, b) + Math.Max(0, c) + Math.Max(0, d);
+        return sum >= long.MaxValue ? long.MaxValue : (long)sum;
+    }
+
     private static string ParseKiller(JsonElement data)
     {
+        if (data.ValueKind != JsonValueKind.Object)
+            return "";
         string? local = JsonElementExtensions.GetStr(data, "KillerName_Localised");
         string? name = !string.IsNullOrWhiteSpace(local) ? local : JsonElementExtensions.GetStr(data, "KillerName");
         string? ship = JsonElementExtensions.GetStr(data, "KillerShip");
@@ -524,107 +603,176 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
         return "";
     }
 
-    private static CombatPostMortemReport RedactReport(CombatPostMortemReport r, ShipState state, bool hideLocation, bool hideTargetsAndCmdr)
+    private static CombatPostMortemReport RedactReport(CombatPostMortemReport r, ShipState state, bool hideLocation, bool hideTargetsAndCmdr, bool hideCredits)
     {
         string systemName = hideLocation ? StreamerPrivacyService.RedactedTag : r.SystemName;
         string shipName = (hideLocation || hideTargetsAndCmdr) ? StreamerPrivacyService.RedactedTag : r.ShipName;
         string primaryAttacker = hideTargetsAndCmdr && !string.IsNullOrWhiteSpace(r.PrimaryAttacker)
             ? StreamerPrivacyService.RedactedTag
-            : RedactSensitiveTokens(r.PrimaryAttacker, state, r, hideLocation, hideTargetsAndCmdr);
+            : RedactSensitiveTokens(r.PrimaryAttacker, state, r, timelineTarget: null, hideLocation, hideTargetsAndCmdr);
+
+        var timeline = r.Timeline is null
+            ? new List<CombatTimelineEntry>()
+            : r.Timeline
+                .Where(static t => t is not null)
+                .Select(t => t with
+                {
+                    Target = string.IsNullOrWhiteSpace(t.Target)
+                        ? null
+                        : ((hideLocation || hideTargetsAndCmdr) ? StreamerPrivacyService.RedactedTag : t.Target),
+                    Summary = RedactSensitiveTokens(t.Summary, state, r, t.Target, hideLocation, hideTargetsAndCmdr)
+                })
+                .ToList();
 
         return r with
         {
             SystemName = systemName,
             ShipName = shipName,
             PrimaryAttacker = primaryAttacker,
-            Timeline = r.Timeline.Select(t => t with
-            {
-                Target = string.IsNullOrWhiteSpace(t.Target)
-                    ? null
-                    : ((hideLocation || hideTargetsAndCmdr) ? StreamerPrivacyService.RedactedTag : t.Target),
-                Summary = RedactSensitiveTokens(t.Summary, state, r, hideLocation, hideTargetsAndCmdr)
-            }).ToList()
+            EstimatedLossCredits = hideCredits ? 0 : r.EstimatedLossCredits,
+            RebuyCostCredits = hideCredits ? 0 : r.RebuyCostCredits,
+            LostCartographyCredits = hideCredits ? 0 : r.LostCartographyCredits,
+            LostExobiologyCredits = hideCredits ? 0 : r.LostExobiologyCredits,
+            LostBountiesCredits = hideCredits ? 0 : r.LostBountiesCredits,
+            Timeline = timeline
         };
     }
 
-    private static string RedactSensitiveTokens(string? text, ShipState state, CombatPostMortemReport report, bool hideLocation, bool hideTargetsAndCmdr)
+    private static string RedactSensitiveTokens(string? text, ShipState state, CombatPostMortemReport report, string? timelineTarget, bool hideLocation, bool hideTargetsAndCmdr)
     {
         if (string.IsNullOrWhiteSpace(text))
             return "";
         string result = text;
         if (hideLocation)
         {
-            if (!string.IsNullOrWhiteSpace(state.CurrentSystem))
-                result = result.Replace(state.CurrentSystem, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
-            if (!string.IsNullOrWhiteSpace(report.SystemName))
-                result = result.Replace(report.SystemName, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+            result = ReplaceSensitiveToken(result, state.CurrentSystem);
+            result = ReplaceSensitiveToken(result, report.SystemName);
         }
         if (hideLocation || hideTargetsAndCmdr)
         {
-            if (!string.IsNullOrWhiteSpace(state.ShipName))
-                result = result.Replace(state.ShipName, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
-            if (!string.IsNullOrWhiteSpace(report.ShipName))
-                result = result.Replace(report.ShipName, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+            result = ReplaceSensitiveToken(result, state.ShipName);
+            result = ReplaceSensitiveToken(result, report.ShipName);
         }
         if (hideTargetsAndCmdr)
         {
-            if (!string.IsNullOrWhiteSpace(state.CommanderName))
-                result = result.Replace(state.CommanderName, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
-            if (!string.IsNullOrWhiteSpace(report.PrimaryAttacker) &&
-                !string.Equals(report.PrimaryAttacker, "Unknown", StringComparison.OrdinalIgnoreCase))
-            {
-                result = result.Replace(report.PrimaryAttacker, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
-            }
+            result = ReplaceSensitiveToken(result, state.CommanderName);
+            result = ReplaceSensitiveToken(result, report.PrimaryAttacker);
+            if (!string.Equals(timelineTarget, "Hostile", StringComparison.OrdinalIgnoreCase))
+                result = ReplaceSensitiveToken(result, timelineTarget);
         }
         return result;
     }
 
+    private static string ReplaceSensitiveToken(string input, string? token)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+            return input;
+        string clean = token.Trim();
+        if (clean is "—" or "---" or "Unknown" or "Unknown Hostile" ||
+            string.Equals(clean, StreamerPrivacyService.RedactedTag, StringComparison.Ordinal))
+        {
+            return input;
+        }
+        if (clean.Length <= 4)
+        {
+            return System.Text.RegularExpressions.Regex.Replace(
+                input,
+                $@"\b{System.Text.RegularExpressions.Regex.Escape(clean)}\b",
+                StreamerPrivacyService.RedactedTag,
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        }
+        return input.Replace(clean, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+    }
+
     private void LoadFromDisk()
     {
-        string path;
-        lock (_syncLock)
-            path = _storagePath;
-        var loaded = ReadFromDisk(path);
-        if (loaded is null)
-            return;
-        lock (_syncLock)
+        lock (_ioLock)
         {
-            _reports.Clear();
-            _reports.AddRange(loaded.Take(MaxStoredReports));
+            string path;
+            lock (_syncLock)
+                path = _storagePath;
+            var loaded = ReadFromDiskLocked(path);
+            if (loaded is null)
+                return;
+            lock (_syncLock)
+            {
+                _reports.Clear();
+                _reports.AddRange(loaded);
+            }
         }
     }
 
-    private List<CombatPostMortemReport>? ReadFromDisk(string path)
+    private static List<CombatPostMortemReport>? ReadFromDiskLocked(string path)
     {
-        lock (_ioLock)
+        try
         {
-            try
-            {
-                if (!File.Exists(path))
-                    return null;
-                string json = File.ReadAllText(path);
-                return JsonSerializer.Deserialize<List<CombatPostMortemReport>>(json, JsonOptions);
-            }
-            catch (Exception ex)
-            {
-                AppDiagnosticsLogger.Warn("CombatPostMortem", $"Failed reading '{path}': {ex.Message}");
+            if (!File.Exists(path))
                 return null;
+            var info = new FileInfo(path);
+            if (info.Length <= 0 || info.Length > MaxFileBytes)
+                return null;
+            string json = File.ReadAllText(path);
+            var raw = JsonSerializer.Deserialize<List<CombatPostMortemReport>>(json, JsonOptions);
+            if (raw is null)
+                return null;
+            var sanitized = new List<CombatPostMortemReport>();
+            foreach (var r in raw)
+            {
+                if (r is null || sanitized.Count >= MaxStoredReports)
+                    continue;
+                double? shieldSec = r.ShieldSurvivalSeconds is double ds && double.IsFinite(ds) && ds >= 0 ? ds : null;
+                var failed = r.FailedModulesOrder is null
+                    ? new List<string>()
+                    : r.FailedModulesOrder.Where(static m => !string.IsNullOrWhiteSpace(m)).ToList();
+                var tl = r.Timeline is null
+                    ? new List<CombatTimelineEntry>()
+                    : r.Timeline.Where(static t => t is not null).ToList();
+                sanitized.Add(r with
+                {
+                    Outcome = string.IsNullOrWhiteSpace(r.Outcome) ? "Incident" : r.Outcome,
+                    SystemName = string.IsNullOrWhiteSpace(r.SystemName) ? "—" : r.SystemName,
+                    ShipName = string.IsNullOrWhiteSpace(r.ShipName) ? "—" : r.ShipName,
+                    ShipType = r.ShipType ?? "",
+                    PrimaryAttacker = string.IsNullOrWhiteSpace(r.PrimaryAttacker) ? "Unknown Hostile" : r.PrimaryAttacker,
+                    ShieldSurvivalSeconds = shieldSec,
+                    FailedModulesOrder = failed,
+                    EstimatedLossCredits = Math.Max(0, r.EstimatedLossCredits),
+                    RebuyCostCredits = Math.Max(0, r.RebuyCostCredits),
+                    LostCartographyCredits = Math.Max(0, r.LostCartographyCredits),
+                    LostExobiologyCredits = Math.Max(0, r.LostExobiologyCredits),
+                    LostBountiesCredits = Math.Max(0, r.LostBountiesCredits),
+                    Timeline = tl
+                });
             }
+            return sanitized;
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("CombatPostMortem", $"Failed reading '{path}': {ex.Message}");
+            return null;
         }
     }
 
-    private void WriteToDisk(string path, string json)
+    private static void WriteToDiskLocked(string path, string json)
     {
-        lock (_ioLock)
+        try
         {
-            try
-            {
-                JournalEventHelpers.AtomicWriteUtf8File(path, json);
-            }
-            catch (Exception ex)
-            {
-                AppDiagnosticsLogger.Warn("CombatPostMortem", $"Failed saving '{path}': {ex.Message}");
-            }
+            JournalEventHelpers.AtomicWriteUtf8File(path, json);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("CombatPostMortem", $"Failed saving '{path}': {ex.Message}");
+        }
+    }
+
+    private void PublishChanged()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        foreach (var handler in Delegate.EnumerateInvocationList(Changed))
+        {
+            try { handler(); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("CombatPostMortem", $"Changed subscriber failed: {ex.Message}"); }
         }
     }
 

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/FirstRunWizardWindow.cs
+// File:        UI/Windows/FirstRunWizardWindow.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -125,15 +125,22 @@ public sealed class FirstRunWizardWindow : Window
         async Task RefreshPathStatusAsync()
         {
             int seq = Interlocked.Increment(ref _pathCheckSeq);
-            string jPath = _txtJournal.Text.Trim();
-            string bPath = _txtBinds.Text.Trim();
-            (bool jOk, bool bOk) = await Task.Run(() =>
-                (!string.IsNullOrWhiteSpace(jPath) && Directory.Exists(jPath),
-                 !string.IsNullOrWhiteSpace(bPath) && Directory.Exists(bPath)));
-            if (seq != Volatile.Read(ref _pathCheckSeq))
-                return;
-            lblJournal.Text = $"Elite Dangerous Journal folder ({(jOk ? "✓ Detected" : "⚠ Folder not found yet")}):";
-            lblBinds.Text = $"Bindings folder ({(bOk ? "✓ Detected" : "⚠ Folder not found yet")}):";
+            try
+            {
+                string jPath = _txtJournal.Text.Trim();
+                string bPath = _txtBinds.Text.Trim();
+                (bool jOk, bool bOk) = await Task.Run(() =>
+                    (!string.IsNullOrWhiteSpace(jPath) && Directory.Exists(jPath),
+                     !string.IsNullOrWhiteSpace(bPath) && Directory.Exists(bPath)));
+                if (seq != Volatile.Read(ref _pathCheckSeq) || Dispatcher.HasShutdownStarted)
+                    return;
+                lblJournal.Text = $"Elite Dangerous Journal folder ({(jOk ? "✓ Detected" : "⚠ Folder not found yet")}):";
+                lblBinds.Text = $"Bindings folder ({(bOk ? "✓ Detected" : "⚠ Folder not found yet")}):";
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("Wizard.Paths", ex.Message);
+            }
         }
         _pathCheckTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _pathCheckTimer.Tick += (_, _) =>
@@ -284,7 +291,7 @@ public sealed class FirstRunWizardWindow : Window
                         .SelectMany(static item => item.Addresses)
                         .Distinct()
                         .ToArray();
-                    var cert = WebHttpsCertificate.LoadOrCreate(allAddresses);
+                    using var cert = WebHttpsCertificate.LoadOrCreate(allAddresses);
                     ok = WebHttpsCertificate.IsTrustedInCurrentUserRoot(cert)
                         ? WebHttpsCertificate.UntrustFromCurrentUserRoot(cert, out msg)
                         : WebHttpsCertificate.TrustInCurrentUserRoot(cert, out msg);
@@ -348,36 +355,41 @@ public sealed class FirstRunWizardWindow : Window
 
     private void SaveAndClose()
     {
-        var cfg = _configService.Current;
-        if (_cmbLang.SelectedValue is string lang && !string.IsNullOrWhiteSpace(lang))
-            cfg.InterfaceLanguage = lang;
-        if (!string.IsNullOrWhiteSpace(_txtJournal.Text))
-            cfg.JournalFolderPath = _txtJournal.Text.Trim();
-        if (!string.IsNullOrWhiteSpace(_txtBinds.Text))
+        lock (ConfigService.StateSyncRoot)
         {
-            string newBindsFolder = _txtBinds.Text.Trim();
-            if (!string.Equals(cfg.BindingsFolderPath, newBindsFolder, StringComparison.OrdinalIgnoreCase))
-                cfg.SelectedBindsFile = "";
-            cfg.BindingsFolderPath = newBindsFolder;
-        }
-        if (_importedGameTheme && _importedThemeGetter is not null)
-        {
-            var (impAcc, impSec) = _importedThemeGetter();
-            if (!string.IsNullOrWhiteSpace(impAcc) && !string.IsNullOrWhiteSpace(impSec))
+            var cfg = _configService.Current;
+            if (_cmbLang.SelectedValue is string lang && !string.IsNullOrWhiteSpace(lang))
+                cfg.InterfaceLanguage = lang;
+            if (!string.IsNullOrWhiteSpace(_txtJournal.Text))
+                cfg.JournalFolderPath = _txtJournal.Text.Trim();
+            if (!string.IsNullOrWhiteSpace(_txtBinds.Text))
             {
-                cfg.ThemeAccentHex = impAcc;
-                cfg.ThemeSecondaryHex = impSec;
+                string newBindsFolder = _txtBinds.Text.Trim();
+                if (!string.Equals(cfg.BindingsFolderPath, newBindsFolder, StringComparison.OrdinalIgnoreCase))
+                    cfg.SelectedBindsFile = "";
+                cfg.BindingsFolderPath = newBindsFolder;
             }
+            if (_importedGameTheme && _importedThemeGetter is not null)
+            {
+                var (impAcc, impSec) = _importedThemeGetter();
+                if (!string.IsNullOrWhiteSpace(impAcc) && !string.IsNullOrWhiteSpace(impSec))
+                {
+                    cfg.ThemeName = "Personalizado";
+                    cfg.ThemeAccentHex = impAcc;
+                    cfg.ThemeSecondaryHex = impSec;
+                }
+            }
+            else if (_cmbTheme.SelectedItem is ComboBoxItem { Tag: HudThemePreset preset })
+            {
+                cfg.ThemeName = preset.Name;
+                cfg.ThemeAccentHex = preset.AccentHex;
+                cfg.ThemeSecondaryHex = preset.SecondaryHex;
+            }
+            cfg.AutoStartWebServer = _chkWebHud.IsChecked == true;
+            cfg.EnableAiCopilot = _chkAiCopilot.IsChecked == true;
+            cfg.EnableAutoUpdateCheck = _chkUpdateCheck.IsChecked == true;
+            cfg.HasCompletedFirstRunWizard = true;
         }
-        else if (_cmbTheme.SelectedItem is ComboBoxItem { Tag: HudThemePreset preset })
-        {
-            cfg.ThemeAccentHex = preset.AccentHex;
-            cfg.ThemeSecondaryHex = preset.SecondaryHex;
-        }
-        cfg.AutoStartWebServer = _chkWebHud.IsChecked == true;
-        cfg.EnableAiCopilot = _chkAiCopilot.IsChecked == true;
-        cfg.EnableAutoUpdateCheck = _chkUpdateCheck.IsChecked == true;
-        cfg.HasCompletedFirstRunWizard = true;
         try
         {
             _configService.Save();

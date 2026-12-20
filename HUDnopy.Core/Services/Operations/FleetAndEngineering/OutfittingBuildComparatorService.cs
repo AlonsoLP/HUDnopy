@@ -30,6 +30,7 @@ namespace HUDnopy.Services;
 public sealed partial class OutfittingBuildComparatorService : IDisposable
 {
     private const int MaxDecompressedBytes = 256 * 1024;
+    private const int MaxRawInputChars = 256 * 1024;
 
     private static readonly HashSet<string> SafeUpgradeFamilies = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -73,12 +74,25 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
     private int _lastOutfittingCount = -1;
     private long? _lastMarketId;
     private string _lastStationName = "";
+    private string _lastStarSystem = "";
     private string _lastLang = "";
     private int _targetVersion;
     private int _evaluatedTargetVersion = -1;
     private int _disposed;
 
     public OutfittingComparatorSnapshot Current => Volatile.Read(ref _current);
+
+    public OutfittingComparatorSnapshot GetSnapshot(bool hideLocation)
+    {
+        var snap = Volatile.Read(ref _current);
+        if (!hideLocation)
+            return snap;
+        return snap with
+        {
+            StationName = !string.IsNullOrWhiteSpace(snap.StationName) ? StreamerPrivacyService.RedactedTag : snap.StationName,
+            StarSystem = !string.IsNullOrWhiteSpace(snap.StarSystem) ? StreamerPrivacyService.RedactedTag : snap.StarSystem
+        };
+    }
 
     /// <summary>
     /// Raised outside internal locks whenever comparison data updates.
@@ -95,12 +109,17 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
         _configService = configService ?? throw new ArgumentNullException(nameof(configService));
         _fileWatcher = fileWatcher ?? throw new ArgumentNullException(nameof(fileWatcher));
 
-        if (!string.IsNullOrWhiteSpace(_configService.Current.TargetBuildSpec) &&
-            TryImportTargetBuild(_configService.Current.TargetBuildSpec, out string name, out string ship, out var mods, out _))
+        string targetSpec;
+        string targetName;
+        lock (ConfigService.StateSyncRoot)
         {
-            _targetBuildName = string.IsNullOrWhiteSpace(_configService.Current.TargetBuildName)
-                ? name
-                : _configService.Current.TargetBuildName;
+            targetSpec = _configService.Current.TargetBuildSpec ?? "";
+            targetName = _configService.Current.TargetBuildName ?? "";
+        }
+        if (!string.IsNullOrWhiteSpace(targetSpec) &&
+            TryImportTargetBuild(targetSpec, out string name, out string ship, out var mods, out _))
+        {
+            _targetBuildName = string.IsNullOrWhiteSpace(targetName) ? name : targetName;
             _targetShipType = ship;
             _targetModules.AddRange(mods);
         }
@@ -181,6 +200,11 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
             error = "Target build input is empty.";
             return false;
         }
+        if (rawInput.Length > MaxRawInputChars)
+        {
+            error = "Target build input exceeds maximum allowed length.";
+            return false;
+        }
 
         string trimmed = rawInput.Trim();
         string? jsonCandidate = null;
@@ -253,8 +277,8 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
         if (dataIdx >= 0)
         {
             string tail = input[(dataIdx + 5)..];
-            int ampIdx = tail.IndexOf('&');
-            encoded = ampIdx >= 0 ? tail[..ampIdx] : tail;
+            int endIdx = tail.IndexOfAny(['&', '#', ' ', '\t', '\r', '\n']);
+            encoded = endIdx >= 0 ? tail[..endIdx] : tail;
             sourceKind = "Coriolis";
             return !string.IsNullOrWhiteSpace(encoded);
         }
@@ -395,6 +419,11 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
 
     public bool ImportTargetBuild(string? rawInput, string? customName, out string message)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            message = "Outfitting comparator disposed.";
+            return false;
+        }
         if (!TryImportTargetBuild(rawInput, out string buildName, out string shipType, out var mods, out string err))
         {
             message = err;
@@ -419,13 +448,15 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
         }
         _configService.Save();
 
-        Reevaluate(emitAlertOnNewMatches: true);
+        Reevaluate(emitAlertOnNewMatches: !_fileWatcher.IsReplayMode);
         message = $"Imported '{effectiveName}' ({mods.Count} modules).";
         return true;
     }
 
     public void ClearTargetBuild()
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
         lock (_syncLock)
         {
             _targetBuildName = "";
@@ -461,6 +492,7 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
         lock (_syncLock)
         {
             string stationName = state.Outfitting.StationName ?? "";
+            string starSystem = state.Outfitting.StarSystem ?? "";
             if (skipIfUnchanged &&
                 _evaluatedTargetVersion == _targetVersion &&
                 ReferenceEquals(state.ShipModules, _lastModulesRef) &&
@@ -469,6 +501,7 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
                 state.Outfitting.Items.Count == _lastOutfittingCount &&
                 state.Outfitting.MarketId == _lastMarketId &&
                 string.Equals(stationName, _lastStationName, StringComparison.Ordinal) &&
+                string.Equals(starSystem, _lastStarSystem, StringComparison.Ordinal) &&
                 string.Equals(lang, _lastLang, StringComparison.Ordinal))
             {
                 return _current;
@@ -481,6 +514,7 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
             _lastOutfittingCount = state.Outfitting.Items.Count;
             _lastMarketId = state.Outfitting.MarketId;
             _lastStationName = stationName;
+            _lastStarSystem = starSystem;
             _lastLang = lang;
 
             snap = EvaluateLocked(state, lang);
@@ -500,9 +534,19 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
 
         if (Volatile.Read(ref _disposed) == 0)
         {
-            SnapshotUpdated?.Invoke(snap);
+            foreach (var handler in Delegate.EnumerateInvocationList(SnapshotUpdated))
+            {
+                try { handler(snap); }
+                catch (Exception ex) { AppDiagnosticsLogger.Warn("OutfittingComparator", $"Snapshot subscriber failed: {ex.Message}"); }
+            }
             if (shouldEmitMatchAlert)
-                MatchesFound?.Invoke(snap);
+            {
+                foreach (var handler in Delegate.EnumerateInvocationList(MatchesFound))
+                {
+                    try { handler(snap); }
+                    catch (Exception ex) { AppDiagnosticsLogger.Warn("OutfittingComparator", $"MatchesFound subscriber failed: {ex.Message}"); }
+                }
+            }
         }
         return snap;
     }
@@ -512,6 +556,7 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
         var installedCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var mod in state.ShipModules)
         {
+            if (mod is null) continue;
             string norm = NormalizeModuleId(mod.Item);
             if (!string.IsNullOrWhiteSpace(norm))
                 installedCounts[norm] = installedCounts.GetValueOrDefault(norm) + 1;
@@ -534,11 +579,19 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
         }
 
         var stationCatalog = new Dictionary<string, OutfittingItem>(StringComparer.OrdinalIgnoreCase);
+        var stationByFamily = new Dictionary<string, List<(string Norm, int Size, int Class, OutfittingItem Offer)>>(StringComparer.OrdinalIgnoreCase);
         foreach (var offer in state.Outfitting.Items)
         {
+            if (offer is null) continue;
             string norm = NormalizeModuleId(offer.Name);
-            if (!string.IsNullOrWhiteSpace(norm))
-                stationCatalog.TryAdd(norm, offer);
+            if (string.IsNullOrWhiteSpace(norm) || !stationCatalog.TryAdd(norm, offer))
+                continue;
+            if (TryParseModuleSpec(norm, out string fam, out int sz, out int cls) && SafeUpgradeFamilies.Contains(fam))
+            {
+                if (!stationByFamily.TryGetValue(fam, out var list))
+                    stationByFamily[fam] = list = new List<(string, int, int, OutfittingItem)>();
+                list.Add((norm, sz, cls, offer));
+            }
         }
 
         var matches = new List<OutfittingBuildMatch>();
@@ -564,17 +617,17 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
         }
 
         // 2. Safe stock upgrades for UNENGINEERED modules in key flight/power families
-        if (stationCatalog.Count > 0)
+        if (stationByFamily.Count > 0)
         {
             foreach (var inst in state.ShipModules)
             {
-                if (!string.IsNullOrWhiteSpace(inst.Engineering))
+                if (inst is null || !string.IsNullOrWhiteSpace(inst.Engineering))
                     continue;
 
                 if (!TryParseModuleSpec(inst.Item, out string instFamily, out int instSize, out int instClass))
                     continue;
 
-                if (!SafeUpgradeFamilies.Contains(instFamily))
+                if (!stationByFamily.TryGetValue(instFamily, out var familyOffers))
                     continue;
 
                 var slotSizeMatch = SlotSizeRegex().Match(inst.Slot ?? "");
@@ -591,14 +644,8 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
                 int bestSize = instSize;
                 string bestNorm = "";
 
-                foreach (var (offerNorm, offer) in stationCatalog)
+                foreach (var (offerNorm, offerSize, offerClass, offer) in familyOffers)
                 {
-                    if (!TryParseModuleSpec(offerNorm, out string offerFamily, out int offerSize, out int offerClass))
-                        continue;
-
-                    if (!string.Equals(offerFamily, instFamily, StringComparison.OrdinalIgnoreCase))
-                        continue;
-
                     bool betterSameSize = offerSize == bestSize && offerClass > bestClass;
                     bool betterLargerSize = offerSize > bestSize && offerSize <= maxSlotSize && offerClass >= instClass;
                     if (!betterSameSize && !betterLargerSize)

@@ -24,7 +24,7 @@ const i18n = {
     f1Title: "Token-Optimized COVAS, Vision & Multi-CMDR",
     f1Desc: "Connect Ollama, Gemini, or OpenAI with pruned token-saving prompts, >20 zero-LLM queries, 5 ship-role profiles, Level 3 FIFO Config Proposals, Mission Board & Pioneer G2/G3 Screen Vision, Commander Logbook, Field Notes, Visual Timed Macros, and strict Multi-CMDR FID isolation.",
     f2Title: "14 Neural Voices, Haptics, Radio & 81 Alerts",
-    f2Desc: "Warm Piper Neural TTS daemon in RAM (~100–150 ms) across 14 voices in 6 languages, Offline Whisper STT, Cockpit Radio (21 stations + GalNet Voice Playlist), Acoustic Soundboard, Bass Shaker Haptics, 4-channel WASAPI Mixer, and 80 native alerts with per-alert Popup or Top Banner styles.",
+    f2Desc: "Warm Piper Neural TTS daemon in RAM (~100–150 ms) across 14 voices in 6 languages, Offline Whisper STT, Cockpit Radio (21 stations + GalNet Voice Playlist), Acoustic Soundboard, Bass Shaker Haptics, 4-channel WASAPI Mixer, and 81 native alerts with per-alert Popup or Top Banner styles.",
     f3Title: "2D Orrery, 3D Route, Surface & Spansh",
     f3Desc: "14 Header Modules & Touch Detail Inspector, 45-pad diagram, concentric 2D Orrery (7 filters), 3D Route Projector, Boxel Survey, Anomaly/HGE Predictor, Exobiology Visual Guide, 8 Surface Tactical Schematics, Glide Helper, Route Feeder, Trophy Heatmap, and L2-cached Spansh + offline factions index.",
     f4Title: "HTTPS Web MFD, OBS/VR, Hardware & Plugins",

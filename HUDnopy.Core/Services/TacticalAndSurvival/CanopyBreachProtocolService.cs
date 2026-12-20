@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/CanopyBreachProtocolService.cs
+// File:        Services/TacticalAndSurvival/CanopyBreachProtocolService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -25,6 +25,8 @@ namespace HUDnopy.Services;
 /// </summary>
 public sealed class CanopyBreachProtocolService : IDisposable
 {
+    private static readonly TimeSpan StatusDeactivationGrace = TimeSpan.FromSeconds(5);
+
     private readonly ConfigService _configService;
     private readonly EliteFileWatcherService _fileWatcher;
     private readonly GameEventHub _gameEvents;
@@ -32,11 +34,14 @@ public sealed class CanopyBreachProtocolService : IDisposable
     private readonly ShipAutonomyService _autonomy;
     private readonly Lock _sync = new();
     private readonly CancellationTokenSource _lifetimeCts = new();
+    private readonly SemaphoreSlim _activeSignal = new(0, 1);
     private readonly Task _tickTask;
 
     private CanopyBreachSnapshot _current = CanopyBreachSnapshot.Empty;
     private bool _active;
+    private bool _statusConfirmedBreached;
     private DateTimeOffset _breachStartedUtc;
+    private DateTimeOffset _breachActivatedWallUtc;
     private string _nearestRepairSystem = "";
     private string _nearestRepairStation = "";
     private double? _nearestRepairDistLy;
@@ -44,6 +49,24 @@ public sealed class CanopyBreachProtocolService : IDisposable
     private int _disposed;
 
     public CanopyBreachSnapshot Current => Volatile.Read(ref _current);
+
+    public CanopyBreachSnapshot GetSnapshot(bool hideLocation)
+    {
+        var snap = Volatile.Read(ref _current);
+        if (!hideLocation)
+            return snap;
+        string sys = !string.IsNullOrWhiteSpace(snap.NearestRepairSystem) ? StreamerPrivacyService.RedactedTag : snap.NearestRepairSystem;
+        string st = !string.IsNullOrWhiteSpace(snap.NearestRepairStation) ? StreamerPrivacyService.RedactedTag : snap.NearestRepairStation;
+        string guidance = snap.Active
+            ? $"O2 {snap.RemainingDisplay} (Life Support {snap.LifeSupportGrade}) · Synth x{snap.SynthesisChargesAvailable} ({snap.IronCount} Fe / {snap.NickelCount} Ni) · {StreamerPrivacyService.RedactedTag}"
+            : snap.GuidanceText;
+        return snap with
+        {
+            NearestRepairSystem = sys,
+            NearestRepairStation = st,
+            GuidanceText = guidance
+        };
+    }
 
     public event Action<CanopyBreachSnapshot>? SnapshotUpdated;
     public event Action<CanopyBreachSnapshot>? BreachActivated;
@@ -70,8 +93,9 @@ public sealed class CanopyBreachProtocolService : IDisposable
     public static (string Grade, int MaxSeconds) ResolveLifeSupportSpec(ShipState state)
     {
         var mod = state.ShipModules.FirstOrDefault(static m =>
-            m.Slot.Equals("LifeSupport", StringComparison.OrdinalIgnoreCase) ||
-            m.Item.Contains("lifesupport", StringComparison.OrdinalIgnoreCase));
+            m is not null &&
+            ((m.Slot ?? "").Equals("LifeSupport", StringComparison.OrdinalIgnoreCase) ||
+             (m.Item ?? "").Contains("lifesupport", StringComparison.OrdinalIgnoreCase)));
 
         string item = mod?.Item ?? "";
         if (item.Contains("_class5", StringComparison.OrdinalIgnoreCase)) return ("A", 1500);
@@ -88,11 +112,15 @@ public sealed class CanopyBreachProtocolService : IDisposable
         int nickel = 0;
         foreach (var mat in state.MaterialsInventory)
         {
-            if (mat.Name.Equals("iron", StringComparison.OrdinalIgnoreCase) ||
-                mat.DisplayName.Equals("Iron", StringComparison.OrdinalIgnoreCase))
+            if (mat is null)
+                continue;
+            string name = mat.Name ?? "";
+            string disp = mat.DisplayName ?? "";
+            if (name.Equals("iron", StringComparison.OrdinalIgnoreCase) ||
+                disp.Equals("Iron", StringComparison.OrdinalIgnoreCase))
                 iron += Math.Max(0, mat.Count);
-            else if (mat.Name.Equals("nickel", StringComparison.OrdinalIgnoreCase) ||
-                     mat.DisplayName.Equals("Nickel", StringComparison.OrdinalIgnoreCase))
+            else if (name.Equals("nickel", StringComparison.OrdinalIgnoreCase) ||
+                     disp.Equals("Nickel", StringComparison.OrdinalIgnoreCase))
                 nickel += Math.Max(0, mat.Count);
         }
 
@@ -112,19 +140,22 @@ public sealed class CanopyBreachProtocolService : IDisposable
 
         if (string.Equals(ev.EventType, "CockpitBreached", StringComparison.OrdinalIgnoreCase))
         {
+            DateTimeOffset evUtc = ev.Timestamp == default ? DateTimeOffset.UtcNow : ev.Timestamp.ToUniversalTime();
             lock (_sync)
             {
                 _active = true;
-                _breachStartedUtc = ev.Timestamp;
+                _statusConfirmedBreached = _fileWatcher.State.CockpitBreached;
+                _breachStartedUtc = evUtc;
+                _breachActivatedWallUtc = DateTimeOffset.UtcNow;
                 _repairSearchAttempted = false;
                 _nearestRepairSystem = "";
                 _nearestRepairStation = "";
                 _nearestRepairDistLy = null;
             }
+            SignalCountdownLoop();
 
             var snap = BuildAndPublishSnapshot(DateTimeOffset.UtcNow);
-            if (Volatile.Read(ref _disposed) == 0)
-                BreachActivated?.Invoke(snap);
+            PublishBreachActivated(snap);
 
             bool spanshEnabled;
             lock (ConfigService.StateSyncRoot)
@@ -138,9 +169,8 @@ public sealed class CanopyBreachProtocolService : IDisposable
         }
         else if (string.Equals(ev.EventType, "Synthesis", StringComparison.OrdinalIgnoreCase))
         {
-            string synthName = ev.Data.TryGetProperty("Name", out var np) && np.ValueKind == JsonValueKind.String
-                ? (np.GetString() ?? "")
-                : "";
+            DateTimeOffset evUtc = ev.Timestamp == default ? DateTimeOffset.UtcNow : ev.Timestamp.ToUniversalTime();
+            string synthName = JsonElementExtensions.GetStr(ev.Data, "Name") ?? "";
             if (synthName.Contains("Life Support", StringComparison.OrdinalIgnoreCase) ||
                 synthName.Contains("LifeSupport", StringComparison.OrdinalIgnoreCase))
             {
@@ -149,13 +179,22 @@ public sealed class CanopyBreachProtocolService : IDisposable
                 {
                     wasActive = _active;
                     if (_active)
-                        _breachStartedUtc = ev.Timestamp;
+                    {
+                        _breachStartedUtc = evUtc;
+                        _breachActivatedWallUtc = DateTimeOffset.UtcNow;
+                    }
                 }
                 if (wasActive)
                     BuildAndPublishSnapshot(DateTimeOffset.UtcNow);
             }
         }
-        else if (ev.EventType is "Docked" or "Repair" or "RepairAll" or "Died" or "Resurrect" or "LoadGame" or "SelfDestruct")
+        else if (string.Equals(ev.EventType, "Docked", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(ev.EventType, "Repair", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(ev.EventType, "RepairAll", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(ev.EventType, "Died", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(ev.EventType, "Resurrect", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(ev.EventType, "LoadGame", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(ev.EventType, "SelfDestruct", StringComparison.OrdinalIgnoreCase))
         {
             bool deactivated = false;
             lock (_sync)
@@ -163,6 +202,7 @@ public sealed class CanopyBreachProtocolService : IDisposable
                 if (_active)
                 {
                     _active = false;
+                    _statusConfirmedBreached = false;
                     deactivated = true;
                 }
             }
@@ -173,21 +213,55 @@ public sealed class CanopyBreachProtocolService : IDisposable
 
     private void OnShipStateUpdated(ShipState state)
     {
-        if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode)
+        if (Volatile.Read(ref _disposed) != 0 || state is null || _fileWatcher.IsReplayMode)
             return;
 
         bool changed = false;
+        bool activateFromStatus = false;
+        DateTimeOffset now = DateTimeOffset.UtcNow;
         lock (_sync)
         {
-            if (_active && !state.CockpitBreached)
+            if (state.HasStatusTelemetry && state.CockpitBreached)
             {
-                _active = false;
-                changed = true;
+                _statusConfirmedBreached = true;
+                if (!_active)
+                {
+                    _active = true;
+                    _breachStartedUtc = now;
+                    _breachActivatedWallUtc = now;
+                    _repairSearchAttempted = false;
+                    changed = true;
+                    activateFromStatus = true;
+                }
+            }
+            else if (_active && !state.CockpitBreached)
+            {
+                // Avoid clearing a fresh Journal CockpitBreached due to a stale Status.json frame before the flag flips.
+                if (_statusConfirmedBreached || (now - _breachActivatedWallUtc) >= StatusDeactivationGrace)
+                {
+                    _active = false;
+                    _statusConfirmedBreached = false;
+                    changed = true;
+                }
             }
         }
 
+        if (activateFromStatus)
+            SignalCountdownLoop();
+
         if (changed)
-            BuildAndPublishSnapshot(DateTimeOffset.UtcNow);
+            BuildAndPublishSnapshot(now);
+    }
+
+    private void SignalCountdownLoop()
+    {
+        try
+        {
+            if (_activeSignal.CurrentCount == 0)
+                _activeSignal.Release();
+        }
+        catch (SemaphoreFullException) { }
+        catch (ObjectDisposedException) { }
     }
 
     /// <summary>
@@ -219,11 +293,22 @@ public sealed class CanopyBreachProtocolService : IDisposable
             var state = _fileWatcher.State;
             if (!spanshEnabled || string.IsNullOrWhiteSpace(state.CurrentSystem) || state.CurrentSystem == "---")
             {
-                var localStation = _spansh.State.Snapshot?.Stations
-                    .Where(static s => !string.IsNullOrWhiteSpace(s.Name) &&
-                                       !s.Type.Contains("Carrier", StringComparison.OrdinalIgnoreCase))
-                    .OrderBy(static s => s.DistanceToArrival ?? double.MaxValue)
-                    .FirstOrDefault();
+                var spanshSnap = _spansh.State.Snapshot;
+                bool sameSys = spanshSnap is not null &&
+                               !string.IsNullOrWhiteSpace(state.CurrentSystem) &&
+                               state.CurrentSystem != "---" &&
+                               string.Equals(spanshSnap.Name?.Trim(), state.CurrentSystem.Trim(), StringComparison.OrdinalIgnoreCase);
+                bool largePad = EngineeringShoppingPlannerService.IsLargeShip(state.ShipType) ||
+                                EngineeringShoppingPlannerService.IsLargeShip(state.ShipTypeInternal);
+                var localStation = sameSys
+                    ? spanshSnap!.Stations
+                        .Where(s => s is not null &&
+                                    !string.IsNullOrWhiteSpace(s.Name) &&
+                                    !(s.Type ?? "").Contains("Carrier", StringComparison.OrdinalIgnoreCase) &&
+                                    (!largePad || ShipPadSizeCatalog.IsCompatible("L", ShipPadSizeCatalog.InferStationMaxPadSize(s.Type))))
+                        .OrderBy(static s => s.DistanceToArrival ?? double.MaxValue)
+                        .FirstOrDefault()
+                    : null;
                 lock (_sync)
                 {
                     _repairSearchAttempted = true;
@@ -327,18 +412,45 @@ public sealed class CanopyBreachProtocolService : IDisposable
         }
 
         if (Volatile.Read(ref _disposed) == 0)
-            SnapshotUpdated?.Invoke(next);
+        {
+            foreach (var handler in Delegate.EnumerateInvocationList(SnapshotUpdated))
+            {
+                try { handler(next); }
+                catch (Exception ex) { AppDiagnosticsLogger.Warn("CanopyProtocol", $"Snapshot subscriber failed: {ex.Message}"); }
+            }
+        }
         return next;
+    }
+
+    private void PublishBreachActivated(CanopyBreachSnapshot snap)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        foreach (var handler in Delegate.EnumerateInvocationList(BreachActivated))
+        {
+            try { handler(snap); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("CanopyProtocol", $"BreachActivated subscriber failed: {ex.Message}"); }
+        }
     }
 
     private async Task RunCountdownLoopAsync()
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        var token = _lifetimeCts.Token;
         try
         {
-            while (await timer.WaitForNextTickAsync(_lifetimeCts.Token).ConfigureAwait(false))
+            while (!token.IsCancellationRequested)
             {
                 bool active;
+                lock (_sync)
+                    active = _active;
+
+                if (!active)
+                {
+                    await _activeSignal.WaitAsync(token).ConfigureAwait(false);
+                    continue;
+                }
+
+                await Task.Delay(1000, token).ConfigureAwait(false);
                 lock (_sync)
                     active = _active;
                 if (active && Volatile.Read(ref _disposed) == 0)
@@ -407,6 +519,7 @@ public sealed class CanopyBreachProtocolService : IDisposable
         if (_tickTask.IsCompleted)
         {
             try { _lifetimeCts.Dispose(); } catch { }
+            try { _activeSignal.Dispose(); } catch { }
         }
     }
 }

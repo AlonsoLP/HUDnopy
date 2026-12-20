@@ -52,7 +52,7 @@ public sealed partial class AiCopilotService
     [GeneratedRegex(@"^\s*(?:save note|pin note|field note|guardar nota|anotar)\s*[:\-]?\s+(.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex FieldNoteCommandRegex();
 
-    [GeneratedRegex(@"^\s*(?:navigate to|navegar a|guiame a|go to coordinates|coordenadas)\s+(-?\d+(?:[.,]\d+)?)\s*[,;\s]\s*(-?\d+(?:[.,]\d+)?)\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\s*¿?\s*(?:navigate to|navegar a|gu[ií]ame a|go to coordinates|coordenadas)\s+(-?\d+(?:[.,]\d+)?)\s*[,;\s]\s*(-?\d+(?:[.,]\d+)?)\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CoordinateNavRegex();
 
     [GeneratedRegex(@"^\s*(?:how to farm|where to farm|farm material|donde farmear|como farmear|farmear)\s+(.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -138,7 +138,7 @@ public sealed partial class AiCopilotService
                 return (false, "");
         }
 
-        int wordCount = norm.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
+        int wordCount = CountWords(norm);
         if (wordCount > 8)
             return (false, "");
 
@@ -148,10 +148,10 @@ public sealed partial class AiCopilotService
 
         // Try matching direct phrase first, then after stripping polite lead-ins (e.g. "dime cuanto combustible").
         string stripped = StripInstantQueryLeadIn(norm);
-        return TryMatchInstantQueryCore(cfg, wakeStrippedRaw, norm, s, ops, cult) is { Matched: true } direct
+        return TryMatchInstantQueryCore(cfg, wakeStrippedRaw, norm, s, ops, cult, isSecondPass: false) is { Matched: true } direct
             ? direct
             : (!string.Equals(stripped, norm, StringComparison.Ordinal)
-                ? TryMatchInstantQueryCore(cfg, wakeStrippedRaw, stripped, s, ops, cult)
+                ? TryMatchInstantQueryCore(cfg, wakeStrippedRaw, stripped, s, ops, cult, isSecondPass: true)
                 : (false, ""));
     }
 
@@ -161,14 +161,15 @@ public sealed partial class AiCopilotService
         string norm,
         ShipState s,
         IReadOnlyDictionary<string, string> ops,
-        CultureInfo cult)
+        CultureInfo cult,
+        bool isSecondPass)
     {
-        bool privacyDesktop = StreamerPrivacy?.IsActiveForSurface("desktop") == true;
-        var privacySettings = StreamerPrivacy?.GetSettings();
-        bool hideLocDesktop = privacyDesktop && privacySettings?.HideLocation == true;
-        bool hideCarrierDesktop = privacyDesktop && privacySettings?.HideCarrier == true;
-        bool hideTargetsDesktop = privacyDesktop && privacySettings?.HideTargetsAndCmdr == true;
-        bool hideCreditsDesktop = privacyDesktop && privacySettings?.HideCredits == true;
+        var privacySettings = StreamerPrivacy?.GetSettingsSnapshot();
+        bool privacyDesktop = privacySettings is { } ps && StreamerPrivacyService.ShouldRedact(ps, "desktop");
+        bool hideLocDesktop = privacyDesktop && privacySettings!.Value.HideLocation;
+        bool hideCarrierDesktop = privacyDesktop && privacySettings!.Value.HideCarrier;
+        bool hideTargetsDesktop = privacyDesktop && privacySettings!.Value.HideTargetsAndCmdr;
+        bool hideCreditsDesktop = privacyDesktop && privacySettings!.Value.HideCredits;
 
         if (FlightChecklist is not null)
         {
@@ -233,15 +234,18 @@ public sealed partial class AiCopilotService
 
         if (PlanetaryNav is not null)
         {
-            var coordMatch = CoordinateNavRegex().Match(rawPrompt);
-            if (coordMatch.Success &&
-                double.TryParse(coordMatch.Groups[1].Value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double pLat) &&
-                double.TryParse(coordMatch.Groups[2].Value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double pLon) &&
-                double.IsFinite(pLat) && double.IsFinite(pLon))
+            if (!isSecondPass)
             {
-                var (ok, msg) = PlanetaryNav.SetTarget(pLat, pLon, "Voice Target");
-                string summary = ok ? $"Surface target locked. {PlanetaryNav.BuildVoiceStatusSummary()}" : msg;
-                return (true, RedactForDisplayIfPrivacyActive(summary));
+                var coordMatch = CoordinateNavRegex().Match(rawPrompt);
+                if (coordMatch.Success &&
+                    double.TryParse(coordMatch.Groups[1].Value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double pLat) &&
+                    double.TryParse(coordMatch.Groups[2].Value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double pLon) &&
+                    double.IsFinite(pLat) && double.IsFinite(pLon))
+                {
+                    var (ok, msg) = PlanetaryNav.SetTarget(pLat, pLon, "Voice Target");
+                    string summary = ok ? $"Surface target locked. {PlanetaryNav.BuildVoiceStatusSummary()}" : msg;
+                    return (true, RedactForDisplayIfPrivacyActive(summary));
+                }
             }
 
             if (norm is "clear surface target" or "borrar destino de superficie" or "borrar coordenadas")
@@ -273,7 +277,7 @@ public sealed partial class AiCopilotService
             norm is "carrier upkeep" or "carrier runway" or "mantenimiento del portanaves" or "mantenimiento portanaves"
                 or "carrier orders" or "ordenes del portanaves")
         {
-            if (hideCreditsDesktop)
+            if (hideCarrierDesktop || hideCreditsDesktop)
                 return (true, $"Carrier upkeep: {StreamerPrivacyService.RedactedTag}");
             return (true, RedactForDisplayIfPrivacyActive(CarrierAnalytics.BuildVoiceSummary()));
         }
@@ -299,6 +303,8 @@ public sealed partial class AiCopilotService
         if (FieldNotes is not null &&
             norm is "list field notes" or "field notes" or "notas de campo" or "mis notas")
         {
+            if (hideLocDesktop)
+                return (true, $"Field notes location hidden ({StreamerPrivacyService.RedactedTag}).");
             return (true, RedactForDisplayIfPrivacyActive(FieldNotes.BuildVoiceSummary()));
         }
 
@@ -413,7 +419,7 @@ public sealed partial class AiCopilotService
         }
 
         if (CombatPostMortem is not null &&
-            norm is "post mortem" or "post-mortem" or "postmortem" or "combat report" or "informe combate" or "informe post mortem")
+            norm is "post mortem" or "postmortem" or "combat report" or "informe combate" or "informe post mortem")
         {
             var pmSnap = CombatPostMortem.GetSnapshot(hideSensitiveLocation: hideLocDesktop, language: cfg.InterfaceLanguage, hideTargetsAndCmdr: hideTargetsDesktop);
             return (true, pmSnap.Summary);
@@ -433,7 +439,7 @@ public sealed partial class AiCopilotService
         }
 
         if (RebuyAudit is not null &&
-            norm is "at risk" or "capital en riesgo" or "en riesgo" or "at-risk capital")
+            norm is "at risk" or "capital en riesgo" or "en riesgo" or "at risk capital")
         {
             if (hideCreditsDesktop)
                 return (true, $"At-Risk Capital: {StreamerPrivacyService.RedactedTag}");
@@ -458,7 +464,7 @@ public sealed partial class AiCopilotService
             return (true, StationQuickFlipEvaluator.Evaluate(s, cfg.InterfaceLanguage, hideSensitiveLocation: hideLocDesktop).Summary);
         }
 
-        if (norm is "pad size" or "tamaño pista" or "tamano pista" or "outpost")
+        if (norm is "pad size" or "tamano pista" or "outpost")
         {
             return (true, PadSizeGuardEvaluator.Evaluate(s, cfg.InterfaceLanguage, _spanshService.State.Snapshot, hideSensitiveLocation: hideLocDesktop).Summary);
         }
@@ -497,7 +503,7 @@ public sealed partial class AiCopilotService
             return (true, LoreRadar.GetSnapshot(hideLocDesktop, cfg.InterfaceLanguage).Summary);
         }
 
-        var farmMatch = FarmMaterialRegex().Match(rawPrompt);
+        var farmMatch = FarmMaterialRegex().Match(norm);
         if (farmMatch.Success)
         {
             var entry = MaterialFarmingCatalog.FindBestMatch(farmMatch.Groups[1].Value);
@@ -509,7 +515,7 @@ public sealed partial class AiCopilotService
             or "carburant" or "niveau de carburant" or "treibstoff" or "treibstoffstand"
             or "топливо" or "сколько топлива" or "combustivel" or "nivel de combustivel")
         {
-            if (s.FuelMax <= 0) return (false, "");
+            if (!double.IsFinite(s.FuelMax) || s.FuelMax <= 0 || !double.IsFinite(s.FuelMain)) return (false, "");
             double pct = Math.Clamp((s.FuelMain / s.FuelMax) * 100.0, 0, 100);
             return (true, string.Format(cult, ops["covasInstantFuel"], pct.ToString("0", cult), s.FuelMain.ToString("0.0", cult), s.FuelMax.ToString("0.0", cult)));
         }
@@ -519,6 +525,7 @@ public sealed partial class AiCopilotService
             or "coque" or "etat de la coque" or "hulle" or "hullenintegritat"
             or "корпус" or "целостность корпуса" or "integridade do casco")
         {
+            if (!double.IsFinite(s.HullHealth)) return (false, "");
             string shields = s.ShieldsUp ? ops["covasInstantShieldsOnline"] : ops["covasInstantShieldsOffline"];
             return (true, string.Format(cult, ops["covasInstantHull"], s.HullHealth.ToString("0", cult), shields));
         }
@@ -658,7 +665,7 @@ public sealed partial class AiCopilotService
             or "gravite" or "schwerkraft" or "гравитация" or "gravidade")
         {
             double? grav = s.ApproachBodyGravityG ?? s.Gravity;
-            if (!grav.HasValue || grav.Value <= 0)
+            if (!grav.HasValue || !double.IsFinite(grav.Value) || grav.Value <= 0)
                 return (true, ops["covasInstantNoGravity"]);
             return (true, string.Format(cult, ops["covasInstantGravity"], grav.Value.ToString("0.00", cult)));
         }
@@ -670,13 +677,15 @@ public sealed partial class AiCopilotService
         {
             if (s.ExobiologyTracker is not { } exo)
                 return (true, ops["covasInstantNoExo"]);
+            double curDist = double.IsFinite(exo.CurrentDistanceMeters) ? exo.CurrentDistanceMeters : 0;
+            double reqDist = double.IsFinite(exo.RequiredDistanceMeters) ? exo.RequiredDistanceMeters : 0;
             return (true, string.Format(
                 cult,
                 ops["covasInstantExo"],
                 exo.Species,
                 exo.SamplesCollected,
-                exo.CurrentDistanceMeters.ToString("0", cult),
-                exo.RequiredDistanceMeters.ToString("0", cult)));
+                curDist.ToString("0", cult),
+                reqDist.ToString("0", cult)));
         }
 
         // 5. Active alerts

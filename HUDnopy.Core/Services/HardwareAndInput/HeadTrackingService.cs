@@ -338,9 +338,11 @@ public sealed class HeadTrackingService : IDisposable
             }
             else if (!signalActive)
             {
-                statusText = guiPanelOpen
-                    ? $"UDP :{_boundPort} (idle) · GuiFocus #{ship.GuiFocus}"
-                    : $"UDP :{_boundPort} waiting";
+                statusText = _boundPort == 0
+                    ? (guiPanelOpen ? $"UDP bind error · GuiFocus #{ship.GuiFocus}" : "UDP bind error")
+                    : (guiPanelOpen
+                        ? $"UDP :{_boundPort} (idle) · GuiFocus #{ship.GuiFocus}"
+                        : $"UDP :{_boundPort} waiting");
             }
             else
             {
@@ -369,7 +371,7 @@ public sealed class HeadTrackingService : IDisposable
                 Math.Abs(next.Yaw - prev.Yaw) >= 1.5 ||
                 Math.Abs(next.Pitch - prev.Pitch) >= 1.5;
             bool statusChanged = !string.Equals(next.StatusText, prev.StatusText, StringComparison.Ordinal) &&
-                                 (next.GuiPanelOpen || !next.SignalActive);
+                                 !next.SignalActive;
 
             if (next.Enabled != prev.Enabled ||
                 next.SignalActive != prev.SignalActive ||

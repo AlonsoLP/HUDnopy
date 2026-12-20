@@ -14,7 +14,6 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
-using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -215,7 +214,7 @@ public sealed partial class MobilePushNotificationService : IDisposable
         string carrierName = hideCarrier
             ? "Fleet Carrier"
             : (string.IsNullOrWhiteSpace(state.Carrier.Name) ? "Fleet Carrier" : $"{state.Carrier.Name} [{state.Carrier.Callsign}]");
-        string carrierSys = hideLocation ? StreamerPrivacyService.RedactedTag : state.Carrier.System;
+        string carrierSys = (hideLocation || hideCarrier) ? StreamerPrivacyService.RedactedTag : state.Carrier.System;
         string title = "⛽ Fleet Carrier Low Tritium";
         string body = $"{carrierName} in {carrierSys}: Tritium depot at {fuel} t (threshold {threshold} t).";
 
@@ -247,9 +246,11 @@ public sealed partial class MobilePushNotificationService : IDisposable
         if (!cfg.EnableMobilePush || !cfg.PushOnBgsAlert)
             return;
 
+        var (hideLocation, _, _) = GetGlobalPrivacyFlags();
+        string displaySys = hideLocation ? StreamerPrivacyService.RedactedTag : item.SystemName;
         string states = string.Join(" / ", new[] { item.State, item.ActiveStates, item.PendingStates }
             .Where(static s => !string.IsNullOrWhiteSpace(s) && !s.Equals("None", StringComparison.OrdinalIgnoreCase)));
-        _ = SendPushAsync("⚔️ EliteBGS Conflict Alert", $"{item.FactionName} in {item.SystemName} ({item.InfluenceDisplay}) — {states}", "default");
+        _ = SendPushAsync("⚔️ EliteBGS Conflict Alert", $"{item.FactionName} in {displaySys} ({item.InfluenceDisplay}) — {states}", "default");
     }
 
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
@@ -282,8 +283,9 @@ public sealed partial class MobilePushNotificationService : IDisposable
             string rawDest = JsonElementExtensions.GetStr(gameEvent.Data, "SystemName")
                 ?? JsonElementExtensions.GetStr(gameEvent.Data, "StarSystem")
                 ?? state.CurrentSystem;
-            string dest = hideLocation ? StreamerPrivacyService.RedactedTag : rawDest;
-            string curSys = hideLocation ? StreamerPrivacyService.RedactedTag : state.CurrentSystem;
+            bool maskCarrierLoc = hideLocation || hideCarrier;
+            string dest = maskCarrierLoc ? StreamerPrivacyService.RedactedTag : rawDest;
+            string curSys = maskCarrierLoc ? StreamerPrivacyService.RedactedTag : state.CurrentSystem;
 
             if (gameEvent.EventType == "CarrierJumpCancelled")
                 _ = SendPushAsync("🚫 Carrier Jump Cancelled", $"{carrier} jump cancelled in {curSys}.", "default");
@@ -412,19 +414,28 @@ public sealed partial class MobilePushNotificationService : IDisposable
                     tgToken = _configService.Current.PushTelegramBotToken;
                     tgChatId = _configService.Current.PushTelegramChatId;
                 }
-                if (stillEnabled)
+                if (!stillEnabled)
                 {
-                    if (!TryValidateTelegram(tgToken, tgChatId, out string tgErr))
+                    if (results.Count == 0)
+                        return (false, "Mobile push is disabled.");
+                }
+                else
+                {
+                    bool stillHasTelegram = !string.IsNullOrWhiteSpace(tgToken) || !string.IsNullOrWhiteSpace(tgChatId);
+                    if (stillHasTelegram)
                     {
-                        results.Add(string.IsNullOrEmpty(tgErr) ? "Telegram configuration incomplete." : tgErr);
-                        anyFailure = true;
-                    }
-                    else
-                    {
-                        var (ok, msg) = await SendTelegramAsync(tgToken.Trim(), tgChatId.Trim(), title, body, effectiveCt).ConfigureAwait(false);
-                        if (ok) anySuccess = true;
-                        else anyFailure = true;
-                        results.Add(msg);
+                        if (!TryValidateTelegram(tgToken, tgChatId, out string tgErr))
+                        {
+                            results.Add(string.IsNullOrEmpty(tgErr) ? "Telegram configuration incomplete." : tgErr);
+                            anyFailure = true;
+                        }
+                        else
+                        {
+                            var (ok, msg) = await SendTelegramAsync(tgToken.Trim(), tgChatId.Trim(), title, body, effectiveCt).ConfigureAwait(false);
+                            if (ok) anySuccess = true;
+                            else anyFailure = true;
+                            results.Add(msg);
+                        }
                     }
                 }
             }
@@ -487,7 +498,7 @@ public sealed partial class MobilePushNotificationService : IDisposable
             if (res.StatusCode == HttpStatusCode.TooManyRequests || res.StatusCode == HttpStatusCode.ServiceUnavailable)
             {
                 TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(res, TimeSpan.FromMinutes(2)) ?? TimeSpan.FromSeconds(15);
-                Interlocked.Exchange(ref _ntfyCooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+                CommunitySyncHelpers.ExtendCooldownUntil(ref _ntfyCooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
             }
             if (!res.IsSuccessStatusCode)
                 return (false, $"ntfy HTTP {(int)res.StatusCode}");
@@ -528,7 +539,12 @@ public sealed partial class MobilePushNotificationService : IDisposable
             var uri = new UriBuilder(Uri.UriSchemeHttps, TelegramHost, 443, $"bot{botToken}/sendMessage").Uri;
             string combinedText = $"{title}\n{body}";
             if (combinedText.Length > 4096)
-                combinedText = combinedText[..4096];
+            {
+                int cut = 4096;
+                if (char.IsHighSurrogate(combinedText[cut - 1]))
+                    cut--;
+                combinedText = combinedText[..cut];
+            }
 
             string payloadJson = JsonSerializer.Serialize(new
             {
@@ -542,7 +558,7 @@ public sealed partial class MobilePushNotificationService : IDisposable
             if (res.StatusCode == HttpStatusCode.TooManyRequests || res.StatusCode == HttpStatusCode.ServiceUnavailable)
             {
                 TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(res, TimeSpan.FromMinutes(2)) ?? TimeSpan.FromSeconds(15);
-                Interlocked.Exchange(ref _telegramCooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+                CommunitySyncHelpers.ExtendCooldownUntil(ref _telegramCooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
             }
             if (!res.IsSuccessStatusCode)
                 return (false, $"Telegram HTTP {(int)res.StatusCode}");

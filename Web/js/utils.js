@@ -52,7 +52,7 @@ export function safeHttpsUrl(raw) {
 
 export function safeCsvCell(value) {
   const s = String(value ?? '');
-  const guarded = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  const guarded = /^(?:[\t\r\n]|\s*[=+\-@])/.test(s) ? `'${s}` : s;
   return `"${guarded.replace(/"/g, '""')}"`;
 }
 
@@ -147,6 +147,26 @@ export function switchTab(tabId, btn) {
   updateSectionTabs();
 }
 
+export function navigateToTabSection(tabId, sectionKey) {
+  const tabBtn = document.querySelector(`nav.tabs button[data-arg="${tabId}"]`);
+  if (tabBtn) switchTab(tabId, tabBtn);
+  else {
+    document.querySelectorAll('.tab-view').forEach(el => el.classList.remove('active'));
+    const tabEl = document.getElementById('tab-' + tabId);
+    if (tabEl) tabEl.classList.add('active');
+  }
+  if (!sectionKey) {
+    updateSectionTabs();
+    return;
+  }
+  const sec = document.querySelector(`#tab-${tabId} .module-section[data-section-key="${sectionKey}"]`);
+  if (sec) {
+    state.activeSectionByTab.set(`tab-${tabId}`, sec.dataset.sectionTitle || null);
+    document.querySelectorAll(`#tab-${tabId} .module-section`).forEach(s => s.classList.toggle('active', s === sec));
+  }
+  updateSectionTabs();
+}
+
 
 export function updateSectionTabs() {
   const activeTab = document.querySelector('.tab-view.active');
@@ -205,17 +225,17 @@ export function showToast(msg) {
 export function renderTableRows(tableBodyId, items, columns, emptyText) {
   const body = document.getElementById(tableBodyId);
   if (!body) return;
-  body.replaceChildren();
   if (!items.length) {
     const row = document.createElement('tr');
     const cell = document.createElement('td');
     cell.colSpan = columns.length;
     cell.textContent = emptyText;
     row.append(cell);
-    body.append(row);
+    body.replaceChildren(row);
     return;
   }
 
+  const frag = document.createDocumentFragment();
   for (const [index, item] of items.entries()) {
     const row = document.createElement('tr');
     for (const column of columns) {
@@ -224,8 +244,9 @@ export function renderTableRows(tableBodyId, items, columns, emptyText) {
       cell.textContent = value === null || value === undefined || value === '' ? '—' : String(value);
       row.append(cell);
     }
-    body.append(row);
+    frag.append(row);
   }
+  body.replaceChildren(frag);
 }
 
 
@@ -252,8 +273,10 @@ export function updateFilterCategories(id, entries) {
     if (!categories.has(key)) categories.set(key, label || '—');
   });
   if (selected && !categories.has(selected) && oldLabel) categories.set(selected, oldLabel);
-  const options = [['', state.materialTranslations.allCategories], ...Array.from(categories)
-    .sort((a, b) => a[1].localeCompare(b[1], state.sectionLanguage))];
+  const allLabel = (state.materialTranslations && state.materialTranslations.allCategories) || 'All categories';
+  const locale = state.sectionLanguage || undefined;
+  const options = [['', allLabel], ...Array.from(categories)
+    .sort((a, b) => a[1].localeCompare(b[1], locale))];
   if (select.options.length === options.length &&
     options.every(([value, label], index) => select.options[index].value === value && select.options[index].textContent === label))
     return;
@@ -262,12 +285,16 @@ export function updateFilterCategories(id, entries) {
 }
 
 
-export async function postWebJson(url, payload) {
+export async function postWebJson(url, payload, opts = {}) {
+  const timeoutMs = Number.isFinite(opts?.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 20000;
+  const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ac ? setTimeout(() => ac.abort(), timeoutMs) : null;
   try {
     const resp = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload ?? {})
+      body: JSON.stringify(payload ?? {}),
+      signal: ac ? ac.signal : undefined
     });
     if (resp.status === 401) {
       location.replace('/login');
@@ -275,29 +302,51 @@ export async function postWebJson(url, payload) {
     }
     let data = null;
     try {
-      data = await resp.json();
+      const parsed = await resp.json();
+      data = (parsed && typeof parsed === 'object') ? parsed : { ok: resp.ok, success: resp.ok };
     } catch {
       data = { ok: false, success: false, message: `HTTP ${resp.status}` };
     }
     if (!resp.ok) {
-      showToast(`⚠ ${data?.message || ('HTTP ' + resp.status)}`);
+      if (!opts?.silent)
+        showToast(`⚠ ${data?.message || ('HTTP ' + resp.status)}`);
+    } else if (!opts?.silent && (data.success === false || data.ok === false) && data.message) {
+      showToast(`⚠ ${data.message}`);
     }
     return data;
   } catch (err) {
-    const msg = err && err.message ? err.message : String(err);
-    showToast(`⚠ ${msg}`);
+    const isAbort = err && err.name === 'AbortError';
+    const msg = isAbort ? 'Request timed out.' : (err && err.message ? err.message : String(err));
+    if (!opts?.silent)
+      showToast(`⚠ ${msg}`);
     return { ok: false, success: false, message: msg };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
 
+export function isRedactedValue(value) {
+  const s = String(value ?? '').trim();
+  return !s || s === '—' || s === '---' || s === '[HIDDEN]' || s === '[REDACTED]';
+}
+
 export function openWebInaraCurrentSystem() {
   const sys = state.lastPayload?.state?.CurrentSystem;
-  if (!sys) return;
+  if (isRedactedValue(sys)) return;
   window.open(`https://inara.cz/elite/starsystem/?search=${encodeURIComponent(sys)}`, '_blank', 'noopener,noreferrer');
 }
 
+const _tableQueryAborts = new Map();
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    for (const ac of _tableQueryAborts.values()) {
+      try { ac.abort(); } catch { }
+    }
+    _tableQueryAborts.clear();
+  });
+}
 
 export async function runWebTableQuery(url, statusId, tbodyId, loadingText, itemsKey, rowBuilder, statusFormatter) {
   const status = document.getElementById(statusId);
@@ -305,10 +354,21 @@ export async function runWebTableQuery(url, statusId, tbodyId, loadingText, item
   const seqKey = tbodyId || statusId;
   const mySeq = (state.webTableQuerySeqByTarget.get(seqKey) || 0) + 1;
   state.webTableQuerySeqByTarget.set(seqKey, mySeq);
+  const prevAbort = _tableQueryAborts.get(seqKey);
+  if (prevAbort) {
+    try { prevAbort.abort(); } catch { }
+  }
+  const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  if (ac) _tableQueryAborts.set(seqKey, ac);
+  const timeoutTimer = ac ? setTimeout(() => { try { ac.abort(); } catch { } }, 20000) : null;
   if (status) status.textContent = loadingText;
-  if (tbody) tbody.replaceChildren();
+  if (tbody) {
+    tbody.replaceChildren();
+    const wrapInit = tbody.closest('.table-scroll');
+    if (wrapInit) wrapInit.hidden = true;
+  }
   try {
-    const resp = await fetch(url);
+    const resp = await fetch(url, ac ? { signal: ac.signal } : undefined);
     const data = await safeReadJson(resp);
     if (state.webTableQuerySeqByTarget.get(seqKey) !== mySeq) return null;
     if (!resp.ok) {
@@ -318,6 +378,17 @@ export async function runWebTableQuery(url, statusId, tbodyId, loadingText, item
       return null;
     }
     if (!data) return null;
+    if (data.success === false || data.ok === false) {
+      const errMsg = data.message || 'Request blocked or failed.';
+      if (status) status.textContent = `⚠ ${errMsg}`;
+      showToast(`⚠ ${errMsg}`);
+      if (tbody) {
+        tbody.replaceChildren();
+        const wrapErr = tbody.closest('.table-scroll');
+        if (wrapErr) wrapErr.hidden = true;
+      }
+      return data;
+    }
     if (status) status.textContent = statusFormatter ? statusFormatter(data) : (data.message || '');
     const items = data[itemsKey];
     if (tbody && Array.isArray(items)) {
@@ -332,9 +403,14 @@ export async function runWebTableQuery(url, statusId, tbodyId, loadingText, item
     return data;
   } catch (err) {
     if (state.webTableQuerySeqByTarget.get(seqKey) !== mySeq) return null;
-    if (status) status.textContent = `⚠ ${String(err)}`;
-    showToast(`⚠ ${String(err)}`);
+    const isAbort = err && err.name === 'AbortError';
+    const msg = isAbort ? 'Request timed out.' : String(err);
+    if (status) status.textContent = `⚠ ${msg}`;
+    showToast(`⚠ ${msg}`);
     return null;
+  } finally {
+    if (timeoutTimer) clearTimeout(timeoutTimer);
+    if (ac && _tableQueryAborts.get(seqKey) === ac) _tableQueryAborts.delete(seqKey);
   }
 }
 
@@ -469,10 +545,30 @@ export function initWebInputConstraints() {
 }
 
 
-export function copyWebQuickText(text) {
+export function copyWebQuickText(text, customToast, silent = false) {
   if (!text) return;
+  const okMsg = customToast || `✓ 📋 ${text}`;
+  const notifyOk = () => { if (!silent) showToast(okMsg); };
+  const notifyErr = () => { if (!silent) showToast('⚠ Clipboard unavailable'); };
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).then(() => showToast(`✓ 📋 ${text}`)).catch(() => { });
+    navigator.clipboard.writeText(text)
+      .then(notifyOk)
+      .catch(notifyErr);
+    return;
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = String(text);
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand && document.execCommand('copy');
+    ta.remove();
+    if (ok) notifyOk();
+    else notifyErr();
+  } catch {
+    notifyErr();
   }
 }
 

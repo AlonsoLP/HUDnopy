@@ -16,6 +16,18 @@ using HUDnopy.Models;
 namespace HUDnopy.Services;
 
 /// <summary>
+/// Immutable snapshot of Streamer Privacy settings captured under <see cref="ConfigService.StateSyncRoot"/>.
+/// </summary>
+public readonly record struct StreamerPrivacySettings(
+    bool Enabled,
+    string Scope,
+    bool HideLocation,
+    bool HideCarrier,
+    bool HideTargetsAndCmdr,
+    bool HideCredits,
+    bool RedactAlertsAndTts);
+
+/// <summary>
 /// Masks sensitive commander, location, Fleet Carrier, target, and credit fields at DTO/UI projection
 /// time (either globally across Desktop + Web + OBS + TTS, or strictly on the OBS overlay).
 /// </summary>
@@ -25,7 +37,11 @@ public sealed class StreamerPrivacyService
     public const string MaskedCallsign = "XXX-XXX";
     public const string MaskedCmdr = "CMDR [HIDDEN]";
 
+    private sealed record SanitizedCacheEntry(ShipState Source, StreamerPrivacySettings Settings, ShipState Masked);
+
     private readonly ConfigService _configService;
+    private readonly Lock _cacheLock = new();
+    private readonly Dictionary<string, SanitizedCacheEntry> _sanitizedCache = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Raised outside locks whenever Streamer Privacy settings are toggled or updated.</summary>
     public event Action? PrivacyChanged;
@@ -41,57 +57,91 @@ public sealed class StreamerPrivacyService
             : "global";
 
     /// <summary>
+    /// Captures a thread-safe <see cref="StreamerPrivacySettings"/> snapshot with a single lock acquisition.
+    /// </summary>
+    public StreamerPrivacySettings GetSettingsSnapshot()
+    {
+        lock (ConfigService.StateSyncRoot)
+            return CaptureSettings(_configService.Current);
+    }
+
+    /// <summary>
     /// Captures a thread-safe snapshot of current Streamer Privacy flags.
     /// </summary>
     public (bool Enabled, string Scope, bool HideLocation, bool HideCarrier, bool HideTargetsAndCmdr, bool HideCredits, bool RedactAlertsAndTts) GetSettings()
     {
-        lock (ConfigService.StateSyncRoot)
-        {
-            var cfg = _configService.Current;
-            return (
-                cfg.StreamerPrivacyEnabled,
-                NormalizeScope(cfg.StreamerPrivacyScope),
-                cfg.StreamerPrivacyHideLocation,
-                cfg.StreamerPrivacyHideCarrier,
-                cfg.StreamerPrivacyHideTargetsAndCmdr,
-                cfg.StreamerPrivacyHideCredits,
-                cfg.StreamerPrivacyRedactAlertsAndTts);
-        }
+        var s = GetSettingsSnapshot();
+        return (s.Enabled, s.Scope, s.HideLocation, s.HideCarrier, s.HideTargetsAndCmdr, s.HideCredits, s.RedactAlertsAndTts);
+    }
+
+    /// <summary>
+    /// Captures an immutable settings snapshot from <paramref name="cfg"/> (call under <see cref="ConfigService.StateSyncRoot"/>).
+    /// </summary>
+    public static StreamerPrivacySettings CaptureSettings(AppConfig cfg)
+    {
+        ArgumentNullException.ThrowIfNull(cfg);
+        return new StreamerPrivacySettings(
+            cfg.StreamerPrivacyEnabled,
+            NormalizeScope(cfg.StreamerPrivacyScope),
+            cfg.StreamerPrivacyHideLocation,
+            cfg.StreamerPrivacyHideCarrier,
+            cfg.StreamerPrivacyHideTargetsAndCmdr,
+            cfg.StreamerPrivacyHideCredits,
+            cfg.StreamerPrivacyRedactAlertsAndTts);
+    }
+
+    /// <summary>
+    /// Returns true when the provided <paramref name="settings"/> require redaction for <paramref name="surface"/>.
+    /// </summary>
+    public static bool ShouldRedact(StreamerPrivacySettings settings, string surface)
+    {
+        if (!settings.Enabled)
+            return false;
+
+        if (string.Equals(settings.Scope, "obs-only", StringComparison.Ordinal))
+            return string.Equals(surface, "obs", StringComparison.OrdinalIgnoreCase);
+
+        if (string.Equals(surface, "alert", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(surface, "tts", StringComparison.OrdinalIgnoreCase))
+            return settings.RedactAlertsAndTts;
+
+        return true;
     }
 
     /// <summary>
     /// Returns true when Streamer Privacy should mask data for the requested <paramref name="surface"/>
     /// (<c>"desktop"</c>, <c>"web"</c>, <c>"obs"</c>, <c>"alert"</c>, or <c>"tts"</c>).
     /// </summary>
-    public bool IsActiveForSurface(string surface)
-    {
-        var (enabled, scope, _, _, _, _, redactAlertsAndTts) = GetSettings();
-        if (!enabled)
-            return false;
-
-        if (string.Equals(scope, "obs-only", StringComparison.Ordinal))
-            return string.Equals(surface, "obs", StringComparison.OrdinalIgnoreCase);
-
-        if (string.Equals(surface, "alert", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(surface, "tts", StringComparison.OrdinalIgnoreCase))
-            return redactAlertsAndTts;
-
-        return true;
-    }
+    public bool IsActiveForSurface(string surface) =>
+        ShouldRedact(GetSettingsSnapshot(), surface);
 
     /// <summary>
-    /// Returns either <paramref name="source"/> unchanged (zero allocation when inactive) or a deep-cloned
-    /// <see cref="ShipState"/> snapshot with configured fields masked for <paramref name="surface"/>.
+    /// Returns either <paramref name="source"/> unchanged (zero allocation when inactive) or a cached
+    /// deep-cloned <see cref="ShipState"/> snapshot with configured fields masked for <paramref name="surface"/>.
     /// </summary>
     public ShipState CreateSanitizedSnapshot(ShipState source, string surface)
     {
         ArgumentNullException.ThrowIfNull(source);
+        return CreateSanitizedSnapshot(source, GetSettingsSnapshot(), surface);
+    }
 
-        var (enabled, scope, hideLocation, hideCarrier, hideTargetsAndCmdr, hideCredits, _) = GetSettings();
-        if (!enabled)
+    /// <summary>
+    /// Returns either <paramref name="source"/> unchanged (zero allocation when inactive) or a cached
+    /// deep-cloned <see cref="ShipState"/> snapshot masked using pre-captured <paramref name="settings"/>.
+    /// </summary>
+    public ShipState CreateSanitizedSnapshot(ShipState source, StreamerPrivacySettings settings, string surface)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+
+        bool hideLocation = settings.HideLocation;
+        bool hideCarrier = settings.HideCarrier;
+        bool hideTargetsAndCmdr = settings.HideTargetsAndCmdr;
+        bool hideCredits = settings.HideCredits;
+
+        if (!settings.Enabled)
             return source;
 
-        if (string.Equals(scope, "obs-only", StringComparison.Ordinal) &&
+        if (string.Equals(settings.Scope, "obs-only", StringComparison.Ordinal) &&
             !string.Equals(surface, "obs", StringComparison.OrdinalIgnoreCase))
         {
             return source;
@@ -99,6 +149,16 @@ public sealed class StreamerPrivacyService
 
         if (!hideLocation && !hideCarrier && !hideTargetsAndCmdr && !hideCredits)
             return source;
+
+        lock (_cacheLock)
+        {
+            if (_sanitizedCache.TryGetValue(surface, out var cached) &&
+                ReferenceEquals(cached.Source, source) &&
+                cached.Settings == settings)
+            {
+                return cached.Masked;
+            }
+        }
 
         var masked = source.Snapshot();
 
@@ -124,6 +184,9 @@ public sealed class StreamerPrivacyService
 
             if (source.SystemFactions.Count > 0)
                 masked.SystemFactions = new List<SystemFactionItem>();
+
+            if (source.WatchedBgsFactions.Count > 0)
+                masked.WatchedBgsFactions = new List<EliteBgsFactionWatchItem>();
 
             if (source.NearestDssaCarriers.Count > 0)
                 masked.NearestDssaCarriers = new List<DssaCarrierItem>();
@@ -200,7 +263,17 @@ public sealed class StreamerPrivacyService
                 for (int i = 0; i < source.ExplorationBodies.Count; i++)
                 {
                     var bCopy = source.ExplorationBodies[i].Snapshot();
+                    bCopy.SystemName = RedactedTag;
                     bCopy.BodyName = $"Body #{i + 1} {RedactedTag}";
+                    if (bCopy.Stations.Count > 0)
+                        bCopy.Stations = new List<string>();
+                    if (bCopy.Rings.Count > 0)
+                    {
+                        for (int rIdx = 0; rIdx < bCopy.Rings.Count; rIdx++)
+                        {
+                            bCopy.Rings[rIdx].Name = $"Ring #{rIdx + 1} {RedactedTag}";
+                        }
+                    }
                     hiddenBodies.Add(bCopy);
                 }
                 masked.ExplorationBodies = hiddenBodies;
@@ -273,6 +346,40 @@ public sealed class StreamerPrivacyService
             masked.CarrierMaterialsStation = RedactedTag;
         }
 
+        if (hideCarrier)
+        {
+            if (source.CarrierCargo.Count > 0)
+                masked.CarrierCargo = new List<CarrierCargoItem>();
+            if (source.CarrierMarketOrders.Count > 0)
+                masked.CarrierMarketOrders = new List<CarrierMarketOrderItem>();
+        }
+        else
+        {
+            if (hideLocation && source.CarrierCargo.Count > 0)
+            {
+                var hiddenCargo = new List<CarrierCargoItem>(source.CarrierCargo.Count);
+                foreach (var item in source.CarrierCargo)
+                {
+                    var copy = item.Snapshot();
+                    if (!string.IsNullOrWhiteSpace(copy.OriginSystem))
+                        copy.OriginSystem = RedactedTag;
+                    hiddenCargo.Add(copy);
+                }
+                masked.CarrierCargo = hiddenCargo;
+            }
+            if (hideCredits && source.CarrierMarketOrders.Count > 0)
+            {
+                var hiddenOrders = new List<CarrierMarketOrderItem>(source.CarrierMarketOrders.Count);
+                foreach (var order in source.CarrierMarketOrders)
+                {
+                    var copy = order.Snapshot();
+                    copy.Price = 0;
+                    hiddenOrders.Add(copy);
+                }
+                masked.CarrierMarketOrders = hiddenOrders;
+            }
+        }
+
         if (hideCarrier && source.Carrier is not null)
         {
             var carrier = source.Carrier.Snapshot();
@@ -340,7 +447,7 @@ public sealed class StreamerPrivacyService
             {
                 var evCopy = ev.Snapshot();
                 if (!string.IsNullOrWhiteSpace(evCopy.Summary))
-                    evCopy.Summary = RedactFreeText(evCopy.Summary, source, surface);
+                    evCopy.Summary = RedactFreeText(evCopy.Summary, source, settings, surface);
 
                 if (evCopy.SummaryArguments is { Length: > 0 } rawArgs)
                 {
@@ -348,7 +455,7 @@ public sealed class StreamerPrivacyService
                     for (int i = 0; i < rawArgs.Length; i++)
                     {
                         argsCopy[i] = rawArgs[i] is string strArg
-                            ? RedactFreeText(strArg, source, surface)
+                            ? RedactFreeText(strArg, source, settings, surface)
                             : rawArgs[i];
                     }
                     evCopy.SummaryArguments = argsCopy;
@@ -358,6 +465,9 @@ public sealed class StreamerPrivacyService
             masked.RecentEvents = hiddenEvents;
         }
 
+        lock (_cacheLock)
+            _sanitizedCache[surface] = new SanitizedCacheEntry(source, settings, masked);
+
         return masked;
     }
 
@@ -365,26 +475,24 @@ public sealed class StreamerPrivacyService
     /// Redacts active system, station, body, commander, and fleet carrier strings inside free-form
     /// alert or speech text when Streamer Privacy is active for <paramref name="surface"/>.
     /// </summary>
-    public string RedactFreeText(string? text, ShipState? rawState, string surface)
+    public string RedactFreeText(string? text, ShipState? rawState, string surface) =>
+        RedactFreeText(text, rawState, GetSettingsSnapshot(), surface);
+
+    /// <summary>
+    /// Redacts active system, station, body, commander, and fleet carrier strings inside free-form
+    /// text using a pre-captured <see cref="StreamerPrivacySettings"/> snapshot.
+    /// </summary>
+    public static string RedactFreeText(string? text, ShipState? rawState, StreamerPrivacySettings settings, string surface = "web")
     {
         if (string.IsNullOrWhiteSpace(text) || rawState is null)
             return text ?? "";
 
-        var (enabled, scope, hideLocation, hideCarrier, hideTargetsAndCmdr, _, redactAlertsAndTts) = GetSettings();
-        if (!enabled)
+        if (!ShouldRedact(settings, surface))
             return text;
 
-        if (string.Equals(scope, "obs-only", StringComparison.Ordinal))
-        {
-            if (!string.Equals(surface, "obs", StringComparison.OrdinalIgnoreCase))
-                return text;
-        }
-        else if ((string.Equals(surface, "alert", StringComparison.OrdinalIgnoreCase) ||
-                  string.Equals(surface, "tts", StringComparison.OrdinalIgnoreCase)) &&
-                 !redactAlertsAndTts)
-        {
-            return text;
-        }
+        bool hideLocation = settings.HideLocation;
+        bool hideCarrier = settings.HideCarrier;
+        bool hideTargetsAndCmdr = settings.HideTargetsAndCmdr;
 
         string replacement = string.Equals(surface, "tts", StringComparison.OrdinalIgnoreCase)
             ? "redacted"
@@ -415,9 +523,17 @@ public sealed class StreamerPrivacyService
             AddToken(tokens, rawState.BodyName);
             AddToken(tokens, rawState.ApproachBodyName);
             AddToken(tokens, rawState.StationName);
+            AddToken(tokens, rawState.AssignedLandingStation);
             AddToken(tokens, rawState.CurrentSystem);
             AddToken(tokens, rawState.DestinationSystem);
+            AddToken(tokens, rawState.DestinationName);
+            AddToken(tokens, rawState.DestinationBody);
             AddToken(tokens, rawState.JumpTargetSystem);
+            if (rawState.Carrier is not null)
+            {
+                AddToken(tokens, rawState.Carrier.System);
+                AddToken(tokens, rawState.Carrier.Body);
+            }
         }
 
         if (hideCarrier && rawState.Carrier is not null)
@@ -457,8 +573,17 @@ public sealed class StreamerPrivacyService
         }
 
         _configService.Save();
-        PrivacyChanged?.Invoke();
+        RaisePrivacyChanged();
         return next;
+    }
+
+    private void RaisePrivacyChanged()
+    {
+        foreach (var h in Delegate.EnumerateInvocationList(PrivacyChanged))
+        {
+            try { h(); }
+            catch (Exception ex) { AppDiagnosticsLogger.Error("StreamerPrivacy", "PrivacyChanged subscriber failed.", ex); }
+        }
     }
 
     /// <summary>
@@ -493,7 +618,7 @@ public sealed class StreamerPrivacyService
         }
 
         _configService.Save();
-        PrivacyChanged?.Invoke();
+        RaisePrivacyChanged();
     }
 
     private static string ReplaceSensitiveToken(string input, string? token, string replacement)

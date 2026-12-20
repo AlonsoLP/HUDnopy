@@ -81,7 +81,7 @@ public sealed record RouteFeederItem(
     string? StarClass = null)
 {
     public string StatusDisplay => Completed ? "✓" : "○";
-    public string DistanceDisplay => DistanceLy > 0
+    public string DistanceDisplay => double.IsFinite(DistanceLy) && DistanceLy > 0
         ? $"{DistanceLy.ToString("0.0", CultureInfo.InvariantCulture)} Ly"
         : "—";
 }

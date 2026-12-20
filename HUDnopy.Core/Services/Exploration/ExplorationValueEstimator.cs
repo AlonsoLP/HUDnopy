@@ -27,6 +27,9 @@ internal static class ExplorationValueEstimator
         string? language = null,
         bool updateInsights = true)
     {
+        if (body is null)
+            return;
+
         body.EstimatedCredits = null;
         body.RewardEstimateBasis = "";
         if (updateInsights)
@@ -35,7 +38,7 @@ internal static class ExplorationValueEstimator
         if (!TryGetBaseValue(body, out double baseValue))
             return;
 
-        bool isPlanet = !string.IsNullOrWhiteSpace(body.PlanetClass);
+        bool isPlanet = string.IsNullOrWhiteSpace(body.StarType) && !string.IsNullOrWhiteSpace(body.PlanetClass);
         bool isFirstDiscovery = body.WasDiscovered == false;
         double estimate = baseValue;
         string basis = "Valor base estimado";
@@ -68,7 +71,9 @@ internal static class ExplorationValueEstimator
             }
             else if (body.WasMapped == null)
             {
-                basis += "; mapeo sin clasificar";
+                basis = isFirstDiscovery
+                    ? "Primer descubrimiento (x2,6); mapeo sin clasificar"
+                    : basis + "; mapeo sin clasificar";
             }
         }
         else if (isFirstDiscovery)
@@ -86,7 +91,7 @@ internal static class ExplorationValueEstimator
         if (isFirstDiscovery)
             estimate *= isPlanet ? 2.6 : 1.5;
 
-        if (!double.IsFinite(estimate) || estimate <= 0 || estimate > long.MaxValue)
+        if (!double.IsFinite(estimate) || estimate <= 0 || estimate >= (double)long.MaxValue)
             return;
 
         body.EstimatedCredits = (long)Math.Round(estimate, MidpointRounding.AwayFromZero);
@@ -101,7 +106,7 @@ internal static class ExplorationValueEstimator
             if (body.StellarMass is not double sMass || !double.IsFinite(sMass) || sMass <= 0)
                 return false;
 
-            double k = body.StarType.ToUpperInvariant() switch
+            double k = body.StarType.Trim().ToUpperInvariant() switch
             {
                 "N" or "H" or "SUPERMASSIVEBLACKHOLE" => 22628,
                 "D" or "DA" or "DAB" or "DAO" or "DAZ" or "DAV" or "DB" or "DBZ" or
@@ -118,7 +123,7 @@ internal static class ExplorationValueEstimator
             mEarth <= 0)
             return false;
 
-        string planetClass = body.PlanetClass.Replace('_', ' ').Replace('-', ' ').ToLowerInvariant();
+        string planetClass = body.PlanetClass.Trim().Replace('_', ' ').Replace('-', ' ').ToLowerInvariant();
         bool terraformable = string.Equals(body.TerraformState, "Terraformable", StringComparison.OrdinalIgnoreCase) ||
                              string.Equals(body.TerraformState, "Candidate for terraforming", StringComparison.OrdinalIgnoreCase);
         double kPlanet = planetClass switch
@@ -129,7 +134,7 @@ internal static class ExplorationValueEstimator
             "sudarsky class ii gas giant" or "class ii gas giant" or "high metal content body" or "high metal content world" =>
                 9654 + (terraformable ? 100677 : 0),
             "water world" => 64831 + (terraformable ? 116295 : 0),
-            "earthlike body" or "earth like world" => 64831 + 116295,
+            "earthlike body" or "earth like body" or "earth like world" => 64831 + 116295,
             "icy body" or "rocky body" or "rocky ice body" or "rocky ice world" or
                 "water giant" or "water giant with life" or
                 "gas giant with water based life" or "gas giant with ammonia based life" or

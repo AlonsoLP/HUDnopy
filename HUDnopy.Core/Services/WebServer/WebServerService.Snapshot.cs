@@ -109,7 +109,11 @@ public partial class WebServerService
                     Task? pumpTask = null;
                     try
                     {
-                        var dto = HardwareTelemetrySnapshotBuilder.Build(_fileWatcher.State, _configService.Current);
+                        var (hwPrivacySettings, hwPrivacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
+                        var hwState = hwPrivacyActive && _streamerPrivacy is not null
+                            ? _streamerPrivacy.CreateSanitizedSnapshot(_fileWatcher.State, hwPrivacySettings, "web")
+                            : _fileWatcher.State;
+                        var dto = HardwareTelemetrySnapshotBuilder.Build(hwState, _configService.Current);
                         byte[] initialBytes = JsonSerializer.SerializeToUtf8Bytes(dto, CamelCaseJsonOptions);
                         await SendInitialBytesAsync(client, initialBytes, socketCts.Token).ConfigureAwait(false);
                         pumpTask = RunClientSendPumpAsync(id, client, socketCts.Token);
@@ -219,18 +223,22 @@ public partial class WebServerService
                         (access is not null && access.GetExpiry(sessionToken) is null))
                     {
                         if (_sockets.TryRemove(id, out _))
-                            ServerStatusChanged?.Invoke();
+                            RaiseServerStatusChanged();
                         client.CompleteOutbound();
                         await CloseReceivedWebSocketAsync(client, WebSocketCloseStatus.PolicyViolation, "Session revoked", CancellationToken.None).ConfigureAwait(false);
                         return;
                     }
 
-                    ServerStatusChanged?.Invoke();
-
                     Task? pumpTask = null;
                     try
                     {
-                        byte[] initialBytes = JsonSerializer.SerializeToUtf8Bytes(BuildFullPayload());
+                        ResumeRadioSpectrumTimerIfNeeded();
+                        RaiseServerStatusChanged();
+                        byte[]? cachedBytes = Volatile.Read(ref _lastBroadcastBytes);
+                        byte[] initialBytes = cachedBytes is not null &&
+                                              Volatile.Read(ref _lastBroadcastRevision) == Volatile.Read(ref _stateRevision)
+                            ? cachedBytes
+                            : JsonSerializer.SerializeToUtf8Bytes(BuildFullPayload());
                         await SendInitialBytesAsync(client, initialBytes, socketCts.Token).ConfigureAwait(false);
                         pumpTask = RunClientSendPumpAsync(id, client, socketCts.Token);
 
@@ -267,7 +275,11 @@ public partial class WebServerService
                             try { await Task.WhenAny(pumpTask, Task.Delay(500)).ConfigureAwait(false); } catch { }
                         }
                         if (_sockets.TryRemove(id, out _))
-                            ServerStatusChanged?.Invoke();
+                        {
+                            if (_sockets.IsEmpty)
+                                PauseRadioSpectrumTimerIfIdle();
+                            RaiseServerStatusChanged();
+                        }
                     }
                 }
                 finally
@@ -345,10 +357,11 @@ public partial class WebServerService
         if (cached is not null && string.Equals(cached.LoadoutJson, loadoutJson, StringComparison.Ordinal))
             return cached.Links;
 
+        var (edsyUrl, coriolisUrl) = ShipLoadoutExportService.BuildExportUrls(loadoutJson);
         object links = new
         {
-            edsyUrl = ShipLoadoutExportService.BuildEdsyUrl(loadoutJson),
-            coriolisUrl = ShipLoadoutExportService.BuildCoriolisUrl(loadoutJson)
+            edsyUrl,
+            coriolisUrl
         };
         Volatile.Write(ref _cachedLoadoutLinks, new LoadoutLinksCache(loadoutJson, links));
         return links;
@@ -501,30 +514,28 @@ public partial class WebServerService
         return rows;
     }
 
-    private List<UnifiedOnFootItem> GetCachedUnifiedOnFoot(ShipState state, IReadOnlyList<string> blueprints)
+    private List<UnifiedOnFootItem> GetCachedUnifiedOnFoot(ShipState state, IReadOnlyList<WishlistMaterialRow> wishlistRows)
     {
         var cached = Volatile.Read(ref _cachedUnifiedOnFoot);
         if (cached is not null &&
             ReferenceEquals(cached.Backpack, state.BackpackInventory) &&
             ReferenceEquals(cached.Locker, state.ShipLockerInventory) &&
-            BlueprintsEqual(cached.Blueprints, blueprints))
+            ReferenceEquals(cached.WishlistRows, wishlistRows))
         {
             return cached.Rows;
         }
 
-        var missingWishlist = EngineeringWishlistService
-            .Evaluate(blueprints, state)
+        var missingWishlist = wishlistRows
             .Where(static r => r.Missing > 0)
             .Select(static r => r.MaterialName)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        string[] blueprintCopy = blueprints.Count == 0 ? Array.Empty<string>() : blueprints.ToArray();
         var rows = UnifiedDataMerger.BuildUnifiedOnFootInventory(
             state.BackpackInventory,
             state.ShipLockerInventory,
             "all",
             missingWishlist);
-        Volatile.Write(ref _cachedUnifiedOnFoot, new UnifiedOnFootCache(state.BackpackInventory, state.ShipLockerInventory, blueprintCopy, rows));
+        Volatile.Write(ref _cachedUnifiedOnFoot, new UnifiedOnFootCache(state.BackpackInventory, state.ShipLockerInventory, wishlistRows, rows));
         return rows;
     }
 
@@ -550,22 +561,15 @@ public partial class WebServerService
         var lang = GetCachedLanguageBundle(language);
         var rawState = _fileWatcher.State;
         var privacy = _streamerPrivacy;
-        bool privacyActiveWeb = privacy?.IsActiveForSurface("web") == true;
-        var privacySettings = privacy?.GetSettings() ?? (false, "global", true, true, true, false, true);
-        bool privacyHideLocationWeb = privacyActiveWeb && privacySettings.HideLocation;
-        var state = privacy is not null ? privacy.CreateSanitizedSnapshot(rawState, "web") : rawState;
-        var bulkSalesTax = BulkSalesTaxEvaluator.Evaluate(rawState);
-        if (privacyActiveWeb && privacy is not null && bulkSalesTax.HasWarnings)
-        {
-            bulkSalesTax = bulkSalesTax with
-            {
-                StationName = privacy.RedactFreeText(bulkSalesTax.StationName, rawState, "web"),
-                Summary = privacy.RedactFreeText(bulkSalesTax.Summary, rawState, "web")
-            };
-        }
+        var (privacySettings, privacyActiveWeb, privacyHideLocationWeb, privacyHideCarrierWeb, privacyHideTargetsWeb, privacyHideCreditsWeb, _) = GetWebPrivacyFlags();
+        var state = privacy is not null ? privacy.CreateSanitizedSnapshot(rawState, privacySettings, "web") : rawState;
+        var bulkSalesTax = BulkSalesTaxEvaluator.Evaluate(rawState, hideSensitiveLocation: privacyHideLocationWeb);
         long deckRev = Volatile.Read(ref _deckConfigRevision);
         string[] blueprints = SnapshotBlueprints(cfg.EngineeringWishlistBlueprints, deckRev);
-        SurfaceBookmarkItem[] surfaceBookmarksSnapshot = SnapshotSurfaceBookmarks(cfg.SurfaceBookmarks, deckRev);
+        var wishlistRows = GetCachedEngineeringWishlist(blueprints, state);
+        SurfaceBookmarkItem[] surfaceBookmarksSnapshot = privacyHideLocationWeb
+            ? Array.Empty<SurfaceBookmarkItem>()
+            : SnapshotSurfaceBookmarks(cfg.SurfaceBookmarks, deckRev);
         var radio = CockpitRadio;
         var radioStatus = radio?.GetStatus();
         string? radioNow = radioStatus is { IsPlaying: true } ? radioStatus.StationName : null;
@@ -577,15 +581,27 @@ public partial class WebServerService
         var recentIssues = AppDiagnosticsLogger.GetRecentIssuesSnapshot();
         var diagnosticIssues = recentIssues.Count == 0
             ? Array.Empty<object>()
-            : recentIssues.Select(static i => (object)new
+            : recentIssues.Select(i => (object)new
             {
                 i.TimestampUtc,
                 i.Level,
                 i.Category,
-                i.Message,
-                i.Details,
+                Message = privacyActiveWeb ? StreamerPrivacyService.RedactFreeText(i.Message, rawState, privacySettings, "web") : i.Message,
+                Details = privacyActiveWeb ? StreamerPrivacyService.RedactFreeText(i.Details, rawState, privacySettings, "web") : i.Details,
                 i.Occurrences
             }).ToArray();
+
+        object desktopDashboardLayoutSnapshot;
+        lock (ConfigService.StateSyncRoot)
+        {
+            desktopDashboardLayoutSnapshot = new
+            {
+                preset = cfg.DashboardLayoutPreset ?? "default",
+                order = cfg.DashboardCardOrder?.ToArray() ?? Array.Empty<string>(),
+                hidden = cfg.DashboardHiddenCards?.ToArray() ?? Array.Empty<string>(),
+                wide = cfg.DashboardWideCards?.ToArray()
+            };
+        }
 
         return new
         {
@@ -615,7 +631,7 @@ public partial class WebServerService
             spanshEnabled = cfg.EnableSpanshSystemData,
             unifiedFactions = GetCachedUnifiedFactions(state),
             unifiedStations = GetCachedUnifiedStations(state, privacyHideLocationWeb ? null : spanshState.Snapshot),
-            unifiedOnFoot = GetCachedUnifiedOnFoot(state, blueprints),
+            unifiedOnFoot = GetCachedUnifiedOnFoot(state, wishlistRows),
             unifiedCarrierInventory = GetCachedUnifiedCarrier(state),
             enabledIntegrations = new
             {
@@ -635,20 +651,20 @@ public partial class WebServerService
             serviceHealth = ExternalServiceHealthEvaluator.Build(
                 cfg,
                 state,
-                _spanshSystemDataService,
+                privacyHideLocationWeb ? null : _spanshSystemDataService,
                 _communitySync,
                 frontierCapi: _frontierCapi,
                 eliteBgs: _eliteBgsWatchlist,
                 ardent: _ardentMarket,
                 edastroCanonn: _edastroCanonn,
                 discord: _discord,
-                galpedia: Galpedia,
+                galpedia: privacyHideLocationWeb ? null : Galpedia,
                 language: language),
             statusBarText = !string.IsNullOrWhiteSpace(_statusBarMessage)
-                ? _statusBarMessage
+                ? (privacyActiveWeb ? StreamerPrivacyService.RedactFreeText(_statusBarMessage, rawState, privacySettings, "web") : _statusBarMessage)
                 : lang.ReadyStatusText,
             diagnosticIssues,
-            inaraSystemUrl = cfg.EnableInaraSync && !string.IsNullOrWhiteSpace(state.CurrentSystem) && state.CurrentSystem != "---"
+            inaraSystemUrl = !privacyHideLocationWeb && cfg.EnableInaraSync && !string.IsNullOrWhiteSpace(state.CurrentSystem) && state.CurrentSystem != "---"
                 ? CommunitySyncService.BuildInaraDeepLink("system", state.CurrentSystem)
                 : "",
             surfaceBookmarks = surfaceBookmarksSnapshot,
@@ -710,66 +726,66 @@ public partial class WebServerService
             ravenColonial = new
             {
                 enabled = cfg.EnableRavenColonial,
-                buildId = cfg.RavenColonialBuildId ?? "",
-                status = _ravenColonial?.LastStatus ?? ""
+                buildId = privacyHideLocationWeb ? "" : (cfg.RavenColonialBuildId ?? ""),
+                status = privacyActiveWeb
+                    ? StreamerPrivacyService.RedactFreeText(_ravenColonial?.LastStatus ?? "", rawState, privacySettings, "web")
+                    : (_ravenColonial?.LastStatus ?? "")
             },
             tacticalEncounters = _tacticalEncounters is null ? null : new
             {
                 count = _tacticalEncounters.Count,
-                activeLookup = string.IsNullOrWhiteSpace(state.CurrentTarget?.PilotName)
+                activeLookup = string.IsNullOrWhiteSpace(rawState.CurrentTarget?.PilotName)
                     ? null
-                    : _tacticalEncounters.Lookup(state.CurrentTarget.PilotName),
-                recent = _tacticalEncounters.GetRecent(20)
+                    : _tacticalEncounters.Lookup(rawState.CurrentTarget.PilotName, privacyHideLocationWeb, privacyHideTargetsWeb),
+                recent = _tacticalEncounters.GetRecent(20, privacyHideLocationWeb, privacyHideTargetsWeb)
             },
-            sessionLedger = _sessionLedger?.GetSnapshot(),
-            flightRecorder = _flightRecorder?.GetStatus(),
-            powerplayTactical = _powerplayTactical?.Current,
+            sessionLedger = _sessionLedger?.GetSnapshot(privacyHideCreditsWeb),
+            flightRecorder = _flightRecorder?.GetStatus() is { } recStatus
+                ? MaskFlightRecorder(recStatus, rawState, privacySettings, privacyHideLocationWeb)
+                : null,
+            powerplayTactical = _powerplayTactical?.GetSnapshot(privacyHideLocationWeb),
             shipAutonomy = _shipAutonomy?.Current,
-            rebuyAudit = _rebuyAudit?.Current,
-            emergencyRescue = EmergencyRescueService.BuildSnapshot(state, _canopyBreach?.Current),
-            canopyBreach = _canopyBreach?.Current ?? CanopyBreachSnapshot.Empty,
-            groundCz = _groundCz?.Current ?? GroundConflictZoneSnapshot.Empty,
+            rebuyAudit = _rebuyAudit?.GetSnapshot(privacyHideCreditsWeb),
+            emergencyRescue = EmergencyRescueService.BuildSnapshot(state, _canopyBreach?.GetSnapshot(privacyHideLocationWeb)),
+            canopyBreach = _canopyBreach?.GetSnapshot(privacyHideLocationWeb) ?? CanopyBreachSnapshot.Empty,
+            groundCz = _groundCz?.GetSnapshot(privacyHideLocationWeb, privacyHideCreditsWeb) ?? GroundConflictZoneSnapshot.Empty,
             flightChecklist = _flightChecklist?.Current ?? FlightChecklistSnapshot.Empty,
             systemHealth = _systemHealth?.Current ?? ProcessNetworkHealthSnapshot.Empty,
-            planetaryNav = _planetaryNav?.Current ?? PlanetaryNavigationSnapshot.Empty,
-            routeFeeder = _routeFeeder?.Current ?? RouteFeederSnapshot.Empty,
-            carrierUpkeep = _carrierAnalytics?.UpkeepForecast ?? CarrierUpkeepForecastSnapshot.Empty,
-            carrierMarketMonitor = _carrierAnalytics?.MarketMonitor ?? CarrierMarketMonitorSnapshot.Empty,
-            antiXeno = _antiXenoTactical?.CurrentSnapshot ?? AntiXenoTacticalSnapshot.Empty,
-            smugglingProtocol = _smugglingAndRareGoods?.CurrentSmugglingSnapshot ?? SmugglingProtocolSnapshot.Empty,
-            rareGoods = _smugglingAndRareGoods?.CurrentRareGoodsSnapshot ?? RareGoodsSnapshot.Empty,
-            commanderProfiles = _commanderProfiles?.CurrentSnapshot ?? MultiCommanderSnapshot.Empty,
-            fieldNotes = _fieldNotes?.CurrentSnapshot ?? FieldNotesSnapshot.Empty,
+            planetaryNav = privacyHideLocationWeb ? PlanetaryNavigationSnapshot.Empty : (_planetaryNav?.Current ?? PlanetaryNavigationSnapshot.Empty),
+            routeFeeder = privacyHideLocationWeb ? RouteFeederSnapshot.Empty : (_routeFeeder?.Current ?? RouteFeederSnapshot.Empty),
+            carrierUpkeep = _carrierAnalytics?.GetUpkeepForecast(privacyHideCreditsWeb, privacyHideCarrierWeb) ?? CarrierUpkeepForecastSnapshot.Empty,
+            carrierMarketMonitor = privacyHideCarrierWeb
+                ? CarrierMarketMonitorSnapshot.Empty
+                : (_carrierAnalytics?.GetMarketMonitor(privacyHideLocationWeb, privacyHideCreditsWeb) ?? CarrierMarketMonitorSnapshot.Empty),
+            antiXeno = MaskAntiXeno(_antiXenoTactical?.CurrentSnapshot ?? AntiXenoTacticalSnapshot.Empty, privacyHideCreditsWeb),
+            smugglingProtocol = _smugglingAndRareGoods?.GetSmugglingSnapshot(privacyHideLocationWeb) ?? SmugglingProtocolSnapshot.Empty,
+            rareGoods = _smugglingAndRareGoods?.GetRareGoodsSnapshot(privacyHideLocationWeb) ?? RareGoodsSnapshot.Empty,
+            commanderProfiles = MaskCommanderProfiles(_commanderProfiles?.CurrentSnapshot ?? MultiCommanderSnapshot.Empty, privacyHideLocationWeb, privacyHideTargetsWeb),
+            fieldNotes = (privacyHideLocationWeb || privacyHideTargetsWeb) ? FieldNotesSnapshot.Empty : (_fieldNotes?.CurrentSnapshot ?? FieldNotesSnapshot.Empty),
             galnetPlayer = _galnetPlayer?.CurrentSnapshot ?? GalnetPlayerSnapshot.Empty,
             cockpitSoundboard = _cockpitSoundboard?.CurrentSnapshot ?? SoundboardSnapshot.Empty,
-            outfittingCompare = _outfittingComparator?.Current,
+            outfittingCompare = _outfittingComparator?.GetSnapshot(privacyHideLocationWeb),
             colorAccessibilityPalette = _configService.ResolveActiveColorPalette(),
             nightMode = NightModeEvaluator.Evaluate(cfg),
-            desktopDashboardLayout = new
-            {
-                preset = cfg.DashboardLayoutPreset ?? "default",
-                order = cfg.DashboardCardOrder ?? [],
-                hidden = cfg.DashboardHiddenCards ?? [],
-                wide = cfg.DashboardWideCards
-            },
+            desktopDashboardLayout = desktopDashboardLayoutSnapshot,
             headTracking = _headTracking?.CurrentState,
-            missionBoardScan = _specializedVision?.LastMissionScan,
-            pioneerFinds = _specializedVision is null ? null : new
+            missionBoardScan = (privacyHideLocationWeb || privacyHideCreditsWeb) ? null : _specializedVision?.LastMissionScan,
+            pioneerFinds = _specializedVision is null || privacyHideLocationWeb || privacyHideCreditsWeb ? null : new
             {
                 lastScan = _specializedVision.LastPioneerScan,
                 items = _specializedVision.SavedPioneerFinds
             },
             bgsWatchlistDeltas = new
             {
-                items = state.WatchedBgsFactions,
-                recentChanges = _eliteBgsWatchlist?.RecentChanges ?? Array.Empty<BgsWatchChangeEvent>()
+                items = privacyHideLocationWeb ? new List<EliteBgsFactionWatchItem>() : state.WatchedBgsFactions,
+                recentChanges = privacyHideLocationWeb ? Array.Empty<BgsWatchChangeEvent>() : (_eliteBgsWatchlist?.RecentChanges ?? Array.Empty<BgsWatchChangeEvent>())
             },
-            wingSync = _wingSync?.Current,
+            wingSync = _wingSync?.GetSnapshot(privacyHideLocationWeb, privacyHideTargetsWeb),
             pluginWidgets = _declarativePlugins?.GetRenderedWidgets(state),
             activeSpanshRoute = privacyHideLocationWeb ? Array.Empty<SpanshRouteWaypoint>() : Volatile.Read(ref _activeSpanshRoute),
             boxelInfo = privacyHideLocationWeb ? null : BuildBoxelWebView(state),
             loadoutLinks = GetCachedLoadoutLinks(state.LastLoadoutJson),
-            engineeringWishlist = GetCachedEngineeringWishlist(blueprints, state),
+            engineeringWishlist = wishlistRows,
             galnetArticles = GetCachedGalnetArticles(),
             galpedia = Galpedia is null || privacyHideLocationWeb ? null : new
             {
@@ -777,28 +793,28 @@ public partial class WebServerService
                 entry = Galpedia.CurrentEntry
             },
             bulkSalesTax,
-            storedModulesAnalysis = StoredModulesOptimizerService.Analyze(state, hideSensitiveLocation: privacyHideLocationWeb),
+            storedModulesAnalysis = StoredModulesOptimizerService.Analyze(state, hideSensitiveLocation: privacyHideLocationWeb || privacyHideCarrierWeb),
             shipIntegrity = _shipIntegrity?.Current ?? ShipIntegritySnapshot.Empty,
             passengerAdvisor = PassengerAdvisorService.Evaluate(state),
             asteroidRespawns = BuildWebAsteroidRespawnsSnapshot(rawState, privacy, privacyHideLocationWeb, language),
             astrophotography = BuildWebAstrophotographySnapshot(rawState, privacy, privacyHideLocationWeb, language),
-            commsHub = _commsHub?.GetSnapshot(privacyActiveWeb && privacySettings.HideTargetsAndCmdr, rawState) ?? CommsHubSnapshot.Empty,
+            commsHub = _commsHub?.GetSnapshot(privacyHideTargetsWeb, rawState, maskBody: privacyHideLocationWeb || privacyHideCarrierWeb) ?? CommsHubSnapshot.Empty,
             synthesisAdvisor = SynthesisAdvisorService.Evaluate(rawState, language),
             notorietyTracker = _notorietyTracker?.GetSnapshot(language) ?? NotorietySnapshot.Empty,
-            slfCrew = _slfCrewTracker?.GetSnapshot(language) ?? SlfCrewSnapshot.Empty,
-            combatPostMortem = _combatPostMortem?.GetSnapshot(privacyHideLocationWeb, language, privacyActiveWeb && privacySettings.HideTargetsAndCmdr) ?? CombatPostMortemSnapshot.Empty,
+            slfCrew = _slfCrewTracker?.GetSnapshot(language, privacyHideCreditsWeb) ?? SlfCrewSnapshot.Empty,
+            combatPostMortem = _combatPostMortem?.GetSnapshot(privacyHideLocationWeb, language, privacyHideTargetsWeb, privacyHideCreditsWeb) ?? CombatPostMortemSnapshot.Empty,
             buckyballTimer = _buckyballTimer?.GetSnapshot(privacyHideLocationWeb, language) ?? BuckyballTimerSnapshot.Empty,
-            unlockRoadmap = UnlockRoadmapService.Evaluate(rawState, language),
+            unlockRoadmap = UnlockRoadmapService.Evaluate(state, language),
             afkGuardian = _afkGuardian?.GetSnapshot(language) ?? AfkGuardianSnapshot.Empty,
             jumpSandbox = ShipAutonomyService.BuildJumpSandboxTelemetry(rawState),
             stationQuickFlip = StationQuickFlipEvaluator.Evaluate(state, language, privacyHideLocationWeb),
             padSizeGuard = PadSizeGuardEvaluator.Evaluate(rawState, language, spanshState.Snapshot, privacyHideLocationWeb),
             cadetTutor = _cadetTutor?.GetSnapshot(language) ?? CadetTutorSnapshot.Empty,
-            cqcTracker = _cqcTracker?.GetSnapshot(language) ?? CqcTrackerSnapshot.Empty,
+            cqcTracker = _cqcTracker?.GetSnapshot(language, privacyHideCreditsWeb) ?? CqcTrackerSnapshot.Empty,
             codexTracker = _codexTracker?.GetSnapshot(privacyHideLocationWeb, language) ?? CodexTrackerSnapshot.Empty,
             loreRadar = _loreRadar?.GetSnapshot(privacyHideLocationWeb, language) ?? LoreRadarSnapshot.Empty,
-            hasLatestDiscoveryCard = !string.IsNullOrWhiteSpace(ScreenshotManager?.LastDiscoveryCardPath) &&
-                                     File.Exists(ScreenshotManager.LastDiscoveryCardPath),
+            hasLatestDiscoveryCard = ScreenshotManager?.HasLatestDiscoveryCard == true &&
+                                     (!privacyActiveWeb || !(privacyHideLocationWeb || privacyHideTargetsWeb) || ScreenshotManager.LastDiscoveryCardHiddenSensitive),
             streamerPrivacy = new
             {
                 enabled = privacySettings.Enabled,
@@ -823,9 +839,13 @@ public partial class WebServerService
             {
                 enabled = cfg.EnableScreenshotManager,
                 format = cfg.ScreenshotFormat,
-                recent = ScreenshotManager?.GetRecentScreenshots().Take(10).ToArray() ?? Array.Empty<ProcessedScreenshotItem>()
+                recent = (privacyHideLocationWeb || privacyHideTargetsWeb)
+                    ? Array.Empty<ProcessedScreenshotItem>()
+                    : (ScreenshotManager?.GetRecentScreenshots().Take(10).ToArray() ?? Array.Empty<ProcessedScreenshotItem>())
             },
-            logbookEntries = CommanderLogbook?.GetEntries().Take(15).ToArray() ?? Array.Empty<CommanderLogbookEntry>(),
+            logbookEntries = (privacyHideLocationWeb || privacyHideTargetsWeb || privacyHideCreditsWeb)
+                ? Array.Empty<CommanderLogbookEntry>()
+                : (CommanderLogbook?.GetEntries().Take(15).ToArray() ?? Array.Empty<CommanderLogbookEntry>()),
             appVersion = HttpClientHeaderDefaults.ProductVersion
         };
     }
@@ -1088,27 +1108,67 @@ public partial class WebServerService
 
         if (Interlocked.CompareExchange(ref _boxelScanInFlight, 1, 0) == 0)
         {
+            Volatile.Write(ref _pendingBoxelSystem, currentSystem);
             string journalFolder = _configService.Current.JournalFolderPath;
-            _ = Task.Run(() =>
-            {
-                try
-                {
-                    var visited = BoxelSurveyService.CollectVisitedSystemsInBoxel(journalFolder, info.BoxelPrefix, state);
-                    var (candidates, next) = BoxelSurveyService.BuildCandidates(info, visited, count: 12);
-                    object fullView = BuildBoxelViewModel(info, heliumRich, visited.Count, candidates, next);
-                    Volatile.Write(ref _cachedBoxelView, new BoxelViewCache(currentSystem, heliumRich, recentCount, fullView));
-                    if (Volatile.Read(ref _disposed) == 0 && IsRunning && !_sockets.IsEmpty)
-                        OnBroadcastRequested();
-                }
-                catch { }
-                finally
-                {
-                    Interlocked.Exchange(ref _boxelScanInFlight, 0);
-                }
-            });
+            _ = Task.Run(() => RunBoxelScanLoop(journalFolder, currentSystem, info, heliumRich, recentCount));
+        }
+        else
+        {
+            Volatile.Write(ref _pendingBoxelSystem, currentSystem);
         }
 
-        return cached?.View ?? immediateView;
+        return cached is not null && string.Equals(cached.System, currentSystem, StringComparison.OrdinalIgnoreCase)
+            ? cached.View
+            : immediateView;
+    }
+
+    private void RunBoxelScanLoop(
+        string journalFolder,
+        string initialSystem,
+        BoxelInfo initialInfo,
+        bool heliumRich,
+        int recentCount)
+    {
+        string targetSystem = initialSystem;
+        BoxelInfo targetInfo = initialInfo;
+        while (true)
+        {
+            try
+            {
+                var currentState = _fileWatcher.State;
+                var visited = BoxelSurveyService.CollectVisitedSystemsInBoxel(journalFolder, targetInfo.BoxelPrefix, currentState);
+                var (candidates, next) = BoxelSurveyService.BuildCandidates(targetInfo, visited, count: 12);
+                object fullView = BuildBoxelViewModel(targetInfo, heliumRich, visited.Count, candidates, next);
+                Volatile.Write(ref _cachedBoxelView, new BoxelViewCache(targetSystem, heliumRich, recentCount, fullView));
+                if (Volatile.Read(ref _disposed) == 0 && IsRunning && !_sockets.IsEmpty)
+                    OnBroadcastRequested();
+            }
+            catch { }
+
+            string pending = Volatile.Read(ref _pendingBoxelSystem);
+            if (!string.Equals(pending, targetSystem, StringComparison.OrdinalIgnoreCase) &&
+                Volatile.Read(ref _disposed) == 0 &&
+                BoxelSurveyService.TryParseProceduralSystem(pending, out var nextInfo) &&
+                nextInfo is not null)
+            {
+                targetSystem = pending;
+                targetInfo = nextInfo;
+                continue;
+            }
+            Interlocked.Exchange(ref _boxelScanInFlight, 0);
+            string recheck = Volatile.Read(ref _pendingBoxelSystem);
+            if (!string.Equals(recheck, targetSystem, StringComparison.OrdinalIgnoreCase) &&
+                Volatile.Read(ref _disposed) == 0 &&
+                BoxelSurveyService.TryParseProceduralSystem(recheck, out var recheckInfo) &&
+                recheckInfo is not null &&
+                Interlocked.CompareExchange(ref _boxelScanInFlight, 1, 0) == 0)
+            {
+                targetSystem = recheck;
+                targetInfo = recheckInfo;
+                continue;
+            }
+            break;
+        }
     }
 
     private static object BuildBoxelViewModel(
@@ -1277,14 +1337,43 @@ public partial class WebServerService
 
     private readonly ArrayBufferWriter<byte> _stateBufferWriter = new(16384);
 
-    public async Task BroadcastStateAsync()
+    private static MultiCommanderSnapshot MaskCommanderProfiles(MultiCommanderSnapshot snap, bool hideLocation, bool hideTargetsAndCmdr)
     {
-        if (!IsRunning || (_sockets.IsEmpty && _hardwareSockets.IsEmpty)) return;
+        if (!hideLocation && !hideTargetsAndCmdr)
+            return snap;
+        var profiles = new List<CommanderProfileEntry>(snap.Profiles.Count);
+        foreach (var p in snap.Profiles)
+        {
+            profiles.Add(p with
+            {
+                Fid = hideTargetsAndCmdr && !string.IsNullOrWhiteSpace(p.Fid) ? StreamerPrivacyService.RedactedTag : p.Fid,
+                CommanderName = hideTargetsAndCmdr ? StreamerPrivacyService.MaskedCmdr : p.CommanderName,
+                LastSystem = hideLocation && !string.IsNullOrWhiteSpace(p.LastSystem) ? StreamerPrivacyService.RedactedTag : p.LastSystem
+            });
+        }
+        return snap with
+        {
+            ActiveFid = hideTargetsAndCmdr && !string.IsNullOrWhiteSpace(snap.ActiveFid) ? StreamerPrivacyService.RedactedTag : snap.ActiveFid,
+            ActiveCommanderName = hideTargetsAndCmdr ? StreamerPrivacyService.MaskedCmdr : snap.ActiveCommanderName,
+            SummaryText = StreamerPrivacyService.RedactedTag,
+            Profiles = profiles
+        };
+    }
+
+    public Task BroadcastStateAsync()
+    {
+        if (!IsRunning || (_sockets.IsEmpty && _hardwareSockets.IsEmpty))
+            return Task.CompletedTask;
 
         Interlocked.Exchange(ref _broadcastRequested, 1);
         if (Interlocked.CompareExchange(ref _broadcastRunning, 1, 0) != 0)
-            return;
+            return Task.CompletedTask;
 
+        return Task.Run(DrainBroadcastQueue);
+    }
+
+    private void DrainBroadcastQueue()
+    {
         while (true)
         {
             try
@@ -1295,6 +1384,7 @@ public partial class WebServerService
 
                     if (!_sockets.IsEmpty)
                     {
+                        long rev = Volatile.Read(ref _stateRevision);
                         _stateBufferWriter.Clear();
                         using (var writer = new Utf8JsonWriter(_stateBufferWriter))
                             JsonSerializer.Serialize(writer, BuildFullPayload());
@@ -1304,14 +1394,23 @@ public partial class WebServerService
                         {
                             byte[] bytes = span.ToArray();
                             Volatile.Write(ref _lastBroadcastBytes, bytes);
+                            Volatile.Write(ref _lastBroadcastRevision, rev);
                             foreach (var (_, client) in _sockets)
                                 client.EnqueueState(bytes);
+                        }
+                        else
+                        {
+                            Volatile.Write(ref _lastBroadcastRevision, rev);
                         }
                     }
 
                     if (!_hardwareSockets.IsEmpty && _configService.Current.EnableHardwareApi)
                     {
-                        var hwDto = HardwareTelemetrySnapshotBuilder.Build(_fileWatcher.State, _configService.Current);
+                        var (hwPrivacySettings, hwPrivacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
+                        var hwState = hwPrivacyActive && _streamerPrivacy is not null
+                            ? _streamerPrivacy.CreateSanitizedSnapshot(_fileWatcher.State, hwPrivacySettings, "web")
+                            : _fileWatcher.State;
+                        var hwDto = HardwareTelemetrySnapshotBuilder.Build(hwState, _configService.Current);
                         byte[] hwBytes = JsonSerializer.SerializeToUtf8Bytes(hwDto, CamelCaseJsonOptions);
                         var prevHw = Volatile.Read(ref _lastHardwareBroadcastBytes);
                         if (prevHw is null || !hwBytes.AsSpan().SequenceEqual(prevHw))
@@ -1341,10 +1440,9 @@ public partial class WebServerService
             }
             break;
         }
-        await Task.CompletedTask;
     }
 
-    private void OnRadioStatusChanged(RadioStatusSnapshot status) => _ = BroadcastStateAsync();
+    private void OnRadioStatusChanged(RadioStatusSnapshot status) => OnBroadcastRequested();
 
     private void StartRadioSpectrumTimer()
     {
@@ -1352,17 +1450,37 @@ public partial class WebServerService
         {
             if (Volatile.Read(ref _disposed) != 0)
                 return;
+            _radioTimerActive = true;
             if (CockpitRadio is not null && !_radioSubscribed)
             {
                 _radioSubscribed = true;
                 CockpitRadio.StatusChanged += OnRadioStatusChanged;
             }
             _radioSpectrumTimer?.Dispose();
+            TimeSpan due = _sockets.IsEmpty ? Timeout.InfiniteTimeSpan : TimeSpan.FromMilliseconds(250);
             _radioSpectrumTimer = new System.Threading.Timer(
                 _ => BroadcastRadioSpectrumFrame(),
                 null,
-                TimeSpan.FromMilliseconds(250),
+                due,
                 TimeSpan.FromMilliseconds(85));
+        }
+    }
+
+    private void ResumeRadioSpectrumTimerIfNeeded()
+    {
+        lock (_radioEventLock)
+        {
+            if (_radioTimerActive && _radioSpectrumTimer is not null && Volatile.Read(ref _disposed) == 0)
+                _radioSpectrumTimer.Change(TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(85));
+        }
+    }
+
+    private void PauseRadioSpectrumTimerIfIdle()
+    {
+        lock (_radioEventLock)
+        {
+            if (_radioSpectrumTimer is not null && _sockets.IsEmpty)
+                _radioSpectrumTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         }
     }
 
@@ -1370,6 +1488,7 @@ public partial class WebServerService
     {
         lock (_radioEventLock)
         {
+            _radioTimerActive = false;
             if (CockpitRadio is not null && _radioSubscribed)
             {
                 _radioSubscribed = false;
@@ -1471,10 +1590,13 @@ public partial class WebServerService
             // Never call Abort() during CloseReceived/CloseSent/Closed so CloseReceivedWebSocketAsync can complete the RFC 6455 close handshake.
             if (state is not (WebSocketState.CloseReceived or WebSocketState.CloseSent or WebSocketState.Closed))
             {
-                if (_sockets.TryRemove(id, out _) || _hardwareSockets.TryRemove(id, out _))
+                bool removedWebSocket = _sockets.TryRemove(id, out _);
+                bool removedHardware = !removedWebSocket && _hardwareSockets.TryRemove(id, out _);
+                if (removedWebSocket || removedHardware)
                 {
                     try { client.Socket.Abort(); } catch { }
-                    ServerStatusChanged?.Invoke();
+                    if (removedWebSocket)
+                        RaiseServerStatusChanged();
                 }
             }
             return false;
@@ -1516,7 +1638,7 @@ public partial class WebServerService
                         try { client.Socket.Abort(); } catch { }
                     }
                     if (removedWebSocket)
-                        ServerStatusChanged?.Invoke();
+                        RaiseServerStatusChanged();
                 }
             }
         }
@@ -1545,22 +1667,13 @@ public partial class WebServerService
         bool hideLocation,
         string language)
     {
-        var snap = _asteroidRespawns?.GetSnapshot(language: language) ?? AsteroidRespawnSnapshot.Empty;
-        if (!hideLocation || privacy is null || snap.Entries.Count == 0)
+        var snap = _asteroidRespawns?.GetSnapshot(language: language, hideSensitiveLocation: hideLocation) ?? AsteroidRespawnSnapshot.Empty;
+        if (!hideLocation || privacy is null)
             return snap;
-
-        var maskedEntries = snap.Entries
-            .Select(e => e with
-            {
-                SystemName = StreamerPrivacyService.RedactedTag,
-                RingOrBodyName = privacy.RedactFreeText(e.RingOrBodyName, rawState, "web")
-            })
-            .ToList();
 
         return snap with
         {
-            Summary = privacy.RedactFreeText(snap.Summary, rawState, "web"),
-            Entries = maskedEntries
+            Summary = privacy.RedactFreeText(snap.Summary, rawState, "web")
         };
     }
 

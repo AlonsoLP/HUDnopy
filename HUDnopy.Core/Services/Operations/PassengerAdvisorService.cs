@@ -39,15 +39,17 @@ public static partial class PassengerAdvisorService
             return PassengerMissionAdvisorSnapshot.Empty;
 
         DateTimeOffset nowUtc = utcNowOverride ?? DateTimeOffset.UtcNow;
-        int occupiedSeats = manifest.Sum(static p => Math.Max(0, p.Count ?? 0));
+        int occupiedSeats = manifest.Sum(static p => p is null ? 0 : Math.Max(0, p.Count ?? 0));
         int freeSeats = Math.Max(0, totalSeats - occupiedSeats);
-        bool anyWanted = manifest.Any(static p => p.Wanted);
-        bool anySecretive = manifest.Any(static p => p.IsSecretive);
-        int urgentCount = manifest.Count(p => p.Expiry.HasValue && (p.Expiry.Value.ToUniversalTime() - nowUtc) <= TimeSpan.FromHours(2));
+        bool anyWanted = manifest.Any(static p => p is not null && p.Wanted);
+        bool anySecretive = manifest.Any(static p => p is not null && p.IsSecretive);
+        int urgentCount = manifest.Count(p => p is not null && p.Expiry.HasValue && (p.Expiry.Value.ToUniversalTime() - nowUtc) <= TimeSpan.FromHours(2));
 
         var bySystem = new Dictionary<string, List<PassengerItem>>(StringComparer.OrdinalIgnoreCase);
         foreach (var pax in manifest)
         {
+            if (pax is null)
+                continue;
             string sys = string.IsNullOrWhiteSpace(pax.DestinationSystem)
                 ? "Local / Multi-Beacon"
                 : pax.DestinationSystem.Trim();
@@ -56,15 +58,24 @@ public static partial class PassengerAdvisorService
             list.Add(pax);
         }
 
-        double[]? starPos = state.StarPos is { Length: 3 } ? state.StarPos : null;
+        double[]? starPos = state.StarPos is { Length: 3 } sp &&
+            double.IsFinite(sp[0]) && double.IsFinite(sp[1]) && double.IsFinite(sp[2])
+            ? sp
+            : null;
         Dictionary<string, RouteWaypoint>? routeCoords = null;
         if (starPos is not null && state.NavRoute.Count > 0)
         {
             routeCoords = new Dictionary<string, RouteWaypoint>(StringComparer.OrdinalIgnoreCase);
             foreach (var wp in state.NavRoute)
             {
-                if (!string.IsNullOrWhiteSpace(wp.StarSystem) && wp.X.HasValue && wp.Y.HasValue && wp.Z.HasValue)
+                if (wp is not null &&
+                    !string.IsNullOrWhiteSpace(wp.StarSystem) &&
+                    wp.X is double wx && double.IsFinite(wx) &&
+                    wp.Y is double wy && double.IsFinite(wy) &&
+                    wp.Z is double wz && double.IsFinite(wz))
+                {
                     routeCoords.TryAdd(wp.StarSystem.Trim(), wp);
+                }
             }
         }
 
@@ -72,21 +83,29 @@ public static partial class PassengerAdvisorService
         foreach (var kv in bySystem)
         {
             var group = kv.Value;
-            int paxCount = group.Sum(static p => Math.Max(0, p.Count ?? 0));
-            bool stopWanted = group.Any(static p => p.Wanted);
-            bool stopSecretive = group.Any(static p => p.IsSecretive);
-            bool stopVip = group.Any(static p => p.Vip);
-            DateTimeOffset? earliest = group
-                .Where(static p => p.Expiry.HasValue)
-                .Select(static p => p.Expiry!.Value)
-                .DefaultIfEmpty()
-                .Min();
-            if (!group.Any(static p => p.Expiry.HasValue))
-                earliest = null;
+            int paxCount = 0;
+            bool stopWanted = false;
+            bool stopSecretive = false;
+            bool stopVip = false;
+            DateTimeOffset? earliest = null;
+            string? station = null;
 
-            string station = group
-                .Select(static p => p.DestinationStation?.Trim())
-                .FirstOrDefault(static s => !string.IsNullOrEmpty(s)) ?? "Tourist Beacon / Station";
+            foreach (var p in group)
+            {
+                paxCount += Math.Max(0, p.Count ?? 0);
+                stopWanted |= p.Wanted;
+                stopSecretive |= p.IsSecretive;
+                stopVip |= p.Vip;
+                if (p.Expiry.HasValue && (!earliest.HasValue || p.Expiry.Value < earliest.Value))
+                    earliest = p.Expiry.Value;
+                if (station is null)
+                {
+                    string? st = p.DestinationStation?.Trim();
+                    if (!string.IsNullOrEmpty(st))
+                        station = st;
+                }
+            }
+            station ??= "Tourist Beacon / Station";
 
             double? distLy = null;
             if (starPos is not null && routeCoords is not null && routeCoords.TryGetValue(kv.Key, out var wp))
@@ -94,7 +113,9 @@ public static partial class PassengerAdvisorService
                 double dx = wp.X!.Value - starPos[0];
                 double dy = wp.Y!.Value - starPos[1];
                 double dz = wp.Z!.Value - starPos[2];
-                distLy = Math.Round(Math.Sqrt((dx * dx) + (dy * dy) + (dz * dz)), 1);
+                double d = Math.Sqrt((dx * dx) + (dy * dy) + (dz * dz));
+                if (double.IsFinite(d))
+                    distLy = Math.Round(d, 1);
             }
 
             var riskParts = new List<string>(3);
@@ -169,7 +190,8 @@ public static partial class PassengerAdvisorService
         {
             if (mod is null || string.IsNullOrWhiteSpace(mod.Item))
                 continue;
-            if (!mod.Item.Contains("passengercompartment", StringComparison.OrdinalIgnoreCase))
+            if (!mod.Item.Contains("passengercabin", StringComparison.OrdinalIgnoreCase) &&
+                !mod.Item.Contains("passengercompartment", StringComparison.OrdinalIgnoreCase))
                 continue;
 
             int size = 0;
@@ -177,8 +199,8 @@ public static partial class PassengerAdvisorService
             var match = CabinSizeClassRegex().Match(mod.Item);
             if (match.Success)
             {
-                int.TryParse(match.Groups[1].Value, out size);
-                int.TryParse(match.Groups[2].Value, out cls);
+                int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out size);
+                int.TryParse(match.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out cls);
             }
 
             (string classLabel, int capacity) = (size, cls) switch
@@ -209,7 +231,7 @@ public static partial class PassengerAdvisorService
 
             string display = !string.IsNullOrWhiteSpace(mod.DisplayName)
                 ? mod.DisplayName
-                : $"{size} {classLabel} Passenger Cabin";
+                : string.Create(CultureInfo.InvariantCulture, $"{size} {classLabel} Passenger Cabin");
 
             cabins.Add(new PassengerCabinItem(mod.Slot, display, size, classLabel, capacity));
         }

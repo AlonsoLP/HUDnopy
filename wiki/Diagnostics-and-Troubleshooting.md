@@ -4,7 +4,7 @@
 
 ## Built-In Diagnostics (**Settings → Diagnostics**)
 
-HUDnopy ships an automated, privacy-first diagnostics & extensibility console organized across **7 exclusive persisted accordions**:
+HUDnopy ships an automated, privacy-first diagnostics & extensibility console organized across **8 exclusive persisted accordions**:
 
 1. **Session Issues (`ExpDiagIssues`):**
    - Aggregates runtime faults with **storm deduplication** (collapsing repeated identical exceptions into one row with an occurrence count).
@@ -20,6 +20,7 @@ HUDnopy ships an automated, privacy-first diagnostics & extensibility console or
 5. **Flight Recorder & Replay (`ExpFlightRecorder`, `FlightRecorderService`):** Captures telemetry sessions into `.hudrec.gz` streams (`100 MiB` decompression limit) and replays them offline at **`1x` / `2x` / `5x`** speed with live UI & local alerts while keeping all external network uploaders (`EDDN`, `EDSM`, `Inara`, `RavenColonial`, `Discord`, `MobilePush`) **100% blocked**.
 6. **Declarative Plugins (`ExpDeclarativePlugins`, `DeclarativePluginService`):** Loads zero-code `*.plugin.json` manifests defining custom Dashboard/Web HUD cards, Journal alert triggers (`plugin-alert`), voice macros, and opt-in SSRF-hardened HTTPS webhooks (`AllowPluginWebhooks`, validating live public-routable DNS IPs and suppressed in replay mode).
 7. **Process & Network Health Monitor (`ExpDiagHealthMonitor`, `SystemHealthMonitorService`):** Strictly opt-in mini-strip in the Desktop shell (`ProcessHealthMiniStrip`) and Web HUD footer (`#webProcessHealthStrip`) tracking `EliteDangerous64`/`32` CPU & RAM alongside optional Frontier server `HEAD` latency probes (zero network traffic when disabled).
+8. **Monthly Journal Auto-Archiver (`ExpDiagJournalArchiver`, `JournalArchiverService`):** Opt-in maintenance tool that previews eligible old `Journal.*.log` files (`PreviewArchive`), compresses them into monthly `Archive/HUDnopy-Journals-YYYY-MM.zip` bundles with verify-before-delete and lock-aware retention of live/recent logs, supports 64 MiB Zip-Slip-guarded restore (`RestoreArchiveMonthAsync`), and enables **transparent `.zip` reading** across all historical readers (Carrier/Engineer restore, Exploration history, Profile, Expedition Analytics, Logbook, Boxel Survey, Web `/api/journal/*`, and Desktop Journal dropdown).
 
 ### Resilient Crash Handling (`App.xaml.cs`)
 - Unhandled UI dispatcher exceptions hit a rate-limited circuit breaker that recovers gracefully when safe, logging the fault and notifying the status bar.
@@ -35,7 +36,7 @@ HUDnopy ships an automated, privacy-first diagnostics & extensibility console or
 3. Changing `JournalFolderPath` resets stale telemetry and triggers a fresh background scan of recent journals.
 
 ### Tablet or browser shows a TLS warning, `DISCONNECTED ↻`, or `BLOCKED`
-- **TLS / PWA Install Warning:** Export **`HUDnopy-WebHUD.cer`** from **Settings → Web Server → HTTPS Certificate & Security**, install it on Android (*CA Certificate*) or iOS/iPadOS (*Install Profile + Enable Full Trust in Certificate Trust Settings*), then reload the HTTPS URL to enable the `hudnopy-shell-v1` Service Worker and **Add to Home Screen**.
+- **TLS / PWA Install Warning:** Export **`HUDnopy-WebHUD.cer`** from **Settings → Web Server → HTTPS Certificate & Security**, install it on Android (*CA Certificate*) or iOS/iPadOS (*Install Profile + Enable Full Trust in Certificate Trust Settings*), then reload the HTTPS URL to enable the `hudnopy-shell-v2` Service Worker and **Add to Home Screen**.
 - **`DISCONNECTED ↻` Badge:** You were explicitly disconnected from Desktop (`1008 PolicyViolation`) so the browser intentionally stays offline until you tap the badge to reconnect.
 - **`BLOCKED` / `403`:** Your device IP was placed on the session blocklist in **Settings → Web Server → Connected Devices**. Click **Unblock** (or **Unblock all**) on the Desktop host.
 - **`429` Too Many Requests:** 5 wrong PIN guesses trigger a 60-second lockout **scoped strictly to that client IP**. Wait 1 minute or click **Regenerate PIN** in **Connection & QR**.
@@ -63,6 +64,9 @@ HUDnopy ships an automated, privacy-first diagnostics & extensibility console or
 ### OBS Browser Source returns `404` or transparent background fails
 - Enable **OBS Browser Source Overlay** (`EnableObsOverlay`) under **Settings → Web Server → OBS Browser Source Overlay** — `/obs-overlay` and `/api/obs-state` intentionally fail closed with **`404`** when disabled.
 - Use loopback URL `https://127.0.0.1:<Port>/obs-overlay?layout=bar&bg=transparent` inside OBS (checking *Shutdown source when not visible* cleanly if needed).
+
+### Streamer Privacy Mode redacts locations or stops Copy/Inara buttons
+- Check the header **`BtnStreamerPrivacy`** (Desktop) or **`#btnWebStreamerPrivacy`** (Web MFD) toggle and its scope (`global` vs `obs-only`) under **Settings → Web Server**. When active, redacted fields (`[HIDDEN]`) intentionally suppress clipboard copy, external Inara/EDSY/Coriolis links, and remote lookups to avoid accidental stream leaks.
 
 ### Game HUD XML / EDHM import, `.hudnopy.bak` restore, or Multi-CMDR FID separation
 - Before writing calibrated `GraphicsConfigurationOverride.xml` matrices, HUDnopy always writes a permanent **`.hudnopy.bak`** backup alongside any detected EDHM UI warning so you can restore the exact original file cleanly in 1 click.

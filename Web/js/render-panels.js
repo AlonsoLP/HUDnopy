@@ -88,14 +88,23 @@ export function renderSpansh(view) {
       view.EmptyStations);
   } else {
     renderTableRows('spanshStationsTableBody', Array.isArray(view.Stations) ? view.Stations : [],
-      ['Name', 'Type', 'BodyName', 'ArrivalDistance', 'ControllingFaction'].map(f => row => row[f]),
+      [
+        row => row.Name,
+        row => row.Type,
+        row => row.BodyName,
+        row => row.ArrivalDistance,
+        row => row.ControllingFaction,
+        () => '—',
+        () => '—',
+        () => 'Spansh'
+      ],
       view.EmptyStations);
   }
 }
 
 export function renderCarrier(view) {
   if (!view) {
-    console.error('Falta la presentación del portanaves recibida del servidor.');
+    console.error('Missing carrier presentation received from server.');
     return;
   }
   const renderKey = JSON.stringify([state.sectionLanguage, view]);
@@ -192,7 +201,7 @@ export function renderWebTimedMacros(payload) {
       rawBindings = [...byId.values()];
     }
     if (rawBindings.length > 0) {
-      const bSig = `${state.sectionLanguage}|${rawBindings.length}`;
+      const bSig = `${state.sectionLanguage}|` + rawBindings.map(b => `${b.ActionId || ''}:${b.DisplayName || ''}`).join('|');
       if (state.renderSigs.get('webMacroActions') !== bSig) {
         state.renderSigs.set('webMacroActions', bSig);
         const prev = actionSel.value;
@@ -255,7 +264,7 @@ export function renderWebLogbookAndScreenshots(payload) {
   const tbody = document.getElementById('webScreenshotsTableBody');
   if (tbody) {
     const emptyText = state.operationsTranslations?.screenshotsEmptyStatus || '0';
-    const sig = recent.map(s => `${s.outputFileName || s.OutputFileName}:${s.convertedBytes || s.ConvertedBytes}`).join('|');
+    const sig = `${state.sectionLanguage || ''}|${emptyText}|` + recent.map(s => `${s.outputFileName || s.OutputFileName}:${s.convertedBytes || s.ConvertedBytes}`).join('|');
     renderMemoized('webScreenshotsTableBody', sig, () => {
       renderTableRows('webScreenshotsTableBody', recent, [
         r => (r.timestampUtc || r.TimestampUtc || '').slice(11, 19),
@@ -288,7 +297,7 @@ export function renderMarket(payload) {
     formatText(state.operationsTranslations.filterCount, filtered.length, items.length);
   const marketEmptyText = items.length ? state.operationsTranslations.filterNoMatches : state.operationsTranslations.marketEmpty;
   const marketSig = `${state.sectionLanguage}|${search}|${category}|${colonisationOnly ? 1 : 0}|${marketEmptyText}|` +
-    filtered.map(({ item, index }) => `${item.Name}:${item.BuyPrice}:${item.SellPrice}:${item.Stock}:${item.ColonisationNeeded}:${payload.operationsView.marketFlags?.[index] || ''}`).join('|');
+    filtered.map(({ item, index }) => `${item.Name}:${item.DisplayName || ''}:${item.BuyPrice}:${item.SellPrice}:${item.MeanPrice || 0}:${item.Stock}:${item.StockBracket || 0}:${item.Demand || 0}:${item.DemandBracket || 0}:${item.ColonisationNeeded}:${payload.operationsView.marketFlags?.[index] || ''}`).join('|');
   renderMemoized('marketTableBody', marketSig, () => {
     renderTableRows('marketTableBody', filtered, [
       row => row.item.DisplayName,
@@ -381,7 +390,7 @@ export function renderProfile(payload) {
     const fnSum = document.getElementById('webFieldNotesSummary');
     if (fnSum) fnSum.textContent = fn.SummaryText ?? fn.summaryText ?? '';
     const notes = Array.isArray(fn.Notes ?? fn.notes) ? (fn.Notes ?? fn.notes) : [];
-    const fnSig = `${notes.length}|` + notes.map(n => `${n.Id || n.id}:${n.LocationDisplay || n.locationDisplay}`).join('|');
+    const fnSig = `${notes.length}|` + notes.map(n => `${n.Id || n.id}:${n.DateDisplay || n.dateDisplay || ''}:${n.LocationDisplay || n.locationDisplay}:${n.NoteText || n.noteText || ''}`).join('|');
     renderMemoized('webFieldNotesBody', fnSig, () => {
       const body = document.getElementById('webFieldNotesBody');
       if (!body) return;
@@ -512,6 +521,12 @@ function patchDeckButtonVisuals(button, b) {
     button.style.background = '';
     button.style.borderWidth = '';
   }
+  const titleSpan = button.querySelector('.deck-title');
+  if (titleSpan) {
+    titleSpan.textContent = confirmPending
+      ? (state.deckTranslations?.confirmTapAgain || '⚠ TAP AGAIN')
+      : (b.Label || b.ActionId);
+  }
   const bindSpan = button.querySelector('.deck-bind');
   if (bindSpan) {
     bindSpan.textContent = b.IsActive ? `● ON · ${b.FormattedBind}` : b.FormattedBind;
@@ -597,20 +612,19 @@ export function renderCustomDeckTabs(tabs) {
           const exp = state.webDeckConfirmPending.get(curBtn.Id) || 0;
           if (now > exp) {
             state.webDeckConfirmPending.set(curBtn.Id, now + 2500);
-            titleSpan.textContent = state.deckTranslations.confirmTapAgain || '⚠ TAP AGAIN';
-            button.style.borderColor = '#EF4444';
+            patchDeckButtonVisuals(button, curBtn);
+            const targetBtnId = curBtn.Id;
             setTimeout(() => {
-              if ((state.webDeckConfirmPending.get(curBtn.Id) || 0) <= Date.now()) {
-                state.webDeckConfirmPending.delete(curBtn.Id);
-                const latest = button._deckBtn || curBtn;
-                titleSpan.textContent = latest.Label || latest.ActionId;
-                patchDeckButtonVisuals(button, latest);
+              if ((state.webDeckConfirmPending.get(targetBtnId) || 0) <= Date.now()) {
+                state.webDeckConfirmPending.delete(targetBtnId);
+                const liveBtn = [...document.querySelectorAll('button[data-deck-btn-id]')]
+                  .find(el => el.dataset.deckBtnId === targetBtnId);
+                if (liveBtn) patchDeckButtonVisuals(liveBtn, liveBtn._deckBtn || curBtn);
               }
             }, 2600);
             return;
           }
           state.webDeckConfirmPending.delete(curBtn.Id);
-          titleSpan.textContent = curBtn.Label || curBtn.ActionId;
           patchDeckButtonVisuals(button, curBtn);
         }
         sendCmd(curBtn.ActionId);

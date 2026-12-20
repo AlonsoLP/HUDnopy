@@ -8,7 +8,7 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { copyWebQuickText, formatCount, formatText, parseCsvRow, postWebJson, renderTableRows, runWebTableQuery, safeCsvCell, safeHttpsUrl, safeReadJson, showToast, switchTab, updateSectionTabs } from './utils.js';
+import { copyWebQuickText, formatCount, formatText, navigateToTabSection, parseCsvRow, postWebJson, renderTableRows, runWebTableQuery, safeCsvCell, safeHttpsUrl, safeReadJson, showToast } from './utils.js';
 import { confirmTwoTapReset } from './ops-tactical.js';
 
 const _opsInFlight = new Set();
@@ -164,9 +164,9 @@ export async function plotWebSpanshRoute() {
     [w => String(w.index || ''), w => w.systemName || '', w => w.distanceDisplay || '', w => w.details || '']
   );
   if (data && Array.isArray(data.waypoints) && data.waypoints.length > 0 &&
-      document.getElementById('webSpanshAutoCopy')?.checked && navigator.clipboard) {
+      document.getElementById('webSpanshAutoCopy')?.checked) {
     const firstSys = data.waypoints[0]?.systemName;
-    if (firstSys) navigator.clipboard.writeText(firstSys).catch(() => { });
+    if (firstSys) copyWebQuickText(firstSys, null, true);
   }
 }
 
@@ -362,7 +362,15 @@ export function importWebSpanshCsv(input) {
     if (lines.length < 2) showToast('⚠ CSV is empty or has no data rows');
     const rawCsv = String(reader.result || '');
     if (rawCsv.trim()) {
-      void postWebJson('/api/route-feeder/import', { text: rawCsv, sourceName: file.name || 'CSV Route' });
+      if (rawCsv.length > 1.4 * 1024 * 1024) {
+        showToast('⚠ CSV too large for route feeder import (max 1.4 MB)');
+      } else {
+        void postWebJson('/api/route-feeder/import', { text: rawCsv, sourceName: file.name || 'CSV Route' }).then(res => {
+          if (res && (res.ok === false || res.success === false) && res.message) {
+            showToast(`⚠ ${res.message}`);
+          }
+        });
+      }
     }
     if (!tbody || lines.length < 2) {
       return;
@@ -386,8 +394,8 @@ export function importWebSpanshCsv(input) {
     if (wrap) wrap.hidden = rows.length === 0;
     const truncNote = totalDataLines > maxDisplay ? ` (showing first ${maxDisplay} of ${totalDataLines})` : '';
     if (status) status.textContent = `${file.name} (${rows.length})${truncNote}`;
-    if (rows.length > 0 && document.getElementById('webSpanshAutoCopy')?.checked && navigator.clipboard) {
-      navigator.clipboard.writeText(rows[0].systemName).catch(() => { });
+    if (rows.length > 0 && document.getElementById('webSpanshAutoCopy')?.checked) {
+      copyWebQuickText(rows[0].systemName, null, true);
     }
   };
   reader.readAsText(file);
@@ -562,8 +570,14 @@ export async function analyzeWebExpedition() {
     if (data.success && data.stats) {
       const st = data.stats;
       el.textContent = `Journals: ${st.journalsScanned} · Jumps: ${st.totalJumps} (${Number(st.totalDistanceLy || 0).toFixed(1)} LY) · Systems: ${st.uniqueSystems} · ELW/WW/AW: ${st.earthLikeWorlds}/${st.waterWorlds}/${st.ammoniaWorlds} · Exo: ${st.organicsAnalysed} · Missions: ${st.missionsCompleted}`;
-      state.webLastExpeditionMarkdown = data.markdown || '';
+      const md = typeof data.markdown === 'string' ? data.markdown : '';
+      const isRedacted = md === '[HIDDEN]' || md === '[REDACTED]';
+      state.webLastExpeditionMarkdown = isRedacted ? '' : md;
       if (mdBtn) mdBtn.disabled = !state.webLastExpeditionMarkdown;
+    } else {
+      el.textContent = `⚠ ${data.message || 'Analysis failed'}`;
+      state.webLastExpeditionMarkdown = '';
+      if (mdBtn) mdBtn.disabled = true;
     }
   } catch (err) {
     el.textContent = String(err);
@@ -581,7 +595,7 @@ export async function updateWebWishlist(action) {
     if (data && data.success && Array.isArray(data.rows)) {
       renderTableRows('webWishlistTableBody', data.rows, [
         r => r.materialName ?? r.MaterialName,
-        r => r.category ?? r.Category,
+        r => r.traderCategory ?? r.TraderCategory ?? r.category ?? r.Category,
         r => formatCount(r.required ?? r.Required),
         r => formatCount(r.owned ?? r.Owned),
         r => r.statusDisplay ?? r.StatusDisplay
@@ -593,14 +607,7 @@ export async function updateWebWishlist(action) {
 }
 
 export function findWebWishlistTrader() {
-  const navBtn = document.querySelector('nav.tabs button[data-action="switch-tab"][data-arg="nav"]');
-  if (navBtn) switchTab('nav', navBtn);
-  const sec = document.querySelector('#tab-nav .module-section[data-section-key="spansh-services"]');
-  if (sec) {
-    document.querySelectorAll('#tab-nav .module-section').forEach(el => el.classList.toggle('active', el === sec));
-    state.activeSectionByTab.set('tab-nav', sec.dataset.sectionTitle || null);
-    updateSectionTabs();
-  }
+  navigateToTabSection('nav', 'spansh-services');
   searchWebSpanshService('material_trader');
 }
 
@@ -709,14 +716,7 @@ export async function searchArdentNoBulkTax(el) {
     : (top ? Number(top.RecommendedMinDemand ?? top.recommendedMinDemand ?? 0) : 0);
   if (!commodity) return;
 
-  const invTabBtn = document.querySelector('.tabs button[data-arg="inventory"]');
-  if (invTabBtn) switchTab('inventory', invTabBtn);
-  const marketSec = document.querySelector('#tab-inventory .module-section[data-section-key="market"]');
-  if (marketSec) {
-    document.querySelectorAll('#tab-inventory .module-section').forEach(sec => sec.classList.remove('active'));
-    marketSec.classList.add('active');
-    updateSectionTabs('inventory');
-  }
+  navigateToTabSection('inventory', 'market');
   const input = document.getElementById('webArdentCommodity');
   if (input) input.value = commodity;
   const modeSel = document.getElementById('webArdentMode');
@@ -766,6 +766,7 @@ export async function searchWebSpanshFactions() {
       r => r.topSystemsDisplay || '—'
     ],
     data => {
+      if (data?.success === false) return data.message || fl.spanshFactionSearchEmpty || '0';
       const count = Array.isArray(data?.results) ? data.results.length : 0;
       if (count === 0) return fl.spanshFactionSearchEmpty || (data?.message || '0');
       return formatText(fl.spanshFactionSearchCount || '{0} factions found', count);
@@ -819,14 +820,7 @@ export async function loadWebShoppingTripRoute() {
 }
 
 export function findWebInterstellarFactors() {
-  const navTabBtn = document.querySelector('.tabs button[data-arg="nav"]');
-  if (navTabBtn) switchTab('nav', navTabBtn);
-  const spanshSec = document.querySelector('#tab-nav .module-section[data-section-key="spansh-services"]');
-  if (spanshSec) {
-    document.querySelectorAll('#tab-nav .module-section').forEach(sec => sec.classList.remove('active'));
-    spanshSec.classList.add('active');
-    updateSectionTabs('nav');
-  }
+  navigateToTabSection('nav', 'spansh-services');
   searchWebSpanshService('interstellar_factors');
 }
 
@@ -836,6 +830,8 @@ export async function toggleWebNightMode() {
     const nm = res.nightMode;
     const isOn = !!(nm && (nm.isActiveNow ?? nm.IsActiveNow));
     document.body.classList.toggle('night-red-shift', isOn);
+    const themeMeta = document.getElementById('pwaThemeColor');
+    if (themeMeta) themeMeta.setAttribute('content', isOn ? '#D93636' : (state.lastThemeAccent || '#FF7100'));
     const btn = document.getElementById('btnWebNightMode');
     if (btn) {
       btn.classList.toggle('night-active', isOn);

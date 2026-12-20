@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/WingSyncService.cs
+// File:        Services/TacticalAndSurvival/WingSyncService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -24,6 +24,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using HUDnopy.Models;
 
@@ -109,6 +110,7 @@ internal static class WingSyncCrypto
         finally
         {
             CryptographicOperations.ZeroMemory(key);
+            CryptographicOperations.ZeroMemory(plaintext);
         }
 
         var env = new WireEnvelope
@@ -210,8 +212,8 @@ internal static class WingSyncCrypto
             using var aes = new AesGcm(key, TagSize);
             aes.Decrypt(nonce, ciphertext, tag, plaintext, aad);
             payloadJson = Encoding.UTF8.GetString(plaintext);
-            // Nonce is random 96-bit per frame and ts is authenticated by AAD.
-            nonceKey = env.nonce ?? "";
+            // Canonicalize Base64 nonce so whitespace mutations cannot bypass replay protection.
+            nonceKey = Convert.ToBase64String(nonce);
             return true;
         }
         catch (CryptographicException)
@@ -233,15 +235,25 @@ internal static class WingSyncCrypto
 public sealed class WingSyncService : IDisposable
 {
     public const int MaxHostPeers = 8;
-    private const int MaxReplayNonces = 256;
+    private const int MaxTrackedPeers = 32;
+    private const int MaxReplayNonces = 2048;
+    private const int MaxPeerStringLength = 80;
     private static readonly TimeSpan PeerTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan HostAuthHandshakeTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan HostReceiveIdleTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan PeerSendTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(4);
 
     private sealed class HostPeerClient(Guid id, WebSocket socket)
     {
         public Guid Id { get; } = id;
         public WebSocket Socket { get; } = socket;
-        public SemaphoreSlim SendLock { get; } = new(1, 1);
+        public Channel<byte[]> Outbound { get; } = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(16)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true,
+            SingleWriter = false
+        });
     }
 
     private sealed class WingWirePayload
@@ -282,6 +294,9 @@ public sealed class WingSyncService : IDisposable
     private string _hostCertFingerprint = "";
     private bool _clientConnected;
     private string _runtimeStatus = "Disabled";
+    private string _lastRoomKey = "";
+    private volatile bool _enabled;
+    private CancellationTokenSource? _activeSessionCts;
     private int _reconnectNonce;
     private int _disposed;
 
@@ -295,6 +310,44 @@ public sealed class WingSyncService : IDisposable
         bool AllowPrivateSelfSigned);
 
     public WingSyncSnapshot Current => Volatile.Read(ref _current);
+
+    public WingSyncSnapshot GetSnapshot(bool hideLocation, bool hideTargetsAndCmdr)
+    {
+        var snap = Volatile.Read(ref _current);
+        if (!hideLocation && !hideTargetsAndCmdr)
+            return snap;
+
+        var members = new List<WingMemberTelemetry>(snap.Members.Count);
+        foreach (var m in snap.Members)
+        {
+            WingExobioSighting? exobio = m.LastExobio;
+            if (exobio is not null && hideLocation)
+            {
+                exobio = exobio with
+                {
+                    BodyName = !string.IsNullOrWhiteSpace(exobio.BodyName) ? StreamerPrivacyService.RedactedTag : exobio.BodyName,
+                    Latitude = null,
+                    Longitude = null
+                };
+            }
+            members.Add(m with
+            {
+                Commander = hideTargetsAndCmdr ? StreamerPrivacyService.RedactedTag : m.Commander,
+                ShipName = hideTargetsAndCmdr ? StreamerPrivacyService.RedactedTag : m.ShipName,
+                StarSystem = hideLocation && !string.IsNullOrWhiteSpace(m.StarSystem) ? StreamerPrivacyService.RedactedTag : m.StarSystem,
+                BodyName = hideLocation && !string.IsNullOrWhiteSpace(m.BodyName) ? StreamerPrivacyService.RedactedTag : m.BodyName,
+                TargetName = hideTargetsAndCmdr && !string.IsNullOrWhiteSpace(m.TargetName) ? StreamerPrivacyService.RedactedTag : m.TargetName,
+                LastExobio = exobio
+            });
+        }
+
+        return snap with
+        {
+            RoomId = (hideLocation || hideTargetsAndCmdr) && !string.IsNullOrWhiteSpace(snap.RoomId) ? StreamerPrivacyService.RedactedTag : snap.RoomId,
+            LocalHostUrl = hideLocation && !string.IsNullOrWhiteSpace(snap.LocalHostUrl) ? StreamerPrivacyService.RedactedTag : snap.LocalHostUrl,
+            Members = members
+        };
+    }
 
     /// <summary>
     /// Raised outside internal locks when wing membership, connection state, or member vitals change.
@@ -368,15 +421,31 @@ public sealed class WingSyncService : IDisposable
 
     private static bool IsPrivateOrLoopbackHost(string host)
     {
-        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) ||
-            host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
-        {
+        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase))
             return true;
-        }
 
         if (!IPAddress.TryParse(host, out var ip))
+        {
+            if (host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var addrs = Dns.GetHostAddresses(host);
+                    return addrs.Length > 0 && addrs.All(IsPrivateOrLoopbackIp);
+                }
+                catch
+                {
+                    return false;
+                }
+            }
             return false;
+        }
 
+        return IsPrivateOrLoopbackIp(ip);
+    }
+
+    private static bool IsPrivateOrLoopbackIp(IPAddress ip)
+    {
         if (ip.IsIPv4MappedToIPv6)
             ip = ip.MapToIPv4();
 
@@ -401,10 +470,7 @@ public sealed class WingSyncService : IDisposable
         }
 
         if (ip.AddressFamily == AddressFamily.InterNetworkV6)
-        {
-            if (ip.IsIPv6LinkLocal || ip.IsIPv6UniqueLocal)
-                return true;
-        }
+            return ip.IsIPv6LinkLocal || ip.IsIPv6UniqueLocal;
 
         return false;
     }
@@ -431,8 +497,8 @@ public sealed class WingSyncService : IDisposable
             }
         }
 
-        if (changed && snap is not null && Volatile.Read(ref _disposed) == 0)
-            SnapshotUpdated?.Invoke(snap);
+        if (changed && snap is not null)
+            PublishSnapshot(snap);
     }
 
     public void ConfigureFromConfig()
@@ -441,15 +507,33 @@ public sealed class WingSyncService : IDisposable
             return;
 
         var cfg = SnapshotWingConfig();
+        _enabled = cfg.EnableWingSync;
+        string roomKey = $"{cfg.Mode}|{cfg.RoomId}|{cfg.RelayUrl}|{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(cfg.SecretKey ?? "")))}";
         bool closeHostClients = !cfg.EnableWingSync || !string.Equals(cfg.Mode, "host", StringComparison.OrdinalIgnoreCase);
+        CancellationTokenSource? prevSessionCts;
 
         WingSyncSnapshot snap;
         lock (_syncLock)
         {
             Interlocked.Increment(ref _reconnectNonce);
+            prevSessionCts = _activeSessionCts;
+            _activeSessionCts = null;
+
+            bool roomChanged = !string.Equals(_lastRoomKey, roomKey, StringComparison.Ordinal);
+            if (roomChanged)
+            {
+                _lastRoomKey = roomKey;
+                _peers.Clear();
+                _replayNonces.Clear();
+                _replayNonceQueue.Clear();
+                closeHostClients = true;
+            }
+
             if (!cfg.EnableWingSync)
             {
                 _peers.Clear();
+                _replayNonces.Clear();
+                _replayNonceQueue.Clear();
                 _clientConnected = false;
                 _runtimeStatus = "Disabled";
             }
@@ -473,12 +557,12 @@ public sealed class WingSyncService : IDisposable
             Volatile.Write(ref _current, snap);
         }
 
+        try { prevSessionCts?.Cancel(); } catch { }
         if (closeHostClients)
-            _ = CloseAllHostClientsAsync("Wing Sync host mode disabled");
+            _ = CloseAllHostClientsAsync("Wing Sync reconfigured");
 
         SignalWorker();
-        if (Volatile.Read(ref _disposed) == 0)
-            SnapshotUpdated?.Invoke(snap);
+        PublishSnapshot(snap);
     }
 
     public async Task HandleHostSocketAsync(WebSocket socket, CancellationToken requestCt)
@@ -495,49 +579,85 @@ public sealed class WingSyncService : IDisposable
             return;
         }
 
-        HostPeerClient client;
-        WingSyncSnapshot joinSnap;
-        lock (_syncLock)
-        {
-            if (_hostClients.Count >= MaxHostPeers)
-            {
-                client = null!;
-                joinSnap = null!;
-            }
-            else
-            {
-                client = new HostPeerClient(Guid.NewGuid(), socket);
-                _hostClients[client.Id] = client;
-                if (string.Equals(cfg.Mode, "host", StringComparison.OrdinalIgnoreCase))
-                    _runtimeStatus = $"Host active ({_hostClients.Count} peers)";
-                joinSnap = BuildSnapshotLocked(cfg, DateTimeOffset.UtcNow);
-                Volatile.Write(ref _current, joinSnap);
-            }
-        }
-
-        if (client is null)
+        if (_hostClients.Count >= MaxHostPeers)
         {
             await CloseWebSocketQuietlyAsync(socket, WebSocketCloseStatus.PolicyViolation, "Wing room full").ConfigureAwait(false);
             return;
         }
 
-        if (Volatile.Read(ref _disposed) == 0)
-            SnapshotUpdated?.Invoke(joinSnap);
-
         CancellationTokenSource? linked = null;
+        HostPeerClient? client = null;
+        Task? sendPumpTask = null;
         int invalidFrames = 0;
 
         try
         {
             linked = CancellationTokenSource.CreateLinkedTokenSource(requestCt, _lifetimeCts.Token);
 
-            // Push initial local encrypted state to the newly joined wingmate.
+            // Require a valid authenticated envelope before enrolling the peer or transmitting local state.
+            byte[]? authFrame;
+            using (var authTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(linked.Token))
+            {
+                authTimeoutCts.CancelAfter(HostAuthHandshakeTimeout);
+                authFrame = await ReceiveBoundedTextFrameAsync(socket, WingSyncCrypto.MaxEnvelopeBytes, authTimeoutCts.Token).ConfigureAwait(false);
+            }
+            if (authFrame is null)
+            {
+                await CloseWebSocketQuietlyAsync(socket, WebSocketCloseStatus.PolicyViolation, "Authentication required").ConfigureAwait(false);
+                return;
+            }
+
+            cfg = SnapshotWingConfig();
+            if (!cfg.EnableWingSync || !string.Equals(cfg.Mode, "host", StringComparison.OrdinalIgnoreCase) || !HasValidCredentials(cfg))
+                return;
+
+            if (!WingSyncCrypto.TryDecryptEnvelope(cfg.SecretKey, cfg.RoomId, authFrame, out string authPayloadJson, out string authNonceKey, out string authErr) ||
+                !TryAcceptVerifiedPeerPayload(authNonceKey, authPayloadJson, isHostMode: true))
+            {
+                AppDiagnosticsLogger.Warn("WingSync", $"Host rejected unauthenticated peer handshake: {(string.IsNullOrEmpty(authErr) ? "invalid payload" : authErr)}");
+                await CloseWebSocketQuietlyAsync(socket, WebSocketCloseStatus.PolicyViolation, "Invalid authentication").ConfigureAwait(false);
+                return;
+            }
+
+            lock (_syncLock)
+            {
+                if (_hostClients.Count >= MaxHostPeers)
+                {
+                    client = null;
+                }
+                else
+                {
+                    client = new HostPeerClient(Guid.NewGuid(), socket);
+                    _hostClients[client.Id] = client;
+                    if (string.Equals(cfg.Mode, "host", StringComparison.OrdinalIgnoreCase))
+                        _runtimeStatus = $"Host active ({_hostClients.Count} peers)";
+                    var joinSnap = BuildSnapshotLocked(cfg, DateTimeOffset.UtcNow);
+                    Volatile.Write(ref _current, joinSnap);
+                }
+            }
+
+            if (client is null)
+            {
+                await CloseWebSocketQuietlyAsync(socket, WebSocketCloseStatus.PolicyViolation, "Wing room full").ConfigureAwait(false);
+                return;
+            }
+
+            PublishSnapshot(Volatile.Read(ref _current));
+            sendPumpTask = Task.Run(() => RunHostPeerSendPumpAsync(client, linked.Token), linked.Token);
+
+            // Queue initial local state and relay the authenticated opening frame to other peers.
             if (TryBuildLocalEncryptedEnvelope(cfg, out byte[] initialFrame))
-                await SendFrameAsync(client, initialFrame, linked.Token).ConfigureAwait(false);
+                client.Outbound.Writer.TryWrite(initialFrame);
+            RelayToOtherHostPeers(client.Id, authFrame);
 
             while (socket.State == WebSocketState.Open && !linked.Token.IsCancellationRequested)
             {
-                byte[]? frame = await ReceiveBoundedTextFrameAsync(socket, WingSyncCrypto.MaxEnvelopeBytes, linked.Token).ConfigureAwait(false);
+                byte[]? frame;
+                using (var idleCts = CancellationTokenSource.CreateLinkedTokenSource(linked.Token))
+                {
+                    idleCts.CancelAfter(HostReceiveIdleTimeout);
+                    frame = await ReceiveBoundedTextFrameAsync(socket, WingSyncCrypto.MaxEnvelopeBytes, idleCts.Token).ConfigureAwait(false);
+                }
                 if (frame is null)
                     break;
 
@@ -563,15 +683,22 @@ public sealed class WingSyncService : IDisposable
                 }
 
                 if (!TryAcceptVerifiedPeerPayload(nonceKey, payloadJson, isHostMode: true))
+                {
+                    if (++invalidFrames >= 5)
+                    {
+                        await CloseWebSocketQuietlyAsync(socket, WebSocketCloseStatus.PolicyViolation, "Rejected frames").ConfigureAwait(false);
+                        break;
+                    }
                     continue;
+                }
 
                 invalidFrames = 0;
-                await RelayToOtherHostPeersAsync(client.Id, frame, linked.Token).ConfigureAwait(false);
+                RelayToOtherHostPeers(client.Id, frame);
             }
         }
         catch (OperationCanceledException)
         {
-            // Clean shutdown
+            // Clean shutdown or timeout
         }
         catch (ObjectDisposedException)
         {
@@ -583,11 +710,37 @@ public sealed class WingSyncService : IDisposable
         }
         finally
         {
+            if (client is not null)
+            {
+                _hostClients.TryRemove(client.Id, out _);
+                client.Outbound.Writer.TryComplete();
+            }
             linked?.Dispose();
-            _hostClients.TryRemove(client.Id, out _);
-            try { client.SendLock.Dispose(); } catch { }
+            if (sendPumpTask is not null)
+            {
+                try { await Task.WhenAny(sendPumpTask, Task.Delay(500)).ConfigureAwait(false); } catch { }
+            }
             await CloseWebSocketQuietlyAsync(socket, WebSocketCloseStatus.NormalClosure, "Closed").ConfigureAwait(false);
             PublishUpdatedSnapshot();
+        }
+    }
+
+    private static async Task RunHostPeerSendPumpAsync(HostPeerClient peer, CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var frame in peer.Outbound.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            {
+                if (peer.Socket.State != WebSocketState.Open)
+                    break;
+                using var sendTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                sendTimeout.CancelAfter(PeerSendTimeout);
+                await peer.Socket.SendAsync(frame, WebSocketMessageType.Text, endOfMessage: true, sendTimeout.Token).ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            // Peer send failed/timed out; receive loop handles teardown.
         }
     }
 
@@ -610,7 +763,7 @@ public sealed class WingSyncService : IDisposable
 
                 if (string.Equals(cfg.Mode, "host", StringComparison.OrdinalIgnoreCase))
                 {
-                    await BroadcastLocalToHostClientsAsync(cfg, forceHeartbeat: false, token).ConfigureAwait(false);
+                    BroadcastLocalToHostClients(cfg, forceHeartbeat: false);
                     PruneStalePeersAndRefresh();
                     await WaitWakeAsync(1500, token).ConfigureAwait(false);
                     backoffMs = 1500;
@@ -646,6 +799,11 @@ public sealed class WingSyncService : IDisposable
         using var ws = new ClientWebSocket();
         ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
         string pinnedFp = ConfigService.NormalizeSha256Fingerprint(cfg.CertFingerprint);
+        if (!string.IsNullOrWhiteSpace(cfg.CertFingerprint) && string.IsNullOrEmpty(pinnedFp))
+        {
+            UpdateClientState(connected: false, "Invalid TLS certificate fingerprint");
+            return false;
+        }
         bool allowPrivateSelfSigned = cfg.AllowPrivateSelfSigned && isPrivateNet;
 
         ws.Options.RemoteCertificateValidationCallback = (_, certificate, _, sslPolicyErrors) =>
@@ -667,14 +825,32 @@ public sealed class WingSyncService : IDisposable
             return allowPrivateSelfSigned;
         };
 
+        using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lock (_syncLock)
+            _activeSessionCts = sessionCts;
+
         try
         {
-            using var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            using var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(sessionCts.Token);
             connectTimeout.CancelAfter(TimeSpan.FromSeconds(10));
             await ws.ConnectAsync(new Uri(cfg.RelayUrl.Trim()), connectTimeout.Token).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || Volatile.Read(ref _reconnectNonce) != expectedNonce)
+        {
+            lock (_syncLock)
+            {
+                if (ReferenceEquals(_activeSessionCts, sessionCts))
+                    _activeSessionCts = null;
+            }
+            return true;
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            lock (_syncLock)
+            {
+                if (ReferenceEquals(_activeSessionCts, sessionCts))
+                    _activeSessionCts = null;
+            }
             AppDiagnosticsLogger.Warn("WingSync", $"Relay connect failed: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
             UpdateClientState(connected: false, "Connection failed (retrying)");
             return false;
@@ -682,8 +858,7 @@ public sealed class WingSyncService : IDisposable
 
         UpdateClientState(connected: true, "Connected (E2EE AES-256-GCM)");
 
-        using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var receiveTask = Task.Run(() => ClientReceiveLoopAsync(ws, sessionCts.Token), sessionCts.Token);
+        var receiveTask = Task.Run(() => ClientReceiveLoopAsync(ws, sessionCts), sessionCts.Token);
 
         try
         {
@@ -708,7 +883,9 @@ public sealed class WingSyncService : IDisposable
                     (now - lastHeartbeat) >= HeartbeatInterval)
                 {
                     byte[] envelope = EncryptMemberPayload(currentCfg, localMember, now);
-                    await ws.SendAsync(envelope, WebSocketMessageType.Text, endOfMessage: true, sessionCts.Token).ConfigureAwait(false);
+                    using var sendTimeout = CancellationTokenSource.CreateLinkedTokenSource(sessionCts.Token);
+                    sendTimeout.CancelAfter(PeerSendTimeout);
+                    await ws.SendAsync(envelope, WebSocketMessageType.Text, endOfMessage: true, sendTimeout.Token).ConfigureAwait(false);
                     lastSentDigest = digest;
                     lastHeartbeat = now;
                 }
@@ -723,7 +900,7 @@ public sealed class WingSyncService : IDisposable
             UpdateClientState(connected: false, SnapshotWingConfig().EnableWingSync ? "Disconnected" : "Disabled");
             return true;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || Volatile.Read(ref _reconnectNonce) != expectedNonce)
         {
             sessionCts.Cancel();
             try { await receiveTask.ConfigureAwait(false); } catch { }
@@ -737,10 +914,19 @@ public sealed class WingSyncService : IDisposable
             UpdateClientState(connected: false, "Reconnecting...");
             return false;
         }
+        finally
+        {
+            lock (_syncLock)
+            {
+                if (ReferenceEquals(_activeSessionCts, sessionCts))
+                    _activeSessionCts = null;
+            }
+        }
     }
 
-    private async Task ClientReceiveLoopAsync(WebSocket ws, CancellationToken ct)
+    private async Task ClientReceiveLoopAsync(WebSocket ws, CancellationTokenSource sessionCts)
     {
+        var ct = sessionCts.Token;
         try
         {
             while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
@@ -773,6 +959,10 @@ public sealed class WingSyncService : IDisposable
         {
             // Socket dropped
         }
+        finally
+        {
+            try { sessionCts.Cancel(); } catch { }
+        }
     }
 
     internal bool TryAcceptVerifiedPeerEnvelopeForTest(ReadOnlySpan<byte> envelopeUtf8, string secretKey, string roomId) =>
@@ -796,7 +986,19 @@ public sealed class WingSyncService : IDisposable
 
         var cfg = SnapshotWingConfig();
         string localCommander = (_fileWatcher.State.CommanderName ?? "").Trim();
-        string peerCommander = payload.Commander.Trim();
+        string peerCommander = ClampStr(payload.Commander, MaxPeerStringLength);
+        string shipName = ClampStr(payload.ShipName, MaxPeerStringLength);
+        string starSystem = ClampStr(payload.StarSystem, MaxPeerStringLength);
+        string bodyName = ClampStr(payload.BodyName, MaxPeerStringLength);
+        string targetName = ClampStr(payload.TargetName, MaxPeerStringLength);
+        WingExobioSighting? exobio = payload.LastExobio is null
+            ? null
+            : new WingExobioSighting(
+                ClampStr(payload.LastExobio.Species, MaxPeerStringLength),
+                ClampStr(payload.LastExobio.BodyName, MaxPeerStringLength),
+                payload.LastExobio.Latitude is double lat && double.IsFinite(lat) && lat is >= -90.0 and <= 90.0 ? Math.Round(lat, 2) : null,
+                payload.LastExobio.Longitude is double lon && double.IsFinite(lon) && lon is >= -180.0 and <= 180.0 ? Math.Round(lon, 2) : null,
+                payload.LastExobio.TimestampUtc == default ? DateTimeOffset.UtcNow : payload.LastExobio.TimestampUtc.ToUniversalTime());
 
         double shieldPct = double.IsFinite(payload.ShieldPercent) ? Math.Clamp(Math.Round(payload.ShieldPercent, 1), 0, 100) : 0.0;
         double hullPct = double.IsFinite(payload.HullPercent) ? Math.Clamp(Math.Round(payload.HullPercent, 1), 0, 100) : 0.0;
@@ -818,19 +1020,22 @@ public sealed class WingSyncService : IDisposable
             if (string.Equals(peerCommander, localCommander, StringComparison.OrdinalIgnoreCase))
                 return true; // Do not duplicate local pilot into remote peer dictionary
 
+            if (!_peers.ContainsKey(peerCommander) && _peers.Count >= MaxTrackedPeers)
+                return false;
+
             _peers[peerCommander] = new WingMemberTelemetry(
                 peerCommander,
-                payload.ShipName ?? "",
-                payload.StarSystem ?? "",
-                payload.BodyName ?? "",
+                shipName,
+                starSystem,
+                bodyName,
                 shieldPct,
                 hullPct,
                 fuelPct,
                 payload.UnderAttack,
                 payload.HardpointsDeployed,
                 payload.InSupercruise,
-                payload.TargetName ?? "",
-                payload.LastExobio,
+                targetName,
+                exobio,
                 DateTimeOffset.UtcNow,
                 IsLocal: false);
 
@@ -841,12 +1046,24 @@ public sealed class WingSyncService : IDisposable
             Volatile.Write(ref _current, snap);
         }
 
-        if (Volatile.Read(ref _disposed) == 0)
-            SnapshotUpdated?.Invoke(snap);
+        PublishSnapshot(snap);
         return true;
     }
 
-    private async Task BroadcastLocalToHostClientsAsync(WingConfigSnapshot cfg, bool forceHeartbeat, CancellationToken ct)
+    private static string ClampStr(string? s, int maxLen)
+    {
+        if (string.IsNullOrWhiteSpace(s))
+            return "";
+        string t = s.Trim();
+        if (t.Length <= maxLen)
+            return t;
+        int end = maxLen;
+        if (end > 0 && char.IsHighSurrogate(t[end - 1]))
+            end--;
+        return end > 0 ? t[..end] : "";
+    }
+
+    private void BroadcastLocalToHostClients(WingConfigSnapshot cfg, bool forceHeartbeat)
     {
         if (_hostClients.IsEmpty)
             return;
@@ -865,39 +1082,15 @@ public sealed class WingSyncService : IDisposable
         _lastBroadcastUtc = now;
 
         foreach (var (_, peer) in _hostClients)
-            await SendFrameAsync(peer, frame, ct).ConfigureAwait(false);
+            peer.Outbound.Writer.TryWrite(frame);
     }
 
-    private async Task RelayToOtherHostPeersAsync(Guid senderId, byte[] frame, CancellationToken ct)
+    private void RelayToOtherHostPeers(Guid senderId, byte[] frame)
     {
         foreach (var (id, peer) in _hostClients)
         {
             if (id != senderId)
-                await SendFrameAsync(peer, frame, ct).ConfigureAwait(false);
-        }
-    }
-
-    private static async Task SendFrameAsync(HostPeerClient peer, byte[] frame, CancellationToken ct)
-    {
-        if (peer.Socket.State != WebSocketState.Open)
-            return;
-
-        try
-        {
-            await peer.SendLock.WaitAsync(ct).ConfigureAwait(false);
-            try
-            {
-                if (peer.Socket.State == WebSocketState.Open)
-                    await peer.Socket.SendAsync(frame, WebSocketMessageType.Text, endOfMessage: true, ct).ConfigureAwait(false);
-            }
-            finally
-            {
-                peer.SendLock.Release();
-            }
-        }
-        catch
-        {
-            // Ignore dropped peer send errors; receive loop cleans up
+                peer.Outbound.Writer.TryWrite(frame);
         }
     }
 
@@ -959,9 +1152,12 @@ public sealed class WingSyncService : IDisposable
         WingExobioSighting? exobio = Volatile.Read(ref _localLastExobio);
 
         string cmdr = string.IsNullOrWhiteSpace(s.CommanderName) ? "CMDR" : s.CommanderName.Trim();
-        string ship = !string.IsNullOrWhiteSpace(s.ShipName) && !string.Equals(s.ShipName, "SIN SEÑAL", StringComparison.Ordinal)
+        string ship = !string.IsNullOrWhiteSpace(s.ShipName) &&
+                      !string.Equals(s.ShipName, "---", StringComparison.Ordinal) &&
+                      !string.Equals(s.ShipName, "NO SIGNAL", StringComparison.Ordinal) &&
+                      !string.Equals(s.ShipName, "SIN SEÑAL", StringComparison.Ordinal)
             ? s.ShipName
-            : s.ShipType;
+            : (s.ShipType ?? "");
 
         var member = new WingMemberTelemetry(
             cmdr,
@@ -1018,7 +1214,7 @@ public sealed class WingSyncService : IDisposable
 
     private void OnShipStateUpdated(ShipState _)
     {
-        if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode || !SnapshotWingConfig().EnableWingSync)
+        if (Volatile.Read(ref _disposed) != 0 || !_enabled || _fileWatcher.IsReplayMode)
             return;
         SignalWorker();
     }
@@ -1035,8 +1231,7 @@ public sealed class WingSyncService : IDisposable
             Volatile.Write(ref _current, snap);
         }
 
-        if (Volatile.Read(ref _disposed) == 0)
-            SnapshotUpdated?.Invoke(snap);
+        PublishSnapshot(snap);
     }
 
     private void PruneStalePeersAndRefresh()
@@ -1062,8 +1257,8 @@ public sealed class WingSyncService : IDisposable
             }
         }
 
-        if (removedAny && snap is not null && Volatile.Read(ref _disposed) == 0)
-            SnapshotUpdated?.Invoke(snap);
+        if (removedAny && snap is not null)
+            PublishSnapshot(snap);
     }
 
     private void PublishUpdatedSnapshot()
@@ -1078,8 +1273,18 @@ public sealed class WingSyncService : IDisposable
             Volatile.Write(ref _current, snap);
         }
 
-        if (Volatile.Read(ref _disposed) == 0)
-            SnapshotUpdated?.Invoke(snap);
+        PublishSnapshot(snap);
+    }
+
+    private void PublishSnapshot(WingSyncSnapshot snap)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        foreach (var handler in Delegate.EnumerateInvocationList(SnapshotUpdated))
+        {
+            try { handler(snap); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("WingSync", $"Snapshot subscriber failed: {ex.Message}"); }
+        }
     }
 
     private WingConfigSnapshot SnapshotWingConfig()
@@ -1132,13 +1337,14 @@ public sealed class WingSyncService : IDisposable
 
     private static async Task<byte[]?> ReceiveBoundedTextFrameAsync(WebSocket ws, int maxBytes, CancellationToken ct)
     {
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(Math.Min(maxBytes, 4096));
+        int chunkSize = Math.Min(maxBytes, 4096);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(chunkSize);
         try
         {
             using var ms = new MemoryStream();
             while (true)
             {
-                var result = await ws.ReceiveAsync(buffer, ct).ConfigureAwait(false);
+                var result = await ws.ReceiveAsync(buffer.AsMemory(0, chunkSize), ct).ConfigureAwait(false);
                 if (result.MessageType == WebSocketMessageType.Close)
                     return null;
                 if (result.MessageType != WebSocketMessageType.Text)
@@ -1181,9 +1387,13 @@ public sealed class WingSyncService : IDisposable
 
     private void SignalWorker()
     {
-        if (Volatile.Read(ref _disposed) != 0 || _workerWake.CurrentCount > 0)
+        if (Volatile.Read(ref _disposed) != 0)
             return;
-        try { _workerWake.Release(); }
+        try
+        {
+            if (_workerWake.CurrentCount == 0)
+                _workerWake.Release();
+        }
         catch (SemaphoreFullException) { }
         catch (ObjectDisposedException) { }
     }
@@ -1217,10 +1427,7 @@ public sealed class WingSyncService : IDisposable
         foreach (var (id, client) in _hostClients.ToArray())
         {
             if (_hostClients.TryRemove(id, out _))
-            {
-                try { client.Socket.Dispose(); } catch { }
-                try { client.SendLock.Dispose(); } catch { }
-            }
+                client.Outbound.Writer.TryComplete();
         }
         try { Task.WhenAny(_workerTask, Task.Delay(400)).GetAwaiter().GetResult(); } catch { }
         if (_workerTask.IsCompleted)

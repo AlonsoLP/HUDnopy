@@ -19,6 +19,9 @@ internal sealed partial class TelemetryStateEngine
 {
     public void ApplyStatusJson(JsonElement root)
     {
+        if (root.ValueKind != JsonValueKind.Object)
+            return;
+
         uint parsedFlags = 0;
         bool hasFlagsNumber = root.TryGetProperty("Flags", out var flagsProp) &&
             flagsProp.ValueKind == JsonValueKind.Number &&
@@ -276,7 +279,9 @@ internal sealed partial class TelemetryStateEngine
 
     public bool ApplyCargoJson(JsonElement root)
     {
-        if (!root.TryGetProperty("Inventory", out var invProp) || invProp.ValueKind != JsonValueKind.Array)
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("Inventory", out var invProp) ||
+            invProp.ValueKind != JsonValueKind.Array)
             return false;
 
         var list = new List<CargoItem>();
@@ -311,6 +316,9 @@ internal sealed partial class TelemetryStateEngine
 
     public void ApplyMarketJson(JsonElement root)
     {
+        if (root.ValueKind != JsonValueKind.Object)
+            return;
+
         var snapshot = new MarketSnapshot
         {
             Timestamp = ReadJsonTimestamp(root, "timestamp") ?? _timeProvider.GetUtcNow(),
@@ -350,6 +358,9 @@ internal sealed partial class TelemetryStateEngine
 
     public void ApplyOutfittingJson(JsonElement root)
     {
+        if (root.ValueKind != JsonValueKind.Object)
+            return;
+
         var snapshot = new OutfittingSnapshot
         {
             Timestamp = ReadJsonTimestamp(root, "timestamp") ?? _timeProvider.GetUtcNow(),
@@ -415,6 +426,9 @@ internal sealed partial class TelemetryStateEngine
 
     public void ApplyShipyardJson(JsonElement root)
     {
+        if (root.ValueKind != JsonValueKind.Object)
+            return;
+
         var snapshot = new ShipyardSnapshot
         {
             Timestamp = ReadJsonTimestamp(root, "timestamp") ?? _timeProvider.GetUtcNow(),
@@ -453,7 +467,9 @@ internal sealed partial class TelemetryStateEngine
 
     public bool ApplyModulesInfoJson(JsonElement root)
     {
-        if (!root.TryGetProperty("Modules", out var modulesProp) || modulesProp.ValueKind != JsonValueKind.Array)
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("Modules", out var modulesProp) ||
+            modulesProp.ValueKind != JsonValueKind.Array)
             return false;
 
         foreach (var module in modulesProp.EnumerateArray())
@@ -490,6 +506,9 @@ internal sealed partial class TelemetryStateEngine
 
     public void ApplyBackpackJson(JsonElement data)
     {
+        if (data.ValueKind != JsonValueKind.Object)
+            return;
+
         var items = new List<BackpackItem>();
         AppendBackpackItems(items, data, "Items");
         AppendBackpackItems(items, data, "Components");
@@ -512,6 +531,9 @@ internal sealed partial class TelemetryStateEngine
 
     public void ApplyShipLockerJson(JsonElement data)
     {
+        if (data.ValueKind != JsonValueKind.Object)
+            return;
+
         var items = new List<BackpackItem>();
         AppendBackpackItems(items, data, "Items");
         AppendBackpackItems(items, data, "Components");
@@ -534,6 +556,9 @@ internal sealed partial class TelemetryStateEngine
 
     public void ApplyCarrierMaterialsJson(JsonElement root)
     {
+        if (root.ValueKind != JsonValueKind.Object)
+            return;
+
         string station = ReadJsonString(root, "CarrierName");
         if (string.IsNullOrWhiteSpace(station))
             station = ReadJsonIdentifier(root, "CarrierID");
@@ -778,7 +803,11 @@ internal sealed partial class TelemetryStateEngine
         data.ValueKind == JsonValueKind.Object &&
         data.TryGetProperty(propertyName, out var value) &&
         value.ValueKind == JsonValueKind.String &&
-        DateTimeOffset.TryParse(value.GetString(), out var timestamp)
+        DateTimeOffset.TryParse(
+            value.GetString(),
+            System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.RoundtripKind,
+            out var timestamp)
             ? timestamp
             : null;
 

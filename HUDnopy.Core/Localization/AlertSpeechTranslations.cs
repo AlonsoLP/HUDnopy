@@ -48,8 +48,8 @@ internal static class AlertSpeechTranslations
 
         return definition.Id switch
         {
-            "fuel-low" => string.Format(culture, text["fuelLow"], Math.Clamp(config.FuelLowThresholdPercent, 2, 100)),
-            "fuel-critical" => string.Format(culture, text["fuelCritical"], Math.Clamp(config.FuelCriticalThresholdPercent, 1, 99)),
+            "fuel-low" => string.Format(culture, text["fuelLow"], Math.Clamp(config.FuelLowThresholdPercent, 1, 95)),
+            "fuel-critical" => string.Format(culture, text["fuelCritical"], Math.Clamp(config.FuelCriticalThresholdPercent, 1, 90)),
             "overheating" => text["overheating"],
             "hull-critical" => string.Format(culture, text["hullCritical"], Math.Max(1, Math.Clamp(config.HullCriticalThresholdPercent, 1, 99) - 5)),
             "shields-down" => text["shieldsDown"],
@@ -63,7 +63,7 @@ internal static class AlertSpeechTranslations
                 culture,
                 text["expiryWarning"],
                 text["sampleMission"],
-                FormatDuration(text, culture, TimeSpan.FromHours(Math.Clamp(config.MissionExpiryWarningHours, 2, 720)))),
+                FormatDuration(text, culture, TimeSpan.FromHours(Math.Clamp(config.MissionExpiryWarningHours, 1, 168)))),
             "bounty-reward" => string.Format(culture, text["bountyAmount"], 120000),
             "crime-committed" => string.Format(culture, text["crimeFine"], 400),
             "cargo-activity" => string.Format(culture, text["cargoBoughtCount"], 16, text["sampleCommodity"]),
@@ -71,11 +71,11 @@ internal static class AlertSpeechTranslations
             "exploration-activity" => string.Format(culture, text["fssBodies"], 24),
             "copilot-safety" => string.Format(culture, text["jumpHazard"], "Jackson's Lighthouse"),
             "odyssey-vitals" => ActivityAlertTranslations.Format(language, "odysseyVitals", "O2 25%"),
-            "cargo-full" => ActivityAlertTranslations.Format(language, "cargoFull", Math.Clamp(config.CargoFullThresholdPercent, 50, 100), 64, 64),
+            "cargo-full" => ActivityAlertTranslations.Format(language, "cargoFull", Math.Clamp(config.CargoFullThresholdPercent, 10, 100), 64, 64),
             "fuel-scoop-full" => ActivityAlertTranslations.Format(language, "fuelScoopFull"),
             "exobio-sample-ready" => string.Format(culture, text["exoDistance"], text["organicSpecies"]),
-            "fsd-health-low" => string.Format(culture, text["fsdWear"], Math.Max(10, Math.Clamp(config.FsdHealthThresholdPercent, 20, 95) - 5)),
-            "high-gravity" => string.Format(culture, text["highGravity"], Math.Round(Math.Clamp(config.HighGravityThresholdG, 0.5, 5.0), 1)),
+            "fsd-health-low" => string.Format(culture, text["fsdWear"], Math.Max(1, Math.Clamp(config.FsdHealthThresholdPercent, 10, 100) - 5)),
+            "high-gravity" => string.Format(culture, text["highGravity"], Math.Round(Math.Clamp(double.IsFinite(config.HighGravityThresholdG) ? config.HighGravityThresholdG : 1.5, 0.2, 20.0), 1)),
             "sco-warning" => text["scoWarning"],
             "module-damage" => string.Format(culture, text["moduleDamage"], "Thrusters", 65),
             "under-attack" => text["underAttack"],
@@ -132,7 +132,7 @@ internal static class AlertSpeechTranslations
             "outfitting-match" => ActivityAlertTranslations.Format(language, "outfittingMatchBody", "Jameson Memorial", 2, "6A Fuel Scoop"),
             "rebuy-risk" => ActivityAlertTranslations.Format(language, "rebuyRiskWarningBody", "12,500,000 CR", "10,000,000 CR", "1.2x", "2.0"),
             "bulk-sales-tax" => ActivityAlertTranslations.Format(language, "bulkSalesTaxBody", "Platinum", "42.0%", "400", "768"),
-            "ship-integrity-wear" => ActivityAlertTranslations.Format(language, "shipIntegrityWearBody", "Asp Explorer", "68%", "90%"),
+            "ship-integrity-wear" => ActivityAlertTranslations.Format(language, "shipIntegrityWearBody", "Asp Explorer", "68", "90"),
             _ => $"{definition.Name}. {definition.Description}"
         };
     }
@@ -198,6 +198,11 @@ internal static class AlertSpeechTranslations
         IReadOnlyDictionary<string, string> text,
         CultureInfo culture)
     {
+        string Fmt(string key, params object[] args) =>
+            text.TryGetValue(key, out string? tpl)
+                ? (args.Length > 0 ? SafeFormat(culture, tpl, args) : tpl)
+                : key;
+
         object ResolveArg(object arg) => arg switch
         {
             LocalizedAlertArgument localized => text.TryGetValue(localized.Key, out string? val) ? val : localized.Key,
@@ -206,51 +211,55 @@ internal static class AlertSpeechTranslations
         };
 
         object FirstArgOrFallback(string fallbackKey) =>
-            localization.Arguments.Length > 0 ? ResolveArg(localization.Arguments[0]) : text[fallbackKey];
+            localization.Arguments.Length > 0
+                ? ResolveArg(localization.Arguments[0])
+                : (text.TryGetValue(fallbackKey, out string? fb) ? fb : fallbackKey);
 
         object FirstTitleArgOrFallback(string fallbackKey) =>
-            localization.TitleArguments.Length > 0 ? ResolveArg(localization.TitleArguments[0]) : text[fallbackKey];
+            localization.TitleArguments.Length > 0
+                ? ResolveArg(localization.TitleArguments[0])
+                : (text.TryGetValue(fallbackKey, out string? fb) ? fb : fallbackKey);
 
         switch (localization.TitleKey)
         {
             case "arrivalTitle":
-                return string.Format(culture, text["arrival"], FirstArgOrFallback("newSystem"));
+                return Fmt("arrival", FirstArgOrFallback("newSystem"));
 
             case "dockedTitle":
-                return string.Format(culture, text["docked"], FirstArgOrFallback("station"));
+                return Fmt("docked", FirstArgOrFallback("station"));
 
             case "undockedTitle":
-                return string.Format(culture, text["undocked"], FirstArgOrFallback("station"));
+                return Fmt("undocked", FirstArgOrFallback("station"));
 
             case "missionAcceptedTitle":
-                return string.Format(culture, text["missionAccepted"], FirstArgOrFallback("mission"));
+                return Fmt("missionAccepted", FirstArgOrFallback("mission"));
 
             case "missionCompletedTitle":
                 if (localization.MessageKey == "missionReward" && localization.Arguments.Length >= 2)
-                    return string.Format(culture, text["missionCompletedReward"], ResolveArg(localization.Arguments[1]));
-                return string.Format(culture, text["missionCompleted"], FirstArgOrFallback("mission"));
+                    return Fmt("missionCompletedReward", ResolveArg(localization.Arguments[1]));
+                return Fmt("missionCompleted", FirstArgOrFallback("mission"));
 
             case "missionAbandonedTitle":
-                return string.Format(culture, text["missionAbandoned"], FirstArgOrFallback("mission"));
+                return Fmt("missionAbandoned", FirstArgOrFallback("mission"));
 
             case "missionFailedTitle":
-                return string.Format(culture, text["missionFailed"], FirstArgOrFallback("mission"));
+                return Fmt("missionFailed", FirstArgOrFallback("mission"));
 
             case "missionExpiredTitle":
-                return string.Format(culture, text["missionExpired"], FirstArgOrFallback("mission"));
+                return Fmt("missionExpired", FirstArgOrFallback("mission"));
 
             case "expiryWarningTitle":
                 return localization.MessageKey == "expiryRemaining" && localization.Arguments.Length >= 1
-                    ? string.Format(culture, text["expiryWarning"], FirstTitleArgOrFallback("mission"), ResolveArg(localization.Arguments[0]))
-                    : string.Format(culture, text["expiryExpired"], FirstTitleArgOrFallback("mission"));
+                    ? Fmt("expiryWarning", FirstTitleArgOrFallback("mission"), ResolveArg(localization.Arguments[0]))
+                    : Fmt("expiryExpired", FirstTitleArgOrFallback("mission"));
 
             case "expiryCriticalTitle":
                 return localization.MessageKey == "expiryRemaining" && localization.Arguments.Length >= 1
-                    ? string.Format(culture, text["expiryCritical"], FirstTitleArgOrFallback("mission"), ResolveArg(localization.Arguments[0]))
-                    : string.Format(culture, text["expiryExpired"], FirstTitleArgOrFallback("mission"));
+                    ? Fmt("expiryCritical", FirstTitleArgOrFallback("mission"), ResolveArg(localization.Arguments[0]))
+                    : Fmt("expiryExpired", FirstTitleArgOrFallback("mission"));
 
             case "expiryExpiredTitle":
-                return string.Format(culture, text["expiryExpired"], FirstTitleArgOrFallback("mission"));
+                return Fmt("expiryExpired", FirstTitleArgOrFallback("mission"));
 
             case "bountyTitle":
             case "combatRewardTitle":
@@ -263,20 +272,20 @@ internal static class AlertSpeechTranslations
                     _ => "bounty"
                 };
                 if (localization.MessageKey == "rewardBoth" && localization.Arguments.Length >= 2)
-                    return string.Format(culture, text[prefix + "Amount"], ResolveArg(localization.Arguments[1]));
+                    return Fmt(prefix + "Amount", ResolveArg(localization.Arguments[1]));
                 if (localization.MessageKey == "rewardAmount" && localization.Arguments.Length >= 1)
-                    return string.Format(culture, text[prefix + "Amount"], ResolveArg(localization.Arguments[0]));
-                return text[prefix + "None"];
+                    return Fmt(prefix + "Amount", ResolveArg(localization.Arguments[0]));
+                return Fmt(prefix + "None");
             }
 
             case "crimeTitle":
                 if (localization.MessageKey == "crimeBoth" && localization.Arguments.Length >= 2)
-                    return string.Format(culture, text["crimeFine"], ResolveArg(localization.Arguments[1]));
+                    return Fmt("crimeFine", ResolveArg(localization.Arguments[1]));
                 if (localization.MessageKey == "fineOnly" && localization.Arguments.Length >= 1)
-                    return string.Format(culture, text["crimeFine"], ResolveArg(localization.Arguments[0]));
+                    return Fmt("crimeFine", ResolveArg(localization.Arguments[0]));
                 if (localization.MessageKey == "rawValue" && localization.Arguments.Length >= 1)
-                    return string.Format(culture, text["crimeNamed"], ResolveArg(localization.Arguments[0]));
-                return text["crimeNone"];
+                    return Fmt("crimeNamed", ResolveArg(localization.Arguments[0]));
+                return Fmt("crimeNone");
 
             case "cargoBoughtTitle":
             case "cargoSoldTitle":
@@ -295,120 +304,120 @@ internal static class AlertSpeechTranslations
                     _ => "cargoActivity"
                 };
                 if (localization.MessageKey == "cargoBoth" && localization.Arguments.Length >= 2)
-                    return string.Format(culture, text[prefix + "Count"], ResolveArg(localization.Arguments[1]), ResolveArg(localization.Arguments[0]));
+                    return Fmt(prefix + "Count", ResolveArg(localization.Arguments[1]), ResolveArg(localization.Arguments[0]));
                 if (localization.MessageKey == "rawValue" && localization.Arguments.Length >= 1)
-                    return string.Format(culture, text[prefix + "Item"], ResolveArg(localization.Arguments[0]));
-                return text[prefix + "None"];
+                    return Fmt(prefix + "Item", ResolveArg(localization.Arguments[0]));
+                return Fmt(prefix + "None");
             }
 
             case "carrierRequestTitle":
                 return localization.MessageKey == "carrierDestination" && localization.Arguments.Length >= 1
-                    ? string.Format(culture, text["carrierRequestDest"], ResolveArg(localization.Arguments[0]))
-                    : text["carrierRequestNone"];
+                    ? Fmt("carrierRequestDest", ResolveArg(localization.Arguments[0]))
+                    : Fmt("carrierRequestNone");
 
             case "carrierJumpTitle":
                 return localization.MessageKey == "carrierDestination" && localization.Arguments.Length >= 1
-                    ? string.Format(culture, text["carrierJumpDest"], ResolveArg(localization.Arguments[0]))
-                    : text["carrierJumpNone"];
+                    ? Fmt("carrierJumpDest", ResolveArg(localization.Arguments[0]))
+                    : Fmt("carrierJumpNone");
 
             case "carrierCancelTitle":
-                return text["carrierCancel"];
+                return Fmt("carrierCancel");
 
             case "carrierBuyTitle":
-                return text["carrierBuy"];
+                return Fmt("carrierBuy");
 
             case "carrierDecommissionTitle":
-                return text["carrierDecommission"];
+                return Fmt("carrierDecommission");
 
             case "fssTitle":
                 return localization.MessageKey == "fssBodies" && localization.Arguments.Length >= 1
-                    ? string.Format(culture, text["fssBodies"], ResolveArg(localization.Arguments[0]))
-                    : text["fssComplete"];
+                    ? Fmt("fssBodies", ResolveArg(localization.Arguments[0]))
+                    : Fmt("fssComplete");
 
             case "allBodiesTitle":
-                return string.Format(culture, text["fssAll"], FirstArgOrFallback("currentSystem"));
+                return Fmt("fssAll", FirstArgOrFallback("currentSystem"));
 
             case "mappingTitle":
                 return localization.MessageKey == "mappingEfficient"
-                    ? string.Format(culture, text["mappingEfficient"], FirstArgOrFallback("planetaryBody"))
-                    : string.Format(culture, text["mapping"], FirstArgOrFallback("planetaryBody"));
+                    ? Fmt("mappingEfficient", FirstArgOrFallback("planetaryBody"))
+                    : Fmt("mapping", FirstArgOrFallback("planetaryBody"));
 
             case "organicTitle":
-                return string.Format(culture, text["organic"], FirstArgOrFallback("organicSpecies"));
+                return Fmt("organic", FirstArgOrFallback("organicSpecies"));
 
             case "codexTitle":
-                return string.Format(culture, text["codex"], FirstArgOrFallback("newDiscovery"));
+                return Fmt("codex", FirstArgOrFallback("newDiscovery"));
 
             case "soldExplorationTitle":
                 if (localization.MessageKey == "soldSystemsEarnings" && localization.Arguments.Length >= 2)
-                    return string.Format(culture, text["soldEarnings"], ResolveArg(localization.Arguments[1]));
+                    return Fmt("soldEarnings", ResolveArg(localization.Arguments[1]));
                 if (localization.MessageKey == "soldEarnings" && localization.Arguments.Length >= 1)
-                    return string.Format(culture, text["soldEarnings"], ResolveArg(localization.Arguments[0]));
+                    return Fmt("soldEarnings", ResolveArg(localization.Arguments[0]));
                 if (localization.MessageKey == "soldSystems" && localization.Arguments.Length >= 1)
-                    return string.Format(culture, text["soldSystems"], ResolveArg(localization.Arguments[0]));
-                return text["soldNone"];
+                    return Fmt("soldSystems", ResolveArg(localization.Arguments[0]));
+                return Fmt("soldNone");
 
             case "exoDistanceTitle":
-                return string.Format(culture, text["exoDistance"], FirstArgOrFallback("organicSpecies"));
+                return Fmt("exoDistance", FirstArgOrFallback("organicSpecies"));
 
             case "jumpHazardTitle":
-                return string.Format(culture, text["jumpHazard"], FirstArgOrFallback("newSystem"));
+                return Fmt("jumpHazard", FirstArgOrFallback("newSystem"));
 
             case "jumpScoopableTitle":
-                return string.Format(culture, text["jumpScoopable"], FirstArgOrFallback("newSystem"));
+                return Fmt("jumpScoopable", FirstArgOrFallback("newSystem"));
 
             case "highGravityTitle":
                 return localization.Arguments.Length >= 1
-                    ? string.Format(culture, text["highGravity"], ResolveArg(localization.Arguments[0]))
-                    : text["highGravityGeneric"];
+                    ? Fmt("highGravity", ResolveArg(localization.Arguments[0]))
+                    : Fmt("highGravityGeneric");
 
             case "limpetsReminderTitle":
-                return text["limpetsReminder"];
+                return Fmt("limpetsReminder");
 
             case "fsdWearTitle":
                 return localization.Arguments.Length >= 1
-                    ? string.Format(culture, text["fsdWear"], ResolveArg(localization.Arguments[0]))
-                    : text["fsdWearGeneric"];
+                    ? Fmt("fsdWear", ResolveArg(localization.Arguments[0]))
+                    : Fmt("fsdWearGeneric");
 
             case "scoWarningTitle":
-                return text["scoWarning"];
+                return Fmt("scoWarning");
 
             case "routeFuelTitle":
-                return text["routeFuelWarning"];
+                return Fmt("routeFuelWarning");
 
             case "moduleDamageTitle":
                 return localization.Arguments.Length >= 2
-                    ? string.Format(culture, text["moduleDamage"], ResolveArg(localization.Arguments[0]), ResolveArg(localization.Arguments[1]))
-                    : text["fsdWearGeneric"];
+                    ? Fmt("moduleDamage", ResolveArg(localization.Arguments[0]), ResolveArg(localization.Arguments[1]))
+                    : Fmt("fsdWearGeneric");
 
             case "wishlistMaterialTitle":
                 return localization.Arguments.Length >= 1
-                    ? string.Format(culture, text["wishlistMaterial"], ResolveArg(localization.Arguments[0]))
-                    : text["cargoCollectedNone"];
+                    ? Fmt("wishlistMaterial", ResolveArg(localization.Arguments[0]))
+                    : Fmt("cargoCollectedNone");
 
             case "miningCoreTitle":
                 return localization.Arguments.Length >= 1
-                    ? string.Format(culture, text["miningCore"], ResolveArg(localization.Arguments[0]))
-                    : text["cargoActivityNone"];
+                    ? Fmt("miningCore", ResolveArg(localization.Arguments[0]))
+                    : Fmt("cargoActivityNone");
 
             case "miningTargetTitle":
                 return localization.Arguments.Length >= 2
-                    ? string.Format(culture, text["miningTarget"], ResolveArg(localization.Arguments[0]), ResolveArg(localization.Arguments[1]))
-                    : text["cargoActivityNone"];
+                    ? Fmt("miningTarget", ResolveArg(localization.Arguments[0]), ResolveArg(localization.Arguments[1]))
+                    : Fmt("cargoActivityNone");
 
             case "wantedTargetTitle":
                 return localization.Arguments.Length >= 2
-                    ? string.Format(culture, text["wantedTarget"], ResolveArg(localization.Arguments[0]), ResolveArg(localization.Arguments[1]))
-                    : text["bountyNone"];
+                    ? Fmt("wantedTarget", ResolveArg(localization.Arguments[0]), ResolveArg(localization.Arguments[1]))
+                    : Fmt("bountyNone");
 
             case "illegalScanTitle":
-                return text["illegalScan"];
+                return Fmt("illegalScan");
 
             case "shipScannedTitle":
-                return text["shipScanned"];
+                return Fmt("shipScanned");
 
             case "underAttackTitle":
-                return text["underAttack"];
+                return Fmt("underAttack");
 
             default:
                 return ActivityAlertTranslations.Format(culture.Name, localization.MessageKey, localization.Arguments);
@@ -422,8 +431,8 @@ internal static class AlertSpeechTranslations
             int days = (int)remaining.TotalDays;
             int hours = remaining.Hours;
             return days == 1
-                ? string.Format(culture, text["durationOneDayHours"], hours)
-                : string.Format(culture, text["durationDaysHours"], days, hours);
+                ? (text.TryGetValue("durationOneDayHours", out string? t1) ? SafeFormat(culture, t1, hours) : $"{days}d {hours}h")
+                : (text.TryGetValue("durationDaysHours", out string? t2) ? SafeFormat(culture, t2, days, hours) : $"{days}d {hours}h");
         }
 
         if (remaining.TotalHours >= 1)
@@ -431,13 +440,13 @@ internal static class AlertSpeechTranslations
             int hours = (int)remaining.TotalHours;
             int minutes = remaining.Minutes;
             return hours == 1
-                ? string.Format(culture, text["durationOneHourMinutes"], minutes)
-                : string.Format(culture, text["durationHoursMinutes"], hours, minutes);
+                ? (text.TryGetValue("durationOneHourMinutes", out string? t3) ? SafeFormat(culture, t3, minutes) : $"{hours}h {minutes}m")
+                : (text.TryGetValue("durationHoursMinutes", out string? t4) ? SafeFormat(culture, t4, hours, minutes) : $"{hours}h {minutes}m");
         }
 
         int totalMinutes = Math.Max(1, (int)Math.Ceiling(remaining.TotalMinutes));
         return totalMinutes == 1
-            ? text["durationOneMinute"]
-            : string.Format(culture, text["durationMinutes"], totalMinutes);
+            ? (text.TryGetValue("durationOneMinute", out string? t5) ? t5 : "1m")
+            : (text.TryGetValue("durationMinutes", out string? t6) ? SafeFormat(culture, t6, totalMinutes) : $"{totalMinutes}m");
     }
 }

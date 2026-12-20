@@ -886,6 +886,93 @@ internal static partial class Program
             var longSplit = new BuckyballJumpSplit(2, DateTimeOffset.UtcNow, "Colonia", "G", 10, 25 * 3600 + 62.3);
             Assert(nanSplit.ElapsedDisplay == "00:00:00.0" && longSplit.ElapsedDisplay == "25:01:02.3",
                 $"BuckyballJumpSplit.ElapsedDisplay must guard NaN and format >=24h totals (got '{longSplit.ElapsedDisplay}').");
+
+            // Block 2 Second-Pass Re-Audit regressions
+            var renameCarrierState = new ShipState();
+            CarrierJournal.Reset();
+            using (var buyDoc = JsonDocument.Parse("""{"event":"CarrierBuy","CarrierID":3707777,"Callsign":"RNM-01","Name":"OldName"}"""))
+            using (var renDoc = JsonDocument.Parse("""{"event":"CarrierNameChange","CarrierID":3707777,"Name":"NewName"}"""))
+            {
+                Assert(CarrierJournal.Apply(renameCarrierState, "CarrierBuy", buyDoc.RootElement, updateCache: false) &&
+                       CarrierJournal.Apply(renameCarrierState, "CarrierNameChange", renDoc.RootElement, updateCache: false) &&
+                       renameCarrierState.Carrier?.Name == "NewName",
+                    "CarrierJournal.Apply must handle real Journal event name 'CarrierNameChange'.");
+            }
+            renameCarrierState.Carrier!.DockingAccess = null!;
+            renameCarrierState.Carrier.JumpRange = double.NaN;
+            var carrierDisplay = CarrierTranslations.Present(renameCarrierState.Carrier, "en-GB");
+            Assert(carrierDisplay.HasCarrier && carrierDisplay.Rows.Any(r => r.Value == "—"),
+                "CarrierTranslations.Present must tolerate null DockingAccess and NaN JumpRange.");
+            CarrierJournal.Reset();
+
+            using (var nonStrMusic = JsonDocument.Parse("""{"event":"Music","MusicTrack":42}"""))
+            using (var nonStrJump = JsonDocument.Parse("""{"event":"StartJump","JumpType":42}"""))
+            using (var nonObjArr = JsonDocument.Parse("[1,2,3]"))
+            {
+                Assert(!TelemetryStateEngine.IsJournalEventHandled("Music", nonStrMusic.RootElement) &&
+                       !TelemetryStateEngine.IsJournalEventHandled("StartJump", nonStrJump.RootElement) &&
+                       !TelemetryStateEngine.IsJournalEventHandled("Repair", nonObjArr.RootElement) &&
+                       TelemetryStateEngine.IsJournalEventHandled("CarrierNameChange", nonObjArr.RootElement) &&
+                       TelemetryStateEngine.IsJournalEventHandled("AsteroidCracked", nonObjArr.RootElement),
+                    "IsJournalEventHandled must guard JSON value kinds and recognize CarrierNameChange / AsteroidCracked.");
+
+                engine.ApplyJournalLine("[1,2,3]", flushBatch: true);
+                engine.ApplyStatusJson(nonObjArr.RootElement);
+                Assert(!engine.ApplyCargoJson(nonObjArr.RootElement), "ApplyCargoJson must ignore non-object root.");
+                engine.ApplyMarketJson(nonObjArr.RootElement);
+                engine.ApplyOutfittingJson(nonObjArr.RootElement);
+                engine.ApplyShipyardJson(nonObjArr.RootElement);
+                Assert(!engine.ApplyModulesInfoJson(nonObjArr.RootElement), "ApplyModulesInfoJson must ignore non-object root.");
+                engine.ApplyBackpackJson(nonObjArr.RootElement);
+                engine.ApplyShipLockerJson(nonObjArr.RootElement);
+                engine.ApplyCarrierMaterialsJson(nonObjArr.RootElement);
+            }
+
+            var nanPipsState = new ShipState
+            {
+                CurrentSystem = "Sol",
+                HasStatusTelemetry = true,
+                PipsSys = double.NaN,
+                PipsEng = double.PositiveInfinity,
+                PipsWep = 2.0,
+                Gravity = double.NaN,
+                Oxygen = double.NaN
+            };
+            var pipsHdr = HeaderTelemetry.Present(nanPipsState, new AppConfig { HeaderModules = ["pips"] }, "en-GB", onlyEnabled: true);
+            Assert(pipsHdr.Count == 1 &&
+                   !pipsHdr[0].Value.Contains("NaN", StringComparison.OrdinalIgnoreCase) &&
+                   !(pipsHdr[0].ModeTag ?? "").Contains("NaN", StringComparison.OrdinalIgnoreCase) &&
+                   nanPipsState.GravityDisplay == "---" &&
+                   nanPipsState.OxygenDisplay == "---",
+                $"HeaderTelemetry/ShipState must sanitize non-finite pips/gravity/oxygen (got '{pipsHdr.FirstOrDefault()?.Value}').");
+
+            var loreRow = new LoreLandmarkRow("gen-lycaon", "Generation Ship", "Lycaon", "Alaunus", "Orbit", 12.3, false, true, "Test");
+            Assert(loreRow.DistanceDisplay == "12.3 LY",
+                $"LoreLandmarkRow.DistanceDisplay must use 'LY' consistently (got '{loreRow.DistanceDisplay}').");
+
+            var nullTarget = new TargetShipState { LegalStatus = null! };
+            var nullBgs = new EliteBgsFactionWatchItem { State = null!, ActiveStates = null!, PendingStates = null! };
+            Assert(!nullTarget.IsWanted && !nullBgs.HasConflict,
+                "TargetShipState.IsWanted and EliteBgsFactionWatchItem.HasConflict must be null-safe.");
+
+            var nanStations = UnifiedDataMerger.BuildUnifiedStations(
+                new ShipState { CurrentSystem = "Sol" },
+                new SpanshSystemSnapshot
+                {
+                    Name = "Sol",
+                    Stations =
+                    [
+                        null!,
+                        new SpanshStationSummary("FarNaN", "Coriolis", "Sol 1", double.NaN, "Fed"),
+                        new SpanshStationSummary("Near", "Orbis", "Sol 2", 42.0, "Fed")
+                    ]
+                });
+            Assert(nanStations.Count == 2 && nanStations[0].Name == "Near" && nanStations[1].ArrivalDistance == "—",
+                "BuildUnifiedStations must skip null items and sort NaN distances last.");
+
+            Assert(RareGoodsCatalog.TryGetDisplayName("lavianbrandy", null, out string rareKey, out string rareName) &&
+                   rareKey == "lavianbrandy" && rareName == "Lavian Brandy",
+                "RareGoodsCatalog FrozenDictionary lookup must resolve canonical rare goods.");
         }
     }
 

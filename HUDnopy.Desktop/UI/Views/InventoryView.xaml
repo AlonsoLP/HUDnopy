@@ -22,8 +22,8 @@
                             </DockPanel>
                             <TextBlock x:Name="TxtBulkSalesTaxSummary" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,6" />
                             <DataGrid x:Name="GridBulkSalesTax" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="180"
-                                      Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                                      AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                      Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                      AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                                       ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="Mercancía" local:TableHeader.Key="commodity" Binding="{Binding DisplayName}" Width="*" MinWidth="130" />
@@ -44,8 +44,8 @@
                         </DockPanel>
                         <TextBlock x:Name="TxtRareGoodsSummary" Text="No active rare good lots tracked (target ~160 Ly)." Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,8" />
                         <DataGrid x:Name="GridRareGoods" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="200" Visibility="Collapsed"
-                                  Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                  AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                                   ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Mercancía" local:TableHeader.Key="commodity" Binding="{Binding CommodityName}" Width="*" MinWidth="130" />
@@ -71,11 +71,11 @@
                           MaxHeight="280"
                           AutoGenerateColumns="False"
                           IsReadOnly="True"
-                          Background="#090C10"
+                          Background="{DynamicResource HudBgBrush}"
                           Foreground="{DynamicResource HudTextBrush}"
-                          RowBackground="#0E131A"
-                          AlternatingRowBackground="#131922"
-                          BorderBrush="#22FFFFFF"
+                          RowBackground="{DynamicResource HudPanelBrush}"
+                          AlternatingRowBackground="{DynamicResource HudPanelAltBrush}"
+                          BorderBrush="{DynamicResource HudBorderBrush}"
                           HeadersVisibility="Column"
                           ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}"
                           CellStyle="{StaticResource HudDataGridCellStyle}">
@@ -97,7 +97,7 @@
                                  Width="190"
                                  Margin="0,0,8,6"
                                  Padding="6,4"
-                                 Background="#080A0E"
+                                 Background="{DynamicResource HudBgBrush}"
                                  Foreground="{DynamicResource HudTextBrush}"
                                  CaretBrush="{DynamicResource HudAccentBrush}"
                                  BorderBrush="{DynamicResource HudBorderBrush}"
@@ -126,7 +126,7 @@
                             <ComboBoxItem Content="Muy raro (5)" />
                             <ComboBoxItem Content="Sin clasificar" />
                         </ComboBox>
-                        <TextBox x:Name="TxtWishlistTarget" Width="62" Text="50" MaxLength="3" local:InputConstraint.Mode="Int" local:InputConstraint.Min="1" local:InputConstraint.Max="300" Margin="0,0,6,6" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" ToolTip="Objetivo de seguimiento (Wishlist)" />
+                        <TextBox x:Name="TxtWishlistTarget" Width="62" Text="50" MaxLength="3" local:InputConstraint.Mode="Int" local:InputConstraint.Min="1" local:InputConstraint.Max="300" Margin="0,0,6,6" Padding="6,4" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" ToolTip="Objetivo de seguimiento (Wishlist)" />
                         <Button x:Name="BtnToggleWishlist" Content="★" ToolTip="Seguir / Quitar" Style="{StaticResource HudButtonStyle}" MinWidth="38" Margin="0,0,0,6" Padding="8,4" Click="BtnToggleWishlist_Click" />
                     </WrapPanel>
                     <TextBlock x:Name="TxtMaterialFilterStatus" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" Margin="0,0,0,4" />
@@ -138,7 +138,7 @@
                             <TextBlock Text="🗺 BUSCADOR RÁPIDO DE FARMING DE MATERIALES" local:UiText.Key="materialCheatsheetTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
                         </DockPanel>
                         <WrapPanel Margin="0,0,0,8">
-                            <TextBox x:Name="TxtCheatsheetSearch" Width="210" MinHeight="38" Margin="0,0,8,6" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" TextChanged="CheatsheetFilter_Changed" />
+                            <TextBox x:Name="TxtCheatsheetSearch" Width="210" MinHeight="38" Margin="0,0,8,6" Padding="6,4" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" TextChanged="CheatsheetFilter_Changed" />
                             <ComboBox x:Name="CmbCheatsheetCategory" Width="155" MinHeight="38" Margin="0,0,8,6" SelectedIndex="0" SelectionChanged="CheatsheetFilter_Changed">
                                 <ComboBoxItem Content="All" Tag="all" />
                                 <ComboBoxItem Content="Raw" Tag="Raw" />
@@ -148,8 +148,8 @@
                             <Button x:Name="BtnCopyCheatsheetSystem" Content="📋 Copiar Sistema" local:UiText.Key="materialCheatsheetCopy" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,6" Click="BtnCopyCheatsheetSystem_Click" />
                         </WrapPanel>
                         <DataGrid x:Name="GridMaterialCheatsheet" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="200"
-                                  Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                  AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                                   ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Material" local:TableHeader.Key="material" Binding="{Binding DisplayName}" Width="195" MinWidth="150" />
@@ -169,8 +169,8 @@
                         </DockPanel>
                         <TextBlock x:Name="TxtSynthesisEdgeWarning" Visibility="Collapsed" Foreground="{DynamicResource HudDangerBrush}" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" />
                         <DataGrid x:Name="GridSynthesisAdvisor" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="205"
-                                  Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                  AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                                   ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Receta" local:TableHeader.Key="synthRecipeCol" Binding="{Binding Name}" Width="190" MinWidth="150" />
@@ -186,11 +186,11 @@
                           MaxHeight="260"
                           AutoGenerateColumns="False"
                           IsReadOnly="True"
-                          Background="#090C10"
+                          Background="{DynamicResource HudBgBrush}"
                           Foreground="{DynamicResource HudTextBrush}"
-                          RowBackground="#0E131A"
-                          AlternatingRowBackground="#131922"
-                          BorderBrush="#22FFFFFF"
+                          RowBackground="{DynamicResource HudPanelBrush}"
+                          AlternatingRowBackground="{DynamicResource HudPanelAltBrush}"
+                          BorderBrush="{DynamicResource HudBorderBrush}"
                           HeadersVisibility="Column"
                           ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}"
                           CellStyle="{StaticResource HudDataGridCellStyle}">
@@ -231,8 +231,8 @@
                             </WrapPanel>
                             <TextBlock x:Name="TxtEngineeringWishlistSummary" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6" />
                             <DataGrid x:Name="GridEngineeringWishlist" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="300"
-                                      Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                                      AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                      Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                      AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                                       ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="Material" local:TableHeader.Key="material" Binding="{Binding MaterialName}" Width="*" MinWidth="130" />
@@ -244,8 +244,8 @@
                             </DataGrid>
                             <TextBlock x:Name="TxtShoppingTripSummary" Visibility="Collapsed" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8,0,4" />
                             <DataGrid x:Name="GridShoppingTripStops" Visibility="Collapsed" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="190"
-                                      Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                                      AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                      Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                      AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                                       ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="#" Binding="{Binding Index}" Width="44" MinWidth="40" />
@@ -258,8 +258,8 @@
                         </StackPanel>
                     </Border>
                     <DataGrid x:Name="GridEngineers" Grid.Row="0" Grid.Column="2" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="400"
-                              Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                              AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                              Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                              AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                               ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Ingeniero" local:TableHeader.Key="engineer" Binding="{Binding Name}" Width="*" MinWidth="130" />
@@ -273,8 +273,8 @@
                         <TextBlock x:Name="LblUnlockRoadmapTitle" Text="🔓 HOJA DE RUTA: INGENIEROS Y TECH BROKERS" local:UiText.Key="unlockRoadmapTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,4" />
                         <TextBlock x:Name="TxtUnlockRoadmapSummary" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,8" />
                         <DataGrid x:Name="GridUnlockRoadmap" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="260"
-                                  Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                  AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                                   ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Categoría" local:TableHeader.Key="category" Binding="{Binding Category}" Width="105" MinWidth="90" />
@@ -297,7 +297,7 @@
                     <TextBlock x:Name="TxtBackpackStatus" Text="Esperando evento Backpack del Journal." Foreground="{DynamicResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,2" />
                     <TextBlock x:Name="TxtShipLockerStatus" Text="Esperando datos de la taquilla de la nave." Foreground="{DynamicResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8" />
                     <WrapPanel>
-                        <TextBox x:Name="TxtShipLockerSearch" Width="210" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,8,4" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" TextChanged="TxtShipLockerSearch_TextChanged" />
+                        <TextBox x:Name="TxtShipLockerSearch" Width="210" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,8,4" Padding="6,4" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" TextChanged="TxtShipLockerSearch_TextChanged" />
                         <ComboBox x:Name="CmbOnFootLocationFilter" Width="165" MinHeight="38" SelectedIndex="0" Margin="0,0,8,4" SelectionChanged="CmbOnFootLocationFilter_SelectionChanged">
                             <ComboBoxItem Content="Todos" local:UiText.Key="onFootFilterAll" Tag="all" />
                             <ComboBoxItem Content="Mochila" local:UiText.Key="onFootFilterBackpack" Tag="backpack" />
@@ -312,8 +312,8 @@
                     </WrapPanel>
                 </StackPanel>
                 <DataGrid x:Name="GridBackpack" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="440"
-                          Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                          AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                          Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                          AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                           ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Objeto" local:TableHeader.Key="item" Binding="{Binding DisplayName}" Width="2*" MinWidth="140" />
@@ -335,7 +335,7 @@
                 <TextBlock x:Name="TxtMarketStatus" DockPanel.Dock="Top" Text="No hay datos de mercado disponibles." Foreground="{DynamicResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,10" />
                 <StackPanel DockPanel.Dock="Top">
                     <WrapPanel>
-                        <TextBox x:Name="TxtMarketSearch" Width="190" MinHeight="38" Margin="0,0,8,6" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" TextChanged="TableFilter_Changed" />
+                        <TextBox x:Name="TxtMarketSearch" Width="190" MinHeight="38" Margin="0,0,8,6" Padding="6,4" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" TextChanged="TableFilter_Changed" />
                         <ComboBox x:Name="CmbMarketCategory" Width="180" MinHeight="38" Margin="0,0,8,6" SelectedValuePath="Key" SelectionChanged="TableFilter_Changed">
                             <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}" /></DataTemplate></ComboBox.ItemTemplate>
                         </ComboBox>
@@ -353,8 +353,8 @@
                         </DockPanel>
                         <TextBlock x:Name="TxtQuickFlipSummary" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,6" />
                         <DataGrid x:Name="GridQuickFlips" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="165"
-                                  Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                  AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                                   ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Mercancía" local:TableHeader.Key="commodity" Binding="{Binding DisplayName}" Width="*" MinWidth="135" />
@@ -374,8 +374,8 @@
                         </DockPanel>
                         <TextBlock x:Name="TxtSpanshTradeStatus" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6" />
                         <DataGrid x:Name="GridSpanshTrade" AutoGenerateColumns="False" IsReadOnly="True" Visibility="Collapsed"
-                                  Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                  AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                                   ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}"
                                   MouseDoubleClick="GridSpanshTrade_MouseDoubleClick">
                             <DataGrid.Columns>
@@ -392,7 +392,7 @@
                     <StackPanel>
                         <TextBlock Text="PRECIOS DE MERCADO EN VIVO (ARDENT INSIGHT API)" local:UiText.Key="ardentMarketTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
                         <WrapPanel Margin="0,0,0,6">
-                            <TextBox x:Name="TxtArdentCommodity" Width="200" Margin="0,0,6,4" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" local:UiText.TooltipKey="ardentCommodityPlaceholder" />
+                            <TextBox x:Name="TxtArdentCommodity" Width="200" Margin="0,0,6,4" Padding="6,4" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" local:UiText.TooltipKey="ardentCommodityPlaceholder" />
                             <ComboBox x:Name="CmbArdentMode" Width="135" SelectedIndex="0" Margin="0,0,6,4">
                                 <ComboBoxItem Content="💰 Mejor Venta" local:UiText.Key="ardentModeSell" Tag="sell" />
                                 <ComboBoxItem Content="🛒 Mejor Compra" local:UiText.Key="ardentModeBuy" Tag="buy" />
@@ -401,8 +401,8 @@
                         </WrapPanel>
                         <TextBlock x:Name="TxtArdentMarketStatus" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6" />
                         <DataGrid x:Name="GridArdentMarket" AutoGenerateColumns="False" IsReadOnly="True" Visibility="Collapsed" MaxHeight="220"
-                                  Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                  AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                                   ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Sistema" local:TableHeader.Key="system" Binding="{Binding SystemName}" Width="2*" MinWidth="130" />
@@ -416,8 +416,8 @@
                     </StackPanel>
                 </Border>
                 <DataGrid x:Name="GridMarket" AutoGenerateColumns="False" IsReadOnly="True"
-                          Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                          AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                          Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                          AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                           ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Mercancía" local:TableHeader.Key="commodity" Binding="{Binding DisplayName}" Width="*" MinWidth="140" />
@@ -448,14 +448,14 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBox x:Name="TxtTargetBuildSpec" Grid.Column="0" MinHeight="38" Padding="8,4" VerticalContentAlignment="Center" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" />
+                            <TextBox x:Name="TxtTargetBuildSpec" Grid.Column="0" MinHeight="38" Padding="8,4" VerticalContentAlignment="Center" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" />
                             <Button x:Name="BtnImportTargetBuild" Grid.Column="1" Content="📥 Importar" local:UiText.Key="outfittingImportBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="6,0,0,0" Click="BtnImportTargetBuild_Click" />
                             <Button x:Name="BtnClearTargetBuild" Grid.Column="2" Content="✕" Style="{StaticResource HudIconButtonStyle}" MinWidth="38" MinHeight="38" Margin="6,0,0,0" Click="BtnClearTargetBuild_Click" />
                         </Grid>
                         <TextBlock x:Name="TxtOutfittingCompareSummary" Foreground="{DynamicResource HudMutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" />
                         <DataGrid x:Name="GridOutfittingMatches" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="200" Visibility="Collapsed"
-                                  Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                  AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                                   ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Tipo" local:TableHeader.Key="matchKindCol" Binding="{Binding MatchKind}" Width="80" MinWidth="70" />
@@ -472,13 +472,13 @@
                         <TextBlock Text="MÓDULOS ALMACENADOS (Frontier cAPI)" local:UiText.Key="storedModulesTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,4" />
                         <TextBlock x:Name="TxtStoredModulesOptimizerSummary" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,6" />
                         <WrapPanel Margin="0,0,0,8">
-                            <TextBox x:Name="TxtStoredModulesSearch" Width="210" MinHeight="38" Padding="6,4" Margin="0,0,8,4" VerticalContentAlignment="Center" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" local:UiText.TooltipKey="storedModulesSearchHint" TextChanged="StoredModulesFilter_Changed" />
+                            <TextBox x:Name="TxtStoredModulesSearch" Width="210" MinHeight="38" Padding="6,4" Margin="0,0,8,4" VerticalContentAlignment="Center" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" local:UiText.TooltipKey="storedModulesSearchHint" TextChanged="StoredModulesFilter_Changed" />
                             <CheckBox x:Name="ChkStoredModulesEngineered" Content="Ingeniería" local:UiText.Key="storedModulesEngOnly" Foreground="{DynamicResource HudTextBrush}" VerticalAlignment="Center" Margin="0,0,12,4" Checked="StoredModulesFilter_Changed" Unchecked="StoredModulesFilter_Changed" />
                             <CheckBox x:Name="ChkStoredModulesDuplicates" Content="Duplicados" local:UiText.Key="storedModulesDupOnly" Foreground="{DynamicResource HudTextBrush}" VerticalAlignment="Center" Margin="0,0,0,4" Checked="StoredModulesFilter_Changed" Unchecked="StoredModulesFilter_Changed" />
                         </WrapPanel>
                         <DataGrid x:Name="GridStoredModules" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="220"
-                                  Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                  AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                                   ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Módulo" local:TableHeader.Key="equipment" Binding="{Binding DisplayName}" Width="2*" MinWidth="150" />
@@ -493,8 +493,8 @@
                     </StackPanel>
                 </Border>
                 <DataGrid x:Name="GridOutfitting" AutoGenerateColumns="False" IsReadOnly="True"
-                          Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                          AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                          Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                          AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                           ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="180" MinWidth="180" />
@@ -512,8 +512,8 @@
                     <StackPanel>
                         <TextBlock Text="FLOTA DE NAVES ALMACENADAS (Frontier cAPI)" local:UiText.Key="storedShipsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
                         <DataGrid x:Name="GridStoredShips" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="240"
-                                  Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                  AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                                   ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Nave" local:TableHeader.Key="ship" Binding="{Binding ShipType}" Width="150" MinWidth="120" />
@@ -526,8 +526,8 @@
                     </StackPanel>
                 </Border>
                 <DataGrid x:Name="GridShipyard" AutoGenerateColumns="False" IsReadOnly="True"
-                          Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
-                          AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                          Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                          AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                           ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Nave" local:TableHeader.Key="ship" Binding="{Binding DisplayName}" Width="*" MinWidth="120" />

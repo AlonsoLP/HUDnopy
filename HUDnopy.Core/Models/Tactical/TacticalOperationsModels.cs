@@ -10,6 +10,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -169,7 +170,7 @@ public static class RareGoodsCatalog
     /// <summary>Canonical optimal profit plateau distance in light years (~160 Ly).</summary>
     public const double DefaultOptimalSellDistanceLy = 160.0;
 
-    private static readonly Dictionary<string, string> Catalog = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenDictionary<string, string> Catalog = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
         ["aganipprush"] = "Aganippe Rush",
         ["alacarakmoskinart"] = "Alacarakmo Skin Art",
@@ -306,7 +307,7 @@ public static class RareGoodsCatalog
         ["xihecompanions"] = "Xihe Biomorphic Companions",
         ["yasokondileaf"] = "Yaso Kondi Leaf",
         ["zeesszeantglue"] = "Zeessze Ant Grub Glue",
-    };
+    }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Normalizes a journal commodity key or localized name into an ASCII alphanumeric lookup key.

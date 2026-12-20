@@ -25,7 +25,7 @@ export function renderWebAstrophotography(astro, langKey) {
   card.hidden = false;
   const summaryText = astro.Summary || astro.summary || '';
   sumEl.textContent = summaryText;
-  const sig = `${langKey}|${summaryText}|` + opps.map(o => `${o.Kind || o.kind}:${o.PrimaryBody || o.primaryBody}:${o.SecondaryBody || o.secondaryBody}:${o.EtaDisplay || o.etaDisplay}:${o.ScoreDisplay || o.scoreDisplay}`).join('|');
+  const sig = `${langKey}|${summaryText}|` + opps.map(o => `${o.Kind || o.kind}:${o.PrimaryBody || o.primaryBody}:${o.SecondaryBody || o.secondaryBody}:${o.SeparationDisplay || o.separationDisplay || ''}:${o.EtaDisplay || o.etaDisplay}:${o.ScoreDisplay || o.scoreDisplay}:${o.Summary || o.summary || ''}`).join('|');
   renderMemoized('webAstrophotographyTableBody', sig, () => {
     renderTableRows('webAstrophotographyTableBody', opps, [
       o => o.KindBadge || o.kindBadge || o.Kind || o.kind || '',
@@ -128,6 +128,8 @@ export function renderWebBuckyballTimer(bucky, langKey, flight) {
     sumEl.textContent = '';
     if (badgeEl) badgeEl.textContent = 'IDLE';
     if (dockEl) dockEl.textContent = '';
+    renderMemoized('webBuckyballSplitsBody', `${langKey}|empty`, () => renderTableRows('webBuckyballSplitsBody', [], [], '—'));
+    renderMemoized('webBuckyballPbsBody', `${langKey}|empty`, () => renderTableRows('webBuckyballPbsBody', [], [], '—'));
     return;
   }
 
@@ -143,12 +145,13 @@ export function renderWebBuckyballTimer(bucky, langKey, flight) {
 
   const formatBuckySec = sec => `${Math.max(0, Number(sec || 0)).toFixed(1)} s`;
   const formatBuckyElapsed = sec => {
-    const safe = Math.max(0, Number(sec || 0));
-    const hrs = Math.floor(safe / 3600);
-    const mins = Math.floor((safe % 3600) / 60);
-    const rem = safe - (hrs * 3600) - (mins * 60);
-    const whole = Math.floor(rem);
-    const tenths = Math.floor((rem - whole) * 10 + 1e-6);
+    const safe = Math.max(0, Number.isFinite(Number(sec)) ? Number(sec) : 0);
+    const totalTenths = Math.floor(safe * 10 + 1e-6);
+    const tenths = totalTenths % 10;
+    const totalSec = Math.floor(totalTenths / 10);
+    const whole = totalSec % 60;
+    const mins = Math.floor(totalSec / 60) % 60;
+    const hrs = Math.floor(totalSec / 3600);
     return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${tenths}`;
   };
   const splitDisplayOf = sp => sp.SplitDisplay || sp.splitDisplay || formatBuckySec(sp.SplitSeconds ?? sp.splitSeconds);
@@ -231,26 +234,40 @@ export function recalculateWebJumpSandbox(flight = state.flightTranslations) {
     return;
   }
 
-  const unladen = Number(tel.UnladenMassTons ?? tel.unladenMassTons ?? 0);
-  const maxUnladenLy = Number(tel.MaxJumpRangeLy ?? tel.maxJumpRangeLy ?? 0);
-  const resFuel = Number(tel.FuelReserveTons ?? tel.fuelReserveTons ?? 0);
-  const maxPerJump = Math.max(0.1, Number(tel.FsdMaxFuelPerJumpTons ?? tel.fsdMaxFuelPerJumpTons ?? 5));
-  const boosterBonus = Math.max(0, Number(tel.FsdBoosterBonusLy ?? tel.fsdBoosterBonusLy ?? 0));
-  const nextRouteLy = Math.max(0, Number(tel.NextRouteJumpLy ?? tel.nextRouteJumpLy ?? 0));
+  const rawUnladen = Number(tel.UnladenMassTons ?? tel.unladenMassTons);
+  const unladen = Number.isFinite(rawUnladen) ? Math.max(0, rawUnladen) : 0;
+  const rawMaxUnladen = Number(tel.MaxJumpRangeLy ?? tel.maxJumpRangeLy);
+  const maxUnladenLy = Number.isFinite(rawMaxUnladen) ? Math.max(0, rawMaxUnladen) : 0;
+  const rawResFuel = Number(tel.FuelReserveTons ?? tel.fuelReserveTons);
+  const resFuel = Number.isFinite(rawResFuel) ? Math.max(0, rawResFuel) : 0;
+  const rawMaxPerJump = Number(tel.FsdMaxFuelPerJumpTons ?? tel.fsdMaxFuelPerJumpTons);
+  const maxPerJump = Number.isFinite(rawMaxPerJump) && rawMaxPerJump > 0.1 ? rawMaxPerJump : 5.0;
+  const rawBooster = Number(tel.FsdBoosterBonusLy ?? tel.fsdBoosterBonusLy);
+  const boosterBonus = Number.isFinite(rawBooster) ? Math.max(0, rawBooster) : 0;
+  const rawNextRoute = Number(tel.NextRouteJumpLy ?? tel.nextRouteJumpLy);
+  const nextRouteLy = Number.isFinite(rawNextRoute) ? Math.max(0, rawNextRoute) : 0;
+  const rawFuelMax = Number(tel.FuelMaxTons ?? tel.fuelMaxTons);
+  const safeMaxFuel = Number.isFinite(rawFuelMax) ? Math.max(0, rawFuelMax) : 0;
+  const rawCargoCap = Number(tel.CargoCapacityTons ?? tel.cargoCapacityTons);
+  const safeCargoCap = Number.isFinite(rawCargoCap) ? Math.max(1000, rawCargoCap) : 1000;
+  const safeCargo = Math.max(0, Math.min(safeCargoCap, Number.isFinite(Number(cargo)) ? Number(cargo) : 0));
+  const safeFuel = safeMaxFuel > 0
+    ? Math.max(0, Math.min(safeMaxFuel, Number.isFinite(Number(fuel)) ? Number(fuel) : 0))
+    : Math.max(0, Number.isFinite(Number(fuel)) ? Number(fuel) : 0);
 
   const calcSingle = (mFuel) => {
     if (unladen <= 0 || maxUnladenLy <= 0 || mFuel + resFuel <= 0.05) return 0;
     const baseRange = Math.max(0, maxUnladenLy - boosterBonus);
     const refMass = unladen + maxPerJump;
-    const actMass = unladen + mFuel + resFuel + cargo;
+    const actMass = unladen + mFuel + resFuel + safeCargo;
     const massRatio = refMass / Math.max(1, actMass);
     const pFactor = mFuel > 0 && mFuel < maxPerJump ? Math.pow(mFuel / maxPerJump, 1 / 2.35) : (mFuel <= 0 ? 0 : 1);
     let ly = baseRange * massRatio * pFactor;
     if (mFuel >= 0.05 && boosterBonus > 0) ly += boosterBonus * (mFuel < maxPerJump ? pFactor : 1);
-    return Math.max(0, ly);
+    return Math.max(0, Math.round(ly * 100) / 100);
   };
 
-  let rem = fuel;
+  let rem = safeFuel;
   let jumps = 0;
   let totalLy = 0;
   while (rem >= maxPerJump - 0.0001 && jumps < 100) {
@@ -267,13 +284,15 @@ export function recalculateWebJumpSandbox(flight = state.flightTranslations) {
   }
 
   const mult = boost === 'fsd25' ? 1.25 : boost === 'fsd50' ? 1.5 : boost === 'fsd100' ? 2.0 : boost === 'neutron' ? 4.0 : 1.0;
-  const singleLy = calcSingle(fuel) * mult;
+  const baseSingle = calcSingle(safeFuel);
+  const singleLy = baseSingle * mult;
+  const adjustedTotalLy = singleLy > 0 && singleLy > baseSingle ? totalLy + (singleLy - baseSingle) : totalLy;
   const reaches = nextRouteLy <= 0 || singleLy >= nextRouteLy;
   const routeNote = nextRouteLy > 0
     ? (reaches ? ` · ✓ >= ${nextRouteLy.toFixed(1)} LY` : ` · ⚠ < ${nextRouteLy.toFixed(1)} LY`)
     : '';
   const fmt = (flight && flight.jumpSandboxResultFmt) || 'Jump: {0} LY · Jumps left: {1} ({2} LY total){3}';
-  resEl.textContent = formatText(fmt, singleLy.toFixed(2), String(jumps), totalLy.toFixed(1), routeNote);
+  resEl.textContent = formatText(fmt, singleLy.toFixed(2), String(jumps), adjustedTotalLy.toFixed(1), routeNote);
   resEl.style.color = reaches ? 'var(--hud-secondary)' : 'var(--hud-danger)';
 }
 
@@ -296,7 +315,7 @@ export function renderWebPadSizeGuard(guard, langKey) {
   const rows = guard.Conflicts || guard.conflicts || [];
   const sc = tbody.closest('.table-scroll');
   if (sc) sc.hidden = rows.length === 0;
-  const sig = `${langKey}|` + rows.map(c => `${c.Context || c.context}:${c.TargetStation || c.targetStation}`).join('|');
+  const sig = `${langKey}|` + rows.map(c => `${c.Context || c.context}:${c.TargetSystem || c.targetSystem || ''}:${c.TargetStation || c.targetStation}:${c.StationMaxPad || c.stationMaxPad || ''}:${c.Detail || c.detail || ''}`).join('|');
   renderMemoized('webPadConflictsBody', sig, () => {
     renderTableRows('webPadConflictsBody', rows, [
       c => c.Context || c.context || '',

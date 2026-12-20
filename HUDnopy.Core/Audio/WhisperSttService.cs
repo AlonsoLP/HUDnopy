@@ -418,9 +418,10 @@ public sealed partial class WhisperSttService : IDisposable
         if (wavBytes is null || wavBytes.Length <= 44)
             return (true, "");
 
-        if (!IsModelInstalled(modelId))
+        string normalizedModelId = ResolveModel(modelId).Id;
+        if (!IsModelInstalled(normalizedModelId))
             return (false, "Whisper offline is not installed yet. Click 'Install Whisper' in Settings -> COVAS AI.");
-        string modelPath = GetModelPath(modelId);
+        string modelPath = GetModelPath(normalizedModelId);
 
         string lang = NormalizeWhisperLanguage(uiLanguage);
         string hint = string.IsNullOrWhiteSpace(promptHint)
@@ -447,7 +448,7 @@ public sealed partial class WhisperSttService : IDisposable
             // 1. Fast path: resident in-memory whisper-server.exe (zero model reload, zero temp WAV files)
             if (FindServerExecutablePath() is not null)
             {
-                var (ok, transcript, skipCliFallback) = await TryTranscribeViaResidentServerAsync(wavBytes, lang, modelId, modelPath, hint, sttCt).ConfigureAwait(false);
+                var (ok, transcript, skipCliFallback) = await TryTranscribeViaResidentServerAsync(wavBytes, lang, normalizedModelId, modelPath, hint, sttCt).ConfigureAwait(false);
                 if (ok)
                     return (true, transcript);
                 if (skipCliFallback)

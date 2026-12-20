@@ -89,16 +89,16 @@ function scheduleWebSurfaceTargetSync() {
 }
 
 export async function clearWebSurfaceTarget() {
+  if (_surfaceSyncTimer) {
+    clearTimeout(_surfaceSyncTimer);
+    _surfaceSyncTimer = null;
+  }
   const latEl = document.getElementById('webTargetLat');
   const lonEl = document.getElementById('webTargetLon');
   if (latEl) latEl.value = '';
   if (lonEl) lonEl.value = '';
-  try {
-    await postWebJson('/api/surface/target', { clear: true });
-    updateWebSurfaceGuidance();
-  } catch (err) {
-    showToast(`⚠ ${String(err)}`);
-  }
+  await postWebJson('/api/surface/target', { clear: true });
+  updateWebSurfaceGuidance();
 }
 
 export async function updateWebSurfaceOptions() {
@@ -337,8 +337,8 @@ export function renderWebRouteStarMap(payload) {
   if (!ctx) return;
 
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const w = canvas.clientWidth || canvas.width || 560;
-  const h = canvas.clientHeight || canvas.height || 260;
+  const w = canvas.clientWidth || 560;
+  const h = canvas.clientHeight || 260;
   const targetW = Math.max(1, Math.round(w * dpr));
   const targetH = Math.max(1, Math.round(h * dpr));
   if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -819,25 +819,32 @@ export function renderWebAvionicsVisuals(payload) {
   if (radioBox && radioBeacon && radioSub) {
     const playing = !!(rs && (rs.IsPlaying || rs.isPlaying));
     const ducked = !!(rs && (rs.IsDucked || rs.isDucked));
-    radioBox.classList.toggle('active', playing);
-    radioBox.classList.toggle('ducked', playing && ducked);
-    if (!playing) {
-      radioBox.classList.remove('live-fft');
-      const barsHost = document.getElementById('webRadioVizBars');
-      if (barsHost) {
-        for (let i = 0; i < barsHost.children.length; i++)
-          barsHost.children[i].style.transform = '';
+    const nowPlaying = playing ? (rs.NowPlaying || rs.nowPlaying || rs.StationName || rs.stationName || rs.StatusMessage || rs.statusMessage || '') : t('vizNoStream', 'No active stream');
+    const visSig = `${playing ? 1 : 0}|${ducked ? 1 : 0}|${nowPlaying}|${state.sectionLanguage || ''}`;
+    if (state.renderSigs.get('webRadioVisualizer') !== visSig) {
+      state.renderSigs.set('webRadioVisualizer', visSig);
+      radioBox.classList.toggle('active', playing);
+      radioBox.classList.toggle('ducked', playing && ducked);
+      if (!playing) {
+        radioBox.classList.remove('live-fft');
+        const barsHost = document.getElementById('webRadioVizBars');
+        if (barsHost) {
+          for (let i = 0; i < barsHost.children.length; i++)
+            barsHost.children[i].style.transform = '';
+        }
       }
+      radioBeacon.textContent = playing ? (ducked ? t('vizDucked', '● DUCKED') : t('vizOnAir', '● ON AIR')) : t('vizStandby', '● STANDBY');
+      radioSub.textContent = nowPlaying;
     }
-    radioBeacon.textContent = playing ? (ducked ? t('vizDucked', '● DUCKED') : t('vizOnAir', '● ON AIR')) : t('vizStandby', '● STANDBY');
-    radioSub.textContent = playing ? (rs.NowPlaying || rs.nowPlaying || rs.StationName || rs.stationName || rs.StatusMessage || rs.statusMessage || '') : t('vizNoStream', 'No active stream');
   }
   const aiBeacon = document.getElementById('webAiVizBeacon');
   const aiSub = document.getElementById('webAiVizSub');
   const aiBox = document.getElementById('webAiVisualizer');
   if (aiBox && aiBeacon && aiSub && !aiBox.classList.contains('active')) {
-    aiBeacon.textContent = t('vizStandby', '● STANDBY');
-    aiSub.textContent = t('vizCovasReady', 'COVAS ready');
+    const nextBeacon = t('vizStandby', '● STANDBY');
+    const nextSub = t('vizCovasReady', 'COVAS ready');
+    if (aiBeacon.textContent !== nextBeacon) aiBeacon.textContent = nextBeacon;
+    if (aiSub.textContent !== nextSub) aiSub.textContent = nextSub;
   }
 }
 
@@ -853,8 +860,9 @@ export function renderWebExoRadar(exo) {
   const w = 144;
   const h = 144;
   const points = Array.isArray(exo.SamplePoints) ? exo.SamplePoints : [];
-  const accentColor = state.lastThemeAccent || (getComputedStyle(document.documentElement).getPropertyValue('--hud-accent') || '#FF7100').trim() || '#FF7100';
-  const sig = `${dpr}|${accentColor}|${exo.RequiredDistanceMeters ?? 500}|${Math.round(Number(exo.PlayerHeadingDegrees) || 0)}|` +
+  const isNight = document.body.classList.contains('night-red-shift');
+  const accentColor = (getComputedStyle(document.body).getPropertyValue('--hud-accent') || state.lastThemeAccent || '#FF7100').trim() || '#FF7100';
+  const sig = `${dpr}|${isNight ? 1 : 0}|${accentColor}|${exo.RequiredDistanceMeters ?? 500}|${Math.round(Number(exo.PlayerHeadingDegrees) || 0)}|` +
     points.map(p => p ? `${p.Index}:${Math.round(Number(p.RelativeX) || 0)},${Math.round(Number(p.RelativeY) || 0)}:${Math.round(Number(p.DistanceMeters) || 0)}` : '').join(';');
   if (state.renderSigs.get('exoRadar') === sig) return;
   state.renderSigs.set('exoRadar', sig);
@@ -1020,7 +1028,7 @@ export function renderWebSystemMap(mapData) {
 
   sec.hidden = false;
   const sig = `${state.systemMapMode}|${state.systemMapFilter}|${mapData.width}x${mapData.height}|s${(mapData.spineLines || []).length}|b${(mapData.brackets || []).length}|m${(mapData.moonBrackets || []).length}|` +
-    nodes.map(n => `${n.x},${n.y},${n.radiusPx}:${n.bodyName || ''}:${n.shortLabel || ''}:${n.bodyType || ''}:${n.starType || ''}:${n.fillHex}:${n.strokeHex}:${n.atmosphereHaloHex || ''}:${n.isStar ? 1 : 0}:${n.isRootStar ? 1 : 0}:${n.isBarycentre ? 1 : 0}:${n.isAsteroidBelt ? 1 : 0}:${n.isEarthLike ? 1 : 0}:${n.isHighGravity ? 1 : 0}:${n.isTerraformable ? 1 : 0}:${n.hasGeoSignals ? 1 : 0}:${n.isPristineRing ? 1 : 0}:${n.hasRings ? 1 : 0}:${n.stationCount || 0}:${n.stationsSummary || ''}:${n.hasBioHalo ? 1 : 0}:${n.isSpanshOnly ? 1 : 0}:${n.parentIndex ?? -1}`).join('|');
+    nodes.map(n => `${n.x},${n.y},${n.radiusPx}:${n.bodyName || ''}:${n.shortLabel || ''}:${n.bodyType || ''}:${n.starType || ''}:${n.fillHex}:${n.strokeHex}:${n.atmosphereHaloHex || ''}:${n.isStar ? 1 : 0}:${n.isRootStar ? 1 : 0}:${n.isBarycentre ? 1 : 0}:${n.isAsteroidBelt ? 1 : 0}:${n.isEarthLike ? 1 : 0}:${n.isHighGravity ? 1 : 0}:${n.isTerraformable ? 1 : 0}:${n.hasGeoSignals ? 1 : 0}:${n.isPristineRing ? 1 : 0}:${n.hasRings ? 1 : 0}:${n.stationCount || 0}:${n.stationsSummary || ''}:${n.hasBioHalo ? 1 : 0}:${n.isSpanshOnly ? 1 : 0}:${n.parentIndex ?? -1}:${n.semiMajorAxisMeters || 0}:${n.periapsisDeg ?? ''}:${n.indentLevel ?? 0}:${n.starBandIndex ?? 0}`).join('|');
   if (sig === state.lastWebSystemMapSig) return;
   state.lastWebSystemMapSig = sig;
 
@@ -1318,9 +1326,12 @@ function renderWebSystemMapOrrery(nodes, svg, makeEl) {
   svg.setAttribute('width', String(w));
   svg.setAttribute('height', String(h));
   const cx = w * 0.5, cy = h * 0.5;
-  const celestial = nodes.filter(n => !n.isBarycentre && !n.isAsteroidBelt);
-  const rootStar = celestial.find(n => n.isStar);
-  const planets = celestial.filter(n => !n.isStar && (n.indentLevel ?? 0) === 0);
+  const indexed = nodes
+    .map((node, origIdx) => ({ node, origIdx }))
+    .filter(({ node: n }) => !n.isBarycentre && !n.isAsteroidBelt);
+  const rootStarEntry = indexed.find(({ node: n }) => n.isStar) || null;
+  const rootStar = rootStarEntry ? rootStarEntry.node : null;
+  const planets = indexed.filter(({ node: n }) => n !== rootStar && (n.isStar || (n.indentLevel ?? 0) === 0));
 
   const attachInspect = (el, n) => {
     const activateNode = () => {
@@ -1361,11 +1372,10 @@ function renderWebSystemMapOrrery(nodes, svg, makeEl) {
 
   const maxOrbit = Math.min(w, h) * 0.44;
   const minOrbit = 28;
-  const hasAnySma = planets.some(p => Number(p.semiMajorAxisMeters) > 0);
+  const hasAnySma = planets.some(({ node: p }) => Number(p.semiMajorAxisMeters) > 0);
   const bodyPos = new Map();
 
-  planets.forEach((p, idx) => {
-    const origIdx = nodes.indexOf(p);
+  planets.forEach(({ node: p, origIdx }, idx) => {
     const orbitR = hasAnySma && Number(p.semiMajorAxisMeters) > 0
       ? Math.max(minOrbit, Math.min(maxOrbit, minOrbit + (Math.log10(Math.max(1e8, p.semiMajorAxisMeters)) - 8.5) * ((maxOrbit - minOrbit) / 5.5)))
       : minOrbit + ((idx + 1) / (planets.length + 0.5)) * (maxOrbit - minOrbit);
@@ -1378,8 +1388,9 @@ function renderWebSystemMapOrrery(nodes, svg, makeEl) {
 
     const label = p.bodyName || p.shortLabel || '';
     const g = makeEl('g', { cursor: 'pointer', tabindex: '0', role: 'button', 'aria-label': label, opacity: matchesWebSystemMapFilter(p, state.systemMapFilter) ? '1' : '0.22' });
-    const r = Math.max(4.5, Math.min(11, (p.radiusPx || 8) * 0.72));
+    const r = p.isStar ? Math.max(7.5, Math.min(13, (p.radiusPx || 11) * 0.85)) : Math.max(4.5, Math.min(11, (p.radiusPx || 8) * 0.72));
     if (p.hasBioHalo) g.appendChild(makeEl('circle', { cx: px, cy: py, r: r + 3.5, fill: 'none', stroke: '#42D674', 'stroke-width': 1.2, 'stroke-dasharray': '3 2' }));
+    if (p.isStar) g.appendChild(makeEl('circle', { cx: px, cy: py, r: r + 4, fill: 'none', stroke: p.strokeHex || '#FDBA74', 'stroke-width': 1.0, opacity: '0.55' }));
     g.appendChild(makeEl('circle', { cx: px, cy: py, r, fill: p.fillHex || '#94A3B8', stroke: p.strokeHex || '#CBD5E1', 'stroke-width': p.isHighGravity ? 2 : 1.2 }));
     const tip = makeEl('title', {});
     tip.textContent = `${label} (${p.bodyType || ''})`;
@@ -1390,11 +1401,10 @@ function renderWebSystemMapOrrery(nodes, svg, makeEl) {
   });
 
   const moonCounts = new Map();
-  const moons = celestial
-    .filter(n => !n.isStar && (n.indentLevel ?? 0) > 0)
-    .sort((a, b) => (a.indentLevel ?? 0) - (b.indentLevel ?? 0));
-  for (const m of moons) {
-    const origIdx = nodes.indexOf(m);
+  const moons = indexed
+    .filter(({ node: n }) => !n.isStar && (n.indentLevel ?? 0) > 0)
+    .sort((a, b) => (a.node.indentLevel ?? 0) - (b.node.indentLevel ?? 0));
+  for (const { node: m, origIdx } of moons) {
     const host = bodyPos.get(m.parentIndex);
     if (!host) continue;
     const ord = moonCounts.get(m.parentIndex) || 0;
@@ -1418,15 +1428,29 @@ function renderWebSystemMapOrrery(nodes, svg, makeEl) {
   }
 }
 
+let _lastGalaxyHeatmapSnapshot = null;
+let _galaxyHeatmapResizeBound = false;
+let _galaxyHeatmapResizeRaf = 0;
 export function renderWebGalaxyHeatmap(snapshot) {
+  _lastGalaxyHeatmapSnapshot = snapshot;
   const canvas = document.getElementById('webGalaxyHeatmapCanvas');
-  if (!canvas || !canvas.getContext) return;
+  if (!canvas || !canvas.getContext || document.hidden || canvas.offsetParent === null) return;
+  if (!_galaxyHeatmapResizeBound) {
+    _galaxyHeatmapResizeBound = true;
+    window.addEventListener('resize', () => {
+      if (_galaxyHeatmapResizeRaf) return;
+      _galaxyHeatmapResizeRaf = requestAnimationFrame(() => {
+        _galaxyHeatmapResizeRaf = 0;
+        if (_lastGalaxyHeatmapSnapshot) renderWebGalaxyHeatmap(_lastGalaxyHeatmapSnapshot);
+      });
+    });
+  }
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const w = canvas.clientWidth || canvas.width || 560;
-  const h = canvas.clientHeight || canvas.height || 220;
+  const w = canvas.clientWidth || 560;
+  const h = canvas.clientHeight || 220;
   const targetW = Math.max(1, Math.round(w * dpr));
   const targetH = Math.max(1, Math.round(h * dpr));
   if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -1477,7 +1501,7 @@ export function renderWebGalaxyHeatmap(snapshot) {
     const cw = Math.max(4, 1000 * rxScale);
     const ch = Math.max(4, 1000 * rzScale);
     const denom = Math.log(1 + maxV);
-    const css = getComputedStyle(document.documentElement);
+    const css = getComputedStyle(document.body);
     const accent = css.getPropertyValue('--hud-accent').trim() || '#FF7100';
     for (const c of cells) {
       const gx = Number(c.gridX ?? c.GridX ?? 0) * 1000;

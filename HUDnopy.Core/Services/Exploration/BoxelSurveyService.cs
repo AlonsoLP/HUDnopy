@@ -14,6 +14,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -76,11 +77,14 @@ public static partial class BoxelSurveyService
             string sector = m.Groups["sector"].Value.Trim();
             string code3 = m.Groups["c1"].Value.ToUpperInvariant();
             char mass = char.ToLowerInvariant(m.Groups["mass"].Value[0]);
-            int boxelId = m.Groups["boxel"].Success &&
-                          int.TryParse(m.Groups["boxel"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int bid)
-                ? bid
-                : 0;
-            int idx = int.TryParse(m.Groups["num"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int n) ? n : 0;
+            int boxelId = 0;
+            if (m.Groups["boxel"].Success &&
+                !int.TryParse(m.Groups["boxel"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out boxelId))
+            {
+                return false;
+            }
+            if (!int.TryParse(m.Groups["num"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int idx))
+                return false;
             string boxelPrefix = m.Groups["boxel"].Success
                 ? $"{sector} {code3} {mass}{m.Groups["boxel"].Value}-"
                 : $"{sector} {code3} {mass}0-";
@@ -202,34 +206,57 @@ public static partial class BoxelSurveyService
             {
                 if (matchedCount >= limit)
                     break;
-                if (!string.IsNullOrEmpty(targetFid) &&
-                    EliteFileWatcherService.TryResolveJournalSessionFid(journalFolder, entry, ordered, out string fileFid) &&
-                    !string.IsNullOrEmpty(fileFid) &&
-                    !string.Equals(fileFid, targetFid, StringComparison.OrdinalIgnoreCase))
+                if (!string.IsNullOrEmpty(targetFid))
                 {
-                    continue;
+                    bool resolved = EliteFileWatcherService.TryResolveJournalSessionFid(journalFolder, entry, ordered, out string fileFid);
+                    if (resolved && !string.IsNullOrEmpty(fileFid) &&
+                        !string.Equals(fileFid, targetFid, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    // Fail closed on orphan continuation parts (.02+, etc.) whose session FID cannot be resolved.
+                    if ((!resolved || string.IsNullOrEmpty(fileFid)) &&
+                        !entry.FileName.EndsWith(".01.log", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
                 }
                 matchedCount++;
 
-                foreach (string line in JournalArchiverService.ReadJournalLines(entry))
+                try
                 {
-                    if (line.AsSpan().IndexOfAny(JumpMarkers) < 0)
-                        continue;
-                    if (!line.Contains(boxelPrefix, StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    int idx = line.IndexOf("\"StarSystem\"", StringComparison.Ordinal);
-                    if (idx < 0)
-                        continue;
-                    int colon = line.IndexOf(':', idx + 12);
-                    int q1 = colon > idx ? line.IndexOf('"', colon + 1) : -1;
-                    int q2 = q1 >= 0 ? line.IndexOf('"', q1 + 1) : -1;
-                    if (q1 >= 0 && q2 > q1 + 1)
+                    foreach (string line in JournalArchiverService.ReadJournalLines(entry))
                     {
-                        string sysName = line[(q1 + 1)..q2];
-                        if (sysName.StartsWith(boxelPrefix, StringComparison.OrdinalIgnoreCase))
-                            visited.Add(sysName);
+                        if (line.AsSpan().IndexOfAny(JumpMarkers) < 0)
+                            continue;
+                        if (!line.Contains(boxelPrefix, StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        try
+                        {
+                            using var doc = JsonDocument.Parse(line);
+                            var root = doc.RootElement;
+                            if (root.ValueKind != JsonValueKind.Object)
+                                continue;
+                            string? ev = JsonElementExtensions.GetStr(root, "event");
+                            if (ev is not ("FSDJump" or "Location" or "CarrierJump"))
+                                continue;
+                            string? sysName = JsonElementExtensions.GetStr(root, "StarSystem");
+                            if (!string.IsNullOrWhiteSpace(sysName) &&
+                                sysName.StartsWith(boxelPrefix, StringComparison.OrdinalIgnoreCase))
+                            {
+                                visited.Add(sysName);
+                            }
+                        }
+                        catch (JsonException)
+                        {
+                            // Ignore malformed line
+                        }
                     }
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+                {
+                    AppDiagnosticsLogger.Warn("BoxelSurvey", $"Skipping unreadable journal '{entry.FileName}': {ex.Message}");
                 }
             }
         }
@@ -257,6 +284,8 @@ public static partial class BoxelSurveyService
 
         for (int offset = 0; offset < clamped; offset++)
         {
+            if (offset > int.MaxValue - start)
+                break;
             int idx = start + offset;
             string name = $"{info.BoxelPrefix}{idx}";
             bool isCur = string.Equals(name, info.OriginalSystemName, StringComparison.OrdinalIgnoreCase) || idx == info.CurrentIndex;
@@ -268,7 +297,8 @@ public static partial class BoxelSurveyService
                 nextUnvisited = name;
         }
 
-        nextUnvisited ??= $"{info.BoxelPrefix}{info.CurrentIndex + 1}";
+        if (nextUnvisited is null && info.CurrentIndex < int.MaxValue)
+            nextUnvisited = $"{info.BoxelPrefix}{info.CurrentIndex + 1}";
         return (list, nextUnvisited);
     }
 
@@ -281,14 +311,23 @@ public static partial class BoxelSurveyService
         CancellationToken ct = default)
     {
         var results = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-        if (spansh is null || !spansh.IsEnabled)
+        if (spansh is null || !spansh.IsEnabled || candidateNames is null)
             return results;
 
-        foreach (string name in candidateNames.Where(static n => !string.IsNullOrWhiteSpace(n)).Take(5))
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int checkedCount = 0;
+        foreach (string rawName in candidateNames)
         {
+            if (checkedCount >= 5)
+                break;
+            string name = (rawName ?? "").Trim();
+            if (string.IsNullOrEmpty(name) || !seen.Add(name))
+                continue;
+
             ct.ThrowIfCancellationRequested();
             var summary = await spansh.LookupRouteSystemSpanshAsync(name, ct).ConfigureAwait(false);
             results[name] = summary is not null;
+            checkedCount++;
         }
         return results;
     }

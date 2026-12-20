@@ -54,7 +54,8 @@ public partial class MainWindow
             if (_settingsView is not { } sv)
                 return;
 
-            _configService.Current.HideUnassignedBindings = sv.ChkHideUnassignedBindings.IsChecked == true;
+            lock (ConfigService.StateSyncRoot)
+                _configService.Current.HideUnassignedBindings = sv.ChkHideUnassignedBindings.IsChecked == true;
             if (NavControls.IsChecked == true)
                 BuildBindingCategoryNavigation();
             else
@@ -163,10 +164,27 @@ public partial class MainWindow
             : string.Format(UiCulture, text["engineersCount"], s.Engineers.Count);
     }
 
+    private string _lastMiningUiSig = "";
+
     private void UpdateMiningUi(ShipState s)
     {
         if (ViewOperations.TxtProspectorSummary is null || ViewOperations.TxtMiningSessionStats is null || ViewOperations.GridMiningRefined is null)
             return;
+
+        string targetMinerals;
+        string targetCores;
+        int minPct;
+        lock (ConfigService.StateSyncRoot)
+        {
+            targetMinerals = _configService.Current.MiningTargetMinerals ?? "";
+            targetCores = _configService.Current.MiningTargetCores ?? "";
+            minPct = _configService.Current.MiningMinPercent;
+        }
+        var session = s.MiningSession;
+        string miningSig = $"{_uiLanguage}|{RuntimeHelpers.GetHashCode(s.LastProspectedAsteroid)}|{s.LastProspectedAsteroid?.Timestamp}|{s.LastProspectedAsteroid?.Remaining:0.#}|{session.TotalRefinedTons}|{session.TonsPerHour:0.0}|{session.AsteroidsProspected}|{RuntimeHelpers.GetHashCode(session.RefinedByMineral)}|{s.CargoUsed}|{s.CargoCapacity}|{s.LimpetCount}|{targetMinerals}|{targetCores}|{minPct}";
+        if (string.Equals(miningSig, _lastMiningUiSig, StringComparison.Ordinal))
+            return;
+        _lastMiningUiSig = miningSig;
 
         var text = OperationsTranslations.ForLanguage(_uiLanguage);
         var culture = UiCulture;
@@ -198,7 +216,6 @@ public partial class MainWindow
             }
         }
 
-        var session = s.MiningSession;
         int nonLimpetCargo = Math.Max(0, s.CargoUsed - s.LimpetCount);
         int cargoFillPct = s.CargoCapacity > 0
             ? (int)Math.Clamp(Math.Round(nonLimpetCargo * 100.0 / s.CargoCapacity), 0, 100)
@@ -236,31 +253,23 @@ public partial class MainWindow
         _fileWatcher.ResetMiningSession();
     }
 
+    private string _lastAsteroidRespawnsUiSig = "";
+
     private void UpdateAsteroidRespawnsUi()
     {
         if (ViewOperations.GridAsteroidRespawns is null || ViewOperations.TxtAsteroidRespawnSummary is null)
             return;
 
-        var rawState = _fileWatcher.State;
-        var snap = _asteroidRespawns.GetSnapshot(language: _uiLanguage);
-        bool privacyHide = _streamerPrivacy.IsActiveForSurface("desktop") && _streamerPrivacy.GetSettings().HideLocation;
-        if (privacyHide && snap.Entries.Count > 0)
-        {
-            var masked = snap.Entries
-                .Select(e => e with
-                {
-                    SystemName = StreamerPrivacyService.RedactedTag,
-                    RingOrBodyName = _streamerPrivacy.RedactFreeText(e.RingOrBodyName, rawState, "desktop")
-                })
-                .ToList();
-            ViewOperations.TxtAsteroidRespawnSummary.Text = _streamerPrivacy.RedactFreeText(snap.Summary, rawState, "desktop");
-            ViewOperations.GridAsteroidRespawns.ItemsSource = masked;
-        }
-        else
-        {
-            ViewOperations.TxtAsteroidRespawnSummary.Text = snap.Summary;
-            ViewOperations.GridAsteroidRespawns.ItemsSource = snap.Entries;
-        }
+        bool privacyHide = GetDesktopPrivacyFlags().HideLocation;
+        var snap = _asteroidRespawns.GetSnapshot(language: _uiLanguage, hideSensitiveLocation: privacyHide);
+        string sig = $"{_uiLanguage}|{(privacyHide ? 1 : 0)}|{snap.Summary}|" +
+            string.Join('|', snap.Entries.Select(static e => $"{e.Id}:{e.StatusBadge}:{e.RemainingDisplay}:{e.SystemName}"));
+        if (string.Equals(sig, _lastAsteroidRespawnsUiSig, StringComparison.Ordinal))
+            return;
+        _lastAsteroidRespawnsUiSig = sig;
+
+        ViewOperations.TxtAsteroidRespawnSummary.Text = snap.Summary;
+        ViewOperations.GridAsteroidRespawns.ItemsSource = snap.Entries;
 
         var ops = OperationsTranslations.ForLanguage(_uiLanguage);
         if (ViewOperations.TxtRespawnRing is not null && ops.TryGetValue("asteroidRespawnRingPh", out var ringPh))
@@ -296,38 +305,56 @@ public partial class MainWindow
         _asteroidRespawns.ClearReady();
     }
 
+    private string _lastCommsMessagesSig = "";
+    private string _lastCommsPresetsSig = "";
+
     private void UpdateCommsHubUi()
     {
         if (ViewActivity.GridCommsFeed is null || ViewActivity.CommsQuickReplyButtonsPanel is null)
             return;
 
-        bool maskSender = _streamerPrivacy.IsActiveForSurface("desktop") && _streamerPrivacy.GetSettings().HideTargetsAndCmdr;
-        var snap = _commsHub.GetSnapshot(maskSender, _fileWatcher.State);
+        var privacy = GetDesktopPrivacyFlags();
+        bool maskSender = privacy.HideTargetsAndCmdr;
+        bool maskBody = privacy.Active && (privacy.HideLocation || privacy.HideCarrier || privacy.HideTargetsAndCmdr);
+        var snap = _commsHub.GetSnapshot(maskSender, _fileWatcher.State, maskBody);
 
-        if (ViewActivity.ChkCommsTranslator is not null)
+        if (ViewActivity.ChkCommsTranslator is not null && ViewActivity.ChkCommsTranslator.IsChecked != snap.TranslatorEnabled)
             ViewActivity.ChkCommsTranslator.IsChecked = snap.TranslatorEnabled;
-        if (ViewActivity.ChkCommsSpeakTts is not null)
+        if (ViewActivity.ChkCommsSpeakTts is not null && ViewActivity.ChkCommsSpeakTts.IsChecked != snap.SpeakTranslations)
             ViewActivity.ChkCommsSpeakTts.IsChecked = snap.SpeakTranslations;
 
-        ViewActivity.GridCommsFeed.ItemsSource = snap.Messages;
-
-        ViewActivity.CommsQuickReplyButtonsPanel.Children.Clear();
-        var btnStyle = TryFindResource("HudButtonStyle") as Style;
-        foreach (var preset in snap.QuickReplies)
+        string msgSig = $"{_uiLanguage}|{(maskSender ? 1 : 0)}|{(maskBody ? 1 : 0)}|{snap.Messages.Count}|" +
+            (snap.Messages.Count > 0
+                ? $"{snap.Messages[0].TimestampDisplay}:{snap.Messages[0].Sender}:{snap.Messages[0].TranslatedText}:{snap.Messages[^1].TimestampDisplay}:{snap.Messages[^1].Sender}:{snap.Messages[^1].TranslatedText}"
+                : "");
+        if (!string.Equals(msgSig, _lastCommsMessagesSig, StringComparison.Ordinal))
         {
-            var btn = new System.Windows.Controls.Button
+            _lastCommsMessagesSig = msgSig;
+            ViewActivity.GridCommsFeed.ItemsSource = snap.Messages;
+        }
+
+        string presetsSig = $"{_uiLanguage}|" + string.Join('|', snap.QuickReplies.Select(static p => $"{p.Id}:{p.Channel}:{p.Label}:{p.Message}"));
+        if (!string.Equals(presetsSig, _lastCommsPresetsSig, StringComparison.Ordinal))
+        {
+            _lastCommsPresetsSig = presetsSig;
+            ViewActivity.CommsQuickReplyButtonsPanel.Children.Clear();
+            var btnStyle = TryFindResource("HudButtonStyle") as Style;
+            foreach (var preset in snap.QuickReplies)
             {
-                Content = $"{preset.Channel} {preset.Label}",
-                Tag = preset.Id,
-                ToolTip = preset.Message,
-                MinHeight = 38,
-                Padding = new Thickness(10, 4, 10, 4),
-                Margin = new Thickness(0, 0, 6, 4)
-            };
-            if (btnStyle is not null)
-                btn.Style = btnStyle;
-            btn.Click += BtnCommsPreset_Click;
-            ViewActivity.CommsQuickReplyButtonsPanel.Children.Add(btn);
+                var btn = new System.Windows.Controls.Button
+                {
+                    Content = $"{preset.Channel} {preset.Label}",
+                    Tag = preset.Id,
+                    ToolTip = preset.Message,
+                    MinHeight = 38,
+                    Padding = new Thickness(10, 4, 10, 4),
+                    Margin = new Thickness(0, 0, 6, 4)
+                };
+                if (btnStyle is not null)
+                    btn.Style = btnStyle;
+                btn.Click += BtnCommsPreset_Click;
+                ViewActivity.CommsQuickReplyButtonsPanel.Children.Add(btn);
+            }
         }
 
         var ops = OperationsTranslations.ForLanguage(_uiLanguage);
@@ -342,18 +369,27 @@ public partial class MainWindow
         btn.IsEnabled = false;
         try
         {
-            var (ok, status) = await _commsHub.SendQuickReplyByIdAsync(presetId);
+            var (ok, status) = await _commsHub.SendQuickReplyByIdAsync(presetId, _windowLifetimeCts.Token);
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
             SetStatusBarMessage(ok ? string.Format(ops["commsSentToast"], status) : status);
         }
+        catch (OperationCanceledException)
+        {
+            // Cancelled on shutdown
+        }
         catch (Exception ex)
         {
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             AppDiagnosticsLogger.Warn("CommsHub", $"Quick-reply send failed: {ex.Message}");
             SetStatusBarMessage($"⚠ {ex.Message}");
         }
         finally
         {
-            btn.IsEnabled = true;
+            if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                btn.IsEnabled = true;
         }
     }
 
@@ -382,20 +418,28 @@ public partial class MainWindow
         {
             string channel = (ViewActivity.CmbCommsChannel?.SelectedValue as string) ?? "/l";
             string msg = ViewActivity.TxtCommsCustomMsg?.Text ?? "";
-            var (ok, status) = await _commsHub.SendCustomChatAsync(channel, msg);
+            var (ok, status) = await _commsHub.SendCustomChatAsync(channel, msg, _windowLifetimeCts.Token);
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             if (ok && ViewActivity.TxtCommsCustomMsg is not null)
                 ViewActivity.TxtCommsCustomMsg.Text = "";
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
             SetStatusBarMessage(ok ? string.Format(ops["commsSentToast"], status) : status);
         }
+        catch (OperationCanceledException)
+        {
+            // Cancelled on shutdown
+        }
         catch (Exception ex)
         {
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             AppDiagnosticsLogger.Warn("CommsHub", $"Custom chat send failed: {ex.Message}");
             SetStatusBarMessage($"⚠ {ex.Message}");
         }
         finally
         {
-            if (ViewActivity.BtnSendCommsCustom is not null)
+            if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && ViewActivity.BtnSendCommsCustom is not null)
                 ViewActivity.BtnSendCommsCustom.IsEnabled = true;
         }
     }
@@ -413,10 +457,18 @@ public partial class MainWindow
         SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["commsPresetSavedToast"]);
     }
 
+    private string _lastSynthesisUiSig = "";
+    private string _lastUnlockRoadmapUiSig = "";
+    private string _lastQuickFlipUiSig = "";
+
     private void UpdateSynthesisAdvisorUi(ShipState state)
     {
         if (ViewInventory.GridSynthesisAdvisor is null || ViewInventory.TxtSynthesisSummary is null)
             return;
+        string sig = $"{_uiLanguage}|{RuntimeHelpers.GetHashCode(state.MaterialsInventory)}|{state.MaterialsInventory.Count}|{state.CurrentSystem}";
+        if (string.Equals(sig, _lastSynthesisUiSig, StringComparison.Ordinal))
+            return;
+        _lastSynthesisUiSig = sig;
         var snap = SynthesisAdvisorService.Evaluate(state, _uiLanguage);
         ViewInventory.TxtSynthesisSummary.Text = snap.Summary;
         if (ViewInventory.TxtSynthesisEdgeWarning is not null)
@@ -431,6 +483,10 @@ public partial class MainWindow
     {
         if (ViewInventory.GridUnlockRoadmap is null || ViewInventory.TxtUnlockRoadmapSummary is null)
             return;
+        string sig = $"{_uiLanguage}|{RuntimeHelpers.GetHashCode(state.Engineers)}|{RuntimeHelpers.GetHashCode(state.MaterialsInventory)}|{RuntimeHelpers.GetHashCode(state.CargoInventory)}|{RuntimeHelpers.GetHashCode(state.ShipLockerInventory)}";
+        if (string.Equals(sig, _lastUnlockRoadmapUiSig, StringComparison.Ordinal))
+            return;
+        _lastUnlockRoadmapUiSig = sig;
         var snap = UnlockRoadmapService.Evaluate(state, _uiLanguage);
         ViewInventory.TxtUnlockRoadmapSummary.Text = snap.Summary;
         ViewInventory.GridUnlockRoadmap.ItemsSource = snap.Rows;
@@ -443,7 +499,11 @@ public partial class MainWindow
     {
         if (ViewInventory.GridQuickFlips is null || ViewInventory.TxtQuickFlipSummary is null)
             return;
-        bool hideLocation = _streamerPrivacy.IsActiveForSurface("desktop") && _streamerPrivacy.GetSettings().HideLocation;
+        bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
+        string sig = $"{_uiLanguage}|{(hideLocation ? 1 : 0)}|{state.Market.Timestamp?.Ticks ?? 0}|{RuntimeHelpers.GetHashCode(state.Market.Items)}|{state.CargoUsed}|{state.CargoCapacity}";
+        if (string.Equals(sig, _lastQuickFlipUiSig, StringComparison.Ordinal))
+            return;
+        _lastQuickFlipUiSig = sig;
         var snap = StationQuickFlipEvaluator.Evaluate(state, _uiLanguage, hideLocation);
         _topQuickFlipItem = snap.Items.FirstOrDefault();
         ViewInventory.TxtQuickFlipSummary.Text = snap.Summary;
@@ -452,22 +512,25 @@ public partial class MainWindow
             ViewInventory.BtnQuickFlipFindArdent.IsEnabled = _topQuickFlipItem is not null;
     }
 
-    internal async void BtnQuickFlipFindArdent_Click(object sender, RoutedEventArgs e)
-    {
-        var item = ViewInventory.GridQuickFlips?.SelectedItem as StationQuickFlipItem ?? _topQuickFlipItem;
-        if (item is null)
-            return;
+    internal async void BtnQuickFlipFindArdent_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Ardent Quick-Flip Buyer Search", async () =>
+        {
+            var item = ViewInventory.GridQuickFlips?.SelectedItem as StationQuickFlipItem ?? _topQuickFlipItem;
+            if (item is null)
+                return;
 
-        if (ViewInventory.TxtArdentCommodity is not null)
-            ViewInventory.TxtArdentCommodity.Text = item.DisplayName;
-        if (ViewInventory.CmbArdentMode is not null)
-            ViewInventory.CmbArdentMode.SelectedIndex = 0;
+            if (ViewInventory.TxtArdentCommodity is not null)
+                ViewInventory.TxtArdentCommodity.Text = item.DisplayName;
+            if (ViewInventory.CmbArdentMode is not null)
+                ViewInventory.CmbArdentMode.SelectedIndex = 0;
 
-        await RunUiAsync("Ardent Quick-Flip Buyer Search", () => SearchArdentMarketAsync(item.RecommendedMinDemand));
-    }
+            await SearchArdentMarketAsync(item.RecommendedMinDemand);
+        });
 
     private IReadOnlyList<MassacreStackItem>? _lastMassacreStacksSource;
     private string? _lastMassacreLang;
+    private bool _lastMassacreHideCredits;
+    private bool _lastCombatHideCredits;
 
     private void UpdateTargetAndCombatUi(ShipState s)
     {
@@ -532,25 +595,42 @@ public partial class MainWindow
             }
         }
 
+        bool hideCredits = GetDesktopPrivacyFlags().HideCredits;
         if (TxtCombatSessionStats is not null && GridCombatFactions is not null)
         {
             var combat = s.CombatSession;
-            TxtCombatSessionStats.Text = string.Format(
-                culture,
-                ops["combatSessionSummary"],
-                combat.TotalKills,
-                combat.PendingCredits,
-                combat.CreditsPerHour);
-            if (!ReferenceEquals(GridCombatFactions.ItemsSource, combat.ByFaction))
+            TxtCombatSessionStats.Text = hideCredits
+                ? $"{combat.TotalKills} kills · {StreamerPrivacyService.RedactedTag}"
+                : string.Format(
+                    culture,
+                    ops["combatSessionSummary"],
+                    combat.TotalKills,
+                    combat.PendingCredits,
+                    combat.CreditsPerHour);
+            if (hideCredits)
+            {
+                if (!_lastCombatHideCredits || GridCombatFactions.Items.Count != combat.ByFaction.Count)
+                {
+                    GridCombatFactions.ItemsSource = combat.ByFaction
+                        .Select(static f => new CombatFactionItem { Faction = f.Faction, Kills = f.Kills, PendingCredits = 0 })
+                        .ToList();
+                }
+            }
+            else if (_lastCombatHideCredits || !ReferenceEquals(GridCombatFactions.ItemsSource, combat.ByFaction))
+            {
                 GridCombatFactions.ItemsSource = combat.ByFaction;
+            }
+            _lastCombatHideCredits = hideCredits;
         }
 
         if (TxtMassacreSummary is not null && GridMassacreStacks is not null &&
             (!ReferenceEquals(_lastMassacreStacksSource, s.MassacreStacks) ||
-             !string.Equals(_lastMassacreLang, _uiLanguage, StringComparison.Ordinal)))
+             !string.Equals(_lastMassacreLang, _uiLanguage, StringComparison.Ordinal) ||
+             _lastMassacreHideCredits != hideCredits))
         {
             _lastMassacreStacksSource = s.MassacreStacks;
             _lastMassacreLang = _uiLanguage;
+            _lastMassacreHideCredits = hideCredits;
 
             if (s.MassacreStacks.Count == 0)
             {
@@ -561,17 +641,34 @@ public partial class MainWindow
                 int totalMissions = s.MassacreStacks.Sum(static m => m.MissionCount);
                 int effectiveKills = s.MassacreStacks.GroupBy(static m => m.TargetFaction, StringComparer.OrdinalIgnoreCase)
                     .Sum(static g => g.Max(static x => x.RequiredKills));
-                long totalReward = s.MassacreStacks.Sum(static m => m.TotalReward);
-                TxtMassacreSummary.Text = string.Format(
-                    culture,
-                    ops["massacreSummary"],
-                    totalMissions,
-                    effectiveKills,
-                    totalReward);
+                long totalReward = hideCredits ? 0 : s.MassacreStacks.Sum(static m => m.TotalReward);
+                TxtMassacreSummary.Text = hideCredits
+                    ? $"{totalMissions} missions · {effectiveKills} kills · {StreamerPrivacyService.RedactedTag}"
+                    : string.Format(
+                        culture,
+                        ops["massacreSummary"],
+                        totalMissions,
+                        effectiveKills,
+                        totalReward);
             }
 
-            if (!ReferenceEquals(GridMassacreStacks.ItemsSource, s.MassacreStacks))
+            if (hideCredits)
+            {
+                GridMassacreStacks.ItemsSource = s.MassacreStacks
+                    .Select(static m => new MassacreStackItem
+                    {
+                        IssuingFaction = m.IssuingFaction,
+                        TargetFaction = m.TargetFaction,
+                        MissionCount = m.MissionCount,
+                        RequiredKills = m.RequiredKills,
+                        TotalReward = 0
+                    })
+                    .ToList();
+            }
+            else if (!ReferenceEquals(GridMassacreStacks.ItemsSource, s.MassacreStacks))
+            {
                 GridMassacreStacks.ItemsSource = s.MassacreStacks;
+            }
         }
     }
 
@@ -615,12 +712,13 @@ public partial class MainWindow
     {
         if (GridTacticalEncounters is null)
             return;
-        GridTacticalEncounters.ItemsSource = _tacticalEncounters.GetRecent(30);
+        var p = GetDesktopPrivacyFlags();
+        GridTacticalEncounters.ItemsSource = _tacticalEncounters.GetRecent(30, p.HideLocation, p.HideTargetsAndCmdr);
     }
 
     private void GridTacticalEncounters_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (GridTacticalEncounters?.SelectedItem is not TacticalEncounterRecord rec)
+        if (GridTacticalEncounters?.SelectedItem is not TacticalEncounterRecord rec || IsRedactedText(rec.PilotName))
             return;
         if (TxtWatchlistPilot is not null)
             TxtWatchlistPilot.Text = rec.PilotName;
@@ -663,7 +761,8 @@ public partial class MainWindow
             };
             if (dlg.ShowDialog(this) != true)
                 return;
-            File.WriteAllText(dlg.FileName, _tacticalEncounters.ExportCsv(), System.Text.Encoding.UTF8);
+            var p = GetDesktopPrivacyFlags();
+            File.WriteAllText(dlg.FileName, _tacticalEncounters.ExportCsv(p.HideLocation, p.HideTargetsAndCmdr), System.Text.Encoding.UTF8);
             SetStatusBarMessage($"⬇ Exported CSV: {Path.GetFileName(dlg.FileName)}");
         });
 
@@ -672,7 +771,8 @@ public partial class MainWindow
         {
             if (_suppressEvents)
                 return;
-            _configService.Current.AutoContextDeck = ChkAutoContextDeck.IsChecked == true;
+            lock (ConfigService.StateSyncRoot)
+                _configService.Current.AutoContextDeck = ChkAutoContextDeck.IsChecked == true;
             TrySaveConfig("Auto-Context Deck");
             if (_configService.Current.AutoContextDeck)
                 RefreshDesktopDeckLiveStatesIfVisible(_fileWatcher.State);
@@ -684,6 +784,7 @@ public partial class MainWindow
     private IReadOnlyList<MissionItem>? _lastMissionsGroupedSource;
     private IReadOnlyList<CargoItem>? _lastMissionsCargoSource;
     private string? _lastMissionsGroupedLang;
+    private bool _lastMissionsGroupedHideCredits;
 
     /// <summary>
     /// Displays active missions grouped by destination star system and warns about missing delivery cargo.
@@ -693,14 +794,17 @@ public partial class MainWindow
         if (ViewOperations.TxtMissionsGroupedSummary is null || ViewOperations.TxtMissionsCargoWarning is null)
             return;
 
+        bool hideCredits = GetDesktopPrivacyFlags().HideCredits;
         if (ReferenceEquals(_lastMissionsGroupedSource, s.ActiveMissions) &&
             ReferenceEquals(_lastMissionsCargoSource, s.CargoInventory) &&
-            string.Equals(_lastMissionsGroupedLang, _uiLanguage, StringComparison.Ordinal))
+            string.Equals(_lastMissionsGroupedLang, _uiLanguage, StringComparison.Ordinal) &&
+            _lastMissionsGroupedHideCredits == hideCredits)
             return;
 
         _lastMissionsGroupedSource = s.ActiveMissions;
         _lastMissionsCargoSource = s.CargoInventory;
         _lastMissionsGroupedLang = _uiLanguage;
+        _lastMissionsGroupedHideCredits = hideCredits;
 
         if (s.ActiveMissions.Count == 0)
         {
@@ -722,7 +826,9 @@ public partial class MainWindow
             {
                 long totalCr = g.Sum(static m => m.Reward ?? 0);
                 int tons = g.Where(static m => !string.IsNullOrWhiteSpace(m.Commodity) && m.Count.HasValue).Sum(static m => m.Count!.Value);
-                string crText = totalCr >= 1_000_000 ? $"{(totalCr / 1_000_000.0).ToString("0.0", culture)}M CR" : $"{totalCr.ToString("N0", culture)} CR";
+                string crText = hideCredits
+                    ? StreamerPrivacyService.RedactedTag
+                    : (totalCr >= 1_000_000 ? $"{(totalCr / 1_000_000.0).ToString("0.0", culture)}M CR" : $"{totalCr.ToString("N0", culture)} CR");
                 return tons > 0 ? $"{g.Key} ({g.Count()} · {crText} · {tons} t)" : $"{g.Key} ({g.Count()} · {crText})";
             })
             .ToList();
@@ -872,10 +978,13 @@ public partial class MainWindow
         if (ViewInventory.BulkSalesTaxCard is null || ViewInventory.GridBulkSalesTax is null)
             return;
 
-        var snap = BulkSalesTaxEvaluator.Evaluate(rawState);
+        bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
+        var snap = BulkSalesTaxEvaluator.Evaluate(rawState, hideSensitiveLocation: hideLocation);
+        bool ardentOn = _configService.Current.EnableArdentMarketApi;
         string sig = snap.HasWarnings && snap.Items.Count > 0
-            ? $"{_uiLanguage}|{snap.StationName}|{snap.AffectedCount}|{snap.Items[0].CommodityKey}|{snap.Items[0].CargoCount}|{snap.Items[0].StationDemand}"
-            : _uiLanguage;
+            ? $"{_uiLanguage}|{hideLocation}|{ardentOn}|{snap.StationName}|{snap.AffectedCount}|" +
+              string.Join('|', snap.Items.Select(static i => $"{i.CommodityKey}:{i.CargoCount}:{i.StationDemand}:{i.DemandPercent:0.0}"))
+            : $"{_uiLanguage}|{hideLocation}|{ardentOn}";
         if (string.Equals(sig, _lastBulkTaxUiSig, StringComparison.Ordinal))
             return;
         _lastBulkTaxUiSig = sig;
@@ -906,26 +1015,27 @@ public partial class MainWindow
         }
     }
 
-    internal async void BtnBulkTaxFindArdent_Click(object sender, RoutedEventArgs e)
-    {
-        if (_topBulkTaxItem is not { } item)
-            return;
-
-        if (NavInventory is not null)
-            NavInventory.IsChecked = true;
-        if (SectionNavigationItems?.Children
-            .OfType<System.Windows.Controls.Button>()
-            .FirstOrDefault(b => ReferenceEquals(b.Tag, ViewInventory.OperationsMarketSection)) is { } marketBtn)
+    internal async void BtnBulkTaxFindArdent_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Ardent No-Bulk-Tax Search", async () =>
         {
-            SectionNavigationButton_Click(marketBtn, new RoutedEventArgs());
-        }
-        if (ViewInventory.TxtArdentCommodity is not null)
-            ViewInventory.TxtArdentCommodity.Text = item.DisplayName;
-        if (ViewInventory.CmbArdentMode is not null)
-            ViewInventory.CmbArdentMode.SelectedIndex = 0;
+            if (_topBulkTaxItem is not { } item)
+                return;
 
-        await RunUiAsync("Ardent No-Bulk-Tax Search", () => SearchArdentMarketAsync(item.RecommendedMinDemand));
-    }
+            if (NavInventory is not null)
+                NavInventory.IsChecked = true;
+            if (SectionNavigationItems?.Children
+                .OfType<System.Windows.Controls.Button>()
+                .FirstOrDefault(b => ReferenceEquals(b.Tag, ViewInventory.OperationsMarketSection)) is { } marketBtn)
+            {
+                SectionNavigationButton_Click(marketBtn, new RoutedEventArgs());
+            }
+            if (ViewInventory.TxtArdentCommodity is not null)
+                ViewInventory.TxtArdentCommodity.Text = item.DisplayName;
+            if (ViewInventory.CmbArdentMode is not null)
+                ViewInventory.CmbArdentMode.SelectedIndex = 0;
+
+            await SearchArdentMarketAsync(item.RecommendedMinDemand);
+        });
 
     private string _lastStoredModsUiSig = "";
     private string _lastPassengerAdvisorUiSig = "";
@@ -933,7 +1043,7 @@ public partial class MainWindow
     internal void StoredModulesFilter_Changed(object sender, EventArgs e)
     {
         _lastStoredModsUiSig = "";
-        UpdateStoredModulesOptimizerUi(_fileWatcher.State);
+        UpdateStoredModulesOptimizerUi(GetDesktopSanitizedState());
     }
 
     private void UpdateStoredModulesOptimizerUi(ShipState s)
@@ -952,12 +1062,15 @@ public partial class MainWindow
         string q = (ViewInventory.TxtStoredModulesSearch?.Text ?? "").Trim();
         bool engOnly = ViewInventory.ChkStoredModulesEngineered?.IsChecked == true;
         bool dupOnly = ViewInventory.ChkStoredModulesDuplicates?.IsChecked == true;
-        string sig = $"{_uiLanguage}|{q}|{engOnly}|{dupOnly}|{s.CurrentSystem}|{s.StoredModules.Count}|{s.LastStoredModulesJournalUtc?.Ticks ?? 0}";
+        var privacy = GetDesktopPrivacyFlags();
+        bool hideLocation = privacy.HideLocation;
+        bool hideCarrier = privacy.HideCarrier;
+        string sig = $"{_uiLanguage}|{hideLocation}|{hideCarrier}|{q}|{engOnly}|{dupOnly}|{s.CurrentSystem}|{RuntimeHelpers.GetHashCode(s.StoredModules)}|{s.StoredModules.Count}|{s.LastStoredModulesJournalUtc?.Ticks ?? 0}";
         if (string.Equals(sig, _lastStoredModsUiSig, StringComparison.Ordinal))
             return;
         _lastStoredModsUiSig = sig;
 
-        var analysis = StoredModulesOptimizerService.Analyze(s, q, engOnly, dupOnly);
+        var analysis = StoredModulesOptimizerService.Analyze(s, q, engOnly, dupOnly, hideSensitiveLocation: hideLocation || hideCarrier);
         ViewInventory.StoredModulesCard.Visibility = Visibility.Visible;
         if (ViewInventory.TxtStoredModulesOptimizerSummary is not null)
             ViewInventory.TxtStoredModulesOptimizerSummary.Text = analysis.Summary;
@@ -969,11 +1082,15 @@ public partial class MainWindow
         if (ViewOperations.PassengerAdvisorCard is null || ViewOperations.GridPassengerStops is null)
             return;
 
+        bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
         var snap = PassengerAdvisorService.Evaluate(s);
         bool visible = snap.CabinCount > 0 || snap.ActivePassengerMissions > 0;
+        string stopsSig = visible
+            ? string.Join('|', snap.GroupedStops.Select(static st => $"{st.DestinationSystem}:{st.DestinationStation}:{st.EstimatedDistanceLy}:{st.TimeRemainingDisplay}"))
+            : "";
         string sig = visible
-            ? $"{_uiLanguage}|{snap.CabinCount}|{snap.TotalSeats}|{snap.ActivePassengerMissions}|{snap.HasWanted}|{snap.HasSecretive}|{snap.UrgentCount}|{s.PassengerManifest.Count}"
-            : _uiLanguage;
+            ? $"{_uiLanguage}|{(hideLocation ? 1 : 0)}|{snap.CabinCount}|{snap.TotalSeats}|{snap.ActivePassengerMissions}|{snap.HasWanted}|{snap.HasSecretive}|{snap.UrgentCount}|{s.PassengerManifest.Count}|{stopsSig}"
+            : $"{_uiLanguage}|{(hideLocation ? 1 : 0)}";
         if (string.Equals(sig, _lastPassengerAdvisorUiSig, StringComparison.Ordinal))
             return;
         _lastPassengerAdvisorUiSig = sig;
@@ -1345,7 +1462,9 @@ public partial class MainWindow
                     SetStatusBarMessage(radioRes.Success ? $"✓ [{DateTime.Now:HH:mm:ss}] {radioRes.Message}" : $"⚠ [{DateTime.Now:HH:mm:ss}] {radioRes.Message}");
                     return;
                 }
-                var (success, message) = await _inputSimulator.ExecuteActionAsync(actionId);
+                var (success, message) = await _inputSimulator.ExecuteActionAsync(actionId, _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
                 SetStatusBarMessage(success ? $"✓ [{DateTime.Now:HH:mm:ss}] {message}" : $"⚠ [{DateTime.Now:HH:mm:ss}] {message}");
             }
         });

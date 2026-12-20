@@ -212,6 +212,7 @@ import {
   deleteWebSurfaceBookmark,
   initAvionicsListeners,
   navigateWebBookmark,
+  renderWebExoRadar,
   renderWebRouteStarMap,
   saveWebSurfaceBookmark,
   targetWebLastExoSample,
@@ -262,7 +263,12 @@ const CLICK_ACTIONS = {
     const tab = el.dataset.arg || 'dashboard';
     switchTab(tab, el);
     if (tab === 'nav' && state.lastPayload) {
-      requestAnimationFrame(() => renderWebRouteStarMap(state.lastPayload));
+      requestAnimationFrame(() => {
+        if (document.querySelector('#tab-nav .module-section[data-section-key="route"].active'))
+          renderWebRouteStarMap(state.lastPayload);
+        if (document.querySelector('#tab-nav .module-section[data-section-key="exploration"].active'))
+          renderWebExoRadar(state.lastPayload.state?.ExobiologyTracker);
+      });
     }
   },
   'reset-session-stats': () => resetWebSessionStats(),
@@ -526,7 +532,7 @@ function bindDelegatedEvents() {
       const handler = KEYDOWN_ACTIONS[keyTarget.dataset.keydownAction];
       if (handler) handler(keyTarget, e);
     }
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.isComposing) {
       const enterTarget = e.target.closest('[data-enter-action]');
       if (enterTarget) {
         const handler = ENTER_ACTIONS[enterTarget.dataset.enterAction];
@@ -558,7 +564,12 @@ function bindFilterListeners() {
   });
   document.getElementById('sectionTabs')?.addEventListener('click', () => {
     if (document.getElementById('tab-nav')?.classList.contains('active') && state.lastPayload) {
-      requestAnimationFrame(() => renderWebRouteStarMap(state.lastPayload));
+      requestAnimationFrame(() => {
+        if (document.querySelector('#tab-nav .module-section[data-section-key="route"].active'))
+          renderWebRouteStarMap(state.lastPayload);
+        if (document.querySelector('#tab-nav .module-section[data-section-key="exploration"].active'))
+          renderWebExoRadar(state.lastPayload.state?.ExobiologyTracker);
+      });
     }
   });
 }

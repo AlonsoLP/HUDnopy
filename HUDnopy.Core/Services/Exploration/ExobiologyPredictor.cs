@@ -48,6 +48,13 @@ internal static class ExobiologyPredictor
 
     private static readonly (string Token, int DistanceMeters, long BaseCredits)[] HorizonsTokens =
     {
+        ("Clypéus", 150, 8_418_000),
+        ("Bactérie", 500, 1_000_000),
+        ("Bakterium", 500, 1_000_000),
+        ("Bacteria", 500, 1_000_000),
+        ("Bactéria", 500, 1_000_000),
+        ("Бактерии", 500, 1_000_000),
+        ("Bacterial", 500, 1_000_000),
         ("_Sphere_", 100, 1_499_900),
         ("Anémona", 100, 1_499_900),
         ("Anêmona", 100, 1_499_900),
@@ -309,9 +316,12 @@ internal static class ExobiologyPredictor
                 }
             }
 
-            body.EstimatedExobiologyCredits = total;
-            body.PredictedExobiology = $"{string.Join(", ", labels)} (~{FormatMillions(total)}{(firstFootfall ? " ×5" : "")})";
-            return;
+            if (labels.Count > 0)
+            {
+                body.EstimatedExobiologyCredits = total;
+                body.PredictedExobiology = $"{string.Join(", ", labels)} (~{FormatMillions(total)}{(firstFootfall ? " ×5" : "")})";
+                return;
+            }
         }
 
         var predicted = new List<(string Name, long BaseValue)>();
@@ -347,10 +357,8 @@ internal static class ExobiologyPredictor
             predicted.Add(("Horizons Bio", 1_500_000));
         }
 
+        predicted.Sort(static (a, b) => b.BaseValue.CompareTo(a.BaseValue));
         var top = predicted
-            .GroupBy(static p => p.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(static g => g.First())
-            .OrderByDescending(static p => p.BaseValue)
             .Take(Math.Max(body.BiologicalSignalCount, 3))
             .ToList();
 

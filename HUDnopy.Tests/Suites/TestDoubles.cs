@@ -488,8 +488,13 @@ internal static partial class Program
                     if (attempt >= 3)
                         throw new InvalidOperationException($"TestWebServerScope failed to bind port {port}: {server.StatusMessage}");
                 }
-                catch when (attempt < 3)
+                catch
                 {
+                    server?.Dispose();
+                    stack?.Dispose();
+                    if (attempt >= 3)
+                        throw;
+                    continue;
                 }
                 server?.Dispose();
                 stack?.Dispose();
@@ -577,8 +582,14 @@ internal static partial class Program
                             if (attempt >= 3)
                                 throw new InvalidOperationException($"SharedRestWebHost failed to bind port {port}: {server.StatusMessage}");
                         }
-                        catch when (attempt < 3)
+                        catch
                         {
+                            server?.Dispose();
+                            stack?.Dispose();
+                            tempDir.Dispose();
+                            if (attempt >= 3)
+                                throw;
+                            continue;
                         }
                         server?.Dispose();
                         stack?.Dispose();

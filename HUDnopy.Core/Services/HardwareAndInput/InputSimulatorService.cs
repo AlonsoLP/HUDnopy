@@ -105,6 +105,10 @@ public partial class InputSimulatorService : IDisposable
 
             return await ExecuteActionCoreAsync(actionId.Trim(), language, text, depth: 0, effectiveCt).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return (false, "Input simulator disposed.");
+        }
         catch (ObjectDisposedException)
         {
             return (false, "Input simulator disposed.");
@@ -138,6 +142,8 @@ public partial class InputSimulatorService : IDisposable
             if (sb.Length >= 160)
                 break;
         }
+        if (sb.Length > 0 && char.IsHighSurrogate(sb[^1]))
+            sb.Length--;
         return sb.ToString().Trim();
     }
 
@@ -178,7 +184,7 @@ public partial class InputSimulatorService : IDisposable
         {
             var ovRes = await overrideFn(normChannel, cleanMsg, ct).ConfigureAwait(false);
             if (ovRes.Ok)
-                CommandExecuted?.Invoke("CommsQuickReply", payload);
+                RaiseCommandExecuted("CommsQuickReply", payload);
             return ovRes;
         }
 
@@ -259,8 +265,12 @@ public partial class InputSimulatorService : IDisposable
             if (!submitOk)
                 return (false, string.Format(text["inputRejected"], submitError));
 
-            CommandExecuted?.Invoke("CommsQuickReply", payload);
+            RaiseCommandExecuted("CommsQuickReply", payload);
             return (true, payload);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return (false, "Input simulator disposed.");
         }
         catch (ObjectDisposedException)
         {
@@ -333,7 +343,7 @@ public partial class InputSimulatorService : IDisposable
         {
             if (depth > 0)
                 return (false, string.Format(text["actionMissing"], actionId));
-            return await ExecuteMacroAsync(actionId, language, text, depth + 1, ct);
+            return await ExecuteMacroAsync(actionId, language, text, depth + 1, ct).ConfigureAwait(false);
         }
 
         if (actionId.Contains(',', StringComparison.Ordinal) ||
@@ -341,7 +351,7 @@ public partial class InputSimulatorService : IDisposable
         {
             if (depth > 0)
                 return (false, string.Format(text["actionMissing"], actionId));
-            return await ExecuteInlineSequenceAsync(actionId, language, text, depth + 1, ct);
+            return await ExecuteInlineSequenceAsync(actionId, language, text, depth + 1, ct).ConfigureAwait(false);
         }
 
         var binding = _bindingsService.Bindings.FirstOrDefault(b =>
@@ -454,7 +464,7 @@ public partial class InputSimulatorService : IDisposable
         if (!string.IsNullOrEmpty(modifierReleaseError))
             return (false, modifierReleaseError);
 
-        CommandExecuted?.Invoke(binding.ActionId, binding.DisplayName);
+        RaiseCommandExecuted(binding.ActionId, binding.DisplayName);
         return (true, string.Format(text["sent"], presentation.DisplayName, sentComboLabel));
     }
 
@@ -537,13 +547,14 @@ public partial class InputSimulatorService : IDisposable
         using var macroCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         lock (_macroSync)
             _activeMacroCts = macroCts;
-        Volatile.Write(ref _macroRunningFlag, 1);
-        MacroRunningChanged?.Invoke(true);
 
         int executedSteps = 0;
         int totalDelayMs = 0;
         try
         {
+            Volatile.Write(ref _macroRunningFlag, 1);
+            RaiseMacroRunningChanged(true);
+
             foreach (string step in steps.Take(MaxMacroSteps))
             {
                 macroCts.Token.ThrowIfCancellationRequested();
@@ -580,7 +591,7 @@ public partial class InputSimulatorService : IDisposable
             if (executedSteps == 0)
                 return (false, string.Format(text["actionMissing"], commandId));
 
-            CommandExecuted?.Invoke(commandId, commandLabel);
+            RaiseCommandExecuted(commandId, commandLabel);
             return (true, string.Format(text["sent"], commandLabel, "MACRO"));
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -595,7 +606,25 @@ public partial class InputSimulatorService : IDisposable
                     _activeMacroCts = null;
             }
             Volatile.Write(ref _macroRunningFlag, 0);
-            MacroRunningChanged?.Invoke(false);
+            RaiseMacroRunningChanged(false);
+        }
+    }
+
+    private void RaiseCommandExecuted(string actionId, string label)
+    {
+        foreach (var h in Delegate.EnumerateInvocationList(CommandExecuted))
+        {
+            try { h(actionId, label); }
+            catch (Exception ex) { AppDiagnosticsLogger.Error("InputSimulator", "CommandExecuted subscriber failed.", ex); }
+        }
+    }
+
+    private void RaiseMacroRunningChanged(bool isRunning)
+    {
+        foreach (var h in Delegate.EnumerateInvocationList(MacroRunningChanged))
+        {
+            try { h(isRunning); }
+            catch (Exception ex) { AppDiagnosticsLogger.Error("InputSimulator", "MacroRunningChanged subscriber failed.", ex); }
         }
     }
 

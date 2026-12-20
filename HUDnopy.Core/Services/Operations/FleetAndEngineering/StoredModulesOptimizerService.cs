@@ -11,7 +11,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Text.RegularExpressions;
 using HUDnopy.Models;
 
@@ -40,6 +39,7 @@ public static partial class StoredModulesOptimizerService
 
         var items = state.StoredModules;
         var groups = new Dictionary<(string Key, string Eng), List<StoredModuleItem>>();
+        var keyedItems = new List<(StoredModuleItem Item, string Key, string Eng)>(items.Count);
         foreach (var item in items)
         {
             if (item is null)
@@ -47,12 +47,18 @@ public static partial class StoredModulesOptimizerService
             var k = (
                 NormalizeModuleKey(item.Name, item.DisplayName),
                 (item.Engineering ?? "").Trim().ToUpperInvariant());
+            keyedItems.Add((item, k.Item1, k.Item2));
             if (!groups.TryGetValue(k, out var bucket))
                 groups[k] = bucket = new List<StoredModuleItem>();
             bucket.Add(item);
         }
 
+        int validCount = keyedItems.Count;
+        if (validCount == 0)
+            return StoredModulesAnalysisSnapshot.Empty;
+
         string currentSys = (state.CurrentSystem ?? "").Trim();
+        string currentStation = (state.StationName ?? "").Trim();
         string? carrierCallsign = state.Carrier?.Callsign?.Trim();
         string q = (query ?? "").Trim();
 
@@ -80,21 +86,15 @@ public static partial class StoredModulesOptimizerService
             }
         }
 
-        var rows = new List<StoredModuleRow>(items.Count);
-        foreach (var item in items)
+        var rows = new List<StoredModuleRow>(validCount);
+        foreach (var (item, normKey, normEng) in keyedItems)
         {
-            if (item is null)
-                continue;
-
-            bool isEng = !string.IsNullOrWhiteSpace(item.Engineering);
+            bool isEng = normEng.Length > 0;
             if (isEng) engineeredCount++;
             if (item.Hot) hotCount++;
             if (item.InTransit) inTransitCount++;
 
-            var gk = (
-                NormalizeModuleKey(item.Name, item.DisplayName),
-                (item.Engineering ?? "").Trim().ToUpperInvariant());
-            int groupCount = groups.TryGetValue(gk, out var bucket) ? bucket.Count : 1;
+            int groupCount = groups.TryGetValue((normKey, normEng), out var bucket) ? bucket.Count : 1;
             bool isDup = groupCount >= 2;
             bool isUnengDup = isDup && !isEng;
 
@@ -103,28 +103,36 @@ public static partial class StoredModulesOptimizerService
             if (onlyDuplicates && !isDup)
                 continue;
 
-            if (!string.IsNullOrEmpty(q) && !MatchesQuery(item, q))
+            if (!string.IsNullOrEmpty(q) && !MatchesQuery(item, q, hideSensitiveLocation))
                 continue;
 
-            string station = item.StationName ?? "—";
-            bool isCarrier = CarrierCallsignRegex().IsMatch(station.Trim()) ||
+            string rawStation = item.StationName ?? "—";
+            string rawSystem = string.IsNullOrWhiteSpace(item.StarSystem) ? "---" : item.StarSystem;
+            bool isCarrier = CarrierCallsignRegex().IsMatch(rawStation.Trim()) ||
                              (!string.IsNullOrWhiteSpace(carrierCallsign) &&
-                              station.Contains(carrierCallsign, StringComparison.OrdinalIgnoreCase));
+                              rawStation.Contains(carrierCallsign, StringComparison.OrdinalIgnoreCase));
+
+            bool isSameSystem = HttpClientHeaderDefaults.IsValidSystemName(currentSys) &&
+                                !string.Equals(currentSys, StreamerPrivacyService.RedactedTag, StringComparison.Ordinal) &&
+                                !string.Equals(rawSystem.Trim(), StreamerPrivacyService.RedactedTag, StringComparison.Ordinal) &&
+                                string.Equals(rawSystem.Trim(), currentSys, StringComparison.OrdinalIgnoreCase);
+            bool isHere = isSameSystem &&
+                          (!state.Docked || string.IsNullOrEmpty(currentStation) ||
+                           string.Equals(currentStation, StreamerPrivacyService.RedactedTag, StringComparison.Ordinal) ||
+                           string.Equals(rawStation.Trim(), currentStation, StringComparison.OrdinalIgnoreCase));
 
             string transferDisplay;
             if (item.InTransit)
             {
                 transferDisplay = "In Transit";
             }
-            else if (!hideSensitiveLocation &&
-                     !string.IsNullOrEmpty(currentSys) &&
-                     string.Equals((item.StarSystem ?? "").Trim(), currentSys, StringComparison.OrdinalIgnoreCase))
-            {
-                transferDisplay = "Here";
-            }
             else if (item.TransferCost > 0 || item.TransferTimeSeconds > 0)
             {
                 transferDisplay = $"{item.TransferCostDisplay} · {item.TransferTimeDisplay}";
+            }
+            else if (!hideSensitiveLocation && isHere)
+            {
+                transferDisplay = "Here";
             }
             else
             {
@@ -135,12 +143,15 @@ public static partial class StoredModulesOptimizerService
                 ? "—"
                 : (isEng ? $"×{groupCount} Eng" : $"⚠ ×{groupCount} Uneng dup");
 
+            string visibleSystem = hideSensitiveLocation ? StreamerPrivacyService.RedactedTag : rawSystem;
+            string visibleStation = hideSensitiveLocation ? StreamerPrivacyService.RedactedTag : rawStation;
+
             rows.Add(new StoredModuleRow(
                 item.Name,
                 item.DisplayName,
                 string.IsNullOrWhiteSpace(item.Engineering) ? "—" : item.Engineering,
-                string.IsNullOrWhiteSpace(item.StarSystem) ? "---" : item.StarSystem,
-                station,
+                visibleSystem,
+                visibleStation,
                 isCarrier,
                 item.BuyPrice,
                 item.TransferCost,
@@ -154,15 +165,15 @@ public static partial class StoredModulesOptimizerService
                 dupBadge));
         }
 
-        double usagePct = Math.Round((items.Count / (double)MaxStorageSlots) * 100.0, 1);
+        double usagePct = Math.Round((validCount / (double)MaxStorageSlots) * 100.0, 1);
         dupGroups.Sort(static (a, b) => b.Count.CompareTo(a.Count));
 
         string summary = string.Create(
             CultureInfo.InvariantCulture,
-            $"{items.Count} / {MaxStorageSlots} slots ({usagePct:0.0}%) · Engineered: {engineeredCount} · Uneng duplicates: {unengineeredDupExcess}{(hotCount > 0 ? $" · Hot: {hotCount}" : "")}");
+            $"{validCount} / {MaxStorageSlots} slots ({usagePct:0.0}%) · Engineered: {engineeredCount} · Uneng duplicates: {unengineeredDupExcess}{(hotCount > 0 ? $" · Hot: {hotCount}" : "")}");
 
         return new StoredModulesAnalysisSnapshot(
-            TotalCount: items.Count,
+            TotalCount: validCount,
             MaxSlots: MaxStorageSlots,
             UsagePercent: usagePct,
             EngineeredCount: engineeredCount,
@@ -184,10 +195,11 @@ public static partial class StoredModulesOptimizerService
             .ToLowerInvariant();
     }
 
-    private static bool MatchesQuery(StoredModuleItem item, string q) =>
-        item.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-        item.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-        item.Engineering.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-        item.StarSystem.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-        item.StationName.Contains(q, StringComparison.OrdinalIgnoreCase);
+    private static bool MatchesQuery(StoredModuleItem item, string q, bool hideSensitiveLocation) =>
+        (item.DisplayName ?? "").Contains(q, StringComparison.OrdinalIgnoreCase) ||
+        (item.Name ?? "").Contains(q, StringComparison.OrdinalIgnoreCase) ||
+        (item.Engineering ?? "").Contains(q, StringComparison.OrdinalIgnoreCase) ||
+        (!hideSensitiveLocation &&
+         ((item.StarSystem ?? "").Contains(q, StringComparison.OrdinalIgnoreCase) ||
+          (item.StationName ?? "").Contains(q, StringComparison.OrdinalIgnoreCase)));
 }

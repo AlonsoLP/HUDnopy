@@ -60,7 +60,19 @@ Opt-in squad telemetry sharing (**ship vitals**, **combat target**, and live **`
 ### Canopy Breach Protocol, Emergency Rescue & Ground Conflict Zones
 - **Canopy Breach Protocol (`CanopyBreachProtocolService`):** Calibrates remaining emergency O₂ countdown strictly to equipped Life Support grade (**A: `25:00` · B: `15:00` · C: `10:00` · D: `07:30` · E: `05:00`**), counts available **`2 Iron + 1 Nickel`** synthesis charges (auto-resetting timer on `Synthesis` *"Life Support"*), protects the critical banner + Mini-HUD overlay timer, and queries opt-in nearest **Spansh `"repair"` docks** with single-jump reachability (`/api/emergency/*`).
 - **Emergency Rescue (`EmergencyRescueService`):** Generates ready-to-paste **Fuel Rats** and **Hull Seals** distress templates (CMDR, system, nearest body, game mode, Hull/Fuel %) with automatic **Code Red** O₂ main-menu log-out guidance.
+### Ground Conflict Zone Tracker & Community Tools
 - **Ground Conflict Zone Tracker (`GroundConflictZoneService`):** Monitors Frontline Solutions `DropshipDeploy`, on-foot `FactionKillBond` credits/hour, win/loss rounds, and `90 s` idle dropship/relog reminders (`/api/gcz/*`).
+
+### Combat Post-Mortem, Notoriety, SLF Crew, AFK Guardian & CQC / Arena
+- **Combat Post-Mortem Report (`CombatPostMortemService`):** Maintains a rolling **120 s combat window** (`UnderAttack`, `ShieldState`, `HullDamage`, `HeatDamage`, `CockpitBreached`, `Died`, `Resurrect`) sequencing degraded `<85%` modules and capturing pre-death unsold cartography/exobiology, bounties, and rebuy losses (`combat-postmortem.json`, `POST /api/combat/post-mortem/clear`).
+- **Active-Play Notoriety Timer & Interstellar Factors (`NotorietyTrackerService`):** Counts down the **2 h per Notoriety point** decay strictly while *Elite Dangerous* is running (`IsGameDetected`), syncs `CommitCrime`/`Statistics`, provides `+/-1`/Reset calibration (`POST /api/notoriety/adjust`), and offers 1-tap nearest Interstellar Factors lookups.
+- **SLF Crew Tracker & Wage Auditor (`SlfCrewTrackerService`):** Audits historical NPC crew wages, rank progression, and fighter launches/losses transparently across loose `.log` files and monthly `.zip` archives (`POST /api/slf-crew/audit`), and raises visual + TTS undock warnings when a Fighter Hangar is fitted without an active NPC pilot.
+- **AFK Guardian Mode (`AfkGuardianService`):** Monitors `ShieldState` collapse, `HullDamage`, `FighterDestroyed`, `Interdicted`, weapon/turret ammo depletion, limpet exhaustion, and hysteretic low-fuel threshold while armed, pulsing repeating high-priority acoustic/TTS/plugin alarms (`POST /api/afk-guardian/control`).
+- **Dedicated CQC / Arena Tracker (`CqcTrackerService`):** Tracks `Statistics.CQC`, rank/progress, live `LoadGame(CQC)` kill streaks, ZIP-aware historical audits (`POST /api/cqc/audit`), and manual match/map logs (`POST /api/cqc/match`).
+
+### Local Chat Translator & Comms Quick-Reply Panel (`CommsHubService`)
+- Filters player `ReceiveText` channels (ignoring `$` NPC canned lines) and supports strictly opt-in AI translation into your active HUD language (`"SAME"` skips same-language lines) with optional TTS readout (`EnableCommsTranslator`, `CommsTranslatorSpeakTts`).
+- Provides touch-friendly quick-reply presets and voice triggers (e.g., `"send salute"`) transmitted via Unicode `SendInput` (`QuickCommsPanel` focus with CR/LF sanitization) across Desktop `ActivityView` (`CommsHubCard`) and Web HUD (`#webCommsHubCard`, `POST /api/comms/quick-reply`, `POST /api/comms/settings`).
 
 ### Community Goals Evolution & Career Trophies
 - **Community Goals (`CommunityGoalItem`):** Displays `PlayerPercentileBand`, `PlayerInTopRank`, `TierReached` / `TopTierName`, `NumContributors`, live `RemainingDisplay`, and cargo-aware `HaulEstimateDisplay` (`GET /api/community-goals`).

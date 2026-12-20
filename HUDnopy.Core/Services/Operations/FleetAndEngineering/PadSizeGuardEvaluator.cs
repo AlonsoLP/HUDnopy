@@ -42,10 +42,18 @@ public static class PadSizeGuardEvaluator
         if (shipPad != "?")
         {
             // 1. Check active destination / docking station type
+            string assignedStation = (state.AssignedLandingStation ?? "").Trim();
             string destName = !string.IsNullOrWhiteSpace(state.DestinationName)
                 ? state.DestinationName.Trim()
-                : state.AssignedLandingStation.Trim();
-            string destType = ResolveStationType(destName, state.AssignedLandingStationType, spansh);
+                : assignedStation;
+            string knownDestType = string.IsNullOrWhiteSpace(state.DestinationName) ||
+                                   string.Equals(destName, assignedStation, StringComparison.OrdinalIgnoreCase)
+                ? (state.AssignedLandingStationType ?? "")
+                : "";
+            string rawSystem = HttpClientHeaderDefaults.IsValidSystemName(state.DestinationSystem)
+                ? state.DestinationSystem
+                : state.CurrentSystem;
+            string destType = ResolveStationType(destName, knownDestType, rawSystem, spansh);
 
             if (!string.IsNullOrWhiteSpace(destName) && !string.IsNullOrWhiteSpace(destType))
             {
@@ -53,7 +61,6 @@ public static class PadSizeGuardEvaluator
                 if (!ShipPadSizeCatalog.IsCompatible(shipPad, maxPad))
                 {
                     string visibleStation = hideSensitiveLocation ? StreamerPrivacyService.RedactedTag : destName;
-                    string rawSystem = string.IsNullOrWhiteSpace(state.DestinationSystem) ? state.CurrentSystem : state.DestinationSystem;
                     string visibleSystem = hideSensitiveLocation && !string.IsNullOrWhiteSpace(rawSystem) && rawSystem != "—"
                         ? StreamerPrivacyService.RedactedTag
                         : rawSystem;
@@ -72,10 +79,10 @@ public static class PadSizeGuardEvaluator
             // 2. Check active missions pointing to known Outposts or incompatible Spansh stations
             foreach (var mission in state.ActiveMissions)
             {
-                if (string.IsNullOrWhiteSpace(mission.DestinationStation))
+                if (mission is null || string.IsNullOrWhiteSpace(mission.DestinationStation))
                     continue;
                 string mStation = mission.DestinationStation.Trim();
-                string mType = ResolveStationType(mStation, "", spansh);
+                string mType = ResolveStationType(mStation, "", mission.DestinationSystem, spansh);
                 if (string.IsNullOrWhiteSpace(mType))
                     continue;
 
@@ -131,15 +138,22 @@ public static class PadSizeGuardEvaluator
             Conflicts: conflicts);
     }
 
-    private static string ResolveStationType(string stationName, string knownType, SpanshSystemSnapshot? spansh)
+    private static string ResolveStationType(string stationName, string knownType, string? targetSystem, SpanshSystemSnapshot? spansh)
     {
         if (!string.IsNullOrWhiteSpace(knownType))
             return knownType.Trim();
 
-        if (!string.IsNullOrWhiteSpace(stationName) && spansh?.Stations is { Count: > 0 } stations)
+        bool spanshMatchesSystem = spansh is not null &&
+            (string.IsNullOrWhiteSpace(targetSystem) ||
+             (!string.IsNullOrWhiteSpace(spansh.Name) &&
+              string.Equals(spansh.Name.Trim(), targetSystem.Trim(), StringComparison.OrdinalIgnoreCase)));
+
+        if (spanshMatchesSystem && !string.IsNullOrWhiteSpace(stationName) && spansh?.Stations is { Count: > 0 } stations)
         {
             foreach (var st in stations)
             {
+                if (st is null)
+                    continue;
                 if (!string.IsNullOrWhiteSpace(st.Name) &&
                     string.Equals(st.Name.Trim(), stationName, StringComparison.OrdinalIgnoreCase) &&
                     !string.IsNullOrWhiteSpace(st.Type))

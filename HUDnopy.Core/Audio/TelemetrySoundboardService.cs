@@ -60,8 +60,9 @@ public sealed class TelemetrySoundboardService : IDisposable
         _eventHub = eventHub ?? throw new ArgumentNullException(nameof(eventHub));
         _alertSounds = alertSounds;
 
+        var (enabled, gainPercent) = ReadConfigSnapshot();
         lock (_sync)
-            _currentSnapshot = BuildSnapshotLocked();
+            _currentSnapshot = BuildSnapshotLocked(enabled, gainPercent);
 
         _watcher.StateUpdated += OnStateUpdated;
         _eventHub.JournalEventReceived += OnJournalEventReceived;
@@ -73,14 +74,18 @@ public sealed class TelemetrySoundboardService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return;
 
+        int gainPercent;
         lock (ConfigService.StateSyncRoot)
+        {
             _configService.Current.EnableCockpitSoundboard = enabled;
+            gainPercent = _configService.Current.CockpitSoundboardGainPercent;
+        }
         _configService.Save();
 
         SoundboardSnapshot snap;
         lock (_sync)
         {
-            snap = BuildSnapshotLocked();
+            snap = BuildSnapshotLocked(enabled, gainPercent);
             Volatile.Write(ref _currentSnapshot, snap);
         }
         PublishSnapshot(snap);
@@ -105,15 +110,15 @@ public sealed class TelemetrySoundboardService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || state is null)
             return;
 
+        var (enabled, _) = ReadConfigSnapshot();
         string? cueToTrigger = null;
         lock (_sync)
         {
-            bool enabled = _configService.Current.EnableCockpitSoundboard;
             bool inReplay = _watcher.IsReplayMode;
             bool inShipWithFuel = state.HasStatusTelemetry && state.InMainShip && state.FuelMax > 0;
             bool fuelFull = inShipWithFuel && (state.FuelMain / state.FuelMax) >= 0.99;
             bool hullLow = state.HasStatusTelemetry && state.HasHullTelemetry && state.HullHealth > 0 && state.HullHealth <= 30.0;
-            bool cooldown = state.HasStatusTelemetry && state.FsdCooldown;
+            bool cooldown = state.HasStatusTelemetry && state.InMainShip && state.FsdCooldown;
 
             if (!state.HasStatusTelemetry)
                 return;
@@ -136,12 +141,12 @@ public sealed class TelemetrySoundboardService : IDisposable
                     cueToTrigger = "hull_critical_30";
                 }
             }
-            else if (state.HullHealth > 35.0)
+            else if (state.HasHullTelemetry && state.HullHealth > 35.0)
             {
                 _hullCriticalArmed = true;
             }
 
-            if (_prevFsdCooldown && !cooldown && enabled)
+            if (_prevFsdCooldown && !cooldown && state.InMainShip && enabled)
                 cueToTrigger ??= "fsd_ready";
             _prevFsdCooldown = cooldown;
 
@@ -166,7 +171,7 @@ public sealed class TelemetrySoundboardService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return;
 
-        if (!_configService.Current.EnableCockpitSoundboard)
+        if (!ReadConfigSnapshot().Enabled)
             return;
 
         bool isLiveOrReplay = !gameEvent.IsHistorical || gameEvent.IsReplay;
@@ -209,7 +214,8 @@ public sealed class TelemetrySoundboardService : IDisposable
 
     private void DispatchCueAudioAndNotify(string cueId)
     {
-        double gain = Math.Clamp(_configService.Current.CockpitSoundboardGainPercent, 0, 100) / 100.0;
+        var (enabled, gainPercent) = ReadConfigSnapshot();
+        double gain = Math.Clamp(gainPercent, 0, 100) / 100.0;
         if (gain > 0.01 && _alertSounds is not null)
         {
             switch (cueId)
@@ -236,7 +242,7 @@ public sealed class TelemetrySoundboardService : IDisposable
         lock (_sync)
         {
             _lastCuePlayed = cueId;
-            snap = BuildSnapshotLocked();
+            snap = BuildSnapshotLocked(enabled, gainPercent);
             Volatile.Write(ref _currentSnapshot, snap);
         }
 
@@ -249,9 +255,18 @@ public sealed class TelemetrySoundboardService : IDisposable
         PublishSnapshot(snap);
     }
 
-    private SoundboardSnapshot BuildSnapshotLocked() => new(
-        Enabled: _configService.Current.EnableCockpitSoundboard,
-        GainPercent: _configService.Current.CockpitSoundboardGainPercent,
+    private (bool Enabled, int GainPercent) ReadConfigSnapshot()
+    {
+        lock (ConfigService.StateSyncRoot)
+        {
+            return (_configService.Current.EnableCockpitSoundboard,
+                _configService.Current.CockpitSoundboardGainPercent);
+        }
+    }
+
+    private SoundboardSnapshot BuildSnapshotLocked(bool enabled, int gainPercent) => new(
+        Enabled: enabled,
+        GainPercent: gainPercent,
         LastCuePlayed: _lastCuePlayed,
         Cues: SoundboardSnapshot.DefaultCues);
 

@@ -21,7 +21,7 @@ namespace HUDnopy.Services;
 /// </summary>
 public sealed class PlanetaryNavigationAssistService : IDisposable
 {
-    private static readonly double[] DistanceMilestonesMeters = [50_000, 10_000, 2_000, 500, 150];
+    private static readonly double[] DistanceMilestonesMeters = [50_000, 10_000, 2_000, 500];
     private static readonly TimeSpan VoiceCalloutCooldown = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan GlideToneCooldown = TimeSpan.FromMilliseconds(2500);
 
@@ -151,6 +151,7 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
         }
 
         DateTimeOffset now = _utcNow();
+        PlanetaryNavigationSnapshot prevSnapshot = _current;
         PlanetaryNavigationSnapshot published;
         string? voiceMessage = null;
         (double Freq, int Ms)? toneCue = null;
@@ -266,7 +267,11 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
             _current = published;
         }
 
-        PublishSnapshot(published);
+        if (Volatile.Read(ref _disposed) != 0)
+            return published;
+
+        if (!Equals(prevSnapshot, published))
+            PublishSnapshot(published);
         if (!string.IsNullOrWhiteSpace(voiceMessage))
             PublishVoiceGuidance(voiceMessage);
         if (toneCue is { } cue)
@@ -366,16 +371,24 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
         if (_prevSampleUtc != default && string.Equals(_prevBody, bodyKey, StringComparison.OrdinalIgnoreCase))
         {
             double dt = (now - _prevSampleUtc).TotalSeconds;
-            if (dt is >= 0 and < 0.15)
+            if (dt < 0)
+            {
+                // Backward clock step: reset EMA anchor instead of discarding indefinitely.
+                _emaHorizontalMps = 0;
+                _emaVerticalMps = 0;
+            }
+            else if (dt < 0.15)
             {
                 // Preserve anchor sample so sub-150ms bursts accumulate a measurable delta.
                 return;
             }
-            if (dt is >= 0.15 and <= 6.0)
+            else if (dt <= 6.0)
             {
+                double baseRadius = _prevRadius > 1000 ? _prevRadius : radius;
+                double effectiveRadius = baseRadius + Math.Max(0.0, (_prevAlt + safeAlt) * 0.5);
                 double distStep = SurfaceNavigationService.CalculateDistanceMeters(
                     _prevLat, _prevLon, state.Latitude, state.Longitude,
-                    _prevRadius > 1000 ? _prevRadius : radius);
+                    effectiveRadius);
                 double rawHoriz = distStep / dt;
                 double rawVert = (safeAlt - _prevAlt) / dt;
 
@@ -446,17 +459,20 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
             crossedMilestone = true;
         }
 
+        if (_lastVoiceCalloutUtc != default && now < _lastVoiceCalloutUtc)
+            _lastVoiceCalloutUtc = default;
+
         if (crossedMilestone)
         {
             _lastVoiceCalloutUtc = now;
-            return $"{distDisplay} to target. Heading {brg} degrees, {steer}.";
+            return string.Create(CultureInfo.InvariantCulture, $"{distDisplay} to target. Heading {brg} degrees, {steer}.");
         }
 
         if (_lastVoiceCalloutUtc == default ||
             (Math.Abs(sol.TurnDeltaDegrees) >= 18.0 && (now - _lastVoiceCalloutUtc) >= VoiceCalloutCooldown))
         {
             _lastVoiceCalloutUtc = now;
-            return $"Target {distDisplay}, bearing {brg}, {steer}.";
+            return string.Create(CultureInfo.InvariantCulture, $"Target {distDisplay}, bearing {brg}, {steer}.");
         }
 
         return null;
@@ -472,6 +488,9 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
             _lastGlideToneUtc = now;
             return (880.0, 180);
         }
+
+        if (_lastGlideToneUtc != default && now < _lastGlideToneUtc)
+            _lastGlideToneUtc = default;
 
         if (_lastGlideToneUtc != default && (now - _lastGlideToneUtc) < GlideToneCooldown)
             return null;

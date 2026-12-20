@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/SpanshSystemDataService.cs
+// File:        Services/Integrations/SpanshSystemDataService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -33,10 +33,11 @@ public sealed partial class SpanshSystemDataService : IDisposable
     private const int MaxMemoryCachedSystems = 20;
     private const int MaxDiskCachedSystems = 100;
     private const long MaxDiskCacheBytes = 20L * 1024 * 1024;
+    private const long MaxCachedSnapshotBytes = 25L * 1024 * 1024;
     private const int MaxSearchCacheEntries = 128;
     private static readonly JsonSerializerOptions SharedJsonOptions = HttpClientHeaderDefaults.CaseInsensitiveJsonOptions;
 
-    private sealed record CachedSearchEntry(object Payload, string Message, DateTimeOffset ExpiresAtUtc, DateTimeOffset CachedAtUtc);
+    private sealed record CachedSearchEntry(object Payload, string Message, DateTimeOffset ExpiresAtUtc);
 
     public bool IsEnabled => _configService.Current.EnableSpanshSystemData && Volatile.Read(ref _disposed) == 0;
 
@@ -115,7 +116,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
 
         lock (_sync)
         {
-            if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode)
+            if (Volatile.Read(ref _disposed) != 0)
                 return;
 
             SpanshSystemDataState? changedState = null;
@@ -128,6 +129,18 @@ public sealed partial class SpanshSystemDataService : IDisposable
                 ClearInMemoryCaches();
                 if (_state.Status != SpanshSystemDataStatus.Disabled || _state.Snapshot is not null)
                     changedState = new(SpanshSystemDataStatus.Disabled, null, false);
+            }
+            else if (_fileWatcher.IsReplayMode)
+            {
+                requestToCancel = _activeRequest;
+                _activeRequest = null;
+                _activeId64 = null;
+                if (_state.Status == SpanshSystemDataStatus.Loading)
+                {
+                    changedState = _state.Snapshot is not null
+                        ? new(SpanshSystemDataStatus.Ready, _state.Snapshot, _state.IsStale)
+                        : new(SpanshSystemDataStatus.WaitingForSystem, null, false);
+                }
             }
             else if (!ulong.TryParse(shipState.SystemAddress, NumberStyles.None, CultureInfo.InvariantCulture, out id64))
             {
@@ -189,7 +202,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
         int startCacheGen = Volatile.Read(ref _cacheGeneration);
         try
         {
-            SpanshSystemSnapshot? cached = await ReadCacheAsync(id64, cancellationToken).ConfigureAwait(false);
+            SpanshSystemSnapshot? cached = await ReadCacheAsync(id64, startCacheGen, cancellationToken).ConfigureAwait(false);
             if (cached is not null)
             {
                 bool isStale = _timeProvider.GetUtcNow() - cached.FetchedAtUtc >= CacheLifetime;
@@ -275,6 +288,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
         lock (_sync)
         {
             if (Volatile.Read(ref _disposed) != 0 ||
+                _fileWatcher.IsReplayMode ||
                 !_configService.Current.EnableSpanshSystemData ||
                 _activeId64 != id64 ||
                 !ReferenceEquals(_activeRequest, request))
@@ -359,6 +373,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
     {
         lock (_cacheLock)
         {
+            Interlocked.Increment(ref _cacheGeneration);
             _memorySystemCache.Clear();
             _systemNameToId64.Clear();
             _systemNameLruOrder.Clear();
@@ -367,11 +382,13 @@ public sealed partial class SpanshSystemDataService : IDisposable
         _routeSpanshCache.Clear();
     }
 
-    private void StoreMemorySystemCache(SpanshSystemSnapshot snapshot)
+    private void StoreMemorySystemCache(SpanshSystemSnapshot snapshot, int expectedCacheGen)
     {
         DateTimeOffset now = _timeProvider.GetUtcNow();
         lock (_cacheLock)
         {
+            if (!IsEnabled || Volatile.Read(ref _cacheGeneration) != expectedCacheGen)
+                return;
             _memorySystemCache[snapshot.Id64] = (snapshot, now);
             if (!string.IsNullOrWhiteSpace(snapshot.Name))
             {
@@ -439,18 +456,19 @@ public sealed partial class SpanshSystemDataService : IDisposable
     {
         CancellationTokenSource? requestToCancel;
         long? seqToPublish = null;
-        Interlocked.Increment(ref _cacheGeneration);
+        ClearInMemoryCaches();
         lock (_sync)
         {
             requestToCancel = _activeRequest;
             _activeRequest = null;
             _activeId64 = null;
             _retryAfterUtc = default;
-            if (_state.Snapshot is not null || _state.IsStale || _state.Status == SpanshSystemDataStatus.Error)
+            var targetStatus = _configService.Current.EnableSpanshSystemData
+                ? SpanshSystemDataStatus.WaitingForSystem
+                : SpanshSystemDataStatus.Disabled;
+            if (_state.Status != targetStatus || _state.Snapshot is not null || _state.IsStale)
             {
-                _state = _configService.Current.EnableSpanshSystemData
-                    ? new(SpanshSystemDataStatus.WaitingForSystem, null, false)
-                    : new(SpanshSystemDataStatus.Disabled, null, false);
+                _state = new(targetStatus, null, false);
                 seqToPublish = ++_publishSequence;
             }
         }
@@ -458,7 +476,6 @@ public sealed partial class SpanshSystemDataService : IDisposable
         {
             try { requestToCancel.Cancel(); } catch (ObjectDisposedException) { }
         }
-        ClearInMemoryCaches();
         try
         {
             if (Directory.Exists(_systemsCacheDir))
@@ -481,7 +498,35 @@ public sealed partial class SpanshSystemDataService : IDisposable
             PublishOrderedState();
     }
 
-    private async Task<SpanshSystemSnapshot?> ReadCacheAsync(ulong id64, CancellationToken cancellationToken)
+    private sealed class BoundedCacheReadStream(Stream inner, long maxBytes) : Stream
+    {
+        private long _bytesRead;
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => _bytesRead; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int read = inner.Read(buffer, offset, count);
+            if (read > 0 && (_bytesRead += read) > maxBytes)
+                throw new InvalidDataException($"Spansh cache exceeded max allowed size ({maxBytes} bytes).");
+            return read;
+        }
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            int read = await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            if (read > 0 && (_bytesRead += read) > maxBytes)
+                throw new InvalidDataException($"Spansh cache exceeded max allowed size ({maxBytes} bytes).");
+            return read;
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private async Task<SpanshSystemSnapshot?> ReadCacheAsync(ulong id64, int expectedCacheGen, CancellationToken cancellationToken)
     {
         lock (_cacheLock)
         {
@@ -501,14 +546,21 @@ public sealed partial class SpanshSystemDataService : IDisposable
                 await using var fileStream = new FileStream(
                     path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
                     16 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                await using var gzipStream = new GZipStream(fileStream, CompressionMode.Decompress);
-                SpanshSystemSnapshot? snapshot = await JsonSerializer.DeserializeAsync<SpanshSystemSnapshot>(
-                    gzipStream, SharedJsonOptions, cancellationToken).ConfigureAwait(false);
-                if (IsValidCachedSnapshot(snapshot, id64))
+                if (fileStream.Length <= MaxDiskCacheBytes)
                 {
-                    try { File.SetLastWriteTimeUtc(path, _timeProvider.GetUtcNow().UtcDateTime); } catch { }
-                    StoreMemorySystemCache(snapshot);
-                    return snapshot;
+                    await using var gzipStream = new GZipStream(fileStream, CompressionMode.Decompress);
+                    await using var boundedStream = new BoundedCacheReadStream(gzipStream, MaxCachedSnapshotBytes);
+                    SpanshSystemSnapshot? snapshot = await JsonSerializer.DeserializeAsync<SpanshSystemSnapshot>(
+                        boundedStream, SharedJsonOptions, cancellationToken).ConfigureAwait(false);
+                    if (IsValidCachedSnapshot(snapshot, id64))
+                    {
+                        if (!cancellationToken.IsCancellationRequested && IsEnabled && Volatile.Read(ref _cacheGeneration) == expectedCacheGen)
+                        {
+                            try { File.SetLastWriteTimeUtc(path, _timeProvider.GetUtcNow().UtcDateTime); } catch { }
+                            StoreMemorySystemCache(snapshot, expectedCacheGen);
+                        }
+                        return snapshot;
+                    }
                 }
             }
             catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
@@ -524,15 +576,20 @@ public sealed partial class SpanshSystemDataService : IDisposable
                 await using var stream = new FileStream(
                     _legacyCachePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
                     16 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                SpanshSystemSnapshot? legacy = await JsonSerializer.DeserializeAsync<SpanshSystemSnapshot>(
-                    stream, SharedJsonOptions, cancellationToken).ConfigureAwait(false);
-                if (IsValidCachedSnapshot(legacy, id64))
+                if (stream.Length <= MaxCachedSnapshotBytes)
                 {
-                    StoreMemorySystemCache(legacy);
-                    return legacy;
+                    await using var boundedStream = new BoundedCacheReadStream(stream, MaxCachedSnapshotBytes);
+                    SpanshSystemSnapshot? legacy = await JsonSerializer.DeserializeAsync<SpanshSystemSnapshot>(
+                        boundedStream, SharedJsonOptions, cancellationToken).ConfigureAwait(false);
+                    if (IsValidCachedSnapshot(legacy, id64))
+                    {
+                        if (!cancellationToken.IsCancellationRequested && IsEnabled && Volatile.Read(ref _cacheGeneration) == expectedCacheGen)
+                            StoreMemorySystemCache(legacy, expectedCacheGen);
+                        return legacy;
+                    }
                 }
             }
-            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
             {
                 AppDiagnosticsLogger.Warn("Spansh.Cache", $"Legacy cache could not be read: {ex.Message}");
             }
@@ -551,7 +608,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
             return;
         }
 
-        StoreMemorySystemCache(snapshot);
+        StoreMemorySystemCache(snapshot, expectedCacheGen);
         string targetPath = GetSystemCachePath(snapshot.Id64);
         string temporaryPath = targetPath + $".{Guid.NewGuid():N}.tmp";
         try
@@ -654,15 +711,18 @@ public sealed partial class SpanshSystemDataService : IDisposable
                 continue;
             foreach (var st in body.Stations)
             {
-                if (st is null)
+                if (st is null || string.IsNullOrWhiteSpace(st.Name))
                     continue;
-                allStations.Add((body.Name ?? "", body.BodyId, st));
-                if (!string.IsNullOrWhiteSpace(st.Name))
-                    seenStationNames.Add(st.Name);
+                string trimmedStName = st.Name.Trim();
+                if (seenStationNames.Add(trimmedStName))
+                    allStations.Add((body.Name ?? "", body.BodyId, st));
             }
         }
         if (source.Stations is not null)
         {
+            string starAName = $"{systemName} A";
+            SpanshApiBody? primaryStar = null;
+            bool primaryStarResolved = false;
             foreach (var st in source.Stations)
             {
                 if (st is null)
@@ -682,11 +742,15 @@ public sealed partial class SpanshSystemDataService : IDisposable
                     // never receive false-positive station icons!
                     if (!st.DistanceToArrival.HasValue || st.DistanceToArrival.Value < 100.0)
                     {
-                        var primaryStar = sourceBodies.FirstOrDefault(b =>
-                            b is not null &&
-                            (string.Equals(b.Name, $"{systemName} A", StringComparison.OrdinalIgnoreCase) ||
-                             string.Equals(b.Name, systemName, StringComparison.OrdinalIgnoreCase)))
-                            ?? sourceBodies.FirstOrDefault(static b => b is not null);
+                        if (!primaryStarResolved)
+                        {
+                            primaryStar = sourceBodies.FirstOrDefault(b =>
+                                b is not null &&
+                                (string.Equals(b.Name, starAName, StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(b.Name, systemName, StringComparison.OrdinalIgnoreCase)))
+                                ?? sourceBodies.FirstOrDefault(static b => b is not null);
+                            primaryStarResolved = true;
+                        }
                         if (primaryStar is not null)
                         {
                             stBodyName = primaryStar.Name ?? systemName;
@@ -715,8 +779,12 @@ public sealed partial class SpanshSystemDataService : IDisposable
                         }
                     }
                 }
-                if (!string.IsNullOrWhiteSpace(st.Name) && seenStationNames.Add(st.Name))
-                    allStations.Add((stBodyName, stBodyId, st));
+                if (!string.IsNullOrWhiteSpace(st.Name))
+                {
+                    string trimmedStName = st.Name.Trim();
+                    if (seenStationNames.Add(trimmedStName))
+                        allStations.Add((stBodyName, stBodyId, st));
+                }
             }
         }
 
@@ -725,13 +793,13 @@ public sealed partial class SpanshSystemDataService : IDisposable
         var stationsByBodyName = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in allStations)
         {
-            if (!IsSystemMapDisplayableStationType(item.Station.Type))
+            if (string.IsNullOrWhiteSpace(item.Station.Name) ||
+                !IsSystemMapDisplayableStationType(item.Station.Type))
                 continue;
+            string cleanName = item.Station.Name.Trim();
             string label = string.IsNullOrWhiteSpace(item.Station.Type)
-                ? (item.Station.Name ?? "")
-                : $"{item.Station.Name} ({item.Station.Type})";
-            if (string.IsNullOrWhiteSpace(label))
-                continue;
+                ? cleanName
+                : $"{cleanName} ({item.Station.Type})";
 
             if (item.BodyId.HasValue)
             {
@@ -780,18 +848,25 @@ public sealed partial class SpanshSystemDataService : IDisposable
             ? (!string.IsNullOrWhiteSpace(powerState) ? $"{power} ({powerState})" : power)
             : "";
 
+        int nonNullBodyCount = 0;
+        for (int i = 0; i < sourceBodies.Count; i++)
+        {
+            if (sourceBodies[i] is not null)
+                nonNullBodyCount++;
+        }
+
         return new SpanshSystemSnapshot
         {
             SchemaVersion = CurrentCacheSchemaVersion,
             Id64 = source.Id64 ?? requestedId64,
             Name = systemName,
-            BodyCount = source.BodyCount ?? sourceBodies.Count,
+            BodyCount = Math.Max(0, source.BodyCount ?? nonNullBodyCount),
             StationCount = allStations.Count,
             Allegiance = (source.Allegiance ?? "").Trim(),
             Government = (source.Government ?? "").Trim(),
             Economy = (source.PrimaryEconomy ?? "").Trim(),
             Security = (source.Security ?? "").Trim(),
-            Population = source.Population ?? 0,
+            Population = Math.Max(0L, source.Population ?? 0L),
             PowerInfo = powerInfo,
             FetchedAtUtc = fetchedAtUtc,
             Bodies = sourceBodies
@@ -808,7 +883,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
                     body.Gravity.HasValue ? body.Gravity.Value * 9.80665 : null,
                     body.SurfaceTemperature,
                     body.AtmosphereType,
-                    HasRings: body.Rings is { Count: > 0 },
+                    HasRings: body.Rings is { Count: > 0 } && body.Rings.Any(static r => r.ValueKind == JsonValueKind.Object),
                     Parents: ExtractSpanshParents(body.Parents),
                     BeltNames: ExtractSpanshBeltNames(body.Belts, body.Rings),
                     StationNames: GetStationsForBody(body)))
@@ -818,7 +893,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
                 .ThenBy(item => item.Station.Name, StringComparer.OrdinalIgnoreCase)
                 .Take(MaxDisplayedRecords)
                 .Select(item => new SpanshStationSummary(
-                    item.Station.Name ?? "",
+                    item.Station.Name?.Trim() ?? "",
                     item.Station.Type ?? "",
                     item.BodyName,
                     item.Station.DistanceToArrival,
@@ -855,6 +930,31 @@ public sealed partial class SpanshSystemDataService : IDisposable
                 return;
             }
 
+            // Pre-index snapshot bodies by BodyId and Name once to avoid O(S * B) LINQ scans.
+            var bodyById = new Dictionary<int, SpanshBodySummary>(snapshot.Bodies.Count);
+            var bodyByName = new Dictionary<string, SpanshBodySummary>(snapshot.Bodies.Count, StringComparer.OrdinalIgnoreCase);
+            SpanshBodySummary? primaryStar = null;
+            string starAName = $"{snapshot.Name} A";
+            foreach (var b in snapshot.Bodies)
+            {
+                if (b is null)
+                    continue;
+                if (b.BodyId.HasValue)
+                    bodyById.TryAdd(b.BodyId.Value, b);
+                if (!string.IsNullOrWhiteSpace(b.Name))
+                {
+                    bodyByName.TryAdd(b.Name, b);
+                    if (primaryStar is null &&
+                        (string.Equals(b.Name, starAName, StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(b.Name, snapshot.Name, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        primaryStar = b;
+                    }
+                }
+            }
+            if (primaryStar is null && snapshot.Bodies.Count > 0)
+                primaryStar = snapshot.Bodies[0];
+
             foreach (var st in stArr.EnumerateArray())
             {
                 if (st.ValueKind != JsonValueKind.Object)
@@ -880,35 +980,37 @@ public sealed partial class SpanshSystemDataService : IDisposable
                     ? dVal
                     : null;
 
-                // Match target body in snapshot.Bodies by BodyId, exact BodyName, or closest arrival distance for orbital starports
                 SpanshBodySummary? targetBody = null;
                 if (bodyId.HasValue)
-                    targetBody = snapshot.Bodies.FirstOrDefault(b => b.BodyId == bodyId.Value);
+                    bodyById.TryGetValue(bodyId.Value, out targetBody);
                 if (targetBody is null && !string.IsNullOrWhiteSpace(bodyName))
                 {
-                    targetBody = snapshot.Bodies.FirstOrDefault(b =>
-                        string.Equals(b.Name, bodyName, StringComparison.OrdinalIgnoreCase) ||
-                        (string.Equals(bodyName, snapshot.Name, StringComparison.OrdinalIgnoreCase) &&
-                         string.Equals(b.Name, $"{snapshot.Name} A", StringComparison.OrdinalIgnoreCase)));
+                    if (!bodyByName.TryGetValue(bodyName, out targetBody) &&
+                        string.Equals(bodyName, snapshot.Name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        bodyByName.TryGetValue(starAName, out targetBody);
+                    }
                 }
                 if (targetBody is null && distLs.HasValue && snapshot.Bodies.Count > 0)
                 {
-                    // Fallback for orbital stations without an explicit body object in EDSM:
-                    // if distance is near arrival (< 100 ls), attach to primary Star A; otherwise to the body with closest DistanceToArrival
                     if (distLs.Value < 100.0)
                     {
-                        targetBody = snapshot.Bodies.FirstOrDefault(b =>
-                            string.Equals(b.Name, $"{snapshot.Name} A", StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(b.Name, snapshot.Name, StringComparison.OrdinalIgnoreCase)) ?? snapshot.Bodies[0];
+                        targetBody = primaryStar;
                     }
                     else
                     {
-                        targetBody = snapshot.Bodies
-                            .Where(static b => b.DistanceToArrival.HasValue)
-                            .Select(b => (Body: b, Diff: Math.Abs(b.DistanceToArrival!.Value - distLs.Value)))
-                            .Where(static x => x.Diff <= 15.0)
-                            .OrderBy(static x => x.Diff)
-                            .FirstOrDefault().Body;
+                        double bestDiff = 15.0;
+                        foreach (var b in snapshot.Bodies)
+                        {
+                            if (b is null || b.DistanceToArrival is not double bDist || !double.IsFinite(bDist))
+                                continue;
+                            double diff = Math.Abs(bDist - distLs.Value);
+                            if (diff <= bestDiff)
+                            {
+                                bestDiff = diff;
+                                targetBody = b;
+                            }
+                        }
                     }
                 }
 
@@ -916,16 +1018,17 @@ public sealed partial class SpanshSystemDataService : IDisposable
                 {
                     string formatted = string.IsNullOrWhiteSpace(stType) ? stName : $"{stName} ({stType})";
                     var list = targetBody.StationNames ?? new List<string>();
-                    if (!list.Any(existing => string.Equals(ExtractStationBaseName(existing), stName, StringComparison.OrdinalIgnoreCase)))
+                    bool exists = false;
+                    for (int i = 0; i < list.Count; i++)
                     {
-                        list.Add(formatted);
-                        if (targetBody.StationNames is null)
+                        if (string.Equals(ExtractStationBaseName(list[i]), stName, StringComparison.OrdinalIgnoreCase))
                         {
-                            int idx = snapshot.Bodies.IndexOf(targetBody);
-                            if (idx >= 0)
-                                snapshot.Bodies[idx] = targetBody with { StationNames = list };
+                            exists = true;
+                            break;
                         }
                     }
+                    if (!exists)
+                        list.Add(formatted);
                 }
             }
         }
@@ -1031,19 +1134,40 @@ public sealed partial class SpanshSystemDataService : IDisposable
         public List<SpanshApiStation>? Stations { get; set; }
     }
 
-    private static bool IsValidCachedSnapshot([NotNullWhen(true)] SpanshSystemSnapshot? snapshot, ulong id64) =>
-        snapshot is not null &&
-        snapshot.Id64 == id64 &&
-        snapshot.SchemaVersion >= CurrentCacheSchemaVersion &&
-        snapshot.Name is not null &&
-        snapshot.Bodies is not null &&
-        snapshot.Stations is not null;
+    private static bool IsValidCachedSnapshot([NotNullWhen(true)] SpanshSystemSnapshot? snapshot, ulong id64)
+    {
+        if (snapshot is null ||
+            snapshot.Id64 != id64 ||
+            snapshot.SchemaVersion < CurrentCacheSchemaVersion ||
+            snapshot.Name is null ||
+            snapshot.Bodies is null ||
+            snapshot.Stations is null)
+        {
+            return false;
+        }
+        foreach (var b in snapshot.Bodies)
+        {
+            if (b is null || b.Name is null)
+                return false;
+        }
+        foreach (var s in snapshot.Stations)
+        {
+            if (s is null || s.Name is null || s.Type is null)
+                return false;
+        }
+        return true;
+    }
 
     /// <summary>
     /// Returns true when a Spansh/EDSM station type represents an orbital starport, orbital outpost,
     /// megaship, or orbital installation shown on the 2D System Map (excluding surface ports,
     /// planetary outposts, Odyssey settlements, and Fleet Carriers).
     /// </summary>
+    private static bool IsFleetCarrierStationType(string? type) =>
+        !string.IsNullOrWhiteSpace(type) &&
+        (type.Contains("Fleet Carrier", StringComparison.OrdinalIgnoreCase) ||
+         type.Contains("Drake-Class", StringComparison.OrdinalIgnoreCase));
+
     internal static bool IsSystemMapDisplayableStationType(string? stationType)
     {
         string t = (stationType ?? "").Trim();
@@ -1054,8 +1178,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
             t.Contains("Planetary", StringComparison.OrdinalIgnoreCase) ||
             t.Contains("Surface", StringComparison.OrdinalIgnoreCase) ||
             t.Contains("Crater", StringComparison.OrdinalIgnoreCase) ||
-            t.Contains("Fleet Carrier", StringComparison.OrdinalIgnoreCase) ||
-            t.Contains("Drake-Class", StringComparison.OrdinalIgnoreCase))
+            IsFleetCarrierStationType(t))
             return false;
         return true;
     }

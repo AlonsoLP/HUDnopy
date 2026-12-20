@@ -26,11 +26,14 @@ namespace HUDnopy.Services;
 public sealed class CommsHubService : IDisposable
 {
     private const int MaxMessages = 40;
+    private const int MaxPresets = 32;
 
     private static readonly FrozenSet<string> PlayerChannels = new[]
     {
         "player", "local", "wing", "squadron", "squadleaders", "starsystem", "friend", "voicechat"
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly string[] VoicePrefixes = ["send ", "chat ", "comms ", "enviar ", "mensaje "];
 
     private readonly ConfigService _configService;
     private readonly GameEventHub _gameEvents;
@@ -66,29 +69,53 @@ public sealed class CommsHubService : IDisposable
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
     }
 
-    public CommsHubSnapshot GetSnapshot(bool maskTargetsAndCmdr = false, ShipState? rawState = null)
+    public CommsHubSnapshot GetSnapshot(bool maskTargetsAndCmdr = false, ShipState? rawState = null, bool maskBody = false)
     {
         bool translatorEnabled;
         bool speakTranslations;
         string targetLanguage;
         List<CommsQuickReplyPreset> presets;
+        StreamerPrivacySettings privacy;
         lock (ConfigService.StateSyncRoot)
         {
             var cfg = _configService.Current;
             translatorEnabled = cfg.EnableCommsTranslator;
             speakTranslations = cfg.CommsTranslatorSpeakTts;
             targetLanguage = string.IsNullOrWhiteSpace(cfg.InterfaceLanguage) ? "en-GB" : cfg.InterfaceLanguage;
-            presets = cfg.CommsQuickReplies is { Count: > 0 } list
-                ? new List<CommsQuickReplyPreset>(list)
-                : CommsQuickReplyPreset.CreateDefaults();
+            presets = ResolvePresetsLocked(cfg);
+            privacy = StreamerPrivacyService.CaptureSettings(cfg);
         }
+
+        ShipState? effectiveState = rawState ?? _getState?.Invoke();
+        bool shouldRedactBody = (maskTargetsAndCmdr || maskBody) && privacy.Enabled &&
+                                (privacy.HideLocation || privacy.HideCarrier || privacy.HideTargetsAndCmdr || privacy.HideCredits);
 
         List<CommsChatMessage> msgs;
         lock (_syncLock)
         {
-            msgs = maskTargetsAndCmdr
-                ? _messages.Select(static m => m with { Sender = StreamerPrivacyService.RedactedTag }).ToList()
-                : new List<CommsChatMessage>(_messages);
+            if (maskTargetsAndCmdr || shouldRedactBody)
+            {
+                msgs = new List<CommsChatMessage>(_messages.Count);
+                foreach (var m in _messages)
+                {
+                    string orig = shouldRedactBody
+                        ? StreamerPrivacyService.RedactFreeText(m.OriginalText, effectiveState, privacy)
+                        : m.OriginalText;
+                    string trans = shouldRedactBody && !string.IsNullOrEmpty(m.TranslatedText)
+                        ? StreamerPrivacyService.RedactFreeText(m.TranslatedText, effectiveState, privacy)
+                        : m.TranslatedText;
+                    msgs.Add(m with
+                    {
+                        Sender = maskTargetsAndCmdr ? StreamerPrivacyService.RedactedTag : m.Sender,
+                        OriginalText = orig,
+                        TranslatedText = trans
+                    });
+                }
+            }
+            else
+            {
+                msgs = new List<CommsChatMessage>(_messages);
+            }
         }
 
         int translatedCount = msgs.Count(static m => m.WasTranslated);
@@ -102,8 +129,16 @@ public sealed class CommsHubService : IDisposable
             presets);
     }
 
+    private static List<CommsQuickReplyPreset> ResolvePresetsLocked(AppConfig cfg) =>
+        cfg.CommsQuickReplies is { Count: > 0 } list
+            ? list.Where(static p => p is not null).ToList()
+            : CommsQuickReplyPreset.CreateDefaults();
+
     public CommsHubSnapshot UpdateSettings(bool? translatorEnabled = null, bool? speakTranslations = null)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return GetSnapshot();
+
         bool changed = false;
         lock (ConfigService.StateSyncRoot)
         {
@@ -120,24 +155,29 @@ public sealed class CommsHubService : IDisposable
             }
         }
         if (changed)
+        {
             _configService.Save();
-        Changed?.Invoke();
+            PublishChanged();
+        }
         return GetSnapshot();
     }
 
     public CommsHubSnapshot SaveQuickReplyPreset(string? id, string label, string channel, string message, string? voiceTrigger = null)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return GetSnapshot();
+
         string cleanMsg = InputSimulatorService.SanitizeCommsMessage(message);
         if (string.IsNullOrWhiteSpace(cleanMsg))
             return GetSnapshot();
 
         string cleanLabel = string.IsNullOrWhiteSpace(label)
-            ? (cleanMsg.Length > 20 ? cleanMsg[..20] : cleanMsg)
-            : label.Trim();
+            ? TruncateSafe(cleanMsg, 20)
+            : TruncateSafe(label.Trim(), 40);
         string normChannel = InputSimulatorService.NormalizeCommsChannel(channel);
         if (string.IsNullOrEmpty(normChannel))
             normChannel = "/l";
-        string cleanTrigger = (voiceTrigger ?? cleanLabel).Trim().ToLowerInvariant();
+        string cleanTrigger = TruncateSafe((voiceTrigger ?? cleanLabel).Trim().ToLowerInvariant(), 48);
         string presetId = string.IsNullOrWhiteSpace(id) ? Guid.NewGuid().ToString("N")[..10] : id.Trim();
         var preset = new CommsQuickReplyPreset(presetId, cleanLabel, normChannel, cleanMsg, cleanTrigger);
 
@@ -145,51 +185,59 @@ public sealed class CommsHubService : IDisposable
         {
             var cfg = _configService.Current;
             cfg.CommsQuickReplies ??= CommsQuickReplyPreset.CreateDefaults();
+            cfg.CommsQuickReplies.RemoveAll(static p => p is null);
             int existing = cfg.CommsQuickReplies.FindIndex(p => string.Equals(p.Id, presetId, StringComparison.OrdinalIgnoreCase));
             if (existing >= 0)
                 cfg.CommsQuickReplies[existing] = preset;
-            else
+            else if (cfg.CommsQuickReplies.Count < MaxPresets)
                 cfg.CommsQuickReplies.Add(preset);
+            else
+                return GetSnapshot();
         }
         _configService.Save();
-        Changed?.Invoke();
+        PublishChanged();
         return GetSnapshot();
     }
 
     public CommsHubSnapshot DeleteQuickReplyPreset(string? id)
     {
-        if (string.IsNullOrWhiteSpace(id))
+        if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(id))
             return GetSnapshot();
         bool removed;
         lock (ConfigService.StateSyncRoot)
         {
             var list = _configService.Current.CommsQuickReplies;
-            removed = list is not null && list.RemoveAll(p => string.Equals(p.Id, id.Trim(), StringComparison.OrdinalIgnoreCase)) > 0;
+            removed = list is not null && list.RemoveAll(p => p is null || string.Equals(p.Id, id.Trim(), StringComparison.OrdinalIgnoreCase)) > 0;
         }
         if (removed)
         {
             _configService.Save();
-            Changed?.Invoke();
+            PublishChanged();
         }
         return GetSnapshot();
     }
 
     public void ClearMessages()
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
         lock (_syncLock)
             _messages.Clear();
-        Changed?.Invoke();
+        PublishChanged();
     }
 
     public async Task<(bool Ok, string Status)> SendQuickReplyByIdAsync(string? presetId, CancellationToken ct = default)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, "CommsHub service disposed.");
         if (string.IsNullOrWhiteSpace(presetId))
             return (false, "Missing quick-reply preset ID.");
 
         CommsQuickReplyPreset? found;
         lock (ConfigService.StateSyncRoot)
         {
-            found = _configService.Current.CommsQuickReplies?
+            found = ResolvePresetsLocked(_configService.Current)
                 .FirstOrDefault(p => string.Equals(p.Id, presetId.Trim(), StringComparison.OrdinalIgnoreCase));
         }
         if (found is null)
@@ -199,15 +247,17 @@ public sealed class CommsHubService : IDisposable
     }
 
     public Task<(bool Ok, string Status)> SendCustomChatAsync(string? channel, string message, CancellationToken ct = default) =>
-        _inputSimulator.SendCommsChatAsync(channel, message, ct);
+        Volatile.Read(ref _disposed) != 0
+            ? Task.FromResult((false, "CommsHub service disposed."))
+            : _inputSimulator.SendCommsChatAsync(channel, message, ct);
 
     public async Task<(bool Matched, string Reply)> TryHandleVoiceQuickReplyAsync(string normalizedPrompt, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(normalizedPrompt))
+        if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(normalizedPrompt))
             return (false, "");
 
         string q = normalizedPrompt.Trim();
-        foreach (string prefix in new[] { "send ", "chat ", "comms ", "enviar ", "mensaje " })
+        foreach (string prefix in VoicePrefixes)
         {
             if (q.StartsWith(prefix, StringComparison.Ordinal))
             {
@@ -223,8 +273,8 @@ public sealed class CommsHubService : IDisposable
         lock (ConfigService.StateSyncRoot)
         {
             lang = _configService.Current.InterfaceLanguage;
-            var presets = _configService.Current.CommsQuickReplies;
-            matched = presets?.FirstOrDefault(p =>
+            var presets = ResolvePresetsLocked(_configService.Current);
+            matched = presets.FirstOrDefault(p =>
                 (!string.IsNullOrWhiteSpace(p.VoiceTrigger) && string.Equals(p.VoiceTrigger.Trim(), q, StringComparison.OrdinalIgnoreCase)) ||
                 string.Equals(p.Id, q, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(p.Label, q, StringComparison.OrdinalIgnoreCase));
@@ -238,7 +288,7 @@ public sealed class CommsHubService : IDisposable
         if (ok)
         {
             string sentTpl = ops.TryGetValue("commsSentToast", out var sLbl) ? sLbl : "Comms sent: {0}";
-            return (true, sentTpl.Contains("{0}", StringComparison.Ordinal) ? string.Format(sentTpl, status) : $"{sentTpl} ({status})");
+            return (true, sentTpl.Contains("{0}", StringComparison.Ordinal) ? string.Format(System.Globalization.CultureInfo.InvariantCulture, sentTpl, status) : $"{sentTpl} ({status})");
         }
         return (true, status);
     }
@@ -285,7 +335,7 @@ public sealed class CommsHubService : IDisposable
         }
 
         var ts = ev.Timestamp == default ? DateTimeOffset.UtcNow : ev.Timestamp.ToUniversalTime();
-        string tsDisplay = ts.ToLocalTime().ToString("HH:mm:ss");
+        string tsDisplay = ts.ToLocalTime().ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
         string id = Guid.NewGuid().ToString("N")[..12];
 
         bool translateActive;
@@ -322,7 +372,7 @@ public sealed class CommsHubService : IDisposable
                 _messages.RemoveRange(MaxMessages, _messages.Count - MaxMessages);
         }
 
-        Changed?.Invoke();
+        PublishChanged();
 
         if (translateActive && Volatile.Read(ref _disposed) == 0)
         {
@@ -360,7 +410,8 @@ public sealed class CommsHubService : IDisposable
                 return;
 
             var (ok, translated) = await _aiCopilot.TranslateCommsTextAsync(originalText, targetLang, ct).ConfigureAwait(false);
-            if (!ok || string.IsNullOrWhiteSpace(translated) ||
+            if (Volatile.Read(ref _disposed) != 0 ||
+                !ok || string.IsNullOrWhiteSpace(translated) ||
                 string.Equals(translated.Trim(), originalText.Trim(), StringComparison.OrdinalIgnoreCase))
             {
                 return;
@@ -382,14 +433,25 @@ public sealed class CommsHubService : IDisposable
                 }
             }
 
-            if (updated)
+            if (updated && Volatile.Read(ref _disposed) == 0)
             {
-                Changed?.Invoke();
+                PublishChanged();
                 bool speak;
+                StreamerPrivacySettings privacy;
                 lock (ConfigService.StateSyncRoot)
+                {
                     speak = _configService.Current.CommsTranslatorSpeakTts;
+                    privacy = StreamerPrivacyService.CaptureSettings(_configService.Current);
+                }
                 if (speak && _alertSpeech is not null)
-                    _alertSpeech.SpeakCustomText($"{sender}: {translated}");
+                {
+                    bool redactTts = StreamerPrivacyService.ShouldRedact(privacy, "tts");
+                    string spokenSender = redactTts && privacy.HideTargetsAndCmdr ? "Commander" : sender;
+                    string spokenBody = redactTts
+                        ? StreamerPrivacyService.RedactFreeText(translated, _getState?.Invoke(), privacy, "tts")
+                        : translated;
+                    _alertSpeech.SpeakCustomText($"{spokenSender}: {spokenBody}");
+                }
             }
         }
         catch (OperationCanceledException)
@@ -397,6 +459,10 @@ public sealed class CommsHubService : IDisposable
         }
         catch (ObjectDisposedException)
         {
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("CommsHub", $"Background translation failed: {ex.Message}");
         }
         finally
         {
@@ -407,6 +473,27 @@ public sealed class CommsHubService : IDisposable
         }
     }
 
+    private static string TruncateSafe(string text, int maxLen)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length <= maxLen)
+            return text;
+        int end = maxLen;
+        if (end > 0 && char.IsHighSurrogate(text[end - 1]))
+            end--;
+        return end > 0 ? text[..end] : "";
+    }
+
+    private void PublishChanged()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        foreach (var handler in Delegate.EnumerateInvocationList(Changed))
+        {
+            try { handler(); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("CommsHub", $"Changed subscriber failed: {ex.Message}"); }
+        }
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -414,7 +501,6 @@ public sealed class CommsHubService : IDisposable
 
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
         try { _disposeCts.Cancel(); } catch { }
-        try { _disposeCts.Dispose(); } catch { }
-        try { _translateGate.Dispose(); } catch { }
+        // Do not dispose _translateGate or _disposeCts concurrently while background translation tasks may still reference them.
     }
 }

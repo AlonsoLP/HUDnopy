@@ -416,6 +416,11 @@ public sealed partial class JournalArchiverService : IDisposable
                 return new JournalArchiveResult(true, 0, 0, 0, 0, "No eligible old journal files to archive.");
 
             string archiveDir = Path.Combine(folder, ArchiveSubfolderName);
+            if (Directory.Exists(archiveDir) &&
+                (new DirectoryInfo(archiveDir).Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                return new JournalArchiveResult(false, 0, 0, 0, 0, "Archive directory is an unsupported reparse point.");
+            }
             Directory.CreateDirectory(archiveDir);
             string archiveDirFull = Path.GetFullPath(archiveDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
@@ -603,6 +608,12 @@ public sealed partial class JournalArchiverService : IDisposable
 
             if (!IsPathInside(zipPath, archiveDirFull) || !File.Exists(zipPath))
                 return new JournalArchiveResult(false, 0, 0, 0, 0, "Archive file not found.");
+
+            if ((new DirectoryInfo(archiveDirFull).Attributes & FileAttributes.ReparsePoint) != 0 ||
+                (File.GetAttributes(zipPath) & FileAttributes.ReparsePoint) != 0)
+            {
+                return new JournalArchiveResult(false, 0, 0, 0, 0, "Archive path is an unsupported reparse point.");
+            }
 
             int restored = 0;
             long totalBytes = 0;

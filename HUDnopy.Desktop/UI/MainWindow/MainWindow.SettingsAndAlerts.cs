@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow.SettingsAndAlerts.cs
+// File:        UI/MainWindow/MainWindow.SettingsAndAlerts.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -170,15 +170,6 @@ public partial class MainWindow
         string? savedExpandedPanel = null;
         _configService.Current.SettingsExpandedPanels?.TryGetValue("ConfigAlertsSection", out savedExpandedPanel);
 
-        var cardBrushEven = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x0B, 0x0F, 0x15));
-        var cardBrushOdd = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x11, 0x17, 0x20));
-        var cardBorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF));
-        var bulkBarBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x08, 0x0C, 0x12));
-        cardBrushEven.Freeze();
-        cardBrushOdd.Freeze();
-        cardBorderBrush.Freeze();
-        bulkBarBrush.Freeze();
-
         bool prevRestoring = _restoringSettingsAccordion;
         _restoringSettingsAccordion = true;
         try
@@ -206,13 +197,13 @@ public partial class MainWindow
                 // Category-wide bulk toggles bar (touch-friendly)
                 var bulkBar = new Border
                 {
-                    Background = bulkBarBrush,
-                    BorderBrush = cardBorderBrush,
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(4),
                     Padding = new Thickness(10, 4, 10, 4),
                     Margin = new Thickness(0, 0, 0, 8)
                 };
+                bulkBar.SetResourceReference(Border.BackgroundProperty, "HudPanelAltBrush");
+                bulkBar.SetResourceReference(Border.BorderBrushProperty, "HudBorderBrush");
                 var bulkWrap = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
                 bulkWrap.Children.Add(CreateCategoryChannelToggle(groupIds, "VisualEnabled", $"👁 {text["visual"]}", text["categoryToggleTip"]));
                 bulkWrap.Children.Add(CreateCategoryChannelToggle(groupIds, "SoundEnabled", $"🔊 {text["sound"]}", text["categoryToggleTip"]));
@@ -229,13 +220,13 @@ public partial class MainWindow
 
                     var card = new Border
                     {
-                        Background = (i % 2 == 0) ? cardBrushEven : cardBrushOdd,
-                        BorderBrush = cardBorderBrush,
                         BorderThickness = new Thickness(1),
                         CornerRadius = new CornerRadius(4),
                         Padding = new Thickness(10, 6, 10, 6),
                         Margin = new Thickness(0, 0, 0, i == items.Count - 1 ? 0 : 6)
                     };
+                    card.SetResourceReference(Border.BackgroundProperty, (i % 2 == 0) ? "HudPanelBrush" : "HudPanelAltBrush");
+                    card.SetResourceReference(Border.BorderBrushProperty, "HudBorderBrush");
                     var cardStack = new StackPanel();
 
                     // Single-line header: Info + Alert Title on the left, Touch Channel Controls on the right
@@ -874,7 +865,7 @@ public partial class MainWindow
         var severity = definition.Id switch
         {
             "fuel-critical" or "overheating" or "heat-damage" or "hull-critical" or "shields-down" or "interdiction" or "cockpit-breach" or "odyssey-vitals" or "under-attack" or "module-damage" or "fighter-srv-damage" or "thargoid-contact" or "odyssey-combat-alert" => AlertSeverity.Critical,
-            "fuel-low" or "danger" or "mission-expiry" or "crime-committed" or "copilot-safety" or "fsd-health-low" or "cargo-full" or "high-gravity" or "sco-warning" or "route-fuel" or "limpets-reminder" or "ship-scanned" or "silent-running" or "carrier-tritium-low" or "docking-denied" or "emergency-drop" or "odyssey-temp-warn" or "hostile-system" or "carrier-jump-countdown" or "passenger-alert" or "notoriety-increase" or "combat-gear-reminder" or "external-service-error" => AlertSeverity.Warning,
+            "fuel-low" or "danger" or "mission-expiry" or "crime-committed" or "copilot-safety" or "fsd-health-low" or "cargo-full" or "high-gravity" or "sco-warning" or "route-fuel" or "limpets-reminder" or "ship-scanned" or "silent-running" or "carrier-tritium-low" or "docking-denied" or "emergency-drop" or "odyssey-temp-warn" or "hostile-system" or "carrier-jump-countdown" or "passenger-alert" or "notoriety-increase" or "combat-gear-reminder" or "external-service-error" or "ship-integrity-wear" or "bulk-sales-tax" or "rebuy-risk" or "bgs-watchlist-change" => AlertSeverity.Warning,
             _ => AlertSeverity.Information
         };
         string sampleMessage = AlertSpeechTranslations.FormatPreview(definition, _configService.Current, _uiLanguage);
@@ -914,7 +905,7 @@ public partial class MainWindow
             "jump-arrival", "scoopable-star", "route-fuel", "route-complete", "jet-cone-boost",
             "fuel-scoop-full", "exploration-activity", "first-discovery", "high-value-body",
             "exobio-sample-ready", "surface-touchdown", "afmu-repairs", "carrier-tritium-low",
-            "carrier-jump-countdown", "copilot-safety"
+            "carrier-jump-countdown", "copilot-safety", "ship-integrity-wear"
         };
         var combatIds = new HashSet<string>(criticalIds, StringComparer.OrdinalIgnoreCase)
         {
@@ -931,7 +922,7 @@ public partial class MainWindow
         var tradeIds = new HashSet<string>(criticalIds, StringComparer.OrdinalIgnoreCase)
         {
             "jump-arrival", "route-complete", "supercruise-assist-off", "docking", "docking-pad", "docking-denied",
-            "cargo-activity", "cargo-full", "carrier-activity", "carrier-jump-countdown", "carrier-tritium-low",
+            "cargo-activity", "cargo-full", "bulk-sales-tax", "carrier-activity", "carrier-jump-countdown", "carrier-tritium-low",
             "mission-activity", "mission-expiry", "transfer-complete", "community-goal-update"
         };
 
@@ -1095,7 +1086,7 @@ public partial class MainWindow
         if (_suppressEvents || _configService.Current.AudioAlertsMuted)
             return;
 
-        int volume = (int)sv.SldAlertSoundVolume.Value;
+        int volume = Math.Clamp((int)Math.Round(sv.SldAlertSoundVolume.Value), 0, 100);
         sv.TxtAlertSoundVolume.Text = $"{volume} %";
 
         _configService.Current.AlertSoundVolumePercent = volume;
@@ -1191,6 +1182,12 @@ public partial class MainWindow
             _isPreviewingAlertBanner = false;
         }
 
+        var priv = GetDesktopPrivacyFlags();
+        bool shouldRedactAlerts = priv.HideLocation || priv.HideTargetsAndCmdr || priv.HideCarrier || priv.RedactAlertsAndTts;
+        ShipState? rawState = shouldRedactAlerts ? _fileWatcher.State : null;
+        string RedactAlertText(string? value) =>
+            shouldRedactAlerts ? _streamerPrivacy.RedactFreeText(value, rawState, "desktop") : (value ?? string.Empty);
+
         if (!_isPreviewingAlertBanner)
         {
             if (activeAlerts.Count == 0)
@@ -1202,6 +1199,7 @@ public partial class MainWindow
             {
                 var highestPriority = activeAlerts[0];
                 _alertBannerTopId = highestPriority.Id;
+                string bannerTitle = RedactAlertText(highestPriority.Title);
                 AlertStatusBanner.SetResourceReference(Border.BackgroundProperty,
                     highestPriority.Severity switch
                     {
@@ -1210,9 +1208,9 @@ public partial class MainWindow
                         _ => "HudAccentBrush"
                     });
                 TxtAlertStatusBannerTitle.Text = activeAlerts.Count == 1
-                    ? string.Format(text["activeOne"], highestPriority.Title)
-                    : string.Format(text["activeMany"], activeAlerts.Count, highestPriority.Title);
-                TxtAlertStatusBannerMessage.Text = highestPriority.Message;
+                    ? string.Format(text["activeOne"], bannerTitle)
+                    : string.Format(text["activeMany"], activeAlerts.Count, bannerTitle);
+                TxtAlertStatusBannerMessage.Text = RedactAlertText(highestPriority.Message);
                 AlertStatusBanner.Visibility = Visibility.Visible;
             }
         }
@@ -1220,12 +1218,12 @@ public partial class MainWindow
         TxtDashboardAlerts.Text = alerts.Count == 0
             ? DashboardTranslations.ForLanguage(_uiLanguage)["noAlerts"]
             : string.Join(Environment.NewLine, alerts.Take(5)
-                .Select(alert => $"{alert.Timestamp.ToLocalTime().ToString("T", UiCulture)} · {alert.Title}: {alert.Message}"));
+                .Select(alert => $"{alert.Timestamp.ToLocalTime().ToString("T", UiCulture)} · {RedactAlertText(alert.Title)}: {RedactAlertText(alert.Message)}"));
         if (AlertToast.Visibility == Visibility.Visible && _alertToastId is not null &&
             alerts.FirstOrDefault(alert => alert.Id == _alertToastId) is { } currentToast)
         {
-            TxtAlertToastTitle.Text = currentToast.Title;
-            TxtAlertToastMessage.Text = currentToast.Message;
+            TxtAlertToastTitle.Text = RedactAlertText(currentToast.Title);
+            TxtAlertToastMessage.Text = RedactAlertText(currentToast.Message);
         }
     }
 
@@ -1280,10 +1278,15 @@ public partial class MainWindow
             AlertSeverity.Warning => "HudSecondaryBrush",
             _ => "HudAccentBrush"
         };
+        var priv = GetDesktopPrivacyFlags();
+        bool shouldRedact = priv.HideLocation || priv.HideTargetsAndCmdr || priv.HideCarrier || priv.RedactAlertsAndTts;
+        ShipState? rawState = shouldRedact ? _fileWatcher.State : null;
+        string displayTitle = shouldRedact ? _streamerPrivacy.RedactFreeText(alert.Title, rawState, "desktop") : alert.Title;
+        string displayMessage = shouldRedact ? _streamerPrivacy.RedactFreeText(alert.Message, rawState, "desktop") : alert.Message;
         AlertToast.SetResourceReference(Border.BorderBrushProperty, brushKey);
         TxtAlertToastTitle.SetResourceReference(TextBlock.ForegroundProperty, brushKey);
-        TxtAlertToastTitle.Text = alert.Title;
-        TxtAlertToastMessage.Text = alert.Message;
+        TxtAlertToastTitle.Text = displayTitle;
+        TxtAlertToastMessage.Text = displayMessage;
         AlertToast.Visibility = Visibility.Visible;
 
         int toastSeconds = Math.Clamp(_configService.Current.AlertToastDurationSeconds, 3, 15);
@@ -1295,7 +1298,7 @@ public partial class MainWindow
         _alertToastTimer.Start();
 
         if (WindowState == WindowState.Minimized || !IsVisible)
-            _trayIcon?.ShowBalloonTip(alert.Title, alert.Message, TrayBalloonIcon.Warning);
+            _trayIcon?.ShowBalloonTip(displayTitle, displayMessage, TrayBalloonIcon.Warning);
     }
 
     private void AlertToastTimer_Tick(object? sender, EventArgs e)
@@ -1704,6 +1707,8 @@ public partial class MainWindow
                 UpdateBindingsProfileInfo();
             _bindsLauncher?.RefreshConfig();
             await _webServer.BroadcastStateAsync();
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             SetStatusBarMessage($"✓ {SettingsTranslations.ForLanguage(_uiLanguage)["pathsSaved"]}");
         });
 
@@ -1728,8 +1733,13 @@ public partial class MainWindow
             _configService.Current.GameProcessExitGraceSeconds == exitGraceSeconds)
             return;
 
-        _configService.Current.GameProcessExitGraceSeconds = exitGraceSeconds;
-        TrySaveConfig("Process Exit Grace Seconds");
+        lock (ConfigService.StateSyncRoot)
+        {
+            if (_configService.Current.GameProcessExitGraceSeconds == exitGraceSeconds)
+                return;
+            _configService.Current.GameProcessExitGraceSeconds = exitGraceSeconds;
+        }
+        ScheduleDebouncedConfigSave("Process Exit Grace Seconds");
     }
 
     private System.Windows.Threading.DispatcherTimer? _alertThresholdSaveTimer;
@@ -1746,77 +1756,87 @@ public partial class MainWindow
                 sv.TxtMissionExpiryCriticalHours is null)
                 return;
 
-            var cfg = _configService.Current;
+            int criticalThreshold = 0;
+            bool hasFuel = int.TryParse(sv.TxtFuelLowThreshold.Text.Trim(), out int lowThreshold) &&
+                           int.TryParse(sv.TxtFuelCriticalThreshold.Text.Trim(), out criticalThreshold) &&
+                           lowThreshold is >= 2 and <= 100 &&
+                           criticalThreshold >= 1 &&
+                           criticalThreshold < lowThreshold;
+            bool hasHull = int.TryParse(sv.TxtHullCriticalThreshold.Text.Trim(), out int hullCriticalThreshold) &&
+                           hullCriticalThreshold is >= 1 and <= 99;
+            int missionCriticalHours = 0;
+            bool hasMission = int.TryParse(sv.TxtMissionExpiryWarningHours.Text.Trim(), out int missionWarningHours) &&
+                              int.TryParse(sv.TxtMissionExpiryCriticalHours.Text.Trim(), out missionCriticalHours) &&
+                              missionWarningHours is >= 2 and <= 720 &&
+                              missionCriticalHours >= 1 &&
+                              missionCriticalHours < missionWarningHours;
+            int cargoFullThreshold = 0;
+            bool hasCargo = sv.TxtCargoFullThreshold is not null &&
+                            int.TryParse(sv.TxtCargoFullThreshold.Text.Trim(), out cargoFullThreshold) &&
+                            cargoFullThreshold is >= 50 and <= 100;
+            int fsdHealthThreshold = 0;
+            bool hasFsd = sv.TxtFsdHealthThreshold is not null &&
+                          int.TryParse(sv.TxtFsdHealthThreshold.Text.Trim(), out fsdHealthThreshold) &&
+                          fsdHealthThreshold is >= 20 and <= 95;
+            int rebuyMult = 0;
+            bool hasRebuy = sv.TxtRebuySafetyMultiplier is not null &&
+                            int.TryParse(sv.TxtRebuySafetyMultiplier.Text.Trim(), out rebuyMult) &&
+                            rebuyMult is >= 1 and <= 10;
+
             bool anyChanged = false;
-
-            if (int.TryParse(sv.TxtFuelLowThreshold.Text.Trim(), out int lowThreshold) &&
-                int.TryParse(sv.TxtFuelCriticalThreshold.Text.Trim(), out int criticalThreshold) &&
-                lowThreshold is >= 2 and <= 100 &&
-                criticalThreshold >= 1 &&
-                criticalThreshold < lowThreshold &&
-                (cfg.FuelLowThresholdPercent != lowThreshold || cfg.FuelCriticalThresholdPercent != criticalThreshold))
+            bool rebuyChanged = false;
+            lock (ConfigService.StateSyncRoot)
             {
-                cfg.FuelLowThresholdPercent = lowThreshold;
-                cfg.FuelCriticalThresholdPercent = criticalThreshold;
-                anyChanged = true;
+                var cfg = _configService.Current;
+                if (hasFuel && (cfg.FuelLowThresholdPercent != lowThreshold || cfg.FuelCriticalThresholdPercent != criticalThreshold))
+                {
+                    cfg.FuelLowThresholdPercent = lowThreshold;
+                    cfg.FuelCriticalThresholdPercent = criticalThreshold;
+                    anyChanged = true;
+                }
+                if (hasHull && cfg.HullCriticalThresholdPercent != hullCriticalThreshold)
+                {
+                    cfg.HullCriticalThresholdPercent = hullCriticalThreshold;
+                    anyChanged = true;
+                }
+                if (hasMission && (cfg.MissionExpiryWarningHours != missionWarningHours || cfg.MissionExpiryCriticalHours != missionCriticalHours))
+                {
+                    cfg.MissionExpiryWarningHours = missionWarningHours;
+                    cfg.MissionExpiryCriticalHours = missionCriticalHours;
+                    anyChanged = true;
+                }
+                if (hasCargo && cfg.CargoFullThresholdPercent != cargoFullThreshold)
+                {
+                    cfg.CargoFullThresholdPercent = cargoFullThreshold;
+                    anyChanged = true;
+                }
+                if (hasFsd && cfg.FsdHealthThresholdPercent != fsdHealthThreshold)
+                {
+                    cfg.FsdHealthThresholdPercent = fsdHealthThreshold;
+                    anyChanged = true;
+                }
+                if (hasRebuy && cfg.RebuySafetyMultiplier != rebuyMult)
+                {
+                    cfg.RebuySafetyMultiplier = rebuyMult;
+                    rebuyChanged = true;
+                    anyChanged = true;
+                }
+
+                if (anyChanged)
+                {
+                    _pendingLowThreshold = cfg.FuelLowThresholdPercent;
+                    _pendingCriticalThreshold = cfg.FuelCriticalThresholdPercent;
+                    _pendingHullCriticalThreshold = cfg.HullCriticalThresholdPercent;
+                    _pendingMissionWarningHours = cfg.MissionExpiryWarningHours;
+                    _pendingMissionCriticalHours = cfg.MissionExpiryCriticalHours;
+                }
             }
 
-            if (int.TryParse(sv.TxtHullCriticalThreshold.Text.Trim(), out int hullCriticalThreshold) &&
-                hullCriticalThreshold is >= 1 and <= 99 &&
-                cfg.HullCriticalThresholdPercent != hullCriticalThreshold)
-            {
-                cfg.HullCriticalThresholdPercent = hullCriticalThreshold;
-                anyChanged = true;
-            }
-
-            if (int.TryParse(sv.TxtMissionExpiryWarningHours.Text.Trim(), out int missionWarningHours) &&
-                int.TryParse(sv.TxtMissionExpiryCriticalHours.Text.Trim(), out int missionCriticalHours) &&
-                missionWarningHours is >= 2 and <= 720 &&
-                missionCriticalHours >= 1 &&
-                missionCriticalHours < missionWarningHours &&
-                (cfg.MissionExpiryWarningHours != missionWarningHours || cfg.MissionExpiryCriticalHours != missionCriticalHours))
-            {
-                cfg.MissionExpiryWarningHours = missionWarningHours;
-                cfg.MissionExpiryCriticalHours = missionCriticalHours;
-                anyChanged = true;
-            }
-
-            if (sv.TxtCargoFullThreshold is not null &&
-                int.TryParse(sv.TxtCargoFullThreshold.Text.Trim(), out int cargoFullThreshold) &&
-                cargoFullThreshold is >= 50 and <= 100 &&
-                cfg.CargoFullThresholdPercent != cargoFullThreshold)
-            {
-                cfg.CargoFullThresholdPercent = cargoFullThreshold;
-                anyChanged = true;
-            }
-
-            if (sv.TxtFsdHealthThreshold is not null &&
-                int.TryParse(sv.TxtFsdHealthThreshold.Text.Trim(), out int fsdHealthThreshold) &&
-                fsdHealthThreshold is >= 20 and <= 95 &&
-                cfg.FsdHealthThresholdPercent != fsdHealthThreshold)
-            {
-                cfg.FsdHealthThresholdPercent = fsdHealthThreshold;
-                anyChanged = true;
-            }
-
-            if (sv.TxtRebuySafetyMultiplier is not null &&
-                int.TryParse(sv.TxtRebuySafetyMultiplier.Text.Trim(), out int rebuyMult) &&
-                rebuyMult is >= 1 and <= 10 &&
-                cfg.RebuySafetyMultiplier != rebuyMult)
-            {
-                cfg.RebuySafetyMultiplier = rebuyMult;
+            if (rebuyChanged)
                 _rebuyAudit.Reevaluate(allowAlert: false);
-                anyChanged = true;
-            }
 
             if (!anyChanged)
                 return;
-
-            _pendingLowThreshold = cfg.FuelLowThresholdPercent;
-            _pendingCriticalThreshold = cfg.FuelCriticalThresholdPercent;
-            _pendingHullCriticalThreshold = cfg.HullCriticalThresholdPercent;
-            _pendingMissionWarningHours = cfg.MissionExpiryWarningHours;
-            _pendingMissionCriticalHours = cfg.MissionExpiryCriticalHours;
 
             if (_alertThresholdSaveTimer is null)
             {
@@ -2127,12 +2147,15 @@ public partial class MainWindow
     {
         if (_settingsView is not { } sv || _suppressEvents || _configService is null)
             return;
-        var cfg = _configService.Current;
-        cfg.EnableAnomalyPredictor = sv.ChkEnableAnomalyPredictor.IsChecked == true;
-        cfg.AnomalyEnableShepherdMoons = sv.ChkAnomalyShepherd.IsChecked == true;
-        cfg.AnomalyEnableRingGrazing = sv.ChkAnomalyRingGrazing.IsChecked == true;
-        cfg.AnomalyEnableHeliumRichBoxel = sv.ChkAnomalyHeliumBoxel.IsChecked == true;
-        cfg.AnomalyEnableHgePredictor = sv.ChkAnomalyHgePredictor.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            cfg.EnableAnomalyPredictor = sv.ChkEnableAnomalyPredictor.IsChecked == true;
+            cfg.AnomalyEnableShepherdMoons = sv.ChkAnomalyShepherd.IsChecked == true;
+            cfg.AnomalyEnableRingGrazing = sv.ChkAnomalyRingGrazing.IsChecked == true;
+            cfg.AnomalyEnableHeliumRichBoxel = sv.ChkAnomalyHeliumBoxel.IsChecked == true;
+            cfg.AnomalyEnableHgePredictor = sv.ChkAnomalyHgePredictor.IsChecked == true;
+        }
         TrySaveConfig("Anomaly Predictor Options");
     }
 
@@ -2140,11 +2163,16 @@ public partial class MainWindow
     {
         if (_settingsView is not { } sv || _suppressEvents || _configService is null)
             return;
-        var cfg = _configService.Current;
-        if (double.TryParse(sv.TxtAnomalyHighG.Text.Trim().Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double hg) && double.IsFinite(hg))
-            cfg.AnomalyHighGravityThresholdG = Math.Clamp(hg, 1.5, 10.0);
-        if (double.TryParse(sv.TxtAnomalyEccentricity.Text.Trim().Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double ecc) && double.IsFinite(ecc))
-            cfg.AnomalyEccentricityThreshold = Math.Clamp(ecc, 0.50, 0.99);
+        bool hasHg = double.TryParse(sv.TxtAnomalyHighG.Text.Trim().Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double hg) && double.IsFinite(hg);
+        bool hasEcc = double.TryParse(sv.TxtAnomalyEccentricity.Text.Trim().Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double ecc) && double.IsFinite(ecc);
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            if (hasHg)
+                cfg.AnomalyHighGravityThresholdG = Math.Clamp(hg, 1.5, 10.0);
+            if (hasEcc)
+                cfg.AnomalyEccentricityThreshold = Math.Clamp(ecc, 0.50, 0.99);
+        }
         ScheduleDebouncedConfigSave("Anomaly Predictor Thresholds");
     }
 
@@ -2164,7 +2192,7 @@ public partial class MainWindow
             if (sv?.BtnImportProfileBundle is { } btnImp) btnImp.IsEnabled = false;
             try
             {
-                var (ok, msg, _) = await Task.Run(() => ProfileBundleService.ExportBundleZip(dlg.FileName, _configService));
+                var (ok, msg, _) = await Task.Run(() => ProfileBundleService.ExportBundleZip(dlg.FileName, _configService), _windowLifetimeCts.Token);
                 if (_isExplicitExit || Dispatcher.HasShutdownStarted)
                     return;
                 if (_settingsView?.TxtProfileBundleStatus is { } st)
@@ -2196,7 +2224,7 @@ public partial class MainWindow
             if (sv?.BtnImportProfileBundle is { } btnImp) btnImp.IsEnabled = false;
             try
             {
-                var (ok, msg, _) = await Task.Run(() => ProfileBundleService.ImportBundleZip(dlg.FileName, _configService));
+                var (ok, msg, _) = await Task.Run(() => ProfileBundleService.ImportBundleZip(dlg.FileName, _configService), _windowLifetimeCts.Token);
                 if (_isExplicitExit || Dispatcher.HasShutdownStarted)
                     return;
                 if (_settingsView?.TxtProfileBundleStatus is { } st)
@@ -2208,15 +2236,21 @@ public partial class MainWindow
                     _commanderLogbook.ReloadFromDisk();
                     _declarativePlugins.ReloadPlugins();
                     LoadConfigToUi();
+                    _configService.ApplyThemeToApplication();
+                    lock (ConfigService.StateSyncRoot)
+                        _lastNightModeActive = NightModeEvaluator.IsActive(_configService.Current);
+                    RefreshNightModeHeaderButton();
                     _uiLanguage = _configService.Current.InterfaceLanguage;
                     ApplyAllLocalizedLabels();
+                    ApplyDesktopDashboardLayout();
+                    RenderCockpitSystemCards(GetDesktopSanitizedState());
                     _bindingsService.ReloadBindings();
                     _headTracking.ConfigureFromConfig();
                     RefreshTacticalEncountersUi();
                     RefreshSessionLedgerUi();
                     RefreshLogbookEntriesUi();
                     RefreshDeclarativePluginsUi();
-                    RefreshPluginWidgetsUi(_fileWatcher.State);
+                    RefreshPluginWidgetsUi(GetDesktopSanitizedState());
                     ObserveBackgroundTask("Import Profile Bundle Web Sync", _webServer.BroadcastStateAsync());
                 }
                 SetStatusBarMessage((ok ? "📥 " : "⚠ ") + msg);
@@ -2333,17 +2367,34 @@ public partial class MainWindow
             grid.ItemsSource = _declarativePlugins.GetPluginSummaries();
     }
 
+    private string _lastPluginWidgetsSig = string.Empty;
+
     internal void RefreshPluginWidgetsUi(ShipState s)
     {
         if (PluginWidgetsCard is null || ItemsPluginWidgets is null)
             return;
         var widgets = _declarativePlugins.GetRenderedWidgets(s);
-        ItemsPluginWidgets.ItemsSource = widgets;
+        var sigBuilder = new System.Text.StringBuilder(widgets.Count * 48);
+        foreach (var w in widgets)
+        {
+            sigBuilder.Append(w.PluginId).Append('|').Append(w.PluginName).Append('|')
+                .Append(w.Title).Append('|').Append(w.Body).Append('\n');
+        }
+        string sig = sigBuilder.ToString();
+        bool prevHasWidgets = _hasActivePluginWidgets;
         _hasActivePluginWidgets = widgets.Count > 0;
-        if (_dashCardsById.Count > 0)
-            ApplyDesktopDashboardLayout();
-        else
-            PluginWidgetsCard.Visibility = _hasActivePluginWidgets ? Visibility.Visible : Visibility.Collapsed;
+        if (!string.Equals(sig, _lastPluginWidgetsSig, StringComparison.Ordinal))
+        {
+            _lastPluginWidgetsSig = sig;
+            ItemsPluginWidgets.ItemsSource = widgets;
+        }
+        if (_hasActivePluginWidgets != prevHasWidgets)
+        {
+            if (_dashCardsById.Count > 0)
+                ApplyDesktopDashboardLayout();
+            else
+                PluginWidgetsCard.Visibility = _hasActivePluginWidgets ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     internal void ChkAllowPluginWebhooks_Click(object sender, RoutedEventArgs e)
@@ -2361,7 +2412,7 @@ public partial class MainWindow
                 return;
             _declarativePlugins.SetPluginEnabled(selected.Id, !selected.Enabled);
             RefreshDeclarativePluginsUi();
-            RefreshPluginWidgetsUi(_fileWatcher.State);
+            RefreshPluginWidgetsUi(GetDesktopSanitizedState());
         });
 
     internal void BtnReloadPlugins_Click(object sender, RoutedEventArgs e) =>
@@ -2369,7 +2420,7 @@ public partial class MainWindow
         {
             _declarativePlugins.ReloadPlugins();
             RefreshDeclarativePluginsUi();
-            RefreshPluginWidgetsUi(_fileWatcher.State);
+            RefreshPluginWidgetsUi(GetDesktopSanitizedState());
             SetStatusBarMessage("🔄 Declarative plugins reloaded.");
         });
 
@@ -2378,7 +2429,7 @@ public partial class MainWindow
         try
         {
             Directory.CreateDirectory(_declarativePlugins.PluginsDirectory);
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
                 FileName = _declarativePlugins.PluginsDirectory,
                 UseShellExecute = true
@@ -2429,10 +2480,13 @@ public partial class MainWindow
     {
         if (_suppressEvents || _settingsView is not { } sv)
             return;
-        _configService.Current.EnableHardwareApi = sv.ChkEnableHardwareApi.IsChecked == true;
-        _configService.Current.EnableHardwareUdp = sv.ChkEnableHardwareUdp.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.EnableHardwareApi = sv.ChkEnableHardwareApi.IsChecked == true;
+            _configService.Current.EnableHardwareUdp = sv.ChkEnableHardwareUdp.IsChecked == true;
+        }
         TrySaveConfig("Hardware Bridge Toggles");
-        RefreshHardwareStatusUi(_fileWatcher.State);
+        RefreshHardwareStatusUi(GetDesktopSanitizedState());
     }
 
     internal void BtnSaveHardwareSettings_Click(object sender, RoutedEventArgs e)
@@ -2445,19 +2499,25 @@ public partial class MainWindow
             SetStatusBarMessage("⚠ UDP Host must be localhost, loopback, or private LAN IPv4 (10.x / 172.16-31.x / 192.168.x).");
             return;
         }
-        _configService.Current.HardwareUdpHost = host;
-        if (int.TryParse(sv.TxtHardwareUdpPort.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int udpPort))
-            _configService.Current.HardwareUdpPort = Math.Clamp(udpPort, 1024, 65535);
-        sv.TxtHardwareUdpPort.Text = _configService.Current.HardwareUdpPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        bool hasPort = int.TryParse(sv.TxtHardwareUdpPort.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int udpPort);
+        int savedPort;
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.HardwareUdpHost = host;
+            if (hasPort)
+                _configService.Current.HardwareUdpPort = Math.Clamp(udpPort, 1024, 65535);
+            savedPort = _configService.Current.HardwareUdpPort;
+        }
+        sv.TxtHardwareUdpPort.Text = savedPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
         TrySaveConfig("Hardware Bridge Settings");
-        RefreshHardwareStatusUi(_fileWatcher.State);
+        RefreshHardwareStatusUi(GetDesktopSanitizedState());
         SetStatusBarMessage("💾 Hardware bridge settings saved.");
     }
 
     internal void BtnTestHardwareUdp_Click(object sender, RoutedEventArgs e)
     {
         bool ok = _hardwareBridge.SendTestPacket();
-        RefreshHardwareStatusUi(_fileWatcher.State);
+        RefreshHardwareStatusUi(GetDesktopSanitizedState());
         SetStatusBarMessage(ok ? "📡 Sent UDP LED test packet." : "⚠ Invalid local/LAN UDP host.");
     }
 
@@ -2480,7 +2540,7 @@ public partial class MainWindow
                 _configService.Current.ColorAccessibilityMode = ColorAccessibilityCatalog.NormalizeMode(mode);
             TrySaveConfig("Color Accessibility Mode");
             _fileWatcher.RefreshState();
-            RenderCockpitSystemCards(_fileWatcher.State);
+            RenderCockpitSystemCards(GetDesktopSanitizedState());
             ObserveBackgroundTask("Accessibility Palette Broadcast", _webServer.BroadcastStateAsync());
         }
     }
@@ -2490,10 +2550,13 @@ public partial class MainWindow
         if (_settingsView is not { } sv || _suppressEvents || _configService is null)
             return;
 
-        var cfg = _configService.Current;
-        cfg.EnableHeadTrackingUdp = sv.ChkEnableHeadTrackingUdp.IsChecked == true;
-        cfg.OverlayDimOnGuiFocus = sv.ChkOverlayDimOnGuiFocus.IsChecked == true;
-        cfg.HeadTrackingCollapseContextWhenDimmed = sv.ChkHeadTrackingCollapseContext.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            cfg.EnableHeadTrackingUdp = sv.ChkEnableHeadTrackingUdp.IsChecked == true;
+            cfg.OverlayDimOnGuiFocus = sv.ChkOverlayDimOnGuiFocus.IsChecked == true;
+            cfg.HeadTrackingCollapseContextWhenDimmed = sv.ChkHeadTrackingCollapseContext.IsChecked == true;
+        }
         TrySaveConfig("Head Tracking Options");
         _headTracking.ConfigureFromConfig();
         ApplyHeadTrackingStateToUi(_headTracking.CurrentState);
@@ -2511,7 +2574,8 @@ public partial class MainWindow
         if (_suppressEvents || _configService is null)
             return;
 
-        _configService.Current.HeadTrackingDimOpacityPercent = pct;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.HeadTrackingDimOpacityPercent = pct;
         ScheduleDebouncedConfigSave("Head Tracking Dim Percent");
         _headTracking.ConfigureFromConfig();
         ApplyHeadTrackingStateToUi(_headTracking.CurrentState);
@@ -2522,22 +2586,33 @@ public partial class MainWindow
         if (_settingsView is not { } sv || _configService is null)
             return;
 
-        var cfg = _configService.Current;
-        if (int.TryParse(sv.TxtHeadTrackingPort.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int port))
-            cfg.HeadTrackingUdpPort = Math.Clamp(port, 1024, 65535);
-        if (int.TryParse(sv.TxtHeadTrackingYaw.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int yaw))
-            cfg.HeadTrackingYawThresholdDeg = Math.Clamp(yaw, 8, 70);
-        if (int.TryParse(sv.TxtHeadTrackingPitch.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int pitch))
-            cfg.HeadTrackingPitchThresholdDeg = Math.Clamp(pitch, 8, 60);
+        bool hasPort = int.TryParse(sv.TxtHeadTrackingPort.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int port);
+        bool hasYaw = int.TryParse(sv.TxtHeadTrackingYaw.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int yaw);
+        bool hasPitch = int.TryParse(sv.TxtHeadTrackingPitch.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int pitch);
 
-        sv.TxtHeadTrackingPort.Text = cfg.HeadTrackingUdpPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        sv.TxtHeadTrackingYaw.Text = cfg.HeadTrackingYawThresholdDeg.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        sv.TxtHeadTrackingPitch.Text = cfg.HeadTrackingPitchThresholdDeg.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        int savedPort, savedYaw, savedPitch;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            if (hasPort)
+                cfg.HeadTrackingUdpPort = Math.Clamp(port, 1024, 65535);
+            if (hasYaw)
+                cfg.HeadTrackingYawThresholdDeg = Math.Clamp(yaw, 8, 70);
+            if (hasPitch)
+                cfg.HeadTrackingPitchThresholdDeg = Math.Clamp(pitch, 8, 60);
+            savedPort = cfg.HeadTrackingUdpPort;
+            savedYaw = cfg.HeadTrackingYawThresholdDeg;
+            savedPitch = cfg.HeadTrackingPitchThresholdDeg;
+        }
+
+        sv.TxtHeadTrackingPort.Text = savedPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        sv.TxtHeadTrackingYaw.Text = savedYaw.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        sv.TxtHeadTrackingPitch.Text = savedPitch.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
         TrySaveConfig("Head Tracking UDP");
         _headTracking.ConfigureFromConfig();
         ApplyHeadTrackingStateToUi(_headTracking.CurrentState);
-        SetStatusBarMessage($"💾 OpenTrack UDP 127.0.0.1:{cfg.HeadTrackingUdpPort}");
+        SetStatusBarMessage($"💾 OpenTrack UDP 127.0.0.1:{savedPort}");
     }
 
     internal void ApplyHeadTrackingStateToUi(HeadTrackingOverlayState state)

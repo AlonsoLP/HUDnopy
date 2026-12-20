@@ -102,7 +102,8 @@ export function renderAlerts(payload) {
       heading.textContent = alert.Title || fallbackTitle;
       const time = document.createElement('span');
       time.className = 'alert-time';
-      time.textContent = new Date(alert.Timestamp).toLocaleTimeString(state.sectionLanguage || undefined);
+      const d = alert.Timestamp ? new Date(alert.Timestamp) : null;
+      time.textContent = d && !Number.isNaN(d.getTime()) ? d.toLocaleTimeString(state.sectionLanguage || undefined) : '';
       heading.append(time);
       const message = document.createElement('div');
       message.className = 'alert-item-message';
@@ -189,12 +190,25 @@ function buildHeaderMiniGaugeSvg(module) {
 }
 
 export function renderHeaderModules(modules) {
-  const enabledModules = modules.filter(item => item.Enabled);
+  if (!Array.isArray(modules)) return;
+  const enabledModules = modules.filter(item => item && item.Enabled);
   const renderKey = JSON.stringify(enabledModules);
   if (renderKey === state.lastHeaderModulesKey) return;
   state.lastHeaderModulesKey = renderKey;
   const telemetry = document.getElementById('headerTelemetry');
+  if (!telemetry) return;
   telemetry.replaceChildren();
+  const bindPillActivate = (pill, module) => {
+    pill.setAttribute('role', 'button');
+    pill.setAttribute('tabindex', '0');
+    pill.onclick = () => openWebHeaderModuleDetail(module);
+    pill.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openWebHeaderModuleDetail(module);
+      }
+    };
+  };
   for (const module of enabledModules) {
     if (module.GaugeKind === 'hullShield' || module.GaugeKind === 'fuel' || module.GaugeKind === 'cargo' || module.GaugeKind === 'pips') {
       const pill = document.createElement('div');
@@ -202,7 +216,7 @@ export function renderHeaderModules(modules) {
       pill.title = `${module.Label}: ${module.Value}`;
       pill.setAttribute('aria-label', `${module.Label}: ${module.Value}`);
       pill.innerHTML = buildHeaderMiniGaugeSvg(module);
-      pill.onclick = () => openWebHeaderModuleDetail(module);
+      bindPillActivate(pill, module);
       telemetry.append(pill);
       continue;
     }
@@ -215,7 +229,7 @@ export function renderHeaderModules(modules) {
     value.className = 'val';
     value.textContent = module.Value;
     pill.append(label, value);
-    pill.onclick = () => openWebHeaderModuleDetail(module);
+    bindPillActivate(pill, module);
     telemetry.append(pill);
   }
 }
@@ -224,12 +238,12 @@ export function renderHeaderModules(modules) {
 export function dismissActiveAlertBanner() {
   if (!state.activeAlertBannerTopId) return;
   const id = state.activeAlertBannerTopId;
-  postWebJson('/api/alerts/dismiss', { id }).catch(() => {});
+  void postWebJson('/api/alerts/dismiss', { id });
 }
 
 export function renderWebBottomStatusBar(payload) {
-  if (typeof refreshWebRowDetailCovasButtonState === 'function') refreshWebRowDetailCovasButtonState();
-  if (typeof refreshWebMicButtonsState === 'function') refreshWebMicButtonsState();
+  refreshWebRowDetailCovasButtonState();
+  refreshWebMicButtonsState();
   renderWebCovasProposalPopup(payload);
   const leftEl = document.getElementById('webStatusBarLeft');
   if (leftEl && typeof payload.statusBarText === 'string' && payload.statusBarText.trim()) {

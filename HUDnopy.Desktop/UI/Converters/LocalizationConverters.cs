@@ -23,6 +23,14 @@ internal sealed class MaterialValueConverter(string language, bool isCategory) :
 
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
     {
+        if (value is null ||
+            ReferenceEquals(value, DependencyProperty.UnsetValue) ||
+            ReferenceEquals(value, BindingOperations.DisconnectedSource) ||
+            ReferenceEquals(value, CollectionView.NewItemPlaceholder))
+        {
+            return "";
+        }
+
         if (isCategory)
         {
             string category = value as string ?? "";

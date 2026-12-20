@@ -89,6 +89,7 @@ public sealed partial class AiCopilotService : IDisposable
     private readonly HashSet<string> _announcedSignalsInSystem = new(StringComparer.OrdinalIgnoreCase);
     private int _dynamicEventBusy;
     private readonly CancellationTokenSource _timerCts = new();
+    private readonly Lock _proactiveStateLock = new();
     private string _lastSpokenReply = "";
     private long _wakeWordFollowUpUntilUtcTicks;
     private string _announcedExoDistanceKey = "";
@@ -114,17 +115,34 @@ public sealed partial class AiCopilotService : IDisposable
         }
     }
 
-    private ShipState GetEffectiveStateForCopilot() =>
-        StreamerPrivacy?.IsActiveForSurface("desktop") == true
-            ? StreamerPrivacy.CreateSanitizedSnapshot(_fileWatcher.State, "desktop")
-            : _fileWatcher.State;
+    private ShipState GetEffectiveStateForCopilot()
+    {
+        if (StreamerPrivacy is { } sp)
+        {
+            var ps = sp.GetSettingsSnapshot();
+            if (StreamerPrivacyService.ShouldRedact(ps, "desktop"))
+                return sp.CreateSanitizedSnapshot(_fileWatcher.State, ps, "desktop");
+        }
+        return _fileWatcher.State;
+    }
 
     private string RedactForDisplayIfPrivacyActive(string text)
     {
-        if (string.IsNullOrEmpty(text))
+        if (string.IsNullOrEmpty(text) || StreamerPrivacy is not { } sp)
             return text;
-        return StreamerPrivacy?.IsActiveForSurface("desktop") == true
-            ? StreamerPrivacy.RedactFreeText(text, _fileWatcher.State, "desktop")
+        var ps = sp.GetSettingsSnapshot();
+        return StreamerPrivacyService.ShouldRedact(ps, "desktop")
+            ? StreamerPrivacyService.RedactFreeText(text, _fileWatcher.State, ps, "desktop")
+            : text;
+    }
+
+    private string RedactForTtsBeforeNormalize(string text)
+    {
+        if (string.IsNullOrEmpty(text) || StreamerPrivacy is not { } sp)
+            return text;
+        var ps = sp.GetSettingsSnapshot();
+        return StreamerPrivacyService.ShouldRedact(ps, "tts")
+            ? StreamerPrivacyService.RedactFreeText(text, _fileWatcher.State, ps, "tts")
             : text;
     }
 
@@ -312,7 +330,8 @@ public sealed partial class AiCopilotService : IDisposable
             () => WebHudStatusProvider?.Invoke(),
             sys => InvokeSafe(CopySystemRequested, sys, nameof(CopySystemRequested)),
             () => SpanshFactionsDump,
-            RecordLlmTurn);
+            RecordLlmTurn,
+            () => StreamerPrivacy);
 
         _promptBuilder = new AiPromptBuilder(
             bindingsService,
@@ -321,7 +340,8 @@ public sealed partial class AiCopilotService : IDisposable
             _queryExecutor,
             _proposalManager,
             () => CockpitRadio,
-            () => PowerplayTactical);
+            () => PowerplayTactical,
+            () => StreamerPrivacy);
 
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
         _fileWatcher.StateUpdated += OnShipStateUpdated;
@@ -374,30 +394,46 @@ public sealed partial class AiCopilotService : IDisposable
             exo.CurrentDistanceMeters >= exo.RequiredDistanceMeters)
         {
             string key = $"{exo.BodyName}|{exo.Species}|{exo.SamplesCollected}";
-            if (!string.Equals(_announcedExoDistanceKey, key, StringComparison.OrdinalIgnoreCase))
+            bool shouldAnnounceExo = false;
+            lock (_proactiveStateLock)
             {
-                _announcedExoDistanceKey = key;
+                if (!string.Equals(_announcedExoDistanceKey, key, StringComparison.OrdinalIgnoreCase))
+                {
+                    _announcedExoDistanceKey = key;
+                    shouldAnnounceExo = true;
+                }
+            }
+            if (shouldAnnounceExo)
+            {
                 string msg = string.Format(cult, ops["covasExoDistanceReady"], exo.Species, exo.CurrentDistanceMeters.ToString("0", cult), exo.SamplesCollected + 1);
                 InvokeSafe(CopilotMessageAdded, "COVAS (Exobio)", RedactForDisplayIfPrivacyActive(msg), nameof(CopilotMessageAdded));
                 if (cfg.AiSpeakReplies && !IsAlertVoiceHandledByAlertService(cfg, "exobio-sample-ready"))
-                    _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(msg, cfg.InterfaceLanguage));
+                    _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(RedactForTtsBeforeNormalize(msg), cfg.InterfaceLanguage));
             }
         }
 
         // 2. EDDI-style fuel scoop tank full announcement (0 tokens)
         if (state.InMainShip && state.HasFuelTelemetry && double.IsFinite(state.FuelMax) && state.FuelMax > 0 && double.IsFinite(state.FuelMain))
         {
-            if (state.FuelMain < state.FuelMax * 0.94)
+            bool shouldAnnounceFuel = false;
+            lock (_proactiveStateLock)
             {
-                _announcedFuelScoopFull = false;
+                if (state.FuelMain < state.FuelMax * 0.94)
+                {
+                    _announcedFuelScoopFull = false;
+                }
+                else if (state.ScoopingFuel && state.FuelMain >= state.FuelMax * 0.995 && !_announcedFuelScoopFull)
+                {
+                    _announcedFuelScoopFull = true;
+                    shouldAnnounceFuel = true;
+                }
             }
-            else if (state.ScoopingFuel && state.FuelMain >= state.FuelMax * 0.995 && !_announcedFuelScoopFull)
+            if (shouldAnnounceFuel)
             {
-                _announcedFuelScoopFull = true;
                 string msg = ops["covasFuelTankFull"];
                 InvokeSafe(CopilotMessageAdded, "COVAS (Fuel)", RedactForDisplayIfPrivacyActive(msg), nameof(CopilotMessageAdded));
                 if (cfg.AiSpeakReplies && !IsAlertVoiceHandledByAlertService(cfg, "fuel-scoop-full"))
-                    _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(msg, cfg.InterfaceLanguage));
+                    _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(RedactForTtsBeforeNormalize(msg), cfg.InterfaceLanguage));
             }
         }
     }
@@ -413,15 +449,23 @@ public sealed partial class AiCopilotService : IDisposable
 
         string msg = $"EliteBGS alert: {item.FactionName} in {item.SystemName} ({item.InfluenceDisplay}) — {item.State}.";
         string displayMsg = RedactForDisplayIfPrivacyActive(msg);
-        if (StreamerPrivacy?.IsActiveForSurface("desktop") == true &&
-            StreamerPrivacy.GetSettings().HideLocation &&
-            !string.IsNullOrWhiteSpace(item.SystemName))
+        string ttsMsg = msg;
+        if (StreamerPrivacy?.GetSettingsSnapshot() is { } privacy)
         {
-            displayMsg = displayMsg.Replace(item.SystemName, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+            bool hideLocDesktop = StreamerPrivacyService.ShouldRedact(privacy, "desktop") && privacy.HideLocation;
+            bool hideLocTts = StreamerPrivacyService.ShouldRedact(privacy, "tts") && privacy.HideLocation;
+            if (hideLocDesktop && !string.IsNullOrWhiteSpace(item.SystemName))
+                displayMsg = displayMsg.Replace(item.SystemName, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+            if (hideLocTts)
+            {
+                ttsMsg = StreamerPrivacyService.RedactFreeText(msg, _fileWatcher.State, privacy, "tts");
+                if (!string.IsNullOrWhiteSpace(item.SystemName))
+                    ttsMsg = ttsMsg.Replace(item.SystemName, "redacted", StringComparison.OrdinalIgnoreCase);
+            }
         }
         InvokeSafe(CopilotMessageAdded, "COVAS (BGS)", displayMsg, nameof(CopilotMessageAdded));
         if (cfg.AiSpeakReplies)
-            _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(msg, cfg.InterfaceLanguage));
+            _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(ttsMsg, cfg.InterfaceLanguage));
     }
 
     private void OnEdsmSystemIntelUpdated(EdsmSystemIntel intel)
@@ -470,13 +514,19 @@ public sealed partial class AiCopilotService : IDisposable
             if (!string.IsNullOrWhiteSpace(sys))
             {
                 var snapState = _fileWatcher.State;
+                var privacySnap = StreamerPrivacy?.GetSettingsSnapshot();
+                bool hideLocDesktop = privacySnap is { } ps1 && StreamerPrivacyService.ShouldRedact(ps1, "desktop") && ps1.HideLocation;
+                bool hideLocTts = privacySnap is { } ps2 && StreamerPrivacyService.ShouldRedact(ps2, "tts") && ps2.HideLocation;
                 var ops = OperationsTranslations.ForLanguage(cfg.InterfaceLanguage);
                 var notes = new List<string>();
-                string? sysNote = null;
-                lock (ConfigService.StateSyncRoot)
-                    cfg.SystemNotes?.TryGetValue(sys, out sysNote);
-                if (!string.IsNullOrWhiteSpace(sysNote))
-                    notes.Add(string.Format(ops["covasArrivalNote"], sysNote));
+                if (!hideLocDesktop)
+                {
+                    string? sysNote = null;
+                    lock (ConfigService.StateSyncRoot)
+                        cfg.SystemNotes?.TryGetValue(sys, out sysNote);
+                    if (!string.IsNullOrWhiteSpace(sysNote))
+                        notes.Add(string.Format(ops["covasArrivalNote"], sysNote));
+                }
                 if (snapState.Carrier is { } fc && string.Equals(fc.System, sys, StringComparison.OrdinalIgnoreCase))
                     notes.Add(string.Format(ops["covasArrivalCarrier"], fc.Name));
                 if (gameEvent.Data.TryGetProperty("SystemSecurity_Localised", out var secP) && secP.ValueKind == JsonValueKind.String)
@@ -485,7 +535,7 @@ public sealed partial class AiCopilotService : IDisposable
                     if (sec.Contains("Anarchy", StringComparison.OrdinalIgnoreCase) || sec.Contains("Anarqu", StringComparison.OrdinalIgnoreCase))
                         notes.Add(ops["covasArrivalAnarchy"]);
                 }
-                if (cfg.EnableEliteBgsWatchlist && snapState.WatchedBgsFactions.Count > 0)
+                if (!hideLocDesktop && cfg.EnableEliteBgsWatchlist && snapState.WatchedBgsFactions.Count > 0)
                 {
                     var watchedHere = snapState.WatchedBgsFactions
                         .Where(f => string.Equals(f.SystemName, sys, StringComparison.OrdinalIgnoreCase))
@@ -515,14 +565,14 @@ public sealed partial class AiCopilotService : IDisposable
                 {
                     string briefing = string.Format(ops["covasArrivalBriefing"], sys, string.Join(". ", notes));
                     string displayBriefing = RedactForDisplayIfPrivacyActive(briefing);
-                    if (StreamerPrivacy?.IsActiveForSurface("desktop") == true &&
-                        StreamerPrivacy.GetSettings().HideLocation)
-                    {
+                    if (hideLocDesktop)
                         displayBriefing = displayBriefing.Replace(sys, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
-                    }
+                    string ttsBriefing = hideLocTts
+                        ? StreamerPrivacyService.RedactFreeText(briefing, snapState, privacySnap!.Value, "tts").Replace(sys, "redacted", StringComparison.OrdinalIgnoreCase)
+                        : RedactForTtsBeforeNormalize(briefing);
                     InvokeSafe(CopilotMessageAdded, "COVAS (Briefing)", displayBriefing, nameof(CopilotMessageAdded));
                     if (cfg.AiSpeakReplies)
-                        _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(briefing, cfg.InterfaceLanguage));
+                        _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(ttsBriefing, cfg.InterfaceLanguage));
                 }
             }
         }
@@ -539,7 +589,10 @@ public sealed partial class AiCopilotService : IDisposable
         if (lastDynTicks > 0 && TimeSpan.FromTicks(nowUtcTicks - lastDynTicks).TotalSeconds < cooldown)
             return;
 
-        string? eventCue = BuildDynamicEventCue(gameEvent, _fileWatcher.State);
+        var dynPrivacy = StreamerPrivacy?.GetSettingsSnapshot();
+        bool dynHideLoc = dynPrivacy is { } dp1 && StreamerPrivacyService.ShouldRedact(dp1, "desktop") && dp1.HideLocation;
+        bool dynHideCredits = dynPrivacy is { } dp2 && StreamerPrivacyService.ShouldRedact(dp2, "desktop") && dp2.HideCredits;
+        string? eventCue = BuildDynamicEventCue(gameEvent, GetEffectiveStateForCopilot(), dynHideLoc, dynHideCredits);
         if (string.IsNullOrWhiteSpace(eventCue))
             return;
 
@@ -555,7 +608,7 @@ public sealed partial class AiCopilotService : IDisposable
                 // Never allow unsolicited dynamic events to execute ship actions or pollute user dialogue history.
                 var (ok, reply) = await AskInternalAsync(prompt, speakOverride: true, streamToUi: false, cancelPrevious: false, isHandsFree: false, allowActions: false, recordHistory: false).ConfigureAwait(false);
                 if (ok && !string.IsNullOrWhiteSpace(reply))
-                    InvokeSafe(CopilotMessageAdded, "COVAS (Evento)", RedactForDisplayIfPrivacyActive(reply), nameof(CopilotMessageAdded));
+                    InvokeSafe(CopilotMessageAdded, "COVAS (Evento)", reply, nameof(CopilotMessageAdded));
             }
             catch (Exception ex)
             {
@@ -641,19 +694,26 @@ public sealed partial class AiCopilotService : IDisposable
 
             case "Docked":
                 {
-                    var st = _fileWatcher.State;
-                    string station = GetStr(data, "StationName") ?? st.StationName;
+                    var st = GetEffectiveStateForCopilot();
+                    var pSnap = StreamerPrivacy?.GetSettingsSnapshot();
+                    bool hideLoc = pSnap is { } p1 && StreamerPrivacyService.ShouldRedact(p1, "desktop") && p1.HideLocation;
+                    bool hideCredits = pSnap is { } p2 && StreamerPrivacyService.ShouldRedact(p2, "desktop") && p2.HideCredits;
+                    var cult = LanguageCatalog.GetCulture(cfg.InterfaceLanguage);
+                    string station = hideLoc ? StreamerPrivacyService.RedactedTag : (GetStr(data, "StationName") ?? st.StationName);
                     bool isEs = string.Equals(cfg.InterfaceLanguage, "es-ES", StringComparison.OrdinalIgnoreCase);
                     var reminders = new List<string>();
-                    int missionsHere = st.ActiveMissions.Count(m =>
-                        string.Equals(m.DestinationSystem, st.CurrentSystem, StringComparison.OrdinalIgnoreCase));
+                    int missionsHere = _fileWatcher.State.ActiveMissions.Count(m =>
+                        string.Equals(m.DestinationSystem, _fileWatcher.State.CurrentSystem, StringComparison.OrdinalIgnoreCase));
                     if (missionsHere > 0)
                         reminders.Add(isEs ? $"{missionsHere} misión{(missionsHere == 1 ? "" : "es")} en este sistema" : $"{missionsHere} mission{(missionsHere == 1 ? "" : "s")} in this system");
-                    long unsold = st.UnsoldCartographyCredits + st.UnsoldExobiologyCredits;
-                    if (unsold >= 2_000_000)
-                        reminders.Add(isEs ? $"{unsold:N0} créditos en datos sin vender" : $"{unsold:N0} credits in unsold exploration data");
-                    if (st.CombatSession.PendingCredits >= 500_000)
-                        reminders.Add(isEs ? $"{st.CombatSession.PendingCredits:N0} créditos en recompensas" : $"{st.CombatSession.PendingCredits:N0} credits in bounties");
+                    if (!hideCredits)
+                    {
+                        long unsold = st.UnsoldCartographyCredits + st.UnsoldExobiologyCredits;
+                        if (unsold >= 2_000_000)
+                            reminders.Add(isEs ? $"{unsold.ToString("N0", cult)} créditos en datos sin vender" : $"{unsold.ToString("N0", cult)} credits in unsold exploration data");
+                        if (st.CombatSession.PendingCredits >= 500_000)
+                            reminders.Add(isEs ? $"{st.CombatSession.PendingCredits.ToString("N0", cult)} créditos en recompensas" : $"{st.CombatSession.PendingCredits.ToString("N0", cult)} credits in bounties");
+                    }
                     if (reminders.Count > 0)
                         announcement = isEs
                             ? $"Atracado en {station}. Recordatorio: {string.Join(", ", reminders)}."
@@ -664,13 +724,19 @@ public sealed partial class AiCopilotService : IDisposable
             case "FSSAllBodiesFound":
                 {
                     var st = _fileWatcher.State;
+                    var pSnap = StreamerPrivacy?.GetSettingsSnapshot();
+                    bool hideLoc = pSnap is { } p1 && StreamerPrivacyService.ShouldRedact(p1, "desktop") && p1.HideLocation;
+                    bool hideCredits = pSnap is { } p2 && StreamerPrivacyService.ShouldRedact(p2, "desktop") && p2.HideCredits;
+                    var cult = LanguageCatalog.GetCulture(cfg.InterfaceLanguage);
                     int bodyCount = GetInt(data, "Count") ?? st.ExplorationBodies.Count;
-                    var valuable = st.ExplorationBodies
-                        .Where(static b => b.WasMapped != true && ((b.EstimatedCredits ?? 0) >= 500_000 || b.IsVirginBioLandable))
-                        .OrderByDescending(static b => b.EstimatedCredits ?? 0)
-                        .Take(3)
-                        .Select(static b => b.BodyName)
-                        .ToList();
+                    var valuable = hideLoc
+                        ? new List<string>()
+                        : st.ExplorationBodies
+                            .Where(static b => b.WasMapped != true && ((b.EstimatedCredits ?? 0) >= 500_000 || b.IsVirginBioLandable))
+                            .OrderByDescending(static b => b.EstimatedCredits ?? 0)
+                            .Take(3)
+                            .Select(static b => b.BodyName)
+                            .ToList();
                     long totalEst = st.ExplorationBodies.Sum(static b => b.EstimatedCredits ?? 0);
                     if (valuable.Count > 0 || totalEst >= 1_000_000)
                     {
@@ -678,9 +744,11 @@ public sealed partial class AiCopilotService : IDisposable
                         string valList = valuable.Count > 0
                             ? (isEs ? $" Destacados para mapear: {string.Join(", ", valuable)}." : $" Worth mapping: {string.Join(", ", valuable)}.")
                             : "";
-                        announcement = isEs
-                            ? $"Escaneo completo de {bodyCount} cuerpos. Valor estimado: {totalEst:N0} créditos.{valList}"
-                            : $"Full system scan complete: {bodyCount} bodies, estimated {totalEst:N0} credits.{valList}";
+                        announcement = hideCredits
+                            ? (isEs ? $"Escaneo completo de {bodyCount} cuerpos.{valList}" : $"Full system scan complete: {bodyCount} bodies.{valList}")
+                            : (isEs
+                                ? $"Escaneo completo de {bodyCount} cuerpos. Valor estimado: {totalEst.ToString("N0", cult)} créditos.{valList}"
+                                : $"Full system scan complete: {bodyCount} bodies, estimated {totalEst.ToString("N0", cult)} credits.{valList}");
                     }
                     break;
                 }
@@ -712,10 +780,13 @@ public sealed partial class AiCopilotService : IDisposable
                                 isNew = _announcedSignalsInSystem.Add(dedupeKey);
                             if (isNew)
                             {
+                                bool hideLoc = StreamerPrivacy?.GetSettingsSnapshot() is { } ps &&
+                                    StreamerPrivacyService.ShouldRedact(ps, "desktop") && ps.HideLocation;
+                                string dispBody = hideLoc ? StreamerPrivacyService.RedactedTag : bodyName;
                                 bool isEs = string.Equals(cfg.InterfaceLanguage, "es-ES", StringComparison.OrdinalIgnoreCase);
                                 announcement = isEs
-                                    ? $"Escaneo superficial en {bodyName}: {bioCount} señal{(bioCount == 1 ? "" : "es")} biológica{(bioCount == 1 ? "" : "s")} detectada{(bioCount == 1 ? "" : "s")}."
-                                    : $"Surface scan on {bodyName}: {bioCount} biological signal{(bioCount == 1 ? "" : "s")} detected.";
+                                    ? $"Escaneo superficial en {dispBody}: {bioCount} señal{(bioCount == 1 ? "" : "es")} biológica{(bioCount == 1 ? "" : "s")} detectada{(bioCount == 1 ? "" : "s")}."
+                                    : $"Surface scan on {dispBody}: {bioCount} biological signal{(bioCount == 1 ? "" : "s")} detected.";
                             }
                         }
                     }
@@ -730,14 +801,19 @@ public sealed partial class AiCopilotService : IDisposable
                     {
                         var body = _fileWatcher.State.ExplorationBodies
                             .FirstOrDefault(b => string.Equals(b.BodyName, bodyName, StringComparison.OrdinalIgnoreCase));
-                        if (body?.SurfaceGravity is double gMs2 && gMs2 > 0)
+                        if (body?.SurfaceGravity is double gMs2 && double.IsFinite(gMs2) && gMs2 > 0)
                             gravityG = gMs2 / 9.80665;
                     }
                     gravityG ??= _fileWatcher.State.ApproachBodyGravityG ?? _fileWatcher.State.Gravity;
 
                     double highGThreshold = Math.Clamp(cfg.HighGravityThresholdG, 0.5, 5.0);
-                    if (gravityG >= highGThreshold)
-                        announcement = string.Format(ops["covasHighGravity"], bodyName, gravityG.Value.ToString("0.00", LanguageCatalog.GetCulture(cfg.InterfaceLanguage)));
+                    if (gravityG is double gVal && double.IsFinite(gVal) && gVal >= highGThreshold)
+                    {
+                        bool hideLoc = StreamerPrivacy?.GetSettingsSnapshot() is { } ps &&
+                            StreamerPrivacyService.ShouldRedact(ps, "desktop") && ps.HideLocation;
+                        string dispBody = hideLoc ? StreamerPrivacyService.RedactedTag : bodyName;
+                        announcement = string.Format(ops["covasHighGravity"], dispBody, gVal.ToString("0.00", LanguageCatalog.GetCulture(cfg.InterfaceLanguage)));
+                    }
                     break;
                 }
 
@@ -836,7 +912,10 @@ public sealed partial class AiCopilotService : IDisposable
                     {
                         Volatile.Write(ref _lastRadioChatterUtcTicks, nowTicks);
                         speechDspOverride = cfg.AiChatterUseCommsDsp ? "eva" : null;
-                        announcement = string.Format(ops["covasRadioPlayer"], channel, from, AiTextUtilities.Truncate(msgLoc, 140));
+                        bool hideCmdr = StreamerPrivacy?.GetSettingsSnapshot() is { } ps &&
+                            StreamerPrivacyService.ShouldRedact(ps, "desktop") && ps.HideTargetsAndCmdr;
+                        string dispFrom = hideCmdr ? StreamerPrivacyService.RedactedTag : from;
+                        announcement = string.Format(ops["covasRadioPlayer"], channel, dispFrom, AiTextUtilities.Truncate(msgLoc, 140));
                     }
                     else if (isPirateThreat)
                     {
@@ -860,7 +939,7 @@ public sealed partial class AiCopilotService : IDisposable
         RecordZeroTokenResponse();
         InvokeSafe(CopilotMessageAdded, "COVAS (Táctico)", RedactForDisplayIfPrivacyActive(announcement), nameof(CopilotMessageAdded));
         if (cfg.AiSpeakReplies)
-            _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(announcement, cfg.InterfaceLanguage), dspModeOverride: speechDspOverride);
+            _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(RedactForTtsBeforeNormalize(announcement), cfg.InterfaceLanguage), dspModeOverride: speechDspOverride);
     }
 
     private string? BuildApproachBriefing(AppConfig cfg, IReadOnlyDictionary<string, string> ops, string locationName)
@@ -883,6 +962,11 @@ public sealed partial class AiCopilotService : IDisposable
         }
 
         var st = _fileWatcher.State;
+        var pSnap = StreamerPrivacy?.GetSettingsSnapshot();
+        bool hideLoc = pSnap is { } p1 && StreamerPrivacyService.ShouldRedact(p1, "desktop") && p1.HideLocation;
+        bool hideCredits = pSnap is { } p2 && StreamerPrivacyService.ShouldRedact(p2, "desktop") && p2.HideCredits;
+        var cult = LanguageCatalog.GetCulture(cfg.InterfaceLanguage);
+        string dispLocation = hideLoc ? StreamerPrivacyService.RedactedTag : locationName;
         var notes = new List<string>();
 
         int missionsHere = st.ActiveMissions.Count(m =>
@@ -898,20 +982,26 @@ public sealed partial class AiCopilotService : IDisposable
         if (illegalCargo > 0 || isWanted)
             notes.Add(ops["covasApproachWantedOrIllegal"]);
 
-        long unsold = st.UnsoldCartographyCredits + st.UnsoldExobiologyCredits;
-        if (unsold >= 2_000_000)
-            notes.Add(string.Format(ops["covasApproachUnsoldData"], unsold.ToString("N0", CultureInfo.InvariantCulture)));
-
-        string controllingFaction = st.SystemFactions.FirstOrDefault()?.Name ?? "";
-        if (notes.Count == 0 && !string.IsNullOrWhiteSpace(controllingFaction))
+        if (!hideCredits)
         {
-            string sec = string.IsNullOrWhiteSpace(st.SecurityLevel) || st.SecurityLevel == "---" ? "—" : st.SecurityLevel;
-            notes.Add($"{controllingFaction} ({sec})");
+            long unsold = st.UnsoldCartographyCredits + st.UnsoldExobiologyCredits;
+            if (unsold >= 2_000_000)
+                notes.Add(string.Format(ops["covasApproachUnsoldData"], unsold.ToString("N0", cult)));
+        }
+
+        if (!hideLoc)
+        {
+            string controllingFaction = st.SystemFactions.FirstOrDefault()?.Name ?? "";
+            if (notes.Count == 0 && !string.IsNullOrWhiteSpace(controllingFaction))
+            {
+                string sec = string.IsNullOrWhiteSpace(st.SecurityLevel) || st.SecurityLevel == "---" ? "—" : st.SecurityLevel;
+                notes.Add($"{controllingFaction} ({sec})");
+            }
         }
 
         return notes.Count == 0
-            ? string.Format(ops["covasApproachSimple"], locationName)
-            : string.Format(ops["covasApproachFull"], locationName, string.Join(" · ", notes));
+            ? string.Format(ops["covasApproachSimple"], dispLocation)
+            : string.Format(ops["covasApproachFull"], dispLocation, string.Join(" · ", notes));
     }
 
     private void RecordZeroTokenResponse()
@@ -926,7 +1016,7 @@ public sealed partial class AiCopilotService : IDisposable
         InvokeSafe(MetricsChanged, nameof(MetricsChanged));
     }
 
-    internal static string? BuildDynamicEventCue(GameJournalEvent gameEvent, ShipState? shipState = null)
+    internal static string? BuildDynamicEventCue(GameJournalEvent gameEvent, ShipState? shipState = null, bool hideLocation = false, bool hideCredits = false)
     {
         var data = gameEvent.Data;
         bool hasDataObject = data.ValueKind == JsonValueKind.Object;
@@ -935,15 +1025,18 @@ public sealed partial class AiCopilotService : IDisposable
         {
             case "StartJump":
                 string? starClass = GetStr(data, "StarClass");
+                string jumpTargetLabel = hideLocation ? "el sistema destino" : (GetStr(data, "StarSystem") ?? "sistema");
                 if (EliteFileWatcherService.IsHazardousStarClass(starClass))
-                    return $"Saltando a {GetStr(data, "StarSystem") ?? "sistema"} con estrella peligrosa clase {starClass}.";
+                    return $"Saltando a {jumpTargetLabel} con estrella peligrosa clase {starClass}.";
                 if (!string.IsNullOrWhiteSpace(starClass) &&
                     !EliteFileWatcherService.IsScoopableStarClass(starClass) &&
-                    shipState is { HasFuelTelemetry: true, FuelMax: > 0 } &&
+                    shipState is { HasFuelTelemetry: true } &&
+                    double.IsFinite(shipState.FuelMax) && shipState.FuelMax > 0 &&
+                    double.IsFinite(shipState.FuelMain) &&
                     (shipState.FuelMain / shipState.FuelMax) < 0.30)
                 {
                     int fuelPct = (int)Math.Round(Math.Clamp(shipState.FuelMain / shipState.FuelMax * 100.0, 0, 100));
-                    return $"Saltando a {GetStr(data, "StarSystem") ?? "sistema"} con estrella no repostable clase {starClass} y combustible bajo ({fuelPct}%).";
+                    return $"Saltando a {jumpTargetLabel} con estrella no repostable clase {starClass} y combustible bajo ({fuelPct}%).";
                 }
                 return null;
 
@@ -953,7 +1046,8 @@ public sealed partial class AiCopilotService : IDisposable
                     pClass.Contains("Water world", StringComparison.OrdinalIgnoreCase) ||
                     pClass.Contains("Ammonia world", StringComparison.OrdinalIgnoreCase))
                 {
-                    return $"Descubrimiento valioso escaneado: {GetStr(data, "BodyName") ?? "planeta"} ({pClass}).";
+                    string bodyLabel = hideLocation ? "un planeta" : (GetStr(data, "BodyName") ?? "planeta");
+                    return $"Descubrimiento valioso escaneado: {bodyLabel} ({pClass}).";
                 }
                 return null;
 
@@ -964,7 +1058,10 @@ public sealed partial class AiCopilotService : IDisposable
                     data.TryGetProperty("Bounty", out var bp) && bp.ValueKind == JsonValueKind.Number &&
                     bp.TryGetInt64(out long bounty) && bounty >= 250_000)
                 {
-                    return $"Objetivo buscado fijado: {GetStr(data, "Ship_Localised") ?? GetStr(data, "Ship") ?? "nave"} con recompensa de {bounty} créditos.";
+                    string shipLabel = GetStr(data, "Ship_Localised") ?? GetStr(data, "Ship") ?? "nave";
+                    return hideCredits
+                        ? $"Objetivo buscado fijado: {shipLabel} con recompensa elevada."
+                        : $"Objetivo buscado fijado: {shipLabel} con recompensa de {bounty} créditos.";
                 }
                 return null;
 
@@ -1006,12 +1103,26 @@ public sealed partial class AiCopilotService : IDisposable
 
     public async Task<(bool Success, string Reply)> TestConnectionAsync()
     {
+        if (_disposed)
+            return (false, "Copiloto IA cerrado.");
         var cfg = _configService.Current;
         if (!cfg.EnableAiCopilot)
             return (false, "Copiloto IA desactivado.");
 
-        string systemPrompt = "Responde únicamente con 'OK - COVAS en línea' en el idioma del usuario.";
-        return await _providerClient.SendTextRequestAsync(cfg, systemPrompt, new List<(string, string)> { ("user", "Test de conexión.") });
+        RequestScope reqScope;
+        try { reqScope = CreateRequestScope(cancelPrevious: false); }
+        catch (OperationCanceledException) { return (false, ""); }
+
+        using var scopeGuard = reqScope;
+        try
+        {
+            string systemPrompt = "Responde únicamente con 'OK - COVAS en línea' en el idioma del usuario.";
+            return await _providerClient.SendTextRequestAsync(cfg, systemPrompt, new List<(string, string)> { ("user", "Test de conexión.") }, ct: reqScope.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, "");
+        }
     }
 
     public Task<(bool Success, List<string> Models, string Message)> FetchAvailableModelsAsync(
@@ -1060,8 +1171,7 @@ public sealed partial class AiCopilotService : IDisposable
     {
         if (string.IsNullOrWhiteSpace(text))
             return "";
-        string trimmed = text.Trim();
-        return trimmed.Length <= 800 ? trimmed : trimmed[..800] + "...";
+        return AiTextUtilities.Truncate(text.Trim(), 800);
     }
 
     private void RecordDialogueTurn(string userText, string assistantProse)
@@ -1173,109 +1283,118 @@ public sealed partial class AiCopilotService : IDisposable
         using var scopeGuard = reqScope;
         var ct = reqScope.Token;
 
-        if (allowActions)
+        string effectivePrompt = originalPrompt;
+        try
         {
-            if (!string.IsNullOrEmpty(normalizedInput))
+            if (allowActions)
             {
-                // 0. Instant zero-LLM voice macro check (0 ms latency, 0 API tokens)
-                if (cfg.AiVoiceMacrosEnabled && cfg.AiAllowActions)
+                if (!string.IsNullOrEmpty(normalizedInput))
                 {
-                    var (matched, macroReply) = await TryExecuteVoiceMacroAsync(
-                        cfg,
-                        originalPrompt,
-                        preNormalizedInput: normalizedInput,
-                        isHandsFree: isHandsFree,
-                        speakOverride: speakOverride,
-                        ct: ct).ConfigureAwait(false);
-                    if (matched)
+                    // 0. Instant zero-LLM voice macro check (0 ms latency, 0 API tokens)
+                    if (cfg.AiVoiceMacrosEnabled && cfg.AiAllowActions)
                     {
-                        RecordZeroTokenResponse();
-                        return (true, RedactForDisplayIfPrivacyActive(macroReply));
+                        var (matched, macroReply) = await TryExecuteVoiceMacroAsync(
+                            cfg,
+                            originalPrompt,
+                            preNormalizedInput: normalizedInput,
+                            isHandsFree: isHandsFree,
+                            speakOverride: speakOverride,
+                            ct: ct).ConfigureAwait(false);
+                        if (matched)
+                        {
+                            RecordZeroTokenResponse();
+                            return (true, RedactForDisplayIfPrivacyActive(macroReply));
+                        }
                     }
                 }
-            }
 
-            // 0b. Instant zero-LLM repeat-last-reply or single-stat cockpit telemetry query (0 ms, 0 tokens)
-            if (AiTextUtilities.IsRepeatVoiceCommand(originalPrompt, cfg.AiWakeWord))
-            {
-                string lastSpoken = Volatile.Read(ref _lastSpokenReply);
-                if (!string.IsNullOrWhiteSpace(lastSpoken))
+                // 0b. Instant zero-LLM repeat-last-reply or single-stat cockpit telemetry query (0 ms, 0 tokens)
+                if (AiTextUtilities.IsRepeatVoiceCommand(originalPrompt, cfg.AiWakeWord))
+                {
+                    string lastSpoken = Volatile.Read(ref _lastSpokenReply);
+                    if (!string.IsNullOrWhiteSpace(lastSpoken))
+                    {
+                        RecordZeroTokenResponse();
+                        if (speakOverride && cfg.AiSpeakReplies)
+                            _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(RedactForTtsBeforeNormalize(lastSpoken), cfg.InterfaceLanguage));
+                        return (true, RedactForDisplayIfPrivacyActive(lastSpoken));
+                    }
+                }
+                var (instantOk, instantReply) = TryAnswerInstantTelemetryQuery(cfg, originalPrompt, preNormalizedInput: normalizedInput);
+                if (instantOk)
                 {
                     RecordZeroTokenResponse();
+                    string safeInstantReply = RedactForDisplayIfPrivacyActive(instantReply);
+                    Volatile.Write(ref _lastSpokenReply, safeInstantReply);
                     if (speakOverride && cfg.AiSpeakReplies)
-                        _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(lastSpoken, cfg.InterfaceLanguage));
-                    return (true, RedactForDisplayIfPrivacyActive(lastSpoken));
+                        _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(RedactForTtsBeforeNormalize(instantReply), cfg.InterfaceLanguage));
+                    return (true, safeInstantReply);
                 }
-            }
-            var (instantOk, instantReply) = TryAnswerInstantTelemetryQuery(cfg, originalPrompt, preNormalizedInput: normalizedInput);
-            if (instantOk)
-            {
-                RecordZeroTokenResponse();
-                string safeInstantReply = RedactForDisplayIfPrivacyActive(instantReply);
-                Volatile.Write(ref _lastSpokenReply, safeInstantReply);
-                if (speakOverride && cfg.AiSpeakReplies)
-                    _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(instantReply, cfg.InterfaceLanguage));
-                return (true, safeInstantReply);
-            }
 
-            if (!string.IsNullOrEmpty(normalizedInput) && CommsHub is not null)
-            {
-                var (commsMatched, commsReply) = await CommsHub.TryHandleVoiceQuickReplyAsync(normalizedInput, ct).ConfigureAwait(false);
-                if (commsMatched)
+                if (!string.IsNullOrEmpty(normalizedInput) && CommsHub is not null)
                 {
-                    RecordZeroTokenResponse();
-                    string safeCommsReply = RedactForDisplayIfPrivacyActive(commsReply);
-                    Volatile.Write(ref _lastSpokenReply, safeCommsReply);
-                    if (speakOverride && cfg.AiSpeakReplies)
-                        _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(commsReply, cfg.InterfaceLanguage));
-                    return (true, safeCommsReply);
+                    var (commsMatched, commsReply) = await CommsHub.TryHandleVoiceQuickReplyAsync(normalizedInput, ct).ConfigureAwait(false);
+                    if (commsMatched)
+                    {
+                        RecordZeroTokenResponse();
+                        string safeCommsReply = RedactForDisplayIfPrivacyActive(commsReply);
+                        Volatile.Write(ref _lastSpokenReply, safeCommsReply);
+                        if (speakOverride && cfg.AiSpeakReplies)
+                            _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(RedactForTtsBeforeNormalize(commsReply), cfg.InterfaceLanguage));
+                        return (true, safeCommsReply);
+                    }
+                }
+
+                // 0b-bis. Specialized Screen Vision triggers (Mission Board & Pioneer/Bartender scanner)
+                if (SpecializedVision is not null && AiTextUtilities.IsMissionBoardVisionPrompt(originalPrompt, cfg.AiWakeWord))
+                {
+                    var (okScan, summary, _) = await SpecializedVision.ScanMissionBoardAsync(speakSummary: speakOverride, ct: ct).ConfigureAwait(false);
+                    return (okScan, RedactForDisplayIfPrivacyActive(summary));
+                }
+                if (SpecializedVision is not null && AiTextUtilities.IsPioneerVisionPrompt(originalPrompt, cfg.AiWakeWord))
+                {
+                    var (okShop, summary, _) = await SpecializedVision.ScanPioneerOrBartenderAsync(speakSummary: speakOverride, ct: ct).ConfigureAwait(false);
+                    return (okShop, RedactForDisplayIfPrivacyActive(summary));
+                }
+
+                // 0c. Voice/text screen vision trigger ("mira mi pantalla" / "look at my screen")
+                if (AiTextUtilities.IsScreenVisionPrompt(originalPrompt, cfg.AiWakeWord))
+                    return await AskWithScreenVisionAsync(originalPrompt, speakOverride, streamToUi, cancelPrevious: false, isHandsFree: isHandsFree, externalCt: ct).ConfigureAwait(false);
+            }
+
+            // If the user asks about GalNet and articles have not been fetched yet, load them on the fly
+            if (_galnetService.Articles.Count == 0 &&
+                (originalPrompt.Contains("galnet", StringComparison.OrdinalIgnoreCase) ||
+                 originalPrompt.Contains("notic", StringComparison.OrdinalIgnoreCase) ||
+                 originalPrompt.Contains("news", StringComparison.OrdinalIgnoreCase)))
+            {
+                await _galnetService.RefreshAsync(cfg.InterfaceLanguage, ct).ConfigureAwait(false);
+            }
+
+            // If the user asks about station history / Galpedia while docked, resolve on the fly (blocked if HideLocation active)
+            bool hideLocDesktop = StreamerPrivacy?.GetSettingsSnapshot() is { } psGal &&
+                StreamerPrivacyService.ShouldRedact(psGal, "desktop") && psGal.HideLocation;
+            string? stationName = hideLocDesktop ? null : _fileWatcher.State.StationName;
+            if (cfg.EnableGalpedia && Galpedia is not null &&
+                !string.IsNullOrWhiteSpace(stationName) &&
+                (originalPrompt.Contains("galpedia", StringComparison.OrdinalIgnoreCase) ||
+                 originalPrompt.Contains("historia", StringComparison.OrdinalIgnoreCase) ||
+                 originalPrompt.Contains("history", StringComparison.OrdinalIgnoreCase) ||
+                 originalPrompt.Contains("quien era", StringComparison.OrdinalIgnoreCase) ||
+                 originalPrompt.Contains("quién era", StringComparison.OrdinalIgnoreCase) ||
+                 originalPrompt.Contains("named after", StringComparison.OrdinalIgnoreCase)))
+            {
+                var gEntry = await Galpedia.LookupStationAsync(stationName, cfg.InterfaceLanguage, ct).ConfigureAwait(false);
+                if (gEntry.Found)
+                {
+                    string safeSummary = AiTextUtilities.StripInternalTags(gEntry.Summary);
+                    effectivePrompt = $"{originalPrompt}\n\n[GALPEDIA ({gEntry.Source}) — {gEntry.Title} ({gEntry.Subtitle}): {safeSummary}]";
                 }
             }
-
-            // 0b-bis. Specialized Screen Vision triggers (Mission Board & Pioneer/Bartender scanner)
-            if (SpecializedVision is not null && AiTextUtilities.IsMissionBoardVisionPrompt(originalPrompt, cfg.AiWakeWord))
-            {
-                var (okScan, summary, _) = await SpecializedVision.ScanMissionBoardAsync(speakSummary: speakOverride, ct: ct).ConfigureAwait(false);
-                return (okScan, RedactForDisplayIfPrivacyActive(summary));
-            }
-            if (SpecializedVision is not null && AiTextUtilities.IsPioneerVisionPrompt(originalPrompt, cfg.AiWakeWord))
-            {
-                var (okShop, summary, _) = await SpecializedVision.ScanPioneerOrBartenderAsync(speakSummary: speakOverride, ct: ct).ConfigureAwait(false);
-                return (okShop, RedactForDisplayIfPrivacyActive(summary));
-            }
-
-            // 0c. Voice/text screen vision trigger ("mira mi pantalla" / "look at my screen")
-            if (AiTextUtilities.IsScreenVisionPrompt(originalPrompt, cfg.AiWakeWord))
-                return await AskWithScreenVisionAsync(originalPrompt, speakOverride, streamToUi, cancelPrevious: false, isHandsFree: isHandsFree, externalCt: ct).ConfigureAwait(false);
         }
-
-        string effectivePrompt = originalPrompt;
-        // If the user asks about GalNet and articles have not been fetched yet, load them on the fly
-        if (_galnetService.Articles.Count == 0 &&
-            (originalPrompt.Contains("galnet", StringComparison.OrdinalIgnoreCase) ||
-             originalPrompt.Contains("notic", StringComparison.OrdinalIgnoreCase) ||
-             originalPrompt.Contains("news", StringComparison.OrdinalIgnoreCase)))
+        catch (OperationCanceledException)
         {
-            await _galnetService.RefreshAsync(cfg.InterfaceLanguage, ct).ConfigureAwait(false);
-        }
-
-        // If the user asks about station history / Galpedia while docked, resolve on the fly
-        string? stationName = _fileWatcher.State.StationName;
-        if (cfg.EnableGalpedia && Galpedia is not null &&
-            !string.IsNullOrWhiteSpace(stationName) &&
-            (originalPrompt.Contains("galpedia", StringComparison.OrdinalIgnoreCase) ||
-             originalPrompt.Contains("historia", StringComparison.OrdinalIgnoreCase) ||
-             originalPrompt.Contains("history", StringComparison.OrdinalIgnoreCase) ||
-             originalPrompt.Contains("quien era", StringComparison.OrdinalIgnoreCase) ||
-             originalPrompt.Contains("quién era", StringComparison.OrdinalIgnoreCase) ||
-             originalPrompt.Contains("named after", StringComparison.OrdinalIgnoreCase)))
-        {
-            var gEntry = await Galpedia.LookupStationAsync(stationName, cfg.InterfaceLanguage, ct).ConfigureAwait(false);
-            if (gEntry.Found)
-            {
-                string safeSummary = AiTextUtilities.StripInternalTags(gEntry.Summary);
-                effectivePrompt = $"{originalPrompt}\n\n[GALPEDIA ({gEntry.Source}) — {gEntry.Title} ({gEntry.Subtitle}): {safeSummary}]";
-            }
+            return (false, "");
         }
 
         try
@@ -1314,7 +1433,8 @@ public sealed partial class AiCopilotService : IDisposable
                 cfg.InterfaceLanguage,
                 speakEnabled: speakOverride && cfg.AiSpeakReplies,
                 onTextChunk: streamToUi ? chunk => InvokeSafe(CopilotStreamChunk, RedactForDisplayIfPrivacyActive(chunk), nameof(CopilotStreamChunk)) : null,
-                onFirstToken: () => { if (LastFirstTokenLatencyMs == 0) LastFirstTokenLatencyMs = sw.ElapsedMilliseconds; });
+                onFirstToken: () => { if (LastFirstTokenLatencyMs == 0) LastFirstTokenLatencyMs = sw.ElapsedMilliseconds; },
+                speechSanitizer: RedactForTtsBeforeNormalize);
 
             RecordLlmTurn();
             var (success, reply) = await _providerClient.SendTextRequestAsync(cfg, systemPrompt, messages, thinkingBudget, streamSpeaker, ct, maxTokens).ConfigureAwait(false);
@@ -1334,7 +1454,8 @@ public sealed partial class AiCopilotService : IDisposable
                     _speechService,
                     cfg.InterfaceLanguage,
                     speakEnabled: speakOverride && cfg.AiSpeakReplies,
-                    onTextChunk: streamToUi ? chunk => InvokeSafe(CopilotStreamChunk, RedactForDisplayIfPrivacyActive(chunk), nameof(CopilotStreamChunk)) : null);
+                    onTextChunk: streamToUi ? chunk => InvokeSafe(CopilotStreamChunk, RedactForDisplayIfPrivacyActive(chunk), nameof(CopilotStreamChunk)) : null,
+                    speechSanitizer: RedactForTtsBeforeNormalize);
                 rawReply = await _queryExecutor.ResolveQueriesAndFollowUpAsync(cfg, systemPrompt, messages, rawReply, streamSpeaker, ct, maxTokens).ConfigureAwait(false);
                 if (ct.IsCancellationRequested)
                     return (false, "");
@@ -1386,7 +1507,7 @@ public sealed partial class AiCopilotService : IDisposable
         var issues = new List<string>();
         var okNotes = new List<string>();
 
-        if (s.FuelMax > 0)
+        if (double.IsFinite(s.FuelMax) && s.FuelMax > 0 && double.IsFinite(s.FuelMain))
         {
             double pct = (s.FuelMain / s.FuelMax) * 100.0;
             if (pct < 50) issues.Add($"Combustible bajo ({pct:0}%)");
@@ -1436,7 +1557,7 @@ public sealed partial class AiCopilotService : IDisposable
         sb.AppendLine("Resume de forma breve y clara en 4 o 5 viñetas (estilo boletín de a bordo COVAS) estas últimas noticias de GalNet:");
         foreach (var a in articles.Take(6))
         {
-            string excerpt = a.Body.Length > 360 ? a.Body[..360] + "..." : a.Body;
+            string excerpt = AiTextUtilities.Truncate(a.Body, 360);
             sb.AppendLine($"- [{a.DateDisplay}] {a.Title}: {excerpt}");
         }
 
@@ -1587,7 +1708,8 @@ public sealed partial class AiCopilotService : IDisposable
                 if (!explicitProposalCmd)
                     return (true, "", "");
             }
-            InvokeSafe(VoiceTranscriptReady, RedactForDisplayIfPrivacyActive(wTranscript), nameof(VoiceTranscriptReady));
+            string safeWTranscript = RedactForDisplayIfPrivacyActive(wTranscript);
+            InvokeSafe(VoiceTranscriptReady, safeWTranscript, nameof(VoiceTranscriptReady));
             var (wChatOk, wChatReply) = await AskAsync(
                 wTranscript,
                 speakOverride: true,
@@ -1596,7 +1718,7 @@ public sealed partial class AiCopilotService : IDisposable
                 isHandsFree: isHandsFree).ConfigureAwait(false);
             if (wChatOk && isHandsFree && cfg.AiRequireWakeWord && cfg.AiWakeWordFollowUpEnabled)
                 Volatile.Write(ref _wakeWordFollowUpUntilUtcTicks, DateTimeOffset.UtcNow.AddSeconds(followUpSeconds).UtcTicks);
-            return (wChatOk, wTranscript, wChatReply);
+            return (wChatOk, safeWTranscript, wChatReply);
         }
 
         // 1. Gemini: direct multimodal WAV audio with SSE sentence-by-sentence TTS streaming + multi-turn history
@@ -1631,8 +1753,6 @@ public sealed partial class AiCopilotService : IDisposable
                 ct.ThrowIfCancellationRequested();
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 LastFirstTokenLatencyMs = 0;
-                LastThinkingUsed = string.Equals(cfg.AiThinkingMode, "yes", StringComparison.OrdinalIgnoreCase) &&
-                    AiTextUtilities.SupportsGeminiThinking(cfg.AiGeminiModel);
 
                 List<(string Role, string Content)> recentHistory;
                 lock (_historyLock)
@@ -1643,7 +1763,8 @@ public sealed partial class AiCopilotService : IDisposable
                     cfg.InterfaceLanguage,
                     speakEnabled: cfg.AiSpeakReplies,
                     onTextChunk: chunk => InvokeSafe(CopilotStreamChunk, RedactForDisplayIfPrivacyActive(chunk), nameof(CopilotStreamChunk)),
-                    onFirstToken: () => { if (LastFirstTokenLatencyMs == 0) LastFirstTokenLatencyMs = sw.ElapsedMilliseconds; });
+                    onFirstToken: () => { if (LastFirstTokenLatencyMs == 0) LastFirstTokenLatencyMs = sw.ElapsedMilliseconds; },
+                    speechSanitizer: RedactForTtsBeforeNormalize);
 
                 // When wake-word gating is enabled, buffer the reply before streaming TTS/UI so non-matching speech is never spoken or shown.
                 var activeStreamSpeaker = requireWake ? null : streamSpeaker;
@@ -1680,9 +1801,10 @@ public sealed partial class AiCopilotService : IDisposable
                 bool hasSilence = false;
                 foreach (Match ctrlMatch in AiTextUtilities.ControlTagRegex().Matches(reply))
                 {
-                    if (ctrlMatch.Value.Contains("IGNORE", StringComparison.OrdinalIgnoreCase))
+                    ReadOnlySpan<char> tagInner = ctrlMatch.Value.AsSpan().TrimStart('[').Trim();
+                    if (tagInner.StartsWith("IGNORE", StringComparison.OrdinalIgnoreCase))
                         hasIgnore = true;
-                    if (ctrlMatch.Value.Contains("SILENCE", StringComparison.OrdinalIgnoreCase))
+                    else if (tagInner.StartsWith("SILENCE", StringComparison.OrdinalIgnoreCase))
                         hasSilence = true;
                 }
                 if (hasSilence)
@@ -1691,7 +1813,7 @@ public sealed partial class AiCopilotService : IDisposable
                     Volatile.Write(ref _wakeWordFollowUpUntilUtcTicks, 0);
                     silenceBargeIn = true;
                 }
-                if (hasIgnore)
+                else if (hasIgnore)
                 {
                     LastResponseLatencyMs = 0;
                     return (true, "", "");
@@ -1790,7 +1912,6 @@ public sealed partial class AiCopilotService : IDisposable
         {
             using var sttScope = CreateRequestScope(cancelPrevious: !isHandsFree);
             var sttCt = sttScope.Token;
-            tOk = false;
             (tOk, transcript) = string.Equals(cfg.AiActiveProvider?.Trim(), "openai", StringComparison.OrdinalIgnoreCase)
                 ? await _providerClient.TranscribeWithWhisperAsync(cfg, wavBytes, sttCt).ConfigureAwait(false)
                 : await Task.Run(() => _providerClient.TranscribeWithWindowsSpeech(wavBytes, cfg.InterfaceLanguage, cfg, sttCt), sttCt).ConfigureAwait(false);
@@ -1819,7 +1940,8 @@ public sealed partial class AiCopilotService : IDisposable
                 return (true, "", "");
         }
 
-        InvokeSafe(VoiceTranscriptReady, RedactForDisplayIfPrivacyActive(transcript), nameof(VoiceTranscriptReady));
+        string safeTranscript = RedactForDisplayIfPrivacyActive(transcript);
+        InvokeSafe(VoiceTranscriptReady, safeTranscript, nameof(VoiceTranscriptReady));
         var (chatOk, chatReply) = await AskAsync(
             transcript,
             speakOverride: true,
@@ -1828,7 +1950,7 @@ public sealed partial class AiCopilotService : IDisposable
             isHandsFree: isHandsFree).ConfigureAwait(false);
         if (chatOk && isHandsFree && cfg.AiRequireWakeWord && cfg.AiWakeWordFollowUpEnabled)
             Volatile.Write(ref _wakeWordFollowUpUntilUtcTicks, DateTimeOffset.UtcNow.AddSeconds(followUpSeconds).UtcTicks);
-        return (chatOk, transcript, chatReply);
+        return (chatOk, safeTranscript, chatReply);
     }
 
     /// <summary>
@@ -1899,6 +2021,7 @@ public sealed partial class AiCopilotService : IDisposable
             ct.ThrowIfCancellationRequested();
             var sw = System.Diagnostics.Stopwatch.StartNew();
             LastFirstTokenLatencyMs = 0;
+            LastThinkingUsed = false;
             var activeProfile = GetActiveCovasProfile();
             int visionMaxTokens = AiTextUtilities.GetVerbosityMaxTokens(cfg, activeProfile.Verbosity);
             string systemPrompt = _promptBuilder.BuildSystemPrompt(cfg, GetEffectiveStateForCopilot(), prompt);
@@ -1907,7 +2030,8 @@ public sealed partial class AiCopilotService : IDisposable
                 cfg.InterfaceLanguage,
                 speakEnabled: speakOverride && cfg.AiSpeakReplies,
                 onTextChunk: streamToUi ? chunk => InvokeSafe(CopilotStreamChunk, RedactForDisplayIfPrivacyActive(chunk), nameof(CopilotStreamChunk)) : null,
-                onFirstToken: () => { if (LastFirstTokenLatencyMs == 0) LastFirstTokenLatencyMs = sw.ElapsedMilliseconds; });
+                onFirstToken: () => { if (LastFirstTokenLatencyMs == 0) LastFirstTokenLatencyMs = sw.ElapsedMilliseconds; },
+                speechSanitizer: RedactForTtsBeforeNormalize);
 
             RecordLlmTurn();
             var (ok, reply) = await _providerClient.SendVisionRequestAsync(cfg, systemPrompt, prompt, jpeg, streamSpeaker, ct, visionMaxTokens).ConfigureAwait(false);
@@ -1926,7 +2050,8 @@ public sealed partial class AiCopilotService : IDisposable
                     _speechService,
                     cfg.InterfaceLanguage,
                     speakEnabled: speakOverride && cfg.AiSpeakReplies,
-                    onTextChunk: streamToUi ? chunk => InvokeSafe(CopilotStreamChunk, RedactForDisplayIfPrivacyActive(chunk), nameof(CopilotStreamChunk)) : null);
+                    onTextChunk: streamToUi ? chunk => InvokeSafe(CopilotStreamChunk, RedactForDisplayIfPrivacyActive(chunk), nameof(CopilotStreamChunk)) : null,
+                    speechSanitizer: RedactForTtsBeforeNormalize);
                 var queryBase = new List<(string, string)> { ("user", prompt) };
                 rawReply = await _queryExecutor.ResolveQueriesAndFollowUpAsync(cfg, systemPrompt, queryBase, rawReply, streamSpeaker, ct, visionMaxTokens).ConfigureAwait(false);
                 if (ct.IsCancellationRequested)
@@ -2053,8 +2178,8 @@ public sealed partial class AiCopilotService : IDisposable
                 return;
             _disposed = true;
             toCancel = _activeRequestCtsSet.ToArray();
-            try { _timerCts.Cancel(); } catch { }
         }
+        try { _timerCts.Cancel(); } catch { }
         foreach (var cts in toCancel)
         {
             try { cts.Cancel(); } catch { }
@@ -2137,13 +2262,19 @@ public sealed partial class AiCopilotService : IDisposable
 
         try
         {
+            RequestScope reqScope;
+            try { reqScope = CreateRequestScope(cancelPrevious: false); }
+            catch (OperationCanceledException) { return (false, ""); }
+
+            using var scopeGuard = reqScope;
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, reqScope.Token);
             var (ok, reply) = await _providerClient.SendTextRequestAsync(
                 cfg,
                 systemPrompt,
                 [("user", text.Trim())],
                 thinkingBudget: 0,
                 streamSpeaker: null,
-                ct: ct,
+                ct: linkedCts.Token,
                 maxTokensOverride: 160).ConfigureAwait(false);
 
             if (!ok || string.IsNullOrWhiteSpace(reply))

@@ -36,7 +36,8 @@ public sealed partial class AlertService
                 planetClass.Contains("Water world", StringComparison.OrdinalIgnoreCase) ||
                 planetClass.Contains("Ammonia world", StringComparison.OrdinalIgnoreCase));
             bool isTerraformable = !string.IsNullOrWhiteSpace(terraform) &&
-                !terraform.Equals("None", StringComparison.OrdinalIgnoreCase);
+                !terraform.Equals("None", StringComparison.OrdinalIgnoreCase) &&
+                !terraform.Equals("Not terraformable", StringComparison.OrdinalIgnoreCase);
 
             if (!wasDiscovered)
             {
@@ -642,9 +643,26 @@ public sealed partial class AlertService
 
     private void EvaluateExplorationAnomalyAlert(GameJournalEvent gameEvent)
     {
-        var cfg = _configService.Current;
-        if (!cfg.EnableAnomalyPredictor)
-            return;
+        bool enabled;
+        string language;
+        AppConfig anomalyCfg;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            enabled = cfg.EnableAnomalyPredictor;
+            if (!enabled)
+                return;
+            language = cfg.InterfaceLanguage;
+            anomalyCfg = new AppConfig
+            {
+                EnableAnomalyPredictor = cfg.EnableAnomalyPredictor,
+                AnomalyHighGravityThresholdG = cfg.AnomalyHighGravityThresholdG,
+                AnomalyEccentricityThreshold = cfg.AnomalyEccentricityThreshold,
+                AnomalyEnableShepherdMoons = cfg.AnomalyEnableShepherdMoons,
+                AnomalyEnableRingGrazing = cfg.AnomalyEnableRingGrazing,
+                AnomalyEnableHeliumRichBoxel = cfg.AnomalyEnableHeliumRichBoxel
+            };
+        }
 
         var data = gameEvent.Data;
         string? bodyName = GetJournalRawText(data, "BodyName");
@@ -660,7 +678,7 @@ public sealed partial class AlertService
         if (body is null)
             return;
 
-        var hits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(body, sysBodies, cfg, cfg.InterfaceLanguage);
+        var hits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(body, sysBodies, anomalyCfg, language);
         var notable = hits.Where(static h =>
             h.IsCritical ||
             h.Code is "giant-ring" or "rare-star" or "shepherd-moon" or "ring-grazing" or "helium-rich-boxel" or "extreme-inclination").ToList();
@@ -687,9 +705,14 @@ public sealed partial class AlertService
 
     private void EvaluateHgeCandidateAlert(GameJournalEvent gameEvent)
     {
-        var cfg = _configService.Current;
-        if (!cfg.EnableAnomalyPredictor || !cfg.AnomalyEnableHgePredictor)
-            return;
+        string language;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            if (!cfg.EnableAnomalyPredictor || !cfg.AnomalyEnableHgePredictor)
+                return;
+            language = cfg.InterfaceLanguage;
+        }
 
         var data = gameEvent.Data;
         string sys = GetJournalRawText(data, "StarSystem") ?? _fileWatcher.State.CurrentSystem;
@@ -704,7 +727,7 @@ public sealed partial class AlertService
         if (data.TryGetProperty("Population", out var popProp) && popProp.ValueKind == JsonValueKind.Number && popProp.TryGetInt64(out long p))
             population = p;
 
-        var hge = ExplorationAnomalyEngine.EvaluateHgeCandidate(allegiance, factionState, population, cfg.InterfaceLanguage);
+        var hge = ExplorationAnomalyEngine.EvaluateHgeCandidate(allegiance, factionState, population, language);
         if (hge is null)
             return;
 

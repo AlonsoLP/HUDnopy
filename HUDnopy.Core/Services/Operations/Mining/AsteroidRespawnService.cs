@@ -44,6 +44,8 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
 
     private string _storagePath;
     private int _currentDropRefinedCount;
+    private bool _currentDropHadCoreCrack;
+    private long _saveVersion;
     private string _lastKnownRingOrBody = "";
     private int _disposed;
 
@@ -84,24 +86,27 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
         string? jsonToAdopt = null;
         lock (_ioLock)
         {
-            List<AsteroidRespawnEntry>? loaded = File.Exists(targetPath) ? ReadFromDisk(targetPath) : null;
+            bool exists = File.Exists(targetPath);
+            List<AsteroidRespawnEntry>? loaded = exists ? ReadFromDisk(targetPath) : null;
             lock (_syncLock)
             {
                 _storagePath = targetPath;
                 _currentDropRefinedCount = 0;
+                _currentDropHadCoreCrack = false;
                 _currentDropMineralCounts.Clear();
                 _lastKnownRingOrBody = "";
+                _saveVersion++;
 
                 if (loaded is not null)
                 {
                     _entries.Clear();
-                    _entries.AddRange(loaded.Take(MaxEntries));
+                    AddSanitizedEntriesLocked(loaded);
                 }
-                else if (isInitialAdoption && _entries.Count > 0)
+                else if (isInitialAdoption && !exists && _entries.Count > 0)
                 {
                     jsonToAdopt = JsonSerializer.Serialize(_entries, JsonOptions);
                 }
-                else if (!isInitialAdoption)
+                else if (!isInitialAdoption && !exists)
                 {
                     _entries.Clear();
                 }
@@ -114,7 +119,7 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
             }
         }
 
-        Changed?.Invoke();
+        PublishChanged();
     }
 
     public AsteroidRespawnEntry MarkRingMined(
@@ -133,11 +138,6 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
         TimeSpan cooldown = normalizedMode == "core" ? CoreCooldown : LaserCooldown;
 
         string system = string.IsNullOrWhiteSpace(state.CurrentSystem) ? "Unknown System" : state.CurrentSystem.Trim();
-        string ring = !string.IsNullOrWhiteSpace(ringOrBody)
-            ? ringOrBody.Trim()
-            : (!string.IsNullOrWhiteSpace(_lastKnownRingOrBody)
-                ? _lastKnownRingOrBody.Trim()
-                : (!string.IsNullOrWhiteSpace(state.BodyName) ? state.BodyName.Trim() : system));
         string mineral = !string.IsNullOrWhiteSpace(hotspotMineral)
             ? hotspotMineral.Trim()
             : (normalizedMode == "core" ? "Core" : "Laser");
@@ -146,9 +146,16 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
         AsteroidRespawnEntry result;
         string jsonToWrite;
         string pathToWrite;
+        long version;
 
         lock (_syncLock)
         {
+            string ring = !string.IsNullOrWhiteSpace(ringOrBody)
+                ? ringOrBody.Trim()
+                : (!string.IsNullOrWhiteSpace(_lastKnownRingOrBody)
+                    ? _lastKnownRingOrBody.Trim()
+                    : (!string.IsNullOrWhiteSpace(state.BodyName) ? state.BodyName.Trim() : system));
+
             int existingIdx = _entries.FindIndex(e =>
                 string.Equals(e.SystemName, system, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(e.RingOrBodyName, ring, StringComparison.OrdinalIgnoreCase) &&
@@ -183,12 +190,13 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
                     _entries.RemoveRange(MaxEntries, _entries.Count - MaxEntries);
             }
 
+            version = ++_saveVersion;
             jsonToWrite = JsonSerializer.Serialize(_entries, JsonOptions);
             pathToWrite = _storagePath;
         }
 
-        WriteToDisk(pathToWrite, jsonToWrite);
-        Changed?.Invoke();
+        WriteToDisk(pathToWrite, version, jsonToWrite);
+        PublishChanged();
         return result;
     }
 
@@ -201,6 +209,7 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
         bool removed = false;
         string? jsonToWrite = null;
         string? pathToWrite = null;
+        long version = 0;
 
         lock (_syncLock)
         {
@@ -208,6 +217,7 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
             if (count > 0)
             {
                 removed = true;
+                version = ++_saveVersion;
                 jsonToWrite = JsonSerializer.Serialize(_entries, JsonOptions);
                 pathToWrite = _storagePath;
             }
@@ -215,8 +225,8 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
 
         if (removed && jsonToWrite is not null && pathToWrite is not null)
         {
-            WriteToDisk(pathToWrite, jsonToWrite);
-            Changed?.Invoke();
+            WriteToDisk(pathToWrite, version, jsonToWrite);
+            PublishChanged();
         }
         return removed;
     }
@@ -230,12 +240,14 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
         int removedCount;
         string? jsonToWrite = null;
         string? pathToWrite = null;
+        long version = 0;
 
         lock (_syncLock)
         {
             removedCount = _entries.RemoveAll(e => e.ReadyAtUtc <= now);
             if (removedCount > 0)
             {
+                version = ++_saveVersion;
                 jsonToWrite = JsonSerializer.Serialize(_entries, JsonOptions);
                 pathToWrite = _storagePath;
             }
@@ -243,13 +255,13 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
 
         if (removedCount > 0 && jsonToWrite is not null && pathToWrite is not null)
         {
-            WriteToDisk(pathToWrite, jsonToWrite);
-            Changed?.Invoke();
+            WriteToDisk(pathToWrite, version, jsonToWrite);
+            PublishChanged();
         }
         return removedCount;
     }
 
-    public AsteroidRespawnSnapshot GetSnapshot(DateTimeOffset? utcNowOverride = null, string? language = null)
+    public AsteroidRespawnSnapshot GetSnapshot(DateTimeOffset? utcNowOverride = null, string? language = null, bool hideSensitiveLocation = false)
     {
         var now = (utcNowOverride ?? DateTimeOffset.UtcNow).ToUniversalTime();
         string lang = !string.IsNullOrWhiteSpace(language) ? language : (_getLanguage?.Invoke() ?? "en-GB");
@@ -270,6 +282,10 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
                 Array.Empty<AsteroidRespawnRow>());
         }
 
+        string readyLabel = ops.TryGetValue("asteroidRespawnReadyLabel", out var readyLbl) ? readyLbl : "READY";
+        string coreLabel = ops.TryGetValue("asteroidRespawnModeCore", out var cLbl) ? cLbl : "Core (6d)";
+        string laserLabel = ops.TryGetValue("asteroidRespawnModeLaser", out var lLbl) ? lLbl : "Laser (2h)";
+
         var ordered = copy
             .OrderBy(e => e.ReadyAtUtc <= now ? 1 : 0)
             .ThenBy(e => e.ReadyAtUtc <= now ? DateTimeOffset.MaxValue : e.ReadyAtUtc)
@@ -278,21 +294,15 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
             {
                 bool isReady = e.ReadyAtUtc <= now;
                 TimeSpan remaining = isReady ? TimeSpan.Zero : e.ReadyAtUtc - now;
-                string remDisplay = isReady
-                    ? (ops.TryGetValue("asteroidRespawnReadyLabel", out var readyLbl) ? readyLbl : "READY")
-                    : FormatRemaining(remaining);
-                string modeBadge = e.Mode == "core"
-                    ? (ops.TryGetValue("asteroidRespawnModeCore", out var cLbl) ? cLbl : "Core (6d)")
-                    : (ops.TryGetValue("asteroidRespawnModeLaser", out var lLbl) ? lLbl : "Laser (2h)");
-                string statusBadge = isReady
-                    ? (ops.TryGetValue("asteroidRespawnReadyLabel", out var rLbl) ? rLbl : "READY")
-                    : remDisplay;
+                string remDisplay = isReady ? readyLabel : FormatRemaining(remaining);
+                string modeBadge = e.Mode == "core" ? coreLabel : laserLabel;
+                string statusBadge = isReady ? readyLabel : remDisplay;
                 string readyUtc = e.ReadyAtUtc.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture);
 
                 return new AsteroidRespawnRow(
                     e.Id,
-                    e.SystemName,
-                    e.RingOrBodyName,
+                    hideSensitiveLocation ? StreamerPrivacyService.RedactedTag : e.SystemName,
+                    hideSensitiveLocation ? StreamerPrivacyService.RedactedTag : e.RingOrBodyName,
                     e.HotspotMineral,
                     e.Mode,
                     modeBadge,
@@ -302,7 +312,7 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
                     remDisplay,
                     isReady,
                     statusBadge,
-                    e.Notes);
+                    hideSensitiveLocation ? "" : e.Notes);
             })
             .ToList();
 
@@ -330,7 +340,9 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
         string evt = ev.EventType;
         var ts = ev.Timestamp == default ? DateTimeOffset.UtcNow : ev.Timestamp.ToUniversalTime();
 
-        if (evt is "SupercruiseExit" or "Location" or "ApproachBody")
+        if (string.Equals(evt, "SupercruiseExit", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(evt, "Location", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(evt, "ApproachBody", StringComparison.OrdinalIgnoreCase))
         {
             string? body = JsonElementExtensions.GetStr(ev.Data, "Body");
             if (!string.IsNullOrWhiteSpace(body))
@@ -361,40 +373,57 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
             string? bodyName = JsonElementExtensions.GetStr(ev.Data, "Body");
             lock (_syncLock)
             {
+                _currentDropHadCoreCrack = true;
                 topMineral = _currentDropMineralCounts.OrderByDescending(kv => kv.Value).Select(kv => kv.Key).FirstOrDefault();
                 if (string.IsNullOrWhiteSpace(bodyName))
                     bodyName = _lastKnownRingOrBody;
             }
-            MarkRingMined("core", bodyName, topMineral ?? "Core", "Auto (AsteroidCracked)", ts);
+            try { MarkRingMined("core", bodyName, topMineral ?? "Core", "Auto (AsteroidCracked)", ts); }
+            catch (ObjectDisposedException) { }
             return;
         }
 
         if (string.Equals(evt, "SupercruiseEntry", StringComparison.OrdinalIgnoreCase))
         {
             int refinedCount;
+            bool hadCoreCrack;
             string? topMineral;
             string? ringBody;
             lock (_syncLock)
             {
                 refinedCount = _currentDropRefinedCount;
+                hadCoreCrack = _currentDropHadCoreCrack;
                 topMineral = _currentDropMineralCounts.OrderByDescending(kv => kv.Value).Select(kv => kv.Key).FirstOrDefault();
                 ringBody = _lastKnownRingOrBody;
                 _currentDropRefinedCount = 0;
+                _currentDropHadCoreCrack = false;
                 _currentDropMineralCounts.Clear();
             }
 
-            if (refinedCount > 0)
-                MarkRingMined("laser", ringBody, topMineral ?? "Laser", $"Auto ({refinedCount}t)", ts);
+            if (refinedCount > 0 && !hadCoreCrack)
+            {
+                try
+                {
+                    string autoNote = string.Create(CultureInfo.InvariantCulture, $"Auto ({refinedCount}t)");
+                    MarkRingMined("laser", ringBody, topMineral ?? "Laser", autoNote, ts);
+                }
+                catch (ObjectDisposedException) { }
+            }
             return;
         }
 
-        if (evt is "FSDJump" or "Docked" or "Died")
+        if (string.Equals(evt, "FSDJump", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(evt, "CarrierJump", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(evt, "Docked", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(evt, "Died", StringComparison.OrdinalIgnoreCase))
         {
             lock (_syncLock)
             {
                 _currentDropRefinedCount = 0;
+                _currentDropHadCoreCrack = false;
                 _currentDropMineralCounts.Clear();
-                if (evt == "FSDJump")
+                if (string.Equals(evt, "FSDJump", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(evt, "CarrierJump", StringComparison.OrdinalIgnoreCase))
                     _lastKnownRingOrBody = "";
             }
         }
@@ -408,10 +437,27 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
         if (ts <= TimeSpan.Zero)
             return "READY";
         if (ts.TotalDays >= 1.0)
-            return $"{(int)ts.TotalDays}d {ts.Hours}h";
+            return string.Create(CultureInfo.InvariantCulture, $"{(int)ts.TotalDays}d {ts.Hours}h");
         if (ts.TotalHours >= 1.0)
-            return $"{(int)ts.TotalHours}h {ts.Minutes:D2}m";
-        return $"{Math.Max(1, (int)Math.Ceiling(ts.TotalMinutes))}m";
+            return string.Create(CultureInfo.InvariantCulture, $"{(int)ts.TotalHours}h {ts.Minutes:D2}m");
+        return string.Create(CultureInfo.InvariantCulture, $"{Math.Max(1, (int)Math.Ceiling(ts.TotalMinutes))}m");
+    }
+
+    private void AddSanitizedEntriesLocked(List<AsteroidRespawnEntry> loaded)
+    {
+        foreach (var e in loaded)
+        {
+            if (e is null || _entries.Count >= MaxEntries)
+                continue;
+            string mode = NormalizeMode(e.Mode);
+            string id = string.IsNullOrWhiteSpace(e.Id) ? Guid.NewGuid().ToString("N")[..12] : e.Id.Trim();
+            string sys = string.IsNullOrWhiteSpace(e.SystemName) ? "Unknown System" : e.SystemName.Trim();
+            string ring = string.IsNullOrWhiteSpace(e.RingOrBodyName) ? sys : e.RingOrBodyName.Trim();
+            string mineral = string.IsNullOrWhiteSpace(e.HotspotMineral) ? (mode == "core" ? "Core" : "Laser") : e.HotspotMineral.Trim();
+            DateTimeOffset mined = e.MinedAtUtc == default ? DateTimeOffset.UtcNow : e.MinedAtUtc.ToUniversalTime();
+            DateTimeOffset ready = e.ReadyAtUtc == default ? mined + (mode == "core" ? CoreCooldown : LaserCooldown) : e.ReadyAtUtc.ToUniversalTime();
+            _entries.Add(new AsteroidRespawnEntry(id, sys, ring, mineral, mode, mined, ready, e.Notes ?? ""));
+        }
     }
 
     private void LoadFromDisk()
@@ -425,7 +471,7 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
         lock (_syncLock)
         {
             _entries.Clear();
-            _entries.AddRange(loaded.Take(MaxEntries));
+            AddSanitizedEntriesLocked(loaded);
         }
     }
 
@@ -451,10 +497,15 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
         }
     }
 
-    private void WriteToDisk(string path, string json)
+    private void WriteToDisk(string path, long version, string json)
     {
         lock (_ioLock)
         {
+            lock (_syncLock)
+            {
+                if (!string.Equals(_storagePath, path, StringComparison.OrdinalIgnoreCase) || version != _saveVersion)
+                    return;
+            }
             try
             {
                 JournalEventHelpers.AtomicWriteUtf8File(path, json);
@@ -463,6 +514,17 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
             {
                 AppDiagnosticsLogger.Warn("AsteroidRespawn", $"Failed saving '{path}': {ex.Message}");
             }
+        }
+    }
+
+    private void PublishChanged()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        foreach (var handler in Delegate.EnumerateInvocationList(Changed))
+        {
+            try { handler(); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("AsteroidRespawn", $"Changed subscriber failed: {ex.Message}"); }
         }
     }
 

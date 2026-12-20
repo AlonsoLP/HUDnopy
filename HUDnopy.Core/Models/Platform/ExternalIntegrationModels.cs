@@ -133,8 +133,9 @@ public sealed class EliteBgsFactionWatchItem
     public string DataSource { get; set; } = "EliteBGS";
     public DateTimeOffset UpdatedAtUtc { get; set; }
 
-    public string InfluenceDisplay => $"{InfluencePercent:0.0}%";
-    public double? InfluenceDeltaPercent => PreviousInfluencePercent.HasValue
+    public string InfluenceDisplay => double.IsFinite(InfluencePercent) ? $"{InfluencePercent:0.0}%" : "—";
+    public double? InfluenceDeltaPercent => PreviousInfluencePercent.HasValue &&
+        double.IsFinite(InfluencePercent) && double.IsFinite(PreviousInfluencePercent.Value)
         ? Math.Round(InfluencePercent - PreviousInfluencePercent.Value, 1)
         : null;
     public string InfluenceDeltaDisplay => InfluenceDeltaPercent.HasValue
@@ -149,12 +150,12 @@ public sealed class EliteBgsFactionWatchItem
             : State;
 
     public bool HasConflict =>
-        State.Contains("War", StringComparison.OrdinalIgnoreCase) ||
-        State.Contains("Election", StringComparison.OrdinalIgnoreCase) ||
-        ActiveStates.Contains("War", StringComparison.OrdinalIgnoreCase) ||
-        ActiveStates.Contains("Election", StringComparison.OrdinalIgnoreCase) ||
-        PendingStates.Contains("War", StringComparison.OrdinalIgnoreCase) ||
-        PendingStates.Contains("Election", StringComparison.OrdinalIgnoreCase);
+        State?.Contains("War", StringComparison.OrdinalIgnoreCase) == true ||
+        State?.Contains("Election", StringComparison.OrdinalIgnoreCase) == true ||
+        ActiveStates?.Contains("War", StringComparison.OrdinalIgnoreCase) == true ||
+        ActiveStates?.Contains("Election", StringComparison.OrdinalIgnoreCase) == true ||
+        PendingStates?.Contains("War", StringComparison.OrdinalIgnoreCase) == true ||
+        PendingStates?.Contains("Election", StringComparison.OrdinalIgnoreCase) == true;
 
     internal EliteBgsFactionWatchItem Snapshot() => (EliteBgsFactionWatchItem)MemberwiseClone();
 }
@@ -189,7 +190,9 @@ public sealed record ArdentMarketOfferItem(
     string MaxLandingPad,
     string UpdatedDisplay)
 {
-    public string DistanceDisplay => $"{DistanceLy.ToString("0.0", CultureInfo.InvariantCulture)} LY";
+    public string DistanceDisplay => double.IsFinite(DistanceLy)
+        ? $"{DistanceLy.ToString("0.0", CultureInfo.InvariantCulture)} LY"
+        : "—";
     public string PriceDisplay => $"{Price:N0} CR";
     public string QuantityDisplay => $"{Quantity:N0}";
 }
@@ -208,7 +211,9 @@ public sealed record DssaCarrierItem(
     double Y,
     double Z)
 {
-    public string DistanceDisplay => $"{DistanceLy.ToString("0.0", CultureInfo.InvariantCulture)} LY";
+    public string DistanceDisplay => double.IsFinite(DistanceLy)
+        ? $"{DistanceLy.ToString("0.0", CultureInfo.InvariantCulture)} LY"
+        : "—";
 }
 
 /// <summary>
@@ -223,8 +228,12 @@ public sealed record SpanshBodySearchItem(
     bool IsLandable,
     string MaterialsSummary)
 {
-    public string DistanceDisplay => $"{DistanceLy.ToString("0.0", CultureInfo.InvariantCulture)} LY";
-    public string GravityDisplay => GravityG.HasValue ? $"{GravityG.Value.ToString("0.00", CultureInfo.InvariantCulture)} G" : "—";
+    public string DistanceDisplay => double.IsFinite(DistanceLy)
+        ? $"{DistanceLy.ToString("0.0", CultureInfo.InvariantCulture)} LY"
+        : "—";
+    public string GravityDisplay => GravityG.HasValue && double.IsFinite(GravityG.Value)
+        ? $"{GravityG.Value.ToString("0.00", CultureInfo.InvariantCulture)} G"
+        : "—";
 }
 
 /// <summary>
@@ -237,7 +246,9 @@ public sealed record SpanshCarrierSearchItem(
     string ServicesSummary,
     string UpdatedDisplay)
 {
-    public string DistanceDisplay => $"{DistanceLy.ToString("0.0", CultureInfo.InvariantCulture)} LY";
+    public string DistanceDisplay => double.IsFinite(DistanceLy)
+        ? $"{DistanceLy.ToString("0.0", CultureInfo.InvariantCulture)} LY"
+        : "—";
 }
 
 /// <summary>

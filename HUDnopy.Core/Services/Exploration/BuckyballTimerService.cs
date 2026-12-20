@@ -29,6 +29,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
 {
     public const string FileName = "buckyball-records.json";
     public const int MaxSplitsPerRun = 200;
+    private const long MaxPersistedBytes = 2 * 1024 * 1024;
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
@@ -93,9 +94,13 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
         string? jsonToAdopt = null;
         lock (_ioLock)
         {
-            List<DockingPersonalBest>? loaded = File.Exists(targetPath) ? ReadFromDisk(targetPath) : null;
+            bool targetExists = File.Exists(targetPath);
+            List<DockingPersonalBest>? loaded = targetExists ? ReadFromDiskLocked(targetPath) : null;
             lock (_syncLock)
             {
+                if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                    return;
+
                 _storagePath = targetPath;
                 if (loaded is not null)
                 {
@@ -106,7 +111,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                 {
                     jsonToAdopt = JsonSerializer.Serialize(_personalBests, JsonOptions);
                 }
-                else if (!isInitialAdoption)
+                else
                 {
                     _personalBests.Clear();
                 }
@@ -193,9 +198,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
             lastPb = _lastDockingWasNewPb;
             stationTarget = _activeStationTarget;
             splitsCopy = _splits.ToList();
-            pbsCopy = _personalBests
-                .OrderBy(static p => p.BestDockingSeconds)
-                .ToList();
+            pbsCopy = _personalBests.ToList();
 
             if (_runStartedUtc.HasValue)
             {
@@ -217,6 +220,8 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                 currentDocking = _lastDockingSeconds.Value;
             }
         }
+
+        pbsCopy.Sort(static (a, b) => a.BestDockingSeconds.CompareTo(b.BestDockingSeconds));
 
         if (hideSensitiveLocation)
         {
@@ -281,25 +286,25 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
 
         foreach (var sp in snap.CurrentSplits)
         {
-            sb.Append(CsvCell("Split")).Append(',')
-              .Append(CsvCell(sp.JumpIndex.ToString(CultureInfo.InvariantCulture))).Append(',')
-              .Append(CsvCell(sp.SystemName)).Append(',')
-              .Append(CsvCell(sp.StarClass)).Append(',')
-              .Append(CsvCell(sp.SplitSeconds.ToString("0.0", CultureInfo.InvariantCulture))).Append(',')
-              .Append(CsvCell(sp.ElapsedSeconds.ToString("0.0", CultureInfo.InvariantCulture))).Append(',')
-              .Append(CsvCell(sp.TimestampUtc.ToString("O", CultureInfo.InvariantCulture)))
+            sb.Append(JournalEventHelpers.EscapeCsvCell("Split")).Append(',')
+              .Append(JournalEventHelpers.EscapeCsvCell(sp.JumpIndex.ToString(CultureInfo.InvariantCulture))).Append(',')
+              .Append(JournalEventHelpers.EscapeCsvCell(sp.SystemName)).Append(',')
+              .Append(JournalEventHelpers.EscapeCsvCell(sp.StarClass)).Append(',')
+              .Append(JournalEventHelpers.EscapeCsvCell(sp.SplitSeconds.ToString("0.0", CultureInfo.InvariantCulture))).Append(',')
+              .Append(JournalEventHelpers.EscapeCsvCell(sp.ElapsedSeconds.ToString("0.0", CultureInfo.InvariantCulture))).Append(',')
+              .Append(JournalEventHelpers.EscapeCsvCell(sp.TimestampUtc.ToString("O", CultureInfo.InvariantCulture)))
               .AppendLine();
         }
 
         foreach (var pb in snap.PersonalBests)
         {
-            sb.Append(CsvCell("DockingPB")).Append(',')
-              .Append(CsvCell(pb.ShipType)).Append(',')
-              .Append(CsvCell(pb.StationType)).Append(',')
-              .Append(CsvCell(pb.BestStationName)).Append(',')
-              .Append(CsvCell(pb.BestDockingSeconds.ToString("0.0", CultureInfo.InvariantCulture))).Append(',')
-              .Append(CsvCell(pb.BestSystemName)).Append(',')
-              .Append(CsvCell(pb.AchievedUtc.ToString("O", CultureInfo.InvariantCulture)))
+            sb.Append(JournalEventHelpers.EscapeCsvCell("DockingPB")).Append(',')
+              .Append(JournalEventHelpers.EscapeCsvCell(pb.ShipType)).Append(',')
+              .Append(JournalEventHelpers.EscapeCsvCell(pb.StationType)).Append(',')
+              .Append(JournalEventHelpers.EscapeCsvCell(pb.BestStationName)).Append(',')
+              .Append(JournalEventHelpers.EscapeCsvCell(pb.BestDockingSeconds.ToString("0.0", CultureInfo.InvariantCulture))).Append(',')
+              .Append(JournalEventHelpers.EscapeCsvCell(pb.BestSystemName)).Append(',')
+              .Append(JournalEventHelpers.EscapeCsvCell(pb.AchievedUtc.ToString("O", CultureInfo.InvariantCulture)))
               .AppendLine();
         }
 
@@ -313,8 +318,6 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
 
         ShipState state = _fileWatcher.State;
         bool updated = false;
-        string? pathToWrite = null;
-        string? jsonToWrite = null;
 
         switch (ev.EventType)
         {
@@ -366,8 +369,10 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                     if (_splits.Count > MaxSplitsPerRun)
                         _splits.RemoveRange(0, _splits.Count - MaxSplitsPerRun);
 
-                    _lastJumpUtc = ev.Timestamp;
-                    _lastRecordedTimestampUtc = ev.Timestamp;
+                    if (!_lastJumpUtc.HasValue || ev.Timestamp > _lastJumpUtc.Value)
+                        _lastJumpUtc = ev.Timestamp;
+                    if (!_lastRecordedTimestampUtc.HasValue || ev.Timestamp > _lastRecordedTimestampUtc.Value)
+                        _lastRecordedTimestampUtc = ev.Timestamp;
                     updated = true;
                 }
                 break;
@@ -383,7 +388,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                     _activeStationTarget = stationName;
                     _activeStationType = stationType;
                     _lastDockingWasNewPb = false;
-                    if (_runActive)
+                    if (_runActive && (!_lastRecordedTimestampUtc.HasValue || ev.Timestamp > _lastRecordedTimestampUtc.Value))
                         _lastRecordedTimestampUtc = ev.Timestamp;
                     updated = true;
                 }
@@ -412,6 +417,8 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                 string shipType = string.IsNullOrWhiteSpace(state.ShipType) ? "Unknown Ship" : state.ShipType.Trim();
                 bool persistPb = false;
 
+                string? pathToWrite = null;
+                string? jsonToWrite = null;
                 lock (_ioLock)
                 {
                     lock (_syncLock)
@@ -424,26 +431,34 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
 
                         if (_dockingTimerActive && _dockingStartedUtc.HasValue)
                         {
-                            double dockSeconds = Math.Round(Math.Max(0.1, (ev.Timestamp - _dockingStartedUtc.Value).TotalSeconds), 1);
-                            _lastDockingSeconds = dockSeconds;
-
-                            int existingIdx = _personalBests.FindIndex(p =>
-                                string.Equals(p.ShipType, shipType, StringComparison.OrdinalIgnoreCase) &&
-                                string.Equals(p.StationType, stationType, StringComparison.OrdinalIgnoreCase));
-
-                            if (existingIdx < 0)
+                            double rawSeconds = (ev.Timestamp - _dockingStartedUtc.Value).TotalSeconds;
+                            if (double.IsFinite(rawSeconds) && rawSeconds > 0.0)
                             {
-                                _personalBests.Add(new DockingPersonalBest(
-                                    shipType, stationType, stationName, sysName, dockSeconds, ev.Timestamp));
-                                _lastDockingWasNewPb = true;
-                                persistPb = true;
-                            }
-                            else if (dockSeconds < _personalBests[existingIdx].BestDockingSeconds)
-                            {
-                                _personalBests[existingIdx] = new DockingPersonalBest(
-                                    shipType, stationType, stationName, sysName, dockSeconds, ev.Timestamp);
-                                _lastDockingWasNewPb = true;
-                                persistPb = true;
+                                double dockSeconds = Math.Round(Math.Max(0.1, rawSeconds), 1);
+                                _lastDockingSeconds = dockSeconds;
+
+                                int existingIdx = _personalBests.FindIndex(p =>
+                                    string.Equals(p.ShipType, shipType, StringComparison.OrdinalIgnoreCase) &&
+                                    string.Equals(p.StationType, stationType, StringComparison.OrdinalIgnoreCase));
+
+                                if (existingIdx < 0)
+                                {
+                                    _personalBests.Add(new DockingPersonalBest(
+                                        shipType, stationType, stationName, sysName, dockSeconds, ev.Timestamp));
+                                    _lastDockingWasNewPb = true;
+                                    persistPb = true;
+                                }
+                                else if (dockSeconds < _personalBests[existingIdx].BestDockingSeconds)
+                                {
+                                    _personalBests[existingIdx] = new DockingPersonalBest(
+                                        shipType, stationType, stationName, sysName, dockSeconds, ev.Timestamp);
+                                    _lastDockingWasNewPb = true;
+                                    persistPb = true;
+                                }
+                                else
+                                {
+                                    _lastDockingWasNewPb = false;
+                                }
                             }
                             else
                             {
@@ -455,7 +470,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                         _dockingStartedUtc = null;
                         _activeStationTarget = stationName;
                         _activeStationType = stationType;
-                        if (_runActive)
+                        if (_runActive && (!_lastRecordedTimestampUtc.HasValue || ev.Timestamp > _lastRecordedTimestampUtc.Value))
                             _lastRecordedTimestampUtc = ev.Timestamp;
                         _runActive = false;
                         updated = true;
@@ -525,7 +540,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
 
     private static List<DockingPersonalBest> SanitizePersonalBests(IEnumerable<DockingPersonalBest> items)
     {
-        var result = new List<DockingPersonalBest>();
+        var byKey = new Dictionary<(string Ship, string Station), DockingPersonalBest>();
         foreach (var p in items)
         {
             if (p is null ||
@@ -537,63 +552,57 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                 continue;
             }
 
-            result.Add(p with
+            var cleaned = p with
             {
                 ShipType = p.ShipType.Trim(),
                 StationType = p.StationType.Trim(),
                 BestStationName = string.IsNullOrWhiteSpace(p.BestStationName) ? "—" : p.BestStationName.Trim(),
                 BestSystemName = string.IsNullOrWhiteSpace(p.BestSystemName) ? "—" : p.BestSystemName.Trim()
-            });
+            };
+            var key = (cleaned.ShipType.ToUpperInvariant(), cleaned.StationType.ToUpperInvariant());
+            if (!byKey.TryGetValue(key, out var existing) || cleaned.BestDockingSeconds < existing.BestDockingSeconds)
+                byKey[key] = cleaned;
         }
-        return result;
-    }
-
-    private static string CsvCell(string? value)
-    {
-        string text = value ?? "";
-        string trimmed = text.TrimStart();
-        if (text.Length > 0 &&
-            (text[0] is '=' or '+' or '-' or '@' or '\t' or '\r' or '\n' ||
-             (trimmed.Length > 0 && trimmed[0] is '=' or '+' or '-' or '@')))
-        {
-            text = "'" + text;
-        }
-        if (text.IndexOfAny([',', '"', '\r', '\n']) >= 0)
-            return $"\"{text.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
-        return text;
+        return byKey.Values.ToList();
     }
 
     private void LoadFromDisk()
     {
-        string path;
-        lock (_syncLock)
-            path = _storagePath;
-        var loaded = ReadFromDisk(path);
-        if (loaded is null)
-            return;
-        lock (_syncLock)
+        lock (_ioLock)
         {
-            _personalBests.Clear();
-            _personalBests.AddRange(SanitizePersonalBests(loaded));
+            string path;
+            lock (_syncLock)
+                path = _storagePath;
+            var loaded = ReadFromDiskLocked(path);
+            if (loaded is null)
+                return;
+            lock (_syncLock)
+            {
+                _personalBests.Clear();
+                _personalBests.AddRange(SanitizePersonalBests(loaded));
+            }
         }
     }
 
-    private List<DockingPersonalBest>? ReadFromDisk(string path)
+    private static List<DockingPersonalBest>? ReadFromDiskLocked(string path)
     {
-        lock (_ioLock)
+        try
         {
-            try
+            if (!File.Exists(path))
+                return null;
+            var fi = new FileInfo(path);
+            if (fi.Length > MaxPersistedBytes)
             {
-                if (!File.Exists(path))
-                    return null;
-                string json = File.ReadAllText(path);
-                return JsonSerializer.Deserialize<List<DockingPersonalBest>>(json, JsonOptions);
-            }
-            catch (Exception ex)
-            {
-                AppDiagnosticsLogger.Warn("BuckyballTimer", $"Failed reading '{path}': {ex.Message}");
+                AppDiagnosticsLogger.Warn("BuckyballTimer", $"Skipping oversized records file '{path}' ({fi.Length} bytes).");
                 return null;
             }
+            string json = File.ReadAllText(path);
+            return JsonSerializer.Deserialize<List<DockingPersonalBest>>(json, JsonOptions);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("BuckyballTimer", $"Failed reading '{path}': {ex.Message}");
+            return null;
         }
     }
 

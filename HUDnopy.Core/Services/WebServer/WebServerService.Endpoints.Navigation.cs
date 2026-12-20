@@ -29,6 +29,12 @@ public partial class WebServerService
     {
             app.MapGet("/api/spansh/nearest", async (HttpContext context) =>
             {
+                var (_, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
+                if (hideLoc)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Hidden by Streamer Privacy mode.", results = Array.Empty<object>() }, camelCase: true);
+                    return;
+                }
                 string serviceKey = context.Request.Query["service"].ToString();
                 var st = _fileWatcher.State;
                 var (ok, results, msg) = await _spanshSystemDataService.SearchNearestServicesAsync(serviceKey, st.CurrentSystem, st.StarPos, context.RequestAborted);
@@ -37,6 +43,12 @@ public partial class WebServerService
 
             app.MapGet("/api/spansh/bodies", async (HttpContext context) =>
             {
+                var (_, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
+                if (hideLoc)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Hidden by Streamer Privacy mode.", results = Array.Empty<object>() }, camelCase: true);
+                    return;
+                }
                 string query = context.Request.Query["query"].ToString();
                 var st = _fileWatcher.State;
                 var (ok, results, msg) = await _spanshSystemDataService.SearchBodiesAsync(query, st.CurrentSystem, st.StarPos, ct: context.RequestAborted);
@@ -45,6 +57,12 @@ public partial class WebServerService
 
             app.MapGet("/api/spansh/carriers", async (HttpContext context) =>
             {
+                var (_, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
+                if (hideLoc)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Hidden by Streamer Privacy mode.", results = Array.Empty<object>() }, camelCase: true);
+                    return;
+                }
                 string service = context.Request.Query["service"].ToString();
                 var st = _fileWatcher.State;
                 var (ok, results, msg) = await _spanshSystemDataService.SearchFleetCarriersAsync(service, st.CurrentSystem, st.StarPos, ct: context.RequestAborted);
@@ -89,7 +107,14 @@ public partial class WebServerService
             {
                 if (_ardentMarket is null)
                 {
-                    await WriteJsonAsync(context, new { success = false, message = "Ardent Market service unavailable.", offers = Array.Empty<object>() });
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { success = false, message = "Ardent Market service unavailable.", offers = Array.Empty<object>() }, camelCase: true);
+                    return;
+                }
+                var (_, _, hideLocArdent, _, _, _, _) = GetWebPrivacyFlags();
+                if (hideLocArdent)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Hidden by Streamer Privacy mode.", offers = Array.Empty<object>() }, camelCase: true);
                     return;
                 }
                 string commodity = context.Request.Query["commodity"].ToString();
@@ -109,7 +134,14 @@ public partial class WebServerService
             {
                 if (_edastroCanonn is null)
                 {
-                    await WriteJsonAsync(context, new { success = false, message = "EDAstro DSSA service unavailable.", carriers = Array.Empty<object>() });
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { success = false, message = "EDAstro DSSA service unavailable.", carriers = Array.Empty<object>() }, camelCase: true);
+                    return;
+                }
+                var (_, _, hideLocDssa, _, _, _, _) = GetWebPrivacyFlags();
+                if (hideLocDssa)
+                {
+                    await WriteJsonAsync(context, new { success = true, message = "Hidden by Streamer Privacy mode.", carriers = Array.Empty<object>() }, camelCase: true);
                     return;
                 }
                 var (ok, carriers, msg) = await _edastroCanonn.GetNearestDssaCarriersAsync(ct: context.RequestAborted);
@@ -137,39 +169,52 @@ public partial class WebServerService
                 }
                 try
                 {
-                    var cfg = _configService.Current;
+                    bool enableCapi, enableBgs, enableEdsm, enableInara, enableDssa, enableDiscord;
+                    string inaraKey, lang;
+                    lock (ConfigService.StateSyncRoot)
+                    {
+                        var cfg = _configService.Current;
+                        enableCapi = cfg.EnableFrontierCapi;
+                        enableBgs = cfg.EnableEliteBgsWatchlist;
+                        enableEdsm = cfg.EnableEdsmSync;
+                        enableInara = cfg.EnableInaraSync;
+                        enableDssa = cfg.EnableEdastroDssa;
+                        enableDiscord = cfg.EnableDiscord;
+                        inaraKey = cfg.InaraApiKey ?? "";
+                        lang = cfg.InterfaceLanguage;
+                    }
                     var s = _fileWatcher.State;
                     var ct = context.RequestAborted;
                     var tasks = new List<Task>();
 
-                    if (cfg.EnableFrontierCapi && _frontierCapi is not null && _frontierCapi.IsConnected)
+                    if (enableCapi && _frontierCapi is not null && _frontierCapi.IsConnected)
                         tasks.Add(_frontierCapi.SyncAllAsync(includeDockedEndpoints: s.Docked, ct: ct));
 
-                    if (cfg.EnableEliteBgsWatchlist && _eliteBgsWatchlist is not null)
+                    if (enableBgs && _eliteBgsWatchlist is not null)
                         tasks.Add(_eliteBgsWatchlist.RefreshAsync(ct));
 
-                    if (cfg.EnableEdsmSync && _communitySync is not null && !string.IsNullOrWhiteSpace(s.CurrentSystem) && s.CurrentSystem != "---")
+                    if (enableEdsm && _communitySync is not null && !string.IsNullOrWhiteSpace(s.CurrentSystem) && s.CurrentSystem != "---")
                     {
                         tasks.Add(_communitySync.FetchEdsmDiscoveryAndFactionsAsync(s.CurrentSystem, ct));
                         tasks.Add(_communitySync.FetchEdsmSystemIntelAsync(s.CurrentSystem, ct));
                     }
 
-                    if (cfg.EnableInaraSync && _communitySync is not null)
+                    if (enableInara && _communitySync is not null)
                     {
                         tasks.Add(_communitySync.FetchInaraCommanderProfileAsync(ct: ct));
                         if (s.CommunityGoals.Count == 0)
                             tasks.Add(_communitySync.FetchInaraCommunityGoalsAsync(ct));
-                        if (!string.IsNullOrWhiteSpace(cfg.InaraApiKey))
+                        if (!string.IsNullOrWhiteSpace(inaraKey))
                             tasks.Add(_communitySync.SyncCommanderAsync(ct));
                     }
 
-                    if (cfg.EnableEdastroDssa && _edastroCanonn is not null)
+                    if (enableDssa && _edastroCanonn is not null)
                         tasks.Add(_edastroCanonn.GetNearestDssaCarriersAsync(s.StarPos, ct: ct));
 
-                    if (cfg.EnableDiscord && _discord is not null)
+                    if (enableDiscord && _discord is not null)
                         tasks.Add(_discord.RefreshPresenceAsync(ct));
 
-                    tasks.Add(_galnetService.RefreshAsync(cfg.InterfaceLanguage, ct));
+                    tasks.Add(_galnetService.RefreshAsync(lang, ct));
 
                     if (tasks.Count > 0)
                     {
@@ -178,11 +223,23 @@ public partial class WebServerService
                     if (context.RequestAborted.IsCancellationRequested)
                         return;
 
-                    int failedCount = tasks.Count(static t => t.IsFaulted);
+                    int failedCount = 0;
+                    foreach (var t in tasks)
+                    {
+                        if (t.IsFaulted)
+                        {
+                            failedCount++;
+                            AppDiagnosticsLogger.Warn("WebServer", $"External service refresh task failed: {t.Exception?.GetBaseException().Message}");
+                        }
+                        else if (t.IsCanceled)
+                        {
+                            failedCount++;
+                        }
+                    }
                     SetStatusBarMessage(
                         failedCount == 0 ? "✓ External services synced." : $"⚠ External services synced ({failedCount} failed).",
                         notifyDesktop: true);
-                    _ = BroadcastStateAsync();
+                    OnBroadcastRequested();
                     await WriteJsonAsync(context, new { success = failedCount == 0, failedCount });
                 }
                 finally
@@ -198,6 +255,12 @@ public partial class WebServerService
                     await WriteJsonAsync(context, new { success = false, message = "EDSM integration is disabled." });
                     return;
                 }
+                var (_, _, hideLocEdsm, _, _, _, _) = GetWebPrivacyFlags();
+                if (hideLocEdsm)
+                {
+                    await WriteJsonAsync(context, new { success = true, intel = (object?)null }, camelCase: true);
+                    return;
+                }
                 string sys = _fileWatcher.State.CurrentSystem;
                 var intel = await _communitySync.FetchEdsmSystemIntelAsync(sys, context.RequestAborted);
                 await WriteJsonAsync(context, new { success = intel is not null, intel }, camelCase: true);
@@ -205,6 +268,12 @@ public partial class WebServerService
 
             app.MapGet("/api/route/system-intel", async (HttpContext context) =>
             {
+                var (psIntel, privacyActiveIntel, hideLocIntel, _, _, _, _) = GetWebPrivacyFlags();
+                if (hideLocIntel)
+                {
+                    await WriteJsonAsync(context, new { success = true, system = StreamerPrivacyService.RedactedTag, fields = Array.Empty<object>(), sources = Array.Empty<string>() });
+                    return;
+                }
                 string systemName = context.Request.Query["system"].ToString().Trim();
                 if (string.IsNullOrWhiteSpace(systemName))
                 {
@@ -212,9 +281,12 @@ public partial class WebServerService
                     return;
                 }
 
+                var safeStateIntel = privacyActiveIntel && _streamerPrivacy is not null
+                    ? _streamerPrivacy.CreateSanitizedSnapshot(_fileWatcher.State, psIntel, "web")
+                    : _fileWatcher.State;
                 var (localFields, allSources) = UnifiedDataMerger.BuildRouteSystemLocalFields(
                     systemName,
-                    _fileWatcher.State,
+                    safeStateIntel,
                     _configService.Current,
                     spanshRoute: Volatile.Read(ref _activeSpanshRoute));
 
@@ -265,26 +337,44 @@ public partial class WebServerService
                     await WriteJsonAsync(context, new { success = false, message = "No active star system." });
                     return;
                 }
+                string trimmedNote = TruncateSafe(note.Trim(), 1000);
+                bool edsmEnabled;
                 lock (ConfigService.StateSyncRoot)
                 {
+                    edsmEnabled = _configService.Current.EnableEdsmSync;
                     _configService.Current.SystemNotes ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    if (string.IsNullOrWhiteSpace(note))
+                    if (string.IsNullOrWhiteSpace(trimmedNote))
                         _configService.Current.SystemNotes.Remove(sys);
                     else
-                        _configService.Current.SystemNotes[sys] = note.Trim();
+                        _configService.Current.SystemNotes[sys] = trimmedNote;
                 }
                 _configService.Save();
                 _fileWatcher.SyncCurrentSystemNote();
-                if (_communitySync is not null && _configService.Current.EnableEdsmSync)
-                    _ = _communitySync.SetEdsmSystemCommentAsync(sys, note.Trim());
-                await WriteJsonAsync(context, new { success = true, system = sys });
+                if (_communitySync is not null && edsmEnabled)
+                {
+                    string syncSys = sys;
+                    string syncNote = trimmedNote;
+                    _ = Task.Run(async () =>
+                    {
+                        try { await _communitySync.SetEdsmSystemCommentAsync(syncSys, syncNote).ConfigureAwait(false); }
+                        catch (Exception ex) { AppDiagnosticsLogger.Warn("WebServer", $"EDSM system comment sync failed: {ex.Message}"); }
+                    });
+                }
+                var (_, _, hideLocNote, _, _, _, _) = GetWebPrivacyFlags();
+                await WriteJsonAsync(context, new { success = true, system = hideLocNote ? StreamerPrivacyService.RedactedTag : sys });
             });
 
             app.MapGet("/api/spansh/route", async (HttpContext context) =>
             {
+                var (_, _, hideLocRoute, _, _, _, _) = GetWebPrivacyFlags();
+                if (hideLocRoute)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Hidden by Streamer Privacy mode.", waypoints = Array.Empty<object>() }, camelCase: true);
+                    return;
+                }
                 string mode = context.Request.Query["mode"].ToString();
                 string toSys = context.Request.Query["to"].ToString();
-                double range = double.TryParse(context.Request.Query["range"].ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double r) ? r : 50;
+                double range = double.TryParse(context.Request.Query["range"].ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double r) && double.IsFinite(r) ? r : 50;
                 var st = _fileWatcher.State;
                 long usedMass = st.Carrier is { Capacity: > 0, FreeSpace: >= 0 } fc ? Math.Max(0, fc.Capacity.Value - fc.FreeSpace.Value) : 0;
                 var (ok, waypoints, msg) = await _spanshSystemDataService.PlotSpanshRouteAsync(string.IsNullOrWhiteSpace(mode) ? "neutron" : mode, st.CurrentSystem, toSys, range, usedMass, context.RequestAborted);
@@ -295,6 +385,12 @@ public partial class WebServerService
 
             app.MapGet("/api/spansh/item", async (HttpContext context) =>
             {
+                var (_, _, hideLocItem, _, _, _, _) = GetWebPrivacyFlags();
+                if (hideLocItem)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Hidden by Streamer Privacy mode.", results = Array.Empty<object>() }, camelCase: true);
+                    return;
+                }
                 string query = context.Request.Query["query"].ToString();
                 bool isShip = string.Equals(context.Request.Query["isShip"].ToString(), "true", StringComparison.OrdinalIgnoreCase);
                 bool lyr = string.Equals(context.Request.Query["lyr"].ToString(), "true", StringComparison.OrdinalIgnoreCase);
@@ -305,6 +401,12 @@ public partial class WebServerService
 
             app.MapGet("/api/spansh/trade", async (HttpContext context) =>
             {
+                var (_, _, hideLocTrade, _, _, _, _) = GetWebPrivacyFlags();
+                if (hideLocTrade)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Hidden by Streamer Privacy mode.", hops = Array.Empty<object>() }, camelCase: true);
+                    return;
+                }
                 var st = _fileWatcher.State;
                 var (ok, hops, msg) = await _spanshSystemDataService.PlotTradeRouteAsync(st.CurrentSystem, st.StationName, st.CargoCapacity, st.Credits, 30, st.CargoCapacity >= 200, context.RequestAborted);
                 await WriteJsonAsync(context, new { success = ok, message = msg, hops }, camelCase: true);
@@ -312,6 +414,12 @@ public partial class WebServerService
 
             app.MapGet("/api/spansh/mining", async (HttpContext context) =>
             {
+                var (_, _, hideLocMine, _, _, _, _) = GetWebPrivacyFlags();
+                if (hideLocMine)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Hidden by Streamer Privacy mode.", results = Array.Empty<object>() }, camelCase: true);
+                    return;
+                }
                 string mineral = context.Request.Query["mineral"].ToString();
                 var st = _fileWatcher.State;
                 var (ok, results, msg) = await _spanshSystemDataService.SearchMiningRingsAsync(string.IsNullOrWhiteSpace(mineral) ? "Platinum" : mineral, st.CurrentSystem, st.StarPos, context.RequestAborted);
@@ -320,6 +428,12 @@ public partial class WebServerService
 
             app.MapGet("/api/spansh/colonisation", async (HttpContext context) =>
             {
+                var (_, _, hideLocCol, _, _, _, _) = GetWebPrivacyFlags();
+                if (hideLocCol)
+                {
+                    await WriteJsonAsync(context, new { success = false, commodity = "", message = "Hidden by Streamer Privacy mode.", results = Array.Empty<object>() }, camelCase: true);
+                    return;
+                }
                 string commodity = context.Request.Query["commodity"].ToString();
                 var st = _fileWatcher.State;
                 long minSupply = 100;
@@ -352,8 +466,7 @@ public partial class WebServerService
                     label = (JsonElementExtensions.GetStr(doc.RootElement, "label") ?? "").Trim();
                 }
 
-                if (label.Length > 120)
-                    label = label[..120];
+                label = TruncateSafe(label, 120);
 
                 var st = _fileWatcher.State;
                 List<SurfaceBookmarkItem> bookmarksSnapshot;
@@ -368,7 +481,8 @@ public partial class WebServerService
                     }
                     if (removedCount > 0)
                         _configService.Save();
-                    await WriteJsonAsync(context, new { success = true, bookmarks = bookmarksSnapshot }, camelCase: true);
+                    var (_, _, hideLocDel, _, _, _, _) = GetWebPrivacyFlags();
+                    await WriteJsonAsync(context, new { success = true, bookmarks = hideLocDel ? new List<SurfaceBookmarkItem>() : bookmarksSnapshot }, camelCase: true);
                     return;
                 }
 
@@ -395,11 +509,18 @@ public partial class WebServerService
                     bookmarksSnapshot = _configService.Current.SurfaceBookmarks.ToList();
                 }
                 _configService.Save();
-                await WriteJsonAsync(context, new { success = true, bookmarks = bookmarksSnapshot }, camelCase: true);
+                var (_, _, hideLocAdd, _, _, _, _) = GetWebPrivacyFlags();
+                await WriteJsonAsync(context, new { success = true, bookmarks = hideLocAdd ? new List<SurfaceBookmarkItem>() : bookmarksSnapshot }, camelCase: true);
             });
 
             app.MapGet("/api/exploration/boxel", async (HttpContext context) =>
             {
+                var (_, _, hideLocBoxel, _, _, _, _) = GetWebPrivacyFlags();
+                if (hideLocBoxel)
+                {
+                    await WriteJsonAsync(context, new { success = false, boxel = (object?)null }, camelCase: true);
+                    return;
+                }
                 var st = _fileWatcher.State;
                 var view = BuildBoxelWebView(st);
                 await WriteJsonAsync(context, new { success = view is not null, boxel = view }, camelCase: true);
@@ -407,6 +528,12 @@ public partial class WebServerService
 
             app.MapPost("/api/exploration/boxel-check", async (HttpContext context) =>
             {
+                var (_, _, hideLocBoxelChk, _, _, _, _) = GetWebPrivacyFlags();
+                if (hideLocBoxelChk)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Hidden by Streamer Privacy mode.", candidates = Array.Empty<object>() }, camelCase: true);
+                    return;
+                }
                 var st = _fileWatcher.State;
                 if (!_spanshSystemDataService.IsEnabled)
                 {
@@ -482,11 +609,12 @@ public partial class WebServerService
                     return;
                 }
 
+                var (_, _, hideLocTarget, _, _, _, _) = GetWebPrivacyFlags();
                 bool clear = doc.RootElement.TryGetProperty("clear", out var clearProp) && clearProp.ValueKind == JsonValueKind.True;
                 if (clear)
                 {
                     PlanetaryNav.ClearTarget();
-                    await WriteJsonAsync(context, new { ok = true, planetaryNav = PlanetaryNav.Current }, camelCase: true);
+                    await WriteJsonAsync(context, new { ok = true, planetaryNav = hideLocTarget ? PlanetaryNavigationSnapshot.Empty : PlanetaryNav.Current }, camelCase: true);
                     return;
                 }
 
@@ -503,7 +631,7 @@ public partial class WebServerService
                 var (ok, msg) = PlanetaryNav.SetTarget(lat.Value, lon.Value, label);
                 if (!ok)
                     context.Response.StatusCode = StatusCodes.Status400BadRequest;
-                await WriteJsonAsync(context, new { ok, message = msg, planetaryNav = PlanetaryNav.Current }, camelCase: true);
+                await WriteJsonAsync(context, new { ok, message = ok && hideLocTarget ? "Target updated." : msg, planetaryNav = hideLocTarget ? PlanetaryNavigationSnapshot.Empty : PlanetaryNav.Current }, camelCase: true);
             });
 
             app.MapPost("/api/surface/options", async (HttpContext context) =>
@@ -515,26 +643,37 @@ public partial class WebServerService
                     return;
                 }
 
-                using var doc = await TryReadJsonBodyAsync(context);
-                if (doc is not null)
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                using (doc)
                 {
-                    lock (ConfigService.StateSyncRoot)
+                    if (!isValidBody)
                     {
-                        if (doc.RootElement.TryGetProperty("voiceGuidance", out var vg) && vg.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                            _configService.Current.EnableSurfaceVoiceGuidance = vg.ValueKind == JsonValueKind.True;
-                        if (doc.RootElement.TryGetProperty("glideAudio", out var ga) && ga.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                            _configService.Current.EnableGlideHelperAudio = ga.ValueKind == JsonValueKind.True;
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, message = "Invalid JSON payload." }, camelCase: true);
+                        return;
                     }
-                    _configService.Save();
-                    PlanetaryNav.RefreshConfig();
+                    if (doc is not null)
+                    {
+                        lock (ConfigService.StateSyncRoot)
+                        {
+                            if (doc.RootElement.TryGetProperty("voiceGuidance", out var vg) && vg.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                                _configService.Current.EnableSurfaceVoiceGuidance = vg.ValueKind == JsonValueKind.True;
+                            if (doc.RootElement.TryGetProperty("glideAudio", out var ga) && ga.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                                _configService.Current.EnableGlideHelperAudio = ga.ValueKind == JsonValueKind.True;
+                        }
+                        _configService.Save();
+                        PlanetaryNav.RefreshConfig();
+                    }
                 }
 
-                await WriteJsonAsync(context, new { ok = true, planetaryNav = PlanetaryNav.Current }, camelCase: true);
+                var (_, _, hideLocOpt, _, _, _, _) = GetWebPrivacyFlags();
+                await WriteJsonAsync(context, new { ok = true, planetaryNav = hideLocOpt ? PlanetaryNavigationSnapshot.Empty : PlanetaryNav.Current }, camelCase: true);
             });
 
             app.MapGet("/api/route-feeder/state", async (HttpContext context) =>
             {
-                var snap = RouteFeeder?.Current ?? RouteFeederSnapshot.Empty;
+                var (_, _, hideLocRf, _, _, _, _) = GetWebPrivacyFlags();
+                var snap = hideLocRf ? RouteFeederSnapshot.Empty : (RouteFeeder?.Current ?? RouteFeederSnapshot.Empty);
                 await WriteJsonAsync(context, new { success = true, routeFeeder = snap }, camelCase: true);
             });
 
@@ -551,13 +690,25 @@ public partial class WebServerService
                 if (bodyFeature is { IsReadOnly: false })
                     bodyFeature.MaxRequestBodySize = 2 * 1024 * 1024;
 
-                using var doc = await TryReadJsonBodyAsync(context);
-                string text = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "text") ?? "") : "";
-                if (text.Length > 1_500_000)
-                    text = text[..1_500_000];
-                string source = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "sourceName") ?? "Web Clipboard") : "Web Clipboard";
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                string text;
+                string source;
+                using (doc)
+                {
+                    if (!isValidBody || doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, message = "Invalid JSON payload." }, camelCase: true);
+                        return;
+                    }
+                    text = JsonElementExtensions.GetStr(doc.RootElement, "text") ?? "";
+                    if (text.Length > 1_500_000)
+                        text = text[..1_500_000];
+                    source = JsonElementExtensions.GetStr(doc.RootElement, "sourceName") ?? "Web Clipboard";
+                }
                 var (ok, msg, snap) = RouteFeeder.ImportRouteText(text, source);
-                await WriteJsonAsync(context, new { ok, message = msg, routeFeeder = snap }, camelCase: true);
+                var (_, _, hideLocImp, _, _, _, _) = GetWebPrivacyFlags();
+                await WriteJsonAsync(context, new { ok, message = ok && hideLocImp ? "Route imported." : msg, routeFeeder = hideLocImp ? RouteFeederSnapshot.Empty : snap }, camelCase: true);
             });
 
             app.MapPost("/api/route-feeder/action", async (HttpContext context) =>
@@ -569,8 +720,21 @@ public partial class WebServerService
                     return;
                 }
 
-                using var doc = await TryReadJsonBodyAsync(context);
-                string action = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "") : "";
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                string action;
+                bool? optEnabled = null;
+                using (doc)
+                {
+                    if (!isValidBody)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, message = "Invalid JSON payload." }, camelCase: true);
+                        return;
+                    }
+                    action = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "") : "";
+                    if (doc is not null && doc.RootElement.TryGetProperty("enabled", out var en) && en.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        optEnabled = en.ValueKind == JsonValueKind.True;
+                }
                 string? copiedSys = null;
                 switch (action.Trim().ToLowerInvariant())
                 {
@@ -590,29 +754,25 @@ public partial class WebServerService
                         break;
                     case "toggle-auto-copy":
                         lock (ConfigService.StateSyncRoot)
-                        {
-                            if (doc is not null && doc.RootElement.TryGetProperty("enabled", out var en) && en.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                                _configService.Current.RouteFeederAutoCopy = en.ValueKind == JsonValueKind.True;
-                            else
-                                _configService.Current.RouteFeederAutoCopy = !_configService.Current.RouteFeederAutoCopy;
-                        }
+                            _configService.Current.RouteFeederAutoCopy = optEnabled ?? !_configService.Current.RouteFeederAutoCopy;
                         _configService.Save();
                         RouteFeeder.RefreshConfig();
                         break;
                     case "toggle-voice":
                         lock (ConfigService.StateSyncRoot)
-                        {
-                            if (doc is not null && doc.RootElement.TryGetProperty("enabled", out var ev) && ev.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                                _configService.Current.RouteFeederVoiceAnnounce = ev.ValueKind == JsonValueKind.True;
-                            else
-                                _configService.Current.RouteFeederVoiceAnnounce = !_configService.Current.RouteFeederVoiceAnnounce;
-                        }
+                            _configService.Current.RouteFeederVoiceAnnounce = optEnabled ?? !_configService.Current.RouteFeederVoiceAnnounce;
                         _configService.Save();
                         RouteFeeder.RefreshConfig();
                         break;
                 }
 
-                await WriteJsonAsync(context, new { ok = true, copiedSystem = copiedSys ?? "", routeFeeder = RouteFeeder.Current }, camelCase: true);
+                var (_, _, hideLocAct, _, _, _, _) = GetWebPrivacyFlags();
+                await WriteJsonAsync(context, new
+                {
+                    ok = true,
+                    copiedSystem = hideLocAct && !string.IsNullOrEmpty(copiedSys) ? StreamerPrivacyService.RedactedTag : (copiedSys ?? ""),
+                    routeFeeder = hideLocAct ? RouteFeederSnapshot.Empty : RouteFeeder.Current
+                }, camelCase: true);
             });
 
 
@@ -626,8 +786,15 @@ public partial class WebServerService
                 }
 
                 string? action = null;
-                using (var doc = await TryReadJsonBodyAsync(context))
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                using (doc)
                 {
+                    if (!isValidBody)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, ok = false, message = "Invalid JSON payload." }, camelCase: true);
+                        return;
+                    }
                     if (doc is not null && doc.RootElement.ValueKind == JsonValueKind.Object)
                         action = JsonElementExtensions.GetStr(doc.RootElement, "action");
                 }
@@ -637,12 +804,9 @@ public partial class WebServerService
                 else
                     _ = BuckyballTimer.StartManualRun();
 
-                var privacy = _streamerPrivacy;
-                bool hideLocation = privacy?.IsActiveForSurface("web") == true &&
-                                    privacy.GetSettings().HideLocation;
+                var (_, _, hideLocation, _, _, _, _) = GetWebPrivacyFlags();
                 var snap = BuckyballTimer.GetSnapshot(hideSensitiveLocation: hideLocation, language: _configService.Current.InterfaceLanguage);
 
-                OnBroadcastRequested();
                 await WriteJsonAsync(context, new { success = true, ok = true, buckyballTimer = snap }, camelCase: true);
             });
 
@@ -655,9 +819,7 @@ public partial class WebServerService
                     return;
                 }
 
-                var privacy = _streamerPrivacy;
-                bool hideLocation = privacy?.IsActiveForSurface("web") == true &&
-                                    privacy.GetSettings().HideLocation;
+                var (_, _, hideLocation, _, _, _, _) = GetWebPrivacyFlags();
                 string csv = BuckyballTimer.ExportSplitsCsv(hideSensitiveLocation: hideLocation);
                 context.Response.StatusCode = StatusCodes.Status200OK;
                 context.Response.ContentType = "text/csv; charset=utf-8";
@@ -675,14 +837,15 @@ public partial class WebServerService
                 }
 
                 string lang = _configService.Current.InterfaceLanguage;
-                bool hideLoc = _streamerPrivacy?.IsActiveForSurface("web") == true &&
-                               _streamerPrivacy.GetSettings().HideLocation;
+                var (_, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
+                string? activeFid = !string.IsNullOrWhiteSpace(CommanderProfiles?.ActiveFid)
+                    ? CommanderProfiles.ActiveFid
+                    : _fileWatcher.State.CommanderFid;
                 await CodexTracker.ScanHistoricalCodexAsync(
                     _configService.Current.JournalFolderPath,
-                    _fileWatcher.State.CommanderFid,
+                    activeFid,
                     context.RequestAborted).ConfigureAwait(false);
                 var snap = CodexTracker.GetSnapshot(hideLoc, lang);
-                OnBroadcastRequested();
                 await WriteJsonAsync(context, new { success = true, ok = true, codexTracker = snap }, camelCase: true);
             });
 
@@ -718,13 +881,12 @@ public partial class WebServerService
                 }
 
                 string lang = _configService.Current.InterfaceLanguage;
-                bool hideLoc = _streamerPrivacy?.IsActiveForSurface("web") == true &&
-                               _streamerPrivacy.GetSettings().HideLocation;
-                bool nextVisited = visitedOpt ?? !(LoreRadar.GetSnapshot().NearestLandmarks
-                    .FirstOrDefault(x => string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase))?.IsVisited ?? false);
-                LoreRadar.MarkVisited(id, nextVisited);
+                var (_, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
+                if (visitedOpt is bool explicitVisited)
+                    LoreRadar.MarkVisited(id, explicitVisited);
+                else
+                    LoreRadar.ToggleVisited(id);
                 var snap = LoreRadar.GetSnapshot(hideLoc, lang);
-                OnBroadcastRequested();
                 await WriteJsonAsync(context, new { success = true, ok = true, loreRadar = snap }, camelCase: true);
             });
     }

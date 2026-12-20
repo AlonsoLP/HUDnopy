@@ -1032,11 +1032,13 @@ internal static partial class Program
         string wikiArch = ReadRepoTextCached("wiki", "Architecture-and-Testing.md");
         Assert(!wikiIntegrations.Contains("../docs/callback.html", StringComparison.Ordinal),
             "wiki/Frontier-cAPI-and-Integrations.md must not use broken ../docs/callback.html relative link.");
-        Assert(readme.Contains("hudnopy-shell-v1", StringComparison.Ordinal) &&
+        Assert(readme.Contains("hudnopy-shell-v2", StringComparison.Ordinal) &&
+               !readme.Contains("hudnopy-shell-v1", StringComparison.Ordinal) &&
                !readme.Contains("hudnopy-shell-v0.6.0", StringComparison.Ordinal) &&
-               wikiArch.Contains("hudnopy-shell-v1", StringComparison.Ordinal) &&
+               wikiArch.Contains("hudnopy-shell-v2", StringComparison.Ordinal) &&
+               !wikiArch.Contains("hudnopy-shell-v1", StringComparison.Ordinal) &&
                !wikiArch.Contains("UseWindowsForms", StringComparison.Ordinal),
-            "README.md and wiki/Architecture-and-Testing.md must reflect hudnopy-shell-v1 and zero WinForms.");
+            "README.md and wiki/Architecture-and-Testing.md must reflect hudnopy-shell-v2 and zero WinForms.");
 
         // 5. Release version parity across Directory.Build.props, SettingsView.xaml, installer, docs, and single active .github/releases note
         var propsDoc = XDocument.Load(Path.Combine(repoRoot, "Directory.Build.props"));
@@ -1114,13 +1116,13 @@ internal static partial class Program
         {
             "exploration-anomaly", "hge-candidate", "exobio-radius-reentry", "pip-advisor",
             "target-massacre", "target-known-pilot", "plugin-alert", "bgs-watchlist-change",
-            "outfitting-match", "rebuy-risk"
+            "outfitting-match", "rebuy-risk", "bulk-sales-tax", "ship-integrity-wear"
         })
         {
             var def = new AlertDefinition(alertId, "GenericTitle", "GenericDesc");
             string spoken = AlertSpeechTranslations.FormatPreview(def, previewCfg, "en-GB");
             Assert(spoken != "GenericTitle. GenericDesc" && !string.IsNullOrWhiteSpace(spoken),
-                $"AlertSpeechTranslations.FormatPreview must return a dedicated v0.8.0 speech sample for '{alertId}' (got '{spoken}').");
+                $"AlertSpeechTranslations.FormatPreview must return a dedicated speech sample for '{alertId}' (got '{spoken}').");
         }
 
         // 7. Block 9 installer 6-language [CustomMessages] & docs/i18n.js 79-alert parity contracts
@@ -1153,8 +1155,8 @@ internal static partial class Program
             var blockMatch = Regex.Match(docsI18n, $@"\b{lang}:\s*\{{(.*?)\n  \}},?", RegexOptions.Singleline);
             Assert(blockMatch.Success &&
                    blockMatch.Groups[1].Value.Contains(phrase, StringComparison.Ordinal) &&
-                   !Regex.IsMatch(blockMatch.Groups[1].Value, @"\b69\s+(?:Alerts|Alertas|Alertes|Alarme|оповещений|alertas|alerta|Alarmen)\b"),
-                $"docs/i18n.js section '{lang}' must list '{phrase}' without stale 69 alerts.");
+                   !Regex.IsMatch(blockMatch.Groups[1].Value, @"\b(69|79|80)\s+(?:native\s+)?(?:Alerts|Alertas|Alertes|Alarme|оповещений|alertas|alerta|Alarmen)\b", RegexOptions.IgnoreCase),
+                $"docs/i18n.js section '{lang}' must list '{phrase}' without stale 69/79/80 alert counts.");
         }
 
         // Alert sound library parity: every alert ID & target profile ID resolves cleanly
@@ -1276,5 +1278,92 @@ internal static partial class Program
                !renderExpJs.Contains("const step = calcSingle(maxPerJump)", StringComparison.Ordinal) &&
                opsImmJs.Contains("Discovery Card failed", StringComparison.Ordinal),
             "Web Jump Sandbox must use remaining tank fuel (calcSingle(rem)) and generateWebDiscoveryCard must surface error toasts.");
+
+        // 10. Block 12 Localization resilience & Wiki documentation-only contracts
+        var badSpanshState = new SpanshSystemDataState(
+            SpanshSystemDataStatus.Ready,
+            new SpanshSystemSnapshot
+            {
+                Name = "Test",
+                BodyCount = 1,
+                StationCount = 1,
+                FetchedAtUtc = DateTimeOffset.UtcNow,
+                Bodies = [new SpanshBodySummary("A 1", "Planet", double.NaN, true)],
+                Stations = [new SpanshStationSummary("Orbital", "Coriolis", "A 1", double.PositiveInfinity, "Faction")]
+            },
+            IsStale: false);
+        var badSpanshDisp = SpanshTranslations.Present(badSpanshState, "en-GB");
+        Assert(badSpanshDisp.Bodies[0].ArrivalDistance == "—" && badSpanshDisp.Stations[0].ArrivalDistance == "—",
+            "SpanshTranslations.Present must render '—' for NaN/Infinity DistanceToArrival.");
+
+        Assert(OperationsTranslations.BackpackType(new BackpackItem { Type = null! }, "en-GB") == "",
+            "OperationsTranslations.BackpackType must return empty string safely when Type is null.");
+
+        string badActivitySpeech = AlertSpeechTranslations.FormatAlert(
+            new AlertNotification("n2", "jump-arrival", "Arrival", "Safe", AlertSeverity.Information, DateTimeOffset.UtcNow)
+            {
+                Localization = new ActivityAlertLocalization("expiryWarningTitle", ["Mission X"], "expiryRemaining", [new AlertRemainingTime(TimeSpan.FromMinutes(90))])
+            },
+            "en-GB");
+        Assert(!string.IsNullOrWhiteSpace(badActivitySpeech),
+            "AlertSpeechTranslations.FormatAlert must format ActivityAlertLocalization cleanly via SafeFormat.");
+
+        string wikiRootDir = Path.Combine(repoRoot, "wiki");
+        var wikiFiles = Directory.GetFiles(wikiRootDir, "*.md");
+        var wikiNames = wikiFiles.Select(f => Path.GetFileNameWithoutExtension(f)!).ToHashSet(StringComparer.Ordinal);
+        foreach (string wikiFile in wikiFiles)
+        {
+            string wikiText = File.ReadAllText(wikiFile, Encoding.UTF8);
+            string wikiName = Path.GetFileName(wikiFile);
+            Assert(!wikiText.Contains("## Highlights in v", StringComparison.OrdinalIgnoreCase) &&
+                   !wikiText.Contains("## What's New", StringComparison.OrdinalIgnoreCase) &&
+                   !wikiText.Contains("## Release Notes", StringComparison.OrdinalIgnoreCase) &&
+                   !wikiText.Contains("Current Version:", StringComparison.OrdinalIgnoreCase),
+                $"Wiki page '{wikiName}' must focus exclusively on feature documentation without embedded release notes.");
+
+            foreach (Match linkMatch in Regex.Matches(wikiText, @"\]\(([A-Za-z0-9_-]+)\.md(?:#[^)]*)?\)"))
+            {
+                string target = linkMatch.Groups[1].Value;
+                Assert(wikiNames.Contains(target),
+                    $"Wiki page '{wikiName}' contains broken internal link to '{target}.md'.");
+            }
+        }
+
+        // 11. Block 12 second-pass re-audit contracts (no double %%, NaN guard, JSON-LD, localStorage isolation, retry cleanup)
+        foreach (string lang in LanguageCatalog.Languages)
+        {
+            foreach (var def in AlertDefinitions.ForLanguage(lang))
+            {
+                string spoken = AlertSpeechTranslations.FormatPreview(def, previewCfg, lang);
+                Assert(!string.IsNullOrWhiteSpace(spoken) && !spoken.Contains("%%", StringComparison.Ordinal),
+                    $"AlertSpeechTranslations.FormatPreview('{def.Id}', '{lang}') must be non-empty and free of '%%' (got '{spoken}').");
+            }
+        }
+        var nanGravCfg = new AppConfig { HighGravityThresholdG = double.NaN };
+        string nanGravPreview = AlertSpeechTranslations.FormatPreview(
+            new AlertDefinition("high-gravity", "High G", "Desc"), nanGravCfg, "en-GB");
+        Assert(!nanGravPreview.Contains("NaN", StringComparison.OrdinalIgnoreCase),
+            $"AlertSpeechTranslations.FormatPreview('high-gravity') must guard NaN HighGravityThresholdG (got '{nanGravPreview}').");
+
+        string alertTelemetryRulesCs = ReadRepoTextCached("HUDnopy.Core", "Services", "Alerts", "AlertService.TelemetryRules.cs");
+        int shipIntegrityArgIdx = alertTelemetryRulesCs.IndexOf("\"shipIntegrityWearBody\",", StringComparison.Ordinal);
+        Assert(shipIntegrityArgIdx > 0, "Could not locate shipIntegrityWearBody call in AlertService.TelemetryRules.cs.");
+        string shipIntegrityArgsSlice = alertTelemetryRulesCs.Substring(shipIntegrityArgIdx, Math.Min(320, alertTelemetryRulesCs.Length - shipIntegrityArgIdx));
+        Assert(!shipIntegrityArgsSlice.Contains("EstimatedIntegrityPercent:0}%", StringComparison.Ordinal) &&
+               !shipIntegrityArgsSlice.Contains("EffectiveHullResistancePercent:0}%", StringComparison.Ordinal),
+            "AlertService.TelemetryRules.cs must pass numeric values without '%' to shipIntegrityWearBody.");
+
+        Match jsonLdMatch = Regex.Match(docsIndex, @"<script type=""application/ld\+json"">(?<body>.*?)</script>", RegexOptions.Singleline);
+        Assert(jsonLdMatch.Success &&
+               jsonLdMatch.Groups["body"].Value.Contains("2D Orrery & 3D Route Projector", StringComparison.Ordinal) &&
+               !jsonLdMatch.Groups["body"].Value.Contains("&amp;", StringComparison.Ordinal),
+            "docs/index.html JSON-LD block must use raw '&' instead of HTML entity '&amp;'.");
+
+        Assert(Regex.IsMatch(docsJs, @"try\s*\{\s*saved\s*=\s*localStorage\.getItem\('hudnopy_lang'\)\s*\|\|\s*'';\s*\}\s*catch"),
+            "docs/app.js must isolate localStorage.getItem('hudnopy_lang') inside its own try/catch.");
+
+        string testDoublesCs = ReadRepoTextCached("HUDnopy.Tests", "Suites", "TestDoubles.cs");
+        Assert(!testDoublesCs.Contains("catch when (attempt < 3)", StringComparison.Ordinal),
+            "TestDoubles.cs must dispose retry resources unconditionally on final failed attempt.");
     }
 }

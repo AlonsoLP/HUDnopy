@@ -103,7 +103,7 @@ public class MissionItem
         : "";
 
     [JsonIgnore]
-    public string Status => Expiry.HasValue && Expiry.Value <= DateTimeOffset.Now
+    public string Status => Expiry.HasValue && Expiry.Value <= DateTimeOffset.UtcNow
         ? "Vencida"
         : "Activa";
 
@@ -118,7 +118,7 @@ public class MissionItem
             if (!Expiry.HasValue)
                 return "Sin vencimiento";
 
-            var remaining = Expiry.Value - DateTimeOffset.Now;
+            var remaining = Expiry.Value - DateTimeOffset.UtcNow;
             if (remaining <= TimeSpan.Zero)
                 return "Vencida";
             if (remaining.TotalDays >= 1)
@@ -426,8 +426,15 @@ internal static class SnapshotFormatting
     {
         if (!available)
             return unavailableText;
-        string location = string.Join(" · ", new[] { stationName, starSystem }.Where(value => !string.IsNullOrWhiteSpace(value)));
-        string prefix = location.Length == 0 ? "" : $"{location} · ";
+        bool hasStation = !string.IsNullOrWhiteSpace(stationName);
+        bool hasSystem = !string.IsNullOrWhiteSpace(starSystem);
+        string prefix = hasStation && hasSystem
+            ? $"{stationName} · {starSystem} · "
+            : hasStation
+                ? $"{stationName} · "
+                : hasSystem
+                    ? $"{starSystem} · "
+                    : "";
         return $"{prefix}Actualizado: {timestamp}. Datos de la última visita; pueden estar desactualizados.";
     }
 }

@@ -72,7 +72,8 @@ public sealed partial class AlertService
             return;
         }
 
-        EvaluateMissionExpiryConditions(state);
+        var thresholds = CaptureAlertThresholds();
+        EvaluateMissionExpiryConditions(state, thresholds);
 
         bool hasPreviousGameStatus = previous is
         {
@@ -80,9 +81,8 @@ public sealed partial class AlertService
             HasStatusTelemetry: true
         };
 
-        var config = _configService.Current;
-        int lowThreshold = Math.Clamp(config.FuelLowThresholdPercent, 2, 100);
-        int criticalThreshold = Math.Clamp(config.FuelCriticalThresholdPercent, 1, lowThreshold - 1);
+        int lowThreshold = thresholds.FuelLowPercent;
+        int criticalThreshold = thresholds.FuelCriticalPercent;
 
         if (current.InMainShip && state.HasFuelTelemetry && current.HasFuelCapacity && current.FuelMax > 0)
         {
@@ -175,7 +175,7 @@ public sealed partial class AlertService
             "La temperatura de la nave es demasiado alta.",
             AlertSeverity.Critical,
             OverheatingLoc);
-        int hullCriticalThreshold = Math.Clamp(config.HullCriticalThresholdPercent, 1, 99);
+        int hullCriticalThreshold = thresholds.HullCriticalPercent;
         if (current.InMainShip && current.HasHullTelemetry && current.HullHealth < hullCriticalThreshold)
         {
             double hullRounded = Math.Round(current.HullHealth, 1);
@@ -261,10 +261,10 @@ public sealed partial class AlertService
                 ClearConditionIfActive("cockpit-breach");
         }
 
-        EvaluateTacticalCopilotAlerts(state);
+        EvaluateTacticalCopilotAlerts(state, thresholds);
     }
 
-    private void EvaluateTacticalCopilotAlerts(ShipState state)
+    private void EvaluateTacticalCopilotAlerts(ShipState state, AlertThresholdSnapshot thresholds)
     {
         _inCombatNow = state.IsInDanger || state.BeingInterdicted;
         _hasIllicitCargoOrPassengers =
@@ -272,8 +272,8 @@ public sealed partial class AlertService
             state.PassengerManifest.Any(static p => p.Wanted);
 
         EvaluateExobiologyAndOdysseyAlerts(state);
-        EvaluateCargoAndFuelTacticalAlerts(state);
-        EvaluateShipSystemsAndModulesAlerts(state);
+        EvaluateCargoAndFuelTacticalAlerts(state, thresholds);
+        EvaluateShipSystemsAndModulesAlerts(state, thresholds);
         EvaluateCarrierRouteAndHazardAlerts(state);
         EvaluatePipAdvisorAlert(state);
     }
@@ -434,9 +434,9 @@ public sealed partial class AlertService
         }
     }
 
-    private void EvaluateCargoAndFuelTacticalAlerts(ShipState state)
+    private void EvaluateCargoAndFuelTacticalAlerts(ShipState state, AlertThresholdSnapshot thresholds)
     {
-        int cargoThreshold = Math.Clamp(_configService.Current.CargoFullThresholdPercent, 50, 100);
+        int cargoThreshold = thresholds.CargoFullPercent;
         bool inMainShipCargo = state.InMainShip && !string.Equals(state.CargoVessel, "SRV", StringComparison.OrdinalIgnoreCase);
         double cargoPct = inMainShipCargo && state.CargoCapacity > 0 ? (state.CargoUsed * 100.0 / state.CargoCapacity) : 0;
         bool cargoFull = inMainShipCargo && state.CargoCapacity > 0 && cargoPct >= cargoThreshold;
@@ -567,8 +567,8 @@ public sealed partial class AlertService
             "shipIntegrityWearTitle",
             "shipIntegrityWearBody",
             snap.ShipLabel,
-            $"{snap.EstimatedIntegrityPercent:0}%",
-            $"{snap.EffectiveHullResistancePercent:0}%");
+            snap.EstimatedIntegrityPercent.ToString("0", System.Globalization.CultureInfo.InvariantCulture),
+            snap.EffectiveHullResistancePercent.ToString("0", System.Globalization.CultureInfo.InvariantCulture));
     }
 
     private void EvaluateBulkSalesTaxAlert(ShipState state)
@@ -600,9 +600,9 @@ public sealed partial class AlertService
             top.RecommendedMinDemand.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
-    private void EvaluateShipSystemsAndModulesAlerts(ShipState state)
+    private void EvaluateShipSystemsAndModulesAlerts(ShipState state, AlertThresholdSnapshot thresholds)
     {
-        double highGravLimit = Math.Clamp(_configService.Current.HighGravityThresholdG, 0.5, 5.0);
+        double highGravLimit = thresholds.HighGravityG;
         bool highGravity = state.InMainShip && !state.Docked && !state.Landed && !state.InSRV && !state.OnFoot &&
             state.ApproachBodyGravityG is double gVal && gVal >= highGravLimit &&
             (state.GlideMode || !string.IsNullOrWhiteSpace(state.ApproachBodyName));
@@ -630,7 +630,7 @@ public sealed partial class AlertService
         }
         _wasHighGravityActive = highGravity;
 
-        int fsdThreshold = Math.Clamp(_configService.Current.FsdHealthThresholdPercent, 20, 95);
+        int fsdThreshold = thresholds.FsdHealthPercent;
         bool fsdWear = state.FsdHealthPercent is double fsdCheck && fsdCheck < fsdThreshold;
         if (fsdWear && !_wasFsdWearActive && state.FsdHealthPercent is double fsd)
         {
@@ -907,7 +907,7 @@ public sealed partial class AlertService
         }
     }
 
-    private void EvaluateMissionExpiryConditions(ShipState state)
+    private void EvaluateMissionExpiryConditions(ShipState state, AlertThresholdSnapshot thresholds)
     {
         if (_fileWatcher.IsReplayMode)
             return;
@@ -934,8 +934,8 @@ public sealed partial class AlertService
 
         bool notifyNewConditions = _initializedMissionConditions;
         _scratchMissionConditions.Clear();
-        int warningHours = _configService.Current.MissionExpiryWarningHours;
-        int criticalHours = _configService.Current.MissionExpiryCriticalHours;
+        int warningHours = thresholds.MissionExpiryWarningHours;
+        int criticalHours = thresholds.MissionExpiryCriticalHours;
         var nowLocal = DateTimeOffset.Now;
 
         foreach (var mission in missions)
@@ -1053,6 +1053,35 @@ public sealed partial class AlertService
         state.HullHealth,
         state.FuelMain,
         state.FuelMax);
+
+    private AlertThresholdSnapshot CaptureAlertThresholds()
+    {
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            int fuelLow = Math.Clamp(cfg.FuelLowThresholdPercent, 2, 100);
+            int fuelCrit = Math.Clamp(cfg.FuelCriticalThresholdPercent, 1, fuelLow - 1);
+            int hullCrit = Math.Clamp(cfg.HullCriticalThresholdPercent, 1, 99);
+            int cargoFull = Math.Clamp(cfg.CargoFullThresholdPercent, 50, 100);
+            double highGrav = double.IsFinite(cfg.HighGravityThresholdG)
+                ? Math.Clamp(cfg.HighGravityThresholdG, 0.5, 5.0)
+                : 1.5;
+            int fsdHealth = Math.Clamp(cfg.FsdHealthThresholdPercent, 20, 95);
+            int missionWarn = Math.Clamp(cfg.MissionExpiryWarningHours, 2, 720);
+            int missionCrit = Math.Clamp(cfg.MissionExpiryCriticalHours, 1, missionWarn - 1);
+            return new AlertThresholdSnapshot(fuelLow, fuelCrit, hullCrit, cargoFull, highGrav, fsdHealth, missionWarn, missionCrit);
+        }
+    }
+
+    private readonly record struct AlertThresholdSnapshot(
+        int FuelLowPercent,
+        int FuelCriticalPercent,
+        int HullCriticalPercent,
+        int CargoFullPercent,
+        double HighGravityG,
+        int FsdHealthPercent,
+        int MissionExpiryWarningHours,
+        int MissionExpiryCriticalHours);
 
     private readonly record struct StateSnapshot(
         bool IsGameDetected,

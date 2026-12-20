@@ -213,11 +213,20 @@ public static class EngineeringWishlistService
         }
 
         foreach (var m in state.MaterialsInventory)
-            AddEntry(totals, m.Name, m.DisplayName, m.Count);
+        {
+            if (m is not null)
+                AddEntry(totals, m.Name, m.DisplayName, m.Count);
+        }
         foreach (var b in state.ShipLockerInventory)
-            AddEntry(totals, b.Name, b.DisplayName, b.Count);
+        {
+            if (b is not null)
+                AddEntry(totals, b.Name, b.DisplayName, b.Count);
+        }
         foreach (var b in state.BackpackInventory)
-            AddEntry(totals, b.Name, b.DisplayName, b.Count);
+        {
+            if (b is not null)
+                AddEntry(totals, b.Name, b.DisplayName, b.Count);
+        }
 
         return totals;
     }
@@ -233,7 +242,7 @@ public static class EngineeringWishlistService
         ["industrialfirmware"] = "crackedindustrialfirmware",
         ["fedcorecomposites"] = "coredynamicscomposites",
         ["fedproprietarycomposites"] = "proprietarycomposites",
-        ["shieldsoakanalysis"] = "untypicalshieldscans"
+        ["shielddensityreports"] = "untypicalshieldscans"
     }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     private static string NormalizeMaterialKey(string raw)

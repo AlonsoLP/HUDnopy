@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/GroundConflictZoneService.cs
+// File:        Services/TacticalAndSurvival/GroundConflictZoneService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -11,7 +11,6 @@
 
 using System;
 using System.Globalization;
-using System.Text.Json;
 using System.Threading;
 using HUDnopy.Models;
 
@@ -46,6 +45,37 @@ public sealed class GroundConflictZoneService : IDisposable
 
     public GroundConflictZoneSnapshot Current => Volatile.Read(ref _current);
 
+    public GroundConflictZoneSnapshot GetSnapshot(bool hideLocation, bool hideCredits = false)
+    {
+        var snap = Volatile.Read(ref _current);
+        if (!hideLocation && !hideCredits)
+            return snap;
+        string sys = hideLocation && !string.IsNullOrWhiteSpace(snap.StarSystem) ? StreamerPrivacyService.RedactedTag : snap.StarSystem;
+        string settle = hideLocation && !string.IsNullOrWhiteSpace(snap.SettlementName) ? StreamerPrivacyService.RedactedTag : snap.SettlementName;
+        string roundCrText = hideCredits
+            ? StreamerPrivacyService.RedactedTag
+            : string.Create(CultureInfo.InvariantCulture, $"{snap.RoundBondCredits:N0} CR");
+        string sessionCrText = hideCredits
+            ? StreamerPrivacyService.RedactedTag
+            : string.Create(CultureInfo.InvariantCulture, $"{snap.SessionBondCredits:N0} CR ({snap.CreditsPerHour:N0} CR/h)");
+        string status = snap.Active
+            ? (snap.RelogReminderActive
+                ? string.Create(CultureInfo.InvariantCulture, $"GCZ {settle} · {snap.RoundKills} kills ({roundCrText}) · Ready for Dropship / Relog")
+                : string.Create(CultureInfo.InvariantCulture, $"GCZ ACTIVE: {settle} · Round {snap.RoundKills} kills ({roundCrText})"))
+            : (snap.SessionRounds > 0 || snap.SessionBondCredits > 0
+                ? string.Create(CultureInfo.InvariantCulture, $"Standby · {snap.Wins}W/{snap.Losses}L · {sessionCrText}")
+                : snap.StatusText);
+        return snap with
+        {
+            StarSystem = sys,
+            SettlementName = settle,
+            RoundBondCredits = hideCredits ? 0 : snap.RoundBondCredits,
+            SessionBondCredits = hideCredits ? 0 : snap.SessionBondCredits,
+            CreditsPerHour = hideCredits ? 0 : snap.CreditsPerHour,
+            StatusText = status
+        };
+    }
+
     public event Action<GroundConflictZoneSnapshot>? SnapshotUpdated;
 
     public GroundConflictZoneService(EliteFileWatcherService fileWatcher, GameEventHub gameEvents)
@@ -53,6 +83,18 @@ public sealed class GroundConflictZoneService : IDisposable
         _fileWatcher = fileWatcher ?? throw new ArgumentNullException(nameof(fileWatcher));
         _gameEvents = gameEvents ?? throw new ArgumentNullException(nameof(gameEvents));
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
+        _fileWatcher.StateUpdated += OnShipStateUpdated;
+    }
+
+    private void OnShipStateUpdated(ShipState _)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode)
+            return;
+        bool shouldCheck;
+        lock (_sync)
+            shouldCheck = _active && _roundKills > 0 && !_relogReminder;
+        if (shouldCheck)
+            EvaluateRelogReminder(DateTimeOffset.UtcNow);
     }
 
     private void OnJournalEventReceived(GameJournalEvent ev)
@@ -61,6 +103,7 @@ public sealed class GroundConflictZoneService : IDisposable
             return;
 
         var state = _fileWatcher.State;
+        DateTimeOffset evUtc = ev.Timestamp == default ? DateTimeOffset.UtcNow : ev.Timestamp.ToUniversalTime();
         bool updated = false;
 
         if (string.Equals(ev.EventType, "DropshipDeploy", StringComparison.OrdinalIgnoreCase))
@@ -75,7 +118,7 @@ public sealed class GroundConflictZoneService : IDisposable
                 _roundKills = 0;
                 _roundBonds = 0;
                 _relogReminder = false;
-                _sessionStartedUtc ??= ev.Timestamp;
+                _sessionStartedUtc ??= evUtc;
                 updated = true;
             }
         }
@@ -95,8 +138,8 @@ public sealed class GroundConflictZoneService : IDisposable
                         _roundKills = 0;
                         _roundBonds = 0;
                     }
-                    _sessionStartedUtc ??= ev.Timestamp;
-                    _lastBondUtc = ev.Timestamp;
+                    _sessionStartedUtc ??= evUtc;
+                    _lastBondUtc = evUtc;
                     _roundKills++;
                     _roundBonds += reward;
                     _sessionKills++;
@@ -106,7 +149,12 @@ public sealed class GroundConflictZoneService : IDisposable
                 }
             }
         }
-        else if (ev.EventType is "BookDropship" or "Embark" or "Died" or "FSDJump" or "SupercruiseEntry" or "LoadGame")
+        else if (string.Equals(ev.EventType, "BookDropship", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(ev.EventType, "Embark", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(ev.EventType, "Died", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(ev.EventType, "FSDJump", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(ev.EventType, "SupercruiseEntry", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(ev.EventType, "LoadGame", StringComparison.OrdinalIgnoreCase))
         {
             lock (_sync)
             {
@@ -120,7 +168,7 @@ public sealed class GroundConflictZoneService : IDisposable
         }
 
         if (updated)
-            PublishSnapshot(ev.Timestamp);
+            PublishSnapshot(evUtc);
     }
 
     public void EvaluateRelogReminder(DateTimeOffset utcNow)
@@ -222,7 +270,13 @@ public sealed class GroundConflictZoneService : IDisposable
         }
 
         if (Volatile.Read(ref _disposed) == 0)
-            SnapshotUpdated?.Invoke(snap);
+        {
+            foreach (var handler in Delegate.EnumerateInvocationList(SnapshotUpdated))
+            {
+                try { handler(snap); }
+                catch (Exception ex) { AppDiagnosticsLogger.Warn("GroundCZ", $"Snapshot subscriber failed: {ex.Message}"); }
+            }
+        }
     }
 
     public void Dispose()
@@ -230,5 +284,6 @@ public sealed class GroundConflictZoneService : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
+        _fileWatcher.StateUpdated -= OnShipStateUpdated;
     }
 }

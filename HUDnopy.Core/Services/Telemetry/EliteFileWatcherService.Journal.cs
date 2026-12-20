@@ -245,9 +245,12 @@ public partial class EliteFileWatcherService
         return line.Length > 0 && line[0] == '\uFEFF' ? line.TrimStart('\uFEFF') : line;
     }
 
+    private const int MaxJournalLineBytes = 4 * 1024 * 1024;
+
     private static IEnumerable<(string Line, long EndPosition)> ReadCompleteJournalLines(FileStream stream)
     {
         MemoryStream? pendingLine = null;
+        bool discardingOverflowLine = false;
         byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(8192);
         try
         {
@@ -259,6 +262,13 @@ public partial class EliteFileWatcherService
                 for (int i = 0; i < bytesRead; i++)
                 {
                     if (buffer[i] != (byte)'\n') continue;
+                    if (discardingOverflowLine)
+                    {
+                        discardingOverflowLine = false;
+                        pendingLine?.SetLength(0);
+                        start = i + 1;
+                        continue;
+                    }
                     string line;
                     if (pendingLine is not null && pendingLine.Length > 0)
                     {
@@ -273,10 +283,19 @@ public partial class EliteFileWatcherService
                     yield return (line, bufferStart + i + 1);
                     start = i + 1;
                 }
-                if (start < bytesRead)
+                if (start < bytesRead && !discardingOverflowLine)
                 {
+                    int remaining = bytesRead - start;
                     pendingLine ??= new MemoryStream();
-                    pendingLine.Write(buffer, start, bytesRead - start);
+                    if (pendingLine.Length + remaining > MaxJournalLineBytes)
+                    {
+                        discardingOverflowLine = true;
+                        pendingLine.SetLength(0);
+                    }
+                    else
+                    {
+                        pendingLine.Write(buffer, start, remaining);
+                    }
                 }
                 bufferStart += bytesRead;
             }

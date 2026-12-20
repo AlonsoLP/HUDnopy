@@ -36,16 +36,6 @@ public sealed class WpfDiscoveryCardRenderer : IDiscoveryCardRenderer
         if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
             return RenderCore(sourceImagePath, outputPngPath, overlay, out errorMessage);
 
-        var appDispatcher = Application.Current?.Dispatcher;
-        if (appDispatcher is not null && !appDispatcher.HasShutdownStarted && !appDispatcher.HasShutdownFinished)
-        {
-            bool ok = false;
-            string err = "";
-            appDispatcher.Invoke(() => ok = RenderCore(sourceImagePath, outputPngPath, overlay, out err));
-            errorMessage = err;
-            return ok;
-        }
-
         bool staOk = false;
         string staErr = "";
         var staThread = new Thread(() => staOk = RenderCore(sourceImagePath, outputPngPath, overlay, out staErr))
@@ -87,8 +77,16 @@ public sealed class WpfDiscoveryCardRenderer : IDiscoveryCardRenderer
                 src.Freeze();
             }
 
-            int width = Math.Clamp(src.PixelWidth, 320, 3840);
-            int height = Math.Clamp(src.PixelHeight, 240, 2160);
+            double srcW = Math.Max(1.0, src.PixelWidth);
+            double srcH = Math.Max(1.0, src.PixelHeight);
+            double scale = 1.0;
+            if (srcW > 3840.0 || srcH > 2160.0)
+                scale = Math.Min(3840.0 / srcW, 2160.0 / srcH);
+            else if (srcW < 320.0 || srcH < 240.0)
+                scale = Math.Min(Math.Max(320.0 / srcW, 240.0 / srcH), Math.Min(3840.0 / srcW, 2160.0 / srcH));
+
+            int width = Math.Clamp((int)Math.Round(srcW * scale), 320, 3840);
+            int height = Math.Clamp((int)Math.Round(srcH * scale), 240, 2160);
             double footerHeight = Math.Max(78.0, Math.Round(height * 0.14));
 
             Color accent = ParseAccentColor(overlay.AccentHex);
@@ -98,8 +96,6 @@ public sealed class WpfDiscoveryCardRenderer : IDiscoveryCardRenderer
             bgBrush.Freeze();
             var textBrush = new SolidColorBrush(Color.FromRgb(236, 241, 248));
             textBrush.Freeze();
-            var mutedBrush = new SolidColorBrush(Color.FromRgb(166, 179, 198));
-            mutedBrush.Freeze();
 
             var dv = new DrawingVisual();
             using (var dc = dv.RenderOpen())
@@ -126,13 +122,15 @@ public sealed class WpfDiscoveryCardRenderer : IDiscoveryCardRenderer
                     accentBrush,
                     1.0);
                 titleFt.MaxTextWidth = Math.Max(100.0, width - 48.0);
+                titleFt.MaxLineCount = 1;
+                titleFt.Trimming = TextTrimming.CharacterEllipsis;
                 dc.DrawText(titleFt, new Point(24.0, bannerY + 12.0));
 
-                string grav = overlay.GravityG.HasValue
-                    ? string.Create(CultureInfo.InvariantCulture, $" · {overlay.GravityG.Value:0.00} G")
+                string grav = overlay.GravityG is double gravVal && double.IsFinite(gravVal)
+                    ? string.Create(CultureInfo.InvariantCulture, $" · {gravVal:0.00} G")
                     : "";
-                string sol = overlay.DistanceToSolLy.HasValue
-                    ? string.Create(CultureInfo.InvariantCulture, $" · {overlay.DistanceToSolLy.Value:N0} LY from Sol")
+                string sol = overlay.DistanceToSolLy is double solVal && double.IsFinite(solVal)
+                    ? string.Create(CultureInfo.InvariantCulture, $" · {solVal:N0} LY from Sol")
                     : "";
                 string bio = string.IsNullOrWhiteSpace(overlay.PrimarySpecies) ? "" : $" · {overlay.PrimarySpecies}";
                 string bClass = string.IsNullOrWhiteSpace(overlay.BodyClass) ? "" : $" ({overlay.BodyClass})";
@@ -147,6 +145,9 @@ public sealed class WpfDiscoveryCardRenderer : IDiscoveryCardRenderer
                     textBrush,
                     1.0);
                 subFt.MaxTextWidth = Math.Max(100.0, width - 48.0);
+                subFt.MaxLineCount = 2;
+                subFt.Trimming = TextTrimming.CharacterEllipsis;
+                subFt.MaxTextHeight = Math.Max(subSize * 1.2, footerHeight - titleFt.Height - 24.0);
                 dc.DrawText(subFt, new Point(24.0, bannerY + 18.0 + titleFt.Height));
             }
 

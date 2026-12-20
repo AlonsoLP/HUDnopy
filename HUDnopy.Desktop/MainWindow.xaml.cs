@@ -114,6 +114,7 @@ public partial class MainWindow : Window
     private List<SpanshRouteWaypoint> _spanshRouteWaypoints = new();
     private string _lastSpanshRouteAutoCopied = "";
     private bool _viewingHistoricalJournal;
+    private bool _lastNightModeActive;
     private readonly Lock _aiVoiceLock = new();
     private NAudio.Wave.WaveIn? _aiVoiceRecorder;
     private EventHandler<NAudio.Wave.WaveInEventArgs>? _aiVoiceDataHandler;
@@ -146,6 +147,55 @@ public partial class MainWindow : Window
     private readonly List<Action> _serviceUnsubscribers = new();
 
     private void TrackUnsubscribe(Action unsubscribe) => _serviceUnsubscribers.Add(unsubscribe);
+
+    private ShipState GetDesktopSanitizedState() =>
+        _streamerPrivacy.CreateSanitizedSnapshot(_fileWatcher.State, "desktop");
+
+    private (bool Active, bool HideLocation, bool HideCarrier, bool HideTargetsAndCmdr, bool HideCredits, bool RedactAlertsAndTts) GetDesktopPrivacyFlags()
+    {
+        var settings = _streamerPrivacy.GetSettingsSnapshot();
+        bool active = StreamerPrivacyService.ShouldRedact(settings, "desktop");
+        return (
+            active,
+            active && settings.HideLocation,
+            active && settings.HideCarrier,
+            active && settings.HideTargetsAndCmdr,
+            active && settings.HideCredits,
+            active && settings.RedactAlertsAndTts);
+    }
+
+    private static bool IsRedactedText(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return true;
+        string trimmed = value.Trim();
+        return trimmed is "---" or "—" ||
+               trimmed.Contains(StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool TryGetClipboardText(out string text)
+    {
+        text = "";
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                text = System.Windows.Clipboard.ContainsText() ? System.Windows.Clipboard.GetText() : "";
+                return true;
+            }
+            catch (System.Runtime.InteropServices.COMException ex) when (attempt < 2)
+            {
+                AppDiagnosticsLogger.Warn("Clipboard", $"Clipboard read busy on attempt {attempt + 1}: {ex.Message}");
+                System.Threading.Thread.Sleep(25);
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("Clipboard", $"Failed to read text from clipboard: {ex.Message}");
+                return false;
+            }
+        }
+        return false;
+    }
 
     private bool TrySetClipboardText(string text)
     {
@@ -474,23 +524,43 @@ public partial class MainWindow : Window
         _eliteBgsWatchlist.WatchlistUpdated += bgsWatchlistHandler;
         TrackUnsubscribe(() => _eliteBgsWatchlist.WatchlistUpdated -= bgsWatchlistHandler);
 
-        Action<PowerplayTacticalSnapshot> powerplayHandler = snap => BeginUiDispatch(() => UpdatePowerplayTacticalUi(snap));
+        Action<PowerplayTacticalSnapshot> powerplayHandler = _ => BeginUiDispatch(() =>
+        {
+            var p = GetDesktopPrivacyFlags();
+            UpdatePowerplayTacticalUi(_powerplayTactical.GetSnapshot(p.HideLocation));
+        });
         _powerplayTactical.SnapshotUpdated += powerplayHandler;
         TrackUnsubscribe(() => _powerplayTactical.SnapshotUpdated -= powerplayHandler);
 
-        Action<WingSyncSnapshot> wingSyncHandler = snap => BeginUiDispatch(() => UpdateWingSyncUi(snap));
+        Action<WingSyncSnapshot> wingSyncHandler = _ => BeginUiDispatch(() =>
+        {
+            var p = GetDesktopPrivacyFlags();
+            UpdateWingSyncUi(_wingSync.GetSnapshot(p.HideLocation, p.HideTargetsAndCmdr));
+        });
         _wingSync.SnapshotUpdated += wingSyncHandler;
         TrackUnsubscribe(() => _wingSync.SnapshotUpdated -= wingSyncHandler);
 
-        Action<OutfittingComparatorSnapshot> outfittingCompHandler = snap => BeginUiDispatch(() => UpdateOutfittingComparatorUi(snap));
+        Action<OutfittingComparatorSnapshot> outfittingCompHandler = _ => BeginUiDispatch(() =>
+        {
+            var p = GetDesktopPrivacyFlags();
+            UpdateOutfittingComparatorUi(_outfittingComparator.GetSnapshot(p.HideLocation));
+        });
         _outfittingComparator.SnapshotUpdated += outfittingCompHandler;
         TrackUnsubscribe(() => _outfittingComparator.SnapshotUpdated -= outfittingCompHandler);
 
-        Action<FuelAutonomySnapshot> autonomyHandler = snap => BeginUiDispatch(() => UpdateAutonomyAndRebuyUi(snap, _rebuyAudit.Current));
+        Action<FuelAutonomySnapshot> autonomyHandler = snap => BeginUiDispatch(() =>
+        {
+            var p = GetDesktopPrivacyFlags();
+            UpdateAutonomyAndRebuyUi(snap, _rebuyAudit.GetSnapshot(p.HideCredits));
+        });
         _shipAutonomy.SnapshotUpdated += autonomyHandler;
         TrackUnsubscribe(() => _shipAutonomy.SnapshotUpdated -= autonomyHandler);
 
-        Action<RebuyAuditSnapshot> rebuyHandler = snap => BeginUiDispatch(() => UpdateAutonomyAndRebuyUi(_shipAutonomy.Current, snap));
+        Action<RebuyAuditSnapshot> rebuyHandler = _ => BeginUiDispatch(() =>
+        {
+            var p = GetDesktopPrivacyFlags();
+            UpdateAutonomyAndRebuyUi(_shipAutonomy.Current, _rebuyAudit.GetSnapshot(p.HideCredits));
+        });
         _rebuyAudit.SnapshotUpdated += rebuyHandler;
         TrackUnsubscribe(() => _rebuyAudit.SnapshotUpdated -= rebuyHandler);
 
@@ -542,11 +612,19 @@ public partial class MainWindow : Window
         _loreRadar.Changed += loreHandler;
         TrackUnsubscribe(() => _loreRadar.Changed -= loreHandler);
 
-        Action<CanopyBreachSnapshot> canopyHandler = snap => BeginUiDispatch(() => UpdateEmergencyRescueAndCanopyUi(_fileWatcher.State, snap));
+        Action<CanopyBreachSnapshot> canopyHandler = _ => BeginUiDispatch(() =>
+        {
+            var p = GetDesktopPrivacyFlags();
+            UpdateEmergencyRescueAndCanopyUi(GetDesktopSanitizedState(), _canopyBreach.GetSnapshot(p.HideLocation));
+        });
         _canopyBreach.SnapshotUpdated += canopyHandler;
         TrackUnsubscribe(() => _canopyBreach.SnapshotUpdated -= canopyHandler);
 
-        Action<GroundConflictZoneSnapshot> gczHandler = snap => BeginUiDispatch(() => UpdateGroundCzUi(snap));
+        Action<GroundConflictZoneSnapshot> gczHandler = _ => BeginUiDispatch(() =>
+        {
+            var p = GetDesktopPrivacyFlags();
+            UpdateGroundCzUi(_groundCz.GetSnapshot(p.HideLocation, p.HideCredits));
+        });
         _groundCz.SnapshotUpdated += gczHandler;
         TrackUnsubscribe(() => _groundCz.SnapshotUpdated -= gczHandler);
 
@@ -653,19 +731,41 @@ public partial class MainWindow : Window
         Action<RadioStatusSnapshot> radioStatusHandler = status => BeginUiDispatch(() =>
         {
             RefreshCockpitRadioUi(status);
-            RefreshHeaderModules(_fileWatcher.State);
+            RefreshHeaderModules(GetDesktopSanitizedState());
         });
         _cockpitRadio.StatusChanged += radioStatusHandler;
         TrackUnsubscribe(() => _cockpitRadio.StatusChanged -= radioStatusHandler);
+        lock (ConfigService.StateSyncRoot)
+            _lastNightModeActive = NightModeEvaluator.IsActive(_configService.Current);
+        int headerClockTickCount = 0;
         _headerClockTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         _headerClockTimer.Tick += (_, _) =>
         {
             if (_isExplicitExit || Dispatcher.HasShutdownStarted)
                 return;
+            headerClockTickCount++;
+            bool nightActive;
+            lock (ConfigService.StateSyncRoot)
+                nightActive = NightModeEvaluator.IsActive(_configService.Current);
+            if (nightActive != _lastNightModeActive)
+            {
+                _lastNightModeActive = nightActive;
+                _configService.ApplyThemeToApplication();
+                RefreshNightModeHeaderButton();
+                RenderCockpitSystemCards(GetDesktopSanitizedState());
+                RefreshServiceHealthUi();
+                ObserveBackgroundTask("Auto Night Mode Broadcast", _webServer.BroadcastStateAsync());
+            }
             if (_configService.Current.HeaderModules.Contains("utcClock", StringComparer.Ordinal))
-                RefreshHeaderModules(_fileWatcher.State);
+                RefreshHeaderModules(GetDesktopSanitizedState());
             if (CovasProposalPopup?.Visibility == Visibility.Visible)
                 RefreshCovasProposalPopup();
+            if (headerClockTickCount % 2 == 0 &&
+                ViewNavigation.Visibility == Visibility.Visible &&
+                _fileWatcher.State.ExplorationBodies.Count > 0)
+            {
+                UpdateAstrophotographyUi(GetDesktopSanitizedState());
+            }
         };
         _headerClockTimer.Start();
         Closed += (_, _) => _headerClockTimer?.Stop();
@@ -754,7 +854,7 @@ public partial class MainWindow : Window
         Action declarativePluginsChangedHandler = () => BeginUiDispatch(() =>
         {
             RefreshDeclarativePluginsUi();
-            RefreshPluginWidgetsUi(_fileWatcher.State);
+            RefreshPluginWidgetsUi(GetDesktopSanitizedState());
         });
         _declarativePlugins.PluginsChanged += declarativePluginsChangedHandler;
         TrackUnsubscribe(() => _declarativePlugins.PluginsChanged -= declarativePluginsChangedHandler);
@@ -826,7 +926,34 @@ public partial class MainWindow : Window
         Action streamerPrivacyHandler = () => BeginUiDispatch(() =>
         {
             RefreshStreamerPrivacyHeaderButton();
+            if (GetDesktopPrivacyFlags().Active && RowDetailOverlay?.Visibility == Visibility.Visible)
+                CloseRowDetailOverlay();
             UpdateShipUi(_fileWatcher.State);
+            UpdateSpanshUi(_spanshSystemDataService.State);
+            RefreshAlertsUi();
+            RefreshSessionLedgerUi();
+            RefreshTacticalEncountersUi();
+            RefreshSurfaceBookmarksUi();
+            RefreshGalpediaUi();
+            if (ViewNavigation.TxtEdsmDiscoveryBadge is not null &&
+                ViewNavigation.TxtEdsmDiscoveryBadge.Visibility == Visibility.Visible)
+            {
+                if (_fileWatcher.State.EdsmDiscoveryIntel is { } edsmIntel)
+                    ApplyEdsmDiscoveryIntel(edsmIntel);
+                else if (GetDesktopPrivacyFlags().HideLocation)
+                    ViewNavigation.TxtEdsmDiscoveryBadge.Text = StreamerPrivacyService.RedactedTag;
+            }
+            ApplyRouteFeederToUi(_routeFeeder.Current);
+            ApplyCarrierAnalyticsToUi();
+            ApplyAntiXenoToUi();
+            ApplySmugglingToUi();
+            ApplyRareGoodsToUi();
+            ApplyMultiCmdrToUi();
+            ApplyFieldNotesToUi();
+            RefreshLogbookEntriesUi();
+            RefreshRecentScreenshotsUi();
+            RefreshSpecializedVisionUi();
+            RefreshServiceHealthUi(forceOverlay: ServiceHealthOverlay?.Visibility == Visibility.Visible);
         });
         _streamerPrivacy.PrivacyChanged += streamerPrivacyHandler;
         TrackUnsubscribe(() => _streamerPrivacy.PrivacyChanged -= streamerPrivacyHandler);
@@ -843,11 +970,12 @@ public partial class MainWindow : Window
         TrackUnsubscribe(() => services.GameEvents.JournalEventReceived -= journalEventReceivedHandler);
         _configChangedHandler = _ => BeginUiDispatch(() =>
         {
+            var sanitized = GetDesktopSanitizedState();
             RefreshHeaderOptions();
-            RefreshHeaderModules(_fileWatcher.State);
+            RefreshHeaderModules(sanitized);
             RefreshSurfaceBookmarksUi();
             _lastWishlistSignature = null;
-            UpdateEngineeringWishlistUi(_fileWatcher.State);
+            UpdateEngineeringWishlistUi(sanitized);
             SyncIntegrationsUiFromConfig();
             if (ChkAutoContextDeck is not null)
             {
@@ -872,7 +1000,7 @@ public partial class MainWindow : Window
         RefreshTacticalEncountersUi();
         RefreshSessionLedgerUi();
         RefreshSpecializedVisionUi();
-        RefreshPluginWidgetsUi(_fileWatcher.State);
+        RefreshPluginWidgetsUi(GetDesktopSanitizedState());
         ApplySystemHealthToUi(_systemHealth.Current);
         ApplyPlanetaryNavToUi(_planetaryNav.Current);
         ApplyRouteFeederToUi(_routeFeeder.Current);
@@ -1414,7 +1542,7 @@ public partial class MainWindow : Window
             sv.TxtHardwareApiEndpoint.Text = $"https://127.0.0.1:{cfg.WebServerPort}/api/hardware/state  |  /ws/hardware";
             RefreshFlightRecorderUi();
             RefreshDeclarativePluginsUi();
-            RefreshHardwareStatusUi(_fileWatcher.State);
+            RefreshHardwareStatusUi(GetDesktopSanitizedState());
             SyncWingSyncSettingsUi(forceOverwriteEditableText: true);
             sv.TxtAboutVersion.Text = $"v{HttpClientHeaderDefaults.ProductVersion}";
             sv.TxtAboutAuthor.Text = $"{HttpClientHeaderDefaults.Authors} ({HttpClientHeaderDefaults.Copyright})";
@@ -1870,7 +1998,8 @@ public partial class MainWindow : Window
                 return;
 
             bool hideText = sv.ChkHideNavigationMenuText.IsChecked == true;
-            _configService.Current.HideNavigationMenuText = hideText;
+            lock (ConfigService.StateSyncRoot)
+                _configService.Current.HideNavigationMenuText = hideText;
             _configService.Save();
             ApplyNavigationMenuTextVisibility(hideText);
             await _webServer.BroadcastStateAsync();
@@ -1924,7 +2053,8 @@ public partial class MainWindow : Window
         _fontZoomApplyTimer.Start();
 
         // Debounce config.json disk writes (400 ms) so zooming never stalls on file I/O
-        _configService.Current.DesktopFontScalePercent = percent;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.DesktopFontScalePercent = percent;
         if (_fontZoomSaveTimer is null)
         {
             _fontZoomSaveTimer = new System.Windows.Threading.DispatcherTimer
@@ -2030,7 +2160,8 @@ public partial class MainWindow : Window
                 return;
 
             ApplyNavigationMenuPosition(position);
-            _configService.Current.NavigationMenuPosition = position;
+            lock (ConfigService.StateSyncRoot)
+                _configService.Current.NavigationMenuPosition = position;
             _configService.Save();
             await _webServer.BroadcastStateAsync();
         });
@@ -2086,6 +2217,7 @@ public partial class MainWindow : Window
         if (_isExplicitExit || Dispatcher.HasShutdownStarted)
             return;
         UpdateBulkSalesTaxUi(rawState);
+        var privacy = GetDesktopPrivacyFlags();
         ShipState s = _streamerPrivacy.CreateSanitizedSnapshot(rawState, "desktop");
         UpdateDashboardUi(s);
         UpdateFlightUi(s);
@@ -2128,10 +2260,10 @@ public partial class MainWindow : Window
         UpdateCargoTradeProfitUi(s);
         UpdateEngineeringWishlistUi(s);
         UpdateFrontierCapiDataUi(s);
-        UpdateBgsAndSystemNoteUi(s);
-        UpdatePowerplayTacticalUi(_powerplayTactical.Current);
-        UpdateWingSyncUi(_wingSync.Current);
-        UpdateAutonomyAndRebuyUi(_shipAutonomy.Current, _rebuyAudit.Current);
+        UpdateBgsAndSystemNoteUi(s, rawState);
+        UpdatePowerplayTacticalUi(_powerplayTactical.GetSnapshot(privacy.HideLocation));
+        UpdateWingSyncUi(_wingSync.GetSnapshot(privacy.HideLocation, privacy.HideTargetsAndCmdr));
+        UpdateAutonomyAndRebuyUi(_shipAutonomy.Current, _rebuyAudit.GetSnapshot(privacy.HideCredits));
         UpdateShipIntegrityUi(_shipIntegrity.Current);
         UpdateAsteroidRespawnsUi();
         UpdateCommsHubUi();
@@ -2149,12 +2281,12 @@ public partial class MainWindow : Window
         UpdateCqcTrackerUi();
         UpdateCodexTrackerUi();
         UpdateLoreRadarUi();
-        UpdateEmergencyRescueAndCanopyUi(s, _canopyBreach.Current);
-        UpdateGroundCzUi(_groundCz.Current);
+        UpdateEmergencyRescueAndCanopyUi(s, _canopyBreach.GetSnapshot(privacy.HideLocation));
+        UpdateGroundCzUi(_groundCz.GetSnapshot(privacy.HideLocation, privacy.HideCredits));
         UpdateFlightChecklistUi(_flightChecklist.Current);
-        UpdateOutfittingComparatorUi(_outfittingComparator.Current);
+        UpdateOutfittingComparatorUi(_outfittingComparator.GetSnapshot(privacy.HideLocation));
         UpdateSessionStatsUi(s);
-        AdvanceSpanshRouteOnSystemChange(s);
+        AdvanceSpanshRouteOnSystemChange(rawState);
         UpdateRouteStarMapUi(s);
         UpdateBoxelSurveyUi(s);
         UpdateSurfaceSiteTacticalUi(s);
@@ -2166,8 +2298,8 @@ public partial class MainWindow : Window
         if (s.FsdJump && !_wasInFsdJump)
             _cockpitRadio.TriggerWitchspaceStatic();
         _wasInFsdJump = s.FsdJump;
-        if (_configService.Current.EnableGalpedia && s.Docked && !string.IsNullOrWhiteSpace(s.StationName))
-            _galpedia.RequestAutoLookup(s.StationName, _uiLanguage);
+        if (_configService.Current.EnableGalpedia && rawState.Docked && !string.IsNullOrWhiteSpace(rawState.StationName))
+            _galpedia.RequestAutoLookup(rawState.StationName, _uiLanguage);
         UpdateMaterialsStatus(s);
 
         int currentMinute = DateTimeOffset.Now.Minute;

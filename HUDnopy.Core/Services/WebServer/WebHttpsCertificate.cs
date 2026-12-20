@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/WebHttpsCertificate.cs
+// File:        Services/WebServer/WebHttpsCertificate.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -21,6 +21,7 @@ namespace HUDnopy.Services;
 /// </summary>
 internal static class WebHttpsCertificate
 {
+    private const long MaxCertFileBytes = 256L * 1024;
     private sealed record StoredCertificate(string Pfx, string[] Addresses);
     private static readonly Lock CertCacheLock = new();
     private static (X509Certificate2 Cert, string[] Addresses)? _inMemoryCachedCert;
@@ -91,13 +92,14 @@ internal static class WebHttpsCertificate
         }
     }
 
-    private static string ResolveCertificatePath()
+    private static string ResolveCertificatePath(bool forWrite = false)
     {
-        if (_resolvedCertificatePath is { } cached)
+        if (!forWrite && _resolvedCertificatePath is { } cached)
             return cached;
 
         string basePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "web-certificate.dat");
-        if (File.Exists(basePath) || ConfigService.IsDirectoryWritable(AppDomain.CurrentDomain.BaseDirectory))
+        bool baseWritable = ConfigService.IsDirectoryWritable(AppDomain.CurrentDomain.BaseDirectory);
+        if ((!forWrite && File.Exists(basePath)) || baseWritable)
         {
             _resolvedCertificatePath = basePath;
             return basePath;
@@ -110,7 +112,11 @@ internal static class WebHttpsCertificate
         return resolved;
     }
 
-    internal static string GetResolvedCertificatePathForTest() => ResolveCertificatePath();
+    internal static string GetResolvedCertificatePathForTest()
+    {
+        lock (CertCacheLock)
+            return ResolveCertificatePath();
+    }
 
     internal static void ClearResolvedPathCacheForTest()
     {
@@ -138,6 +144,7 @@ internal static class WebHttpsCertificate
         {
             if (_inMemoryCachedCert is { } cached &&
                 cached.Cert.HasPrivateKey &&
+                cached.Cert.NotBefore.ToUniversalTime() <= DateTime.UtcNow &&
                 cached.Cert.NotAfter.ToUniversalTime() > DateTime.UtcNow.AddDays(7))
             {
                 return X509CertificateLoader.LoadCertificate(cached.Cert.RawData);
@@ -149,6 +156,9 @@ internal static class WebHttpsCertificate
 
             try
             {
+                var info = new FileInfo(path);
+                if (info.Length <= 0 || info.Length > MaxCertFileBytes)
+                    return null;
                 byte[] plaintext = ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
                 try
                 {
@@ -160,7 +170,9 @@ internal static class WebHttpsCertificate
                     try
                     {
                         using var certificate = X509CertificateLoader.LoadPkcs12(pfx, null, X509KeyStorageFlags.EphemeralKeySet);
-                        if (certificate.HasPrivateKey && certificate.NotAfter.ToUniversalTime() > DateTime.UtcNow.AddDays(7))
+                        if (certificate.HasPrivateKey &&
+                            certificate.NotBefore.ToUniversalTime() <= DateTime.UtcNow &&
+                            certificate.NotAfter.ToUniversalTime() > DateTime.UtcNow.AddDays(7))
                             return X509CertificateLoader.LoadCertificate(certificate.RawData);
                         return null;
                     }
@@ -188,6 +200,7 @@ internal static class WebHttpsCertificate
         {
             if (_inMemoryCachedCert is { } cached &&
                 cached.Cert.HasPrivateKey &&
+                cached.Cert.NotBefore.ToUniversalTime() <= DateTime.UtcNow &&
                 cached.Cert.NotAfter.ToUniversalTime() > DateTime.UtcNow.AddDays(7) &&
                 required.All(address => cached.Addresses.Contains(address, StringComparer.Ordinal)))
             {
@@ -199,6 +212,9 @@ internal static class WebHttpsCertificate
             {
                 try
                 {
+                    var info = new FileInfo(path);
+                    if (info.Length <= 0 || info.Length > MaxCertFileBytes)
+                        throw new InvalidDataException("Saved HTTPS certificate exceeds allowed size.");
                     byte[] plaintext = ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
                     try
                     {
@@ -208,7 +224,9 @@ internal static class WebHttpsCertificate
                         try
                         {
                             var certificate = X509CertificateLoader.LoadPkcs12(pfx, null, X509KeyStorageFlags.UserKeySet);
-                            if (certificate.HasPrivateKey && certificate.NotAfter.ToUniversalTime() > DateTime.UtcNow.AddDays(7) &&
+                            if (certificate.HasPrivateKey &&
+                                certificate.NotBefore.ToUniversalTime() <= DateTime.UtcNow &&
+                                certificate.NotAfter.ToUniversalTime() > DateTime.UtcNow.AddDays(7) &&
                                 required.All(address => stored.Addresses.Contains(address, StringComparer.Ordinal)))
                             {
                                 CacheCertificateLocked(certificate, stored.Addresses);
@@ -233,6 +251,7 @@ internal static class WebHttpsCertificate
                 }
             }
 
+            string writePath = ResolveCertificatePath(forWrite: true);
             using var key = RSA.Create(2048);
             var request = new CertificateRequest("CN=HUDnopy", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
@@ -246,7 +265,10 @@ internal static class WebHttpsCertificate
             names.AddIpAddress(IPAddress.Loopback);
             names.AddIpAddress(IPAddress.IPv6Loopback);
             foreach (var address in addresses.Distinct())
-                names.AddIpAddress(address);
+            {
+                if (!IPAddress.IsLoopback(address))
+                    names.AddIpAddress(address);
+            }
             request.CertificateExtensions.Add(names.Build());
             using var created = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddYears(2));
             byte[] exported = created.Export(X509ContentType.Pfx);
@@ -256,11 +278,11 @@ internal static class WebHttpsCertificate
                 try
                 {
                     byte[] protectedBytes = ProtectedData.Protect(serialized, null, DataProtectionScope.CurrentUser);
-                    string tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
+                    string tempPath = $"{writePath}.{Guid.NewGuid():N}.tmp";
                     try
                     {
                         File.WriteAllBytes(tempPath, protectedBytes);
-                        File.Move(tempPath, path, overwrite: true);
+                        File.Move(tempPath, writePath, overwrite: true);
                     }
                     catch
                     {

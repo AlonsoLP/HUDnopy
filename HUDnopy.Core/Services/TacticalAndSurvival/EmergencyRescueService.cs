@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/EmergencyRescueService.cs
+// File:        Services/TacticalAndSurvival/EmergencyRescueService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -40,15 +40,16 @@ public static class EmergencyRescueService
         double safeFuelReservoir = double.IsFinite(state.FuelReservoir) ? Math.Max(0.0, state.FuelReservoir) : 0.0;
         double safeHullHealth = double.IsFinite(state.HullHealth) ? state.HullHealth : 100.0;
 
-        double fuelPct = safeFuelMax > 0
+        bool hasFuel = state.HasFuelTelemetry && safeFuelMax > 0;
+        double fuelPct = hasFuel
             ? Math.Round(Math.Clamp(safeFuelMain / safeFuelMax * 100.0, 0.0, 100.0), 1)
             : 100.0;
         double hullPct = state.HasHullTelemetry
             ? Math.Round(Math.Clamp(safeHullHealth, 0.0, 100.0), 1)
             : 100.0;
 
-        bool fuelEmpty = safeFuelMax > 0 && safeFuelMain <= 0.01 && safeFuelReservoir <= 0.05;
-        bool fuelLow = safeFuelMax > 0 && fuelPct <= 5.0;
+        bool fuelEmpty = hasFuel && safeFuelMain <= 0.01 && safeFuelReservoir <= 0.05;
+        bool fuelLow = hasFuel && fuelPct <= 5.0;
         bool hullCrit = state.HasHullTelemetry && hullPct < 20.0;
         bool isCodeRed = state.CockpitBreached || fuelEmpty;
         bool isDistress = isCodeRed || fuelLow || hullCrit;

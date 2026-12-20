@@ -29,6 +29,7 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
 {
     public const string FileName = "lore-visited.json";
     public const double DefaultAlertRadiusLy = 50.0;
+    private const long MaxPersistedBytes = 2 * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private static readonly FrozenSet<string> ValidSiteIds =
         LoreRadarCatalog.Sites.Select(static s => s.Id).ToFrozenSet(StringComparer.OrdinalIgnoreCase);
@@ -42,6 +43,10 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
     private readonly HashSet<string> _visitedIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _notifiedThisSessionIds = new(StringComparer.OrdinalIgnoreCase);
     private string _storagePath;
+    private bool _hasLastPos;
+    private double _lastPosX;
+    private double _lastPosY;
+    private double _lastPosZ;
     private int _disposed;
 
     public event Action? Changed;
@@ -79,11 +84,16 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
         string? jsonToAdopt = null;
         lock (_ioLock)
         {
-            var loaded = File.Exists(targetPath) ? ReadFromDisk(targetPath) : null;
+            bool targetExists = File.Exists(targetPath);
+            var loaded = targetExists ? ReadFromDiskLocked(targetPath) : null;
             lock (_syncLock)
             {
+                if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                    return;
+
                 _storagePath = targetPath;
                 _notifiedThisSessionIds.Clear();
+                _hasLastPos = false;
                 if (loaded is not null)
                 {
                     _visitedIds.Clear();
@@ -97,7 +107,7 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
                 {
                     jsonToAdopt = JsonSerializer.Serialize(_visitedIds.OrderBy(static x => x).ToList(), JsonOptions);
                 }
-                else if (!isInitialAdoption)
+                else
                 {
                     _visitedIds.Clear();
                 }
@@ -113,7 +123,11 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
         PublishChanged();
     }
 
-    public LoreRadarSnapshot MarkVisited(string landmarkId, bool visited = true)
+    public LoreRadarSnapshot ToggleVisited(string landmarkId) => UpdateVisited(landmarkId, forcedValue: null);
+
+    public LoreRadarSnapshot MarkVisited(string landmarkId, bool visited = true) => UpdateVisited(landmarkId, forcedValue: visited);
+
+    private LoreRadarSnapshot UpdateVisited(string landmarkId, bool? forcedValue)
     {
         if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(landmarkId))
             return GetSnapshot();
@@ -122,24 +136,41 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
         if (!ValidSiteIds.Contains(trimmed))
             return GetSnapshot();
 
+        bool changed = false;
         lock (_ioLock)
         {
-            string path;
-            string json;
+            string path = "";
+            string json = "";
             lock (_syncLock)
             {
-                if (visited)
-                    _visitedIds.Add(trimmed);
+                if (forcedValue is null)
+                {
+                    if (!_visitedIds.Add(trimmed))
+                        _visitedIds.Remove(trimmed);
+                    changed = true;
+                }
+                else if (forcedValue.Value)
+                {
+                    changed = _visitedIds.Add(trimmed);
+                }
                 else
-                    _visitedIds.Remove(trimmed);
-                path = _storagePath;
-                json = JsonSerializer.Serialize(_visitedIds.OrderBy(static x => x).ToList(), JsonOptions);
+                {
+                    changed = _visitedIds.Remove(trimmed);
+                }
+
+                if (changed)
+                {
+                    path = _storagePath;
+                    json = JsonSerializer.Serialize(_visitedIds.OrderBy(static x => x).ToList(), JsonOptions);
+                }
             }
 
-            WriteToDiskLocked(path, json);
+            if (changed)
+                WriteToDiskLocked(path, json);
         }
 
-        PublishChanged();
+        if (changed)
+            PublishChanged();
         return GetSnapshot();
     }
 
@@ -161,42 +192,65 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
             visitedCopy = _visitedIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var rows = new List<LoreLandmarkRow>(LoreRadarCatalog.Sites.Length);
+        int nearbyUnvisited = 0;
+        LoreLandmarkRow? nearestUnvisited = null;
         foreach (var site in LoreRadarCatalog.Sites)
         {
-            double dist = hasPos
-                ? Math.Round(Math.Sqrt(
-                    ((site.X - sx) * (site.X - sx)) +
-                    ((site.Y - sy) * (site.Y - sy)) +
-                    ((site.Z - sz) * (site.Z - sz))), 1)
-                : 999999.0;
+            double dist = 999999.0;
+            if (hasPos)
+            {
+                double dx = site.X - sx;
+                double dy = site.Y - sy;
+                double dz = site.Z - sz;
+                double rawDist = Math.Sqrt((dx * dx) + (dy * dy) + (dz * dz));
+                if (double.IsFinite(rawDist))
+                    dist = Math.Round(rawDist, 1);
+            }
 
             bool isVisited = visitedCopy.Contains(site.Id);
             bool within = hasPos && !isVisited && dist <= DefaultAlertRadiusLy;
+            if (within)
+                nearbyUnvisited++;
+
+            // Under Streamer Privacy, redact identifying fields and exact distance to block 3D trilateration.
+            string nameDisp = hideSensitiveLocation ? StreamerPrivacyService.RedactedTag : site.Name;
             string sysDisp = hideSensitiveLocation ? StreamerPrivacyService.RedactedTag : site.SystemName;
             string locDisp = hideSensitiveLocation ? StreamerPrivacyService.RedactedTag : site.BodyOrLocation;
+            string teaserDisp = hideSensitiveLocation ? StreamerPrivacyService.RedactedTag : site.LoreTeaser;
+            double distDisp = hideSensitiveLocation ? 999999.0 : dist;
+            bool withinDisp = !hideSensitiveLocation && within;
 
-            rows.Add(new LoreLandmarkRow(
+            var row = new LoreLandmarkRow(
                 site.Id,
                 site.Category,
-                site.Name,
+                nameDisp,
                 sysDisp,
                 locDisp,
-                dist,
+                distDisp,
                 isVisited,
-                within,
-                site.LoreTeaser));
+                withinDisp,
+                teaserDisp);
+            rows.Add(row);
+
+            if (!isVisited && (nearestUnvisited is null || dist < nearestUnvisited.DistanceLy))
+            {
+                nearestUnvisited = hideSensitiveLocation
+                    ? row with { DistanceLy = 999999.0 }
+                    : row;
+            }
         }
 
-        var ordered = rows
-            .OrderByDescending(static r => r.WithinAlertRadius)
-            .ThenBy(static r => r.DistanceLy)
-            .Take(12)
-            .ToList();
+        // Preserve stable ordering when distances are masked (no leaking nearest rank order).
+        var ordered = hideSensitiveLocation
+            ? rows.Take(12).ToList()
+            : rows
+                .OrderByDescending(static r => r.WithinAlertRadius)
+                .ThenBy(static r => r.DistanceLy)
+                .Take(12)
+                .ToList();
 
-        int nearbyUnvisited = rows.Count(static r => r.WithinAlertRadius);
-        var nearestUnvisited = ordered.FirstOrDefault(static r => !r.IsVisited);
         string alertBanner = "";
-        if (nearbyUnvisited > 0 && nearestUnvisited is not null)
+        if (!hideSensitiveLocation && nearbyUnvisited > 0 && nearestUnvisited is not null)
         {
             string bFmt = flight.TryGetValue("loreRadarAlertFmt", out var af)
                 ? af
@@ -213,9 +267,11 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
         string sumFmt = flight.TryGetValue("loreRadarSummaryFmt", out var sf)
             ? sf
             : "{0}/{1} visited · Nearest unvisited: {2}";
-        string nearestText = nearestUnvisited is null
-            ? "—"
-            : $"{nearestUnvisited.Name} ({nearestUnvisited.DistanceDisplay})";
+        string nearestText = hideSensitiveLocation
+            ? StreamerPrivacyService.RedactedTag
+            : (nearestUnvisited is null
+                ? "—"
+                : $"{nearestUnvisited.Name} ({nearestUnvisited.DistanceDisplay})");
         string summary = string.Format(
             CultureInfo.InvariantCulture,
             sumFmt,
@@ -225,7 +281,7 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
 
         return new LoreRadarSnapshot(
             AlertRadiusLy: DefaultAlertRadiusLy,
-            NearbyUnvisitedCount: nearbyUnvisited,
+            NearbyUnvisitedCount: hideSensitiveLocation ? 0 : nearbyUnvisited,
             TotalVisitedCount: visitedCopy.Count,
             TotalCatalogCount: LoreRadarCatalog.Sites.Length,
             AlertBanner: alertBanner,
@@ -246,7 +302,7 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
         if (Volatile.Read(ref _disposed) != 0 || ev.IsHistorical || ev.IsReplay || _fileWatcher.IsReplayMode)
             return;
 
-        if (ev.EventType is not ("FSDJump" or "Location"))
+        if (ev.EventType is not ("FSDJump" or "Location" or "CarrierJump"))
             return;
 
         string sysName = (JsonElementExtensions.GetStr(ev.Data, "StarSystem") ?? _fileWatcher.State.CurrentSystem).Trim();
@@ -292,16 +348,28 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
             return;
 
         var newlyTriggered = new List<LoreLandmarkRow>();
+        const double radiusSq = DefaultAlertRadiusLy * DefaultAlertRadiusLy;
         lock (_syncLock)
         {
+            if (_hasLastPos && _lastPosX == sx && _lastPosY == sy && _lastPosZ == sz)
+                return;
+            _hasLastPos = true;
+            _lastPosX = sx;
+            _lastPosY = sy;
+            _lastPosZ = sz;
+
             foreach (var site in LoreRadarCatalog.Sites)
             {
                 if (_visitedIds.Contains(site.Id) || _notifiedThisSessionIds.Contains(site.Id))
                     continue;
-                double dist = Math.Round(Math.Sqrt(
-                    ((site.X - sx) * (site.X - sx)) +
-                    ((site.Y - sy) * (site.Y - sy)) +
-                    ((site.Z - sz) * (site.Z - sz))), 1);
+                double dx = site.X - sx;
+                double dy = site.Y - sy;
+                double dz = site.Z - sz;
+                double distSq = (dx * dx) + (dy * dy) + (dz * dz);
+                if (!double.IsFinite(distSq) || distSq > radiusSq)
+                    continue;
+
+                double dist = Math.Round(Math.Sqrt(distSq), 1);
                 if (dist <= DefaultAlertRadiusLy)
                 {
                     _notifiedThisSessionIds.Add(site.Id);
@@ -327,35 +395,41 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
 
     private void LoadFromDisk()
     {
-        string path;
-        lock (_syncLock) path = _storagePath;
-        var loaded = ReadFromDisk(path);
-        if (loaded is null) return;
-        lock (_syncLock)
+        lock (_ioLock)
         {
-            _visitedIds.Clear();
-            foreach (var id in loaded)
+            string path;
+            lock (_syncLock) path = _storagePath;
+            var loaded = ReadFromDiskLocked(path);
+            if (loaded is null) return;
+            lock (_syncLock)
             {
-                if (!string.IsNullOrWhiteSpace(id) && ValidSiteIds.Contains(id.Trim()))
-                    _visitedIds.Add(id.Trim());
+                _visitedIds.Clear();
+                foreach (var id in loaded)
+                {
+                    if (!string.IsNullOrWhiteSpace(id) && ValidSiteIds.Contains(id.Trim()))
+                        _visitedIds.Add(id.Trim());
+                }
             }
         }
     }
 
-    private List<string>? ReadFromDisk(string path)
+    private static List<string>? ReadFromDiskLocked(string path)
     {
-        lock (_ioLock)
+        try
         {
-            try
+            if (!File.Exists(path)) return null;
+            var fi = new FileInfo(path);
+            if (fi.Length > MaxPersistedBytes)
             {
-                if (!File.Exists(path)) return null;
-                return JsonSerializer.Deserialize<List<string>>(File.ReadAllText(path), JsonOptions);
-            }
-            catch (Exception ex)
-            {
-                AppDiagnosticsLogger.Warn("LoreRadar", $"Failed reading '{path}': {ex.Message}");
+                AppDiagnosticsLogger.Warn("LoreRadar", $"Skipping oversized visited file '{path}' ({fi.Length} bytes).");
                 return null;
             }
+            return JsonSerializer.Deserialize<List<string>>(File.ReadAllText(path), JsonOptions);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("LoreRadar", $"Failed reading '{path}': {ex.Message}");
+            return null;
         }
     }
 

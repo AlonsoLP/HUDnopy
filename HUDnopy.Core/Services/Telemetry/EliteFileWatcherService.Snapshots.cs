@@ -249,11 +249,11 @@ public partial class EliteFileWatcherService
         try
         {
             string url = $"https://www.edsm.net/api-system-v1/stations/shipyard?systemName={Uri.EscapeDataString(system.Trim())}&stationName={Uri.EscapeDataString(station.Trim())}";
-            using var resp = await EdsmShipyardHttp.GetAsync(url, ct);
+            using var resp = await EdsmShipyardHttp.GetAsync(url, System.Net.Http.HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
                 return (null, (int)resp.StatusCode is >= 500 or 408 or 429);
 
-            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 2 * 1024 * 1024, ct);
+            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 2 * 1024 * 1024, ct).ConfigureAwait(false);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object ||
                 !root.TryGetProperty("ships", out var shipsProp) ||

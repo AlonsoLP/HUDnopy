@@ -321,6 +321,8 @@ public sealed class GalnetVoiceReaderService : IDisposable
                     int spaceAt = fullText.LastIndexOf(' ', searchEnd, maxChunkChars);
                     breakAt = spaceAt > start ? spaceAt - start : maxChunkChars;
                 }
+                if (start + breakAt < fullText.Length && breakAt > 1 && char.IsHighSurrogate(fullText[start + breakAt - 1]))
+                    breakAt--;
                 length = breakAt;
             }
 

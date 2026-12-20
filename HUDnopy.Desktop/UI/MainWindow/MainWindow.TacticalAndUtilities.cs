@@ -64,7 +64,11 @@ public partial class MainWindow
         try
         {
             await _canopyBreach.RefreshNearestRepairStationAsync(_windowLifetimeCts.Token).ConfigureAwait(false);
-            BeginUiDispatch(() => UpdateEmergencyRescueAndCanopyUi(_fileWatcher.State, _canopyBreach.Current));
+            BeginUiDispatch(() =>
+            {
+                bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
+                UpdateEmergencyRescueAndCanopyUi(GetDesktopSanitizedState(), _canopyBreach.GetSnapshot(hideLocation));
+            });
         }
         finally
         {
@@ -76,7 +80,8 @@ public partial class MainWindow
         RunUi("Copy Repair System", () =>
         {
             string sys = _canopyBreach.Current.NearestRepairSystem;
-            if (!string.IsNullOrWhiteSpace(sys) && TrySetClipboardText(sys))
+            bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
+            if (!hideLocation && !IsRedactedText(sys) && TrySetClipboardText(sys))
                 SetStatusBarMessage($"🔧 Repair system copied: {sys}");
         });
 
@@ -122,7 +127,8 @@ public partial class MainWindow
     {
         if (_suppressEvents || _settingsView is not { } sv)
             return;
-        _configService.Current.EnableAutoBindsBackup = sv.ChkEnableAutoBindsBackup.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableAutoBindsBackup = sv.ChkEnableAutoBindsBackup.IsChecked == true;
         TrySaveConfig("Binds Auto-Backup");
         _bindsLauncher.RefreshConfig();
     }
@@ -193,7 +199,8 @@ public partial class MainWindow
             return;
         if (sv.CmbGameLaunchMode.SelectedValue is string mode && !string.IsNullOrWhiteSpace(mode))
         {
-            _configService.Current.GameLaunchMode = mode;
+            lock (ConfigService.StateSyncRoot)
+                _configService.Current.GameLaunchMode = mode;
             TrySaveConfig("Game Launch Mode");
             _bindsLauncher.RefreshConfig();
         }
@@ -204,9 +211,15 @@ public partial class MainWindow
         if (_suppressEvents || _settingsView is not { } sv)
             return;
         string path = sv.TxtCustomGameLauncherPath.Text.Trim();
-        if (!string.Equals(_configService.Current.CustomGameLauncherPath, path, StringComparison.Ordinal))
+        bool changed;
+        lock (ConfigService.StateSyncRoot)
         {
-            _configService.Current.CustomGameLauncherPath = path;
+            changed = !string.Equals(_configService.Current.CustomGameLauncherPath, path, StringComparison.Ordinal);
+            if (changed)
+                _configService.Current.CustomGameLauncherPath = path;
+        }
+        if (changed)
+        {
             TrySaveConfig("Custom Game Launcher");
             _bindsLauncher.RefreshConfig();
         }
@@ -226,7 +239,8 @@ public partial class MainWindow
         if (dialog.ShowDialog(this) == true)
         {
             sv.TxtCustomGameLauncherPath.Text = dialog.FileName;
-            _configService.Current.CustomGameLauncherPath = dialog.FileName;
+            lock (ConfigService.StateSyncRoot)
+                _configService.Current.CustomGameLauncherPath = dialog.FileName;
             TrySaveConfig("Custom Game Launcher");
             _bindsLauncher.RefreshConfig();
         }
@@ -244,7 +258,8 @@ public partial class MainWindow
     {
         if (_suppressEvents || _settingsView is not { } sv)
             return;
-        _configService.Current.EnableHealthMiniStrip = sv.ChkEnableHealthMiniStrip.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableHealthMiniStrip = sv.ChkEnableHealthMiniStrip.IsChecked == true;
         TrySaveConfig("Health Mini-Strip");
         _systemHealth.RefreshConfig();
     }
@@ -253,7 +268,8 @@ public partial class MainWindow
     {
         if (_suppressEvents || _settingsView is not { } sv)
             return;
-        _configService.Current.EnableFrontierLatencyProbe = sv.ChkEnableFrontierLatencyProbe.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableFrontierLatencyProbe = sv.ChkEnableFrontierLatencyProbe.IsChecked == true;
         TrySaveConfig("Frontier Latency Probe");
         _systemHealth.RefreshConfig();
     }
@@ -263,8 +279,13 @@ public partial class MainWindow
 
     internal void ApplyCarrierAnalyticsToUi()
     {
-        var upkeep = _carrierAnalytics.UpkeepForecast;
-        var market = _carrierAnalytics.MarketMonitor;
+        bool privacyActive = _streamerPrivacy.IsActiveForSurface("desktop");
+        var ps = _streamerPrivacy.GetSettings();
+        bool hideLocation = privacyActive && ps.HideLocation;
+        bool hideCarrier = privacyActive && ps.HideCarrier;
+        bool hideCredits = privacyActive && ps.HideCredits;
+        var upkeep = _carrierAnalytics.GetUpkeepForecast(hideCredits, hideCarrier);
+        var market = _carrierAnalytics.GetMarketMonitor(hideLocation, hideCredits);
 
         if (ViewNavigation.TxtCarrierForecastSummary is not null)
         {
@@ -276,8 +297,11 @@ public partial class MainWindow
 
         if (ViewNavigation.TxtCarrierJumpFuelEconomics is not null)
         {
+            string tritCost = hideCredits
+                ? StreamerPrivacyService.RedactedTag
+                : $"~{upkeep.TritiumCostPerMaxJumpCredits:N0} CR";
             ViewNavigation.TxtCarrierJumpFuelEconomics.Text = upkeep.HasCarrier
-                ? $"500 Ly Jump: {upkeep.TritiumPerMaxJumpTons:N0} t Tritium (~{upkeep.TritiumCostPerMaxJumpCredits:N0} CR) · Depot jumps: {upkeep.MaxJumpsWithDepotFuel}"
+                ? $"500 Ly Jump: {upkeep.TritiumPerMaxJumpTons:N0} t Tritium ({tritCost}) · Depot jumps: {upkeep.MaxJumpsWithDepotFuel}"
                 : "---";
         }
 
@@ -289,13 +313,21 @@ public partial class MainWindow
         }
 
         if (ViewNavigation.TxtCarrierOrdersSummary is not null)
-            ViewNavigation.TxtCarrierOrdersSummary.Text = market.SummaryText;
+            ViewNavigation.TxtCarrierOrdersSummary.Text = hideCarrier ? StreamerPrivacyService.RedactedTag : market.SummaryText;
 
         if (ViewNavigation.GridCarrierMarketOrders is not null)
         {
-            if (!ReferenceEquals(ViewNavigation.GridCarrierMarketOrders.ItemsSource, market.Orders))
-                ViewNavigation.GridCarrierMarketOrders.ItemsSource = market.Orders;
-            ViewNavigation.GridCarrierMarketOrders.Visibility = market.Orders.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (hideCarrier)
+            {
+                ViewNavigation.GridCarrierMarketOrders.ItemsSource = Array.Empty<CarrierOrderMonitorItem>();
+                ViewNavigation.GridCarrierMarketOrders.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                if (!ReferenceEquals(ViewNavigation.GridCarrierMarketOrders.ItemsSource, market.Orders))
+                    ViewNavigation.GridCarrierMarketOrders.ItemsSource = market.Orders;
+                ViewNavigation.GridCarrierMarketOrders.Visibility = market.Orders.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            }
         }
     }
 
@@ -320,6 +352,7 @@ public partial class MainWindow
     internal void ApplyAntiXenoToUi()
     {
         var ax = _antiXenoTactical.CurrentSnapshot;
+        bool hideCredits = GetDesktopPrivacyFlags().HideCredits;
         if (TxtAxAlertBanner is not null)
         {
             TxtAxAlertBanner.Text = ax.ActiveAlertCue;
@@ -330,7 +363,9 @@ public partial class MainWindow
 
         if (TxtAxSummary is not null)
         {
-            TxtAxSummary.Text = ax.SummaryText;
+            TxtAxSummary.Text = hideCredits && (ax.TotalKills > 0 || ax.TotalAxBonds > 0)
+                ? $"{ax.TotalKills} AX kills · Bonds: {StreamerPrivacyService.RedactedTag}"
+                : ax.SummaryText;
             TxtAxSummary.SetResourceReference(
                 TextBlock.ForegroundProperty,
                 (ax.CausticActive || ax.ShutdownFieldWarning) ? "HudDangerBrush" : "HudSecondaryBrush");
@@ -338,15 +373,19 @@ public partial class MainWindow
 
         if (GridAxKills is not null)
         {
-            if (!ReferenceEquals(GridAxKills.ItemsSource, ax.Breakdown))
-                GridAxKills.ItemsSource = ax.Breakdown;
-            GridAxKills.Visibility = ax.Breakdown.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            var rows = hideCredits && ax.Breakdown.Count > 0
+                ? ax.Breakdown.Select(static r => r with { Credits = 0, CreditsDisplay = StreamerPrivacyService.RedactedTag }).ToList()
+                : ax.Breakdown;
+            if (hideCredits || !ReferenceEquals(GridAxKills.ItemsSource, rows))
+                GridAxKills.ItemsSource = rows;
+            GridAxKills.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 
     internal void ApplySmugglingToUi()
     {
-        var sm = _smugglingAndRareGoods.CurrentSmugglingSnapshot;
+        bool hideLocation = _streamerPrivacy.IsActiveForSurface("desktop") && _streamerPrivacy.GetSettings().HideLocation;
+        var sm = _smugglingAndRareGoods.GetSmugglingSnapshot(hideLocation);
         if (ViewInventory.TxtSmugglingRiskBadge is not null)
         {
             ViewInventory.TxtSmugglingRiskBadge.Text = sm.RiskLevel;
@@ -366,7 +405,8 @@ public partial class MainWindow
 
     internal void ApplyRareGoodsToUi()
     {
-        var rg = _smugglingAndRareGoods.CurrentRareGoodsSnapshot;
+        bool hideLocation = _streamerPrivacy.IsActiveForSurface("desktop") && _streamerPrivacy.GetSettings().HideLocation;
+        var rg = _smugglingAndRareGoods.GetRareGoodsSnapshot(hideLocation);
         if (ViewInventory.TxtRareGoodsSummary is not null)
             ViewInventory.TxtRareGoodsSummary.Text = rg.SummaryText;
 
@@ -392,17 +432,29 @@ public partial class MainWindow
 
     internal void ApplyMultiCmdrToUi()
     {
+        var privacy = GetDesktopPrivacyFlags();
+        bool redactCmdr = privacy.HideLocation || privacy.HideTargetsAndCmdr;
         var snap = _commanderProfiles.CurrentSnapshot;
         if (ViewActivity.TxtMultiCmdrSummary is not null)
-            ViewActivity.TxtMultiCmdrSummary.Text = snap.SummaryText;
+            ViewActivity.TxtMultiCmdrSummary.Text = redactCmdr ? StreamerPrivacyService.RedactedTag : snap.SummaryText;
 
         if (ViewActivity.CmbCommanderProfile is { } cmb)
         {
             _updatingMultiCmdrUi = true;
             try
             {
-                if (!ReferenceEquals(cmb.ItemsSource, snap.Profiles))
+                if (redactCmdr)
+                {
+                    cmb.ItemsSource = snap.Profiles.Select((p, idx) => p with
+                    {
+                        CommanderName = $"CMDR #{idx + 1} {StreamerPrivacyService.RedactedTag}",
+                        LastSystem = StreamerPrivacyService.RedactedTag
+                    }).ToList();
+                }
+                else if (!ReferenceEquals(cmb.ItemsSource, snap.Profiles))
+                {
                     cmb.ItemsSource = snap.Profiles;
+                }
                 if (!string.IsNullOrEmpty(snap.ActiveFid))
                     cmb.SelectedValue = snap.ActiveFid;
                 else
@@ -458,13 +510,21 @@ public partial class MainWindow
 
     internal void ApplyFieldNotesToUi()
     {
+        var privacy = GetDesktopPrivacyFlags();
+        bool redactNotes = privacy.HideLocation || privacy.HideTargetsAndCmdr;
         var snap = _fieldNotes.CurrentSnapshot;
         if (ViewActivity.TxtFieldNotesSummary is not null)
-            ViewActivity.TxtFieldNotesSummary.Text = snap.SummaryText;
-        if (ViewActivity.GridFieldNotes is not null &&
-            !ReferenceEquals(ViewActivity.GridFieldNotes.ItemsSource, snap.Notes))
+            ViewActivity.TxtFieldNotesSummary.Text = redactNotes ? StreamerPrivacyService.RedactedTag : snap.SummaryText;
+        if (ViewActivity.GridFieldNotes is not null)
         {
-            ViewActivity.GridFieldNotes.ItemsSource = snap.Notes;
+            if (redactNotes)
+            {
+                ViewActivity.GridFieldNotes.ItemsSource = Array.Empty<FieldNoteItem>();
+            }
+            else if (!ReferenceEquals(ViewActivity.GridFieldNotes.ItemsSource, snap.Notes))
+            {
+                ViewActivity.GridFieldNotes.ItemsSource = snap.Notes;
+            }
         }
     }
 
@@ -558,11 +618,22 @@ public partial class MainWindow
                 SetStatusBarMessage($"⚠ {DetailPopupTranslations.ForLanguage(_uiLanguage)["detailCopyFailed"]}");
         });
 
+    private string _lastNotorietyUiSig = "";
+    private string _lastSlfCrewUiSig = "";
+    private string _lastPostMortemUiSig = "";
+    private string _lastAfkGuardianUiSig = "";
+    private string _lastCadetTutorUiSig = "";
+    private string _lastCqcTrackerUiSig = "";
+
     private void UpdateNotorietyUi()
     {
         if (TxtNotorietySummary is null || TxtNotorietyBadge is null)
             return;
         var snap = _notorietyTracker.GetSnapshot(_uiLanguage);
+        string sig = $"{_uiLanguage}|{snap.Summary}|{snap.StatusBadge}|{snap.CanUseInterstellarFactors}";
+        if (string.Equals(sig, _lastNotorietyUiSig, StringComparison.Ordinal))
+            return;
+        _lastNotorietyUiSig = sig;
         TxtNotorietySummary.Text = snap.Summary;
         TxtNotorietyBadge.Text = snap.StatusBadge;
         TxtNotorietyBadge.SetResourceReference(
@@ -574,7 +645,12 @@ public partial class MainWindow
     {
         if (GridSlfCrew is null || TxtSlfCrewSummary is null)
             return;
-        var snap = _slfCrewTracker.GetSnapshot(_uiLanguage);
+        bool hideCredits = GetDesktopPrivacyFlags().HideCredits;
+        var snap = _slfCrewTracker.GetSnapshot(_uiLanguage, hideCredits: hideCredits);
+        string sig = $"{_uiLanguage}|{(hideCredits ? 1 : 0)}|{snap.ActivePilotSummary}|{snap.WarningBanner}|{snap.UndockWithoutPilotWarning}|{snap.CrewMembers.Count}";
+        if (string.Equals(sig, _lastSlfCrewUiSig, StringComparison.Ordinal))
+            return;
+        _lastSlfCrewUiSig = sig;
         TxtSlfCrewSummary.Text = snap.ActivePilotSummary;
         if (TxtSlfCrewWarning is not null)
         {
@@ -607,20 +683,34 @@ public partial class MainWindow
             BtnAuditSlfCrewHistory.IsEnabled = false;
         try
         {
+            string startFid = _commanderProfiles.ActiveFid;
             await _slfCrewTracker.AuditHistoricalJournalsAsync(
                 _configService.Current.JournalFolderPath,
-                _commanderProfiles.ActiveFid);
+                startFid,
+                ct: _windowLifetimeCts.Token);
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted ||
+                !string.Equals(startFid, _commanderProfiles.ActiveFid, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            _lastSlfCrewUiSig = "";
             UpdateSlfCrewUi();
             SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["slfCrewAuditDoneToast"]);
         }
+        catch (OperationCanceledException)
+        {
+            // Cancelled on shutdown
+        }
         catch (Exception ex)
         {
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             AppDiagnosticsLogger.Warn("SlfCrewTracker", $"SLF crew audit failed: {ex.Message}");
             SetStatusBarMessage($"⚠ {ex.Message}");
         }
         finally
         {
-            if (BtnAuditSlfCrewHistory is not null)
+            if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && BtnAuditSlfCrewHistory is not null)
                 BtnAuditSlfCrewHistory.IsEnabled = true;
         }
     }
@@ -630,21 +720,31 @@ public partial class MainWindow
         if (GridPostMortemTimeline is null || TxtPostMortemSummary is null)
             return;
 
-        bool privacyDesktop = _streamerPrivacy.IsActiveForSurface("desktop");
-        var privacySettings = _streamerPrivacy.GetSettings();
-        bool hideLocation = privacyDesktop && privacySettings.HideLocation;
-        bool hideTargets = privacyDesktop && privacySettings.HideTargetsAndCmdr;
+        var privacy = GetDesktopPrivacyFlags();
+        bool hideLocation = privacy.HideLocation;
+        bool hideTargets = privacy.HideTargetsAndCmdr;
+        bool hideCredits = privacy.HideCredits;
         var snap = _combatPostMortem.GetSnapshot(
             hideSensitiveLocation: hideLocation,
             language: _uiLanguage,
-            hideTargetsAndCmdr: hideTargets);
+            hideTargetsAndCmdr: hideTargets,
+            hideCredits: hideCredits);
+        string sig = $"{_uiLanguage}|{(hideLocation ? 1 : 0)}|{(hideTargets ? 1 : 0)}|{(hideCredits ? 1 : 0)}|{snap.Summary}|{snap.LatestReport?.TimestampDisplay}|{snap.LatestReport?.Timeline.Count ?? 0}";
+        if (string.Equals(sig, _lastPostMortemUiSig, StringComparison.Ordinal))
+            return;
+        _lastPostMortemUiSig = sig;
         TxtPostMortemSummary.Text = snap.Summary;
 
         if (snap.LatestReport is { } rep)
         {
             if (TxtPostMortemDetails is not null)
             {
-                TxtPostMortemDetails.Text = $"{rep.TimestampDisplay} · {rep.LocationShipDisplay} · Rebuy: {rep.RebuyCostCredits:N0} CR · Carto: {rep.LostCartographyCredits:N0} CR · Exo: {rep.LostExobiologyCredits:N0} CR · Bounties: {rep.LostBountiesCredits:N0} CR";
+                string red = StreamerPrivacyService.RedactedTag;
+                string rebuyStr = hideCredits ? red : $"{rep.RebuyCostCredits:N0} CR";
+                string cartoStr = hideCredits ? red : $"{rep.LostCartographyCredits:N0} CR";
+                string exoStr = hideCredits ? red : $"{rep.LostExobiologyCredits:N0} CR";
+                string bountyStr = hideCredits ? red : $"{rep.LostBountiesCredits:N0} CR";
+                TxtPostMortemDetails.Text = $"{rep.TimestampDisplay} · {rep.LocationShipDisplay} · Rebuy: {rebuyStr} · Carto: {cartoStr} · Exo: {exoStr} · Bounties: {bountyStr}";
                 TxtPostMortemDetails.Visibility = Visibility.Visible;
             }
             if (TxtPostMortemModules is not null)
@@ -676,6 +776,7 @@ public partial class MainWindow
     private void BtnClearCombatPostMortem_Click(object sender, RoutedEventArgs e)
     {
         _combatPostMortem.ClearHistory();
+        _lastPostMortemUiSig = "";
         UpdateCombatPostMortemUi();
         SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["postMortemClearToast"]);
     }
@@ -686,6 +787,10 @@ public partial class MainWindow
             return;
 
         var snap = _afkGuardian.GetSnapshot(_uiLanguage);
+        string sig = $"{_uiLanguage}|{snap.StatusBadge}|{snap.AlarmActive}|{snap.Enabled}|{snap.Summary}|{snap.TriggeredReasons.Count}";
+        if (string.Equals(sig, _lastAfkGuardianUiSig, StringComparison.Ordinal))
+            return;
+        _lastAfkGuardianUiSig = sig;
         TxtAfkGuardianBadge.Text = snap.StatusBadge;
         TxtAfkGuardianBadge.SetResourceReference(
             TextBlock.ForegroundProperty,
@@ -713,12 +818,14 @@ public partial class MainWindow
     private void BtnToggleAfkGuardian_Click(object sender, RoutedEventArgs e)
     {
         _afkGuardian.ToggleEnabled();
+        _lastAfkGuardianUiSig = "";
         UpdateAfkGuardianUi();
     }
 
     private void BtnAcknowledgeAfkAlarm_Click(object sender, RoutedEventArgs e)
     {
         _afkGuardian.AcknowledgeAlarm();
+        _lastAfkGuardianUiSig = "";
         UpdateAfkGuardianUi();
         SetStatusBarMessage(FlightTranslations.ForLanguage(_uiLanguage)["afkGuardianAckToast"]);
     }
@@ -728,6 +835,10 @@ public partial class MainWindow
         if (ViewActivity.TxtCadetSummary is null || ViewActivity.GridCadetTips is null)
             return;
         var snap = _cadetTutor.GetSnapshot(_uiLanguage);
+        string sig = $"{_uiLanguage}|{snap.Enabled}|{snap.SpeakTts}|{snap.Summary}|{snap.LatestTipTitle}|{snap.RecentTips.Count}";
+        if (string.Equals(sig, _lastCadetTutorUiSig, StringComparison.Ordinal))
+            return;
+        _lastCadetTutorUiSig = sig;
         if (ViewActivity.ChkCadetTutorEnable is not null)
             ViewActivity.ChkCadetTutorEnable.IsChecked = snap.Enabled;
         if (ViewActivity.ChkCadetTutorSpeakTts is not null)
@@ -745,6 +856,7 @@ public partial class MainWindow
     internal void ChkCadetTutorEnable_Click(object sender, RoutedEventArgs e)
     {
         _cadetTutor.SetSettings(enabled: ViewActivity.ChkCadetTutorEnable?.IsChecked == true);
+        _lastCadetTutorUiSig = "";
         UpdateCadetTutorUi();
     }
 
@@ -756,6 +868,7 @@ public partial class MainWindow
     internal void BtnResetCadetMilestones_Click(object sender, RoutedEventArgs e)
     {
         _cadetTutor.ResetMilestones();
+        _lastCadetTutorUiSig = "";
         UpdateCadetTutorUi();
         SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["cadetResetToast"]);
     }
@@ -764,12 +877,18 @@ public partial class MainWindow
     {
         if (TxtCqcSummary is null || GridCqcMatches is null)
             return;
-        var snap = _cqcTracker.GetSnapshot(_uiLanguage);
+        bool hideCredits = GetDesktopPrivacyFlags().HideCredits;
+        var snap = _cqcTracker.GetSnapshot(_uiLanguage, hideCredits: hideCredits);
+        string sig = $"{_uiLanguage}|{(hideCredits ? 1 : 0)}|{snap.Summary}|{snap.CreditsEarned}|{snap.TimePlayedDisplay}|{snap.SessionKills}|{snap.SessionDeaths}|{snap.InCqcSessionNow}|{snap.RecentMatches.Count}";
+        if (string.Equals(sig, _lastCqcTrackerUiSig, StringComparison.Ordinal))
+            return;
+        _lastCqcTrackerUiSig = sig;
         TxtCqcSummary.Text = snap.Summary;
         if (TxtCqcDetails is not null)
         {
             string live = snap.InCqcSessionNow ? " · LIVE ARENA" : "";
-            TxtCqcDetails.Text = $"Credits: {snap.CreditsEarned:N0} CR · Time: {snap.TimePlayedDisplay} · Session: {snap.SessionKills}K/{snap.SessionDeaths}D{live}";
+            string creditsStr = hideCredits ? StreamerPrivacyService.RedactedTag : $"{snap.CreditsEarned:N0} CR";
+            TxtCqcDetails.Text = $"Credits: {creditsStr} · Time: {snap.TimePlayedDisplay} · Session: {snap.SessionKills}K/{snap.SessionDeaths}D{live}";
         }
         GridCqcMatches.ItemsSource = snap.RecentMatches;
     }
@@ -780,20 +899,34 @@ public partial class MainWindow
             BtnAuditCqcHistory.IsEnabled = false;
         try
         {
+            string startFid = _commanderProfiles.ActiveFid;
             await _cqcTracker.AuditHistoricalCqcAsync(
                 _configService.Current.JournalFolderPath,
-                _commanderProfiles.ActiveFid);
+                startFid,
+                _windowLifetimeCts.Token);
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted ||
+                !string.Equals(startFid, _commanderProfiles.ActiveFid, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            _lastCqcTrackerUiSig = "";
             UpdateCqcTrackerUi();
             SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["cqcAuditDoneToast"]);
         }
+        catch (OperationCanceledException)
+        {
+            // Cancelled on shutdown
+        }
         catch (Exception ex)
         {
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             AppDiagnosticsLogger.Warn("CqcTracker", $"CQC history audit failed: {ex.Message}");
             SetStatusBarMessage($"⚠ {ex.Message}");
         }
         finally
         {
-            if (BtnAuditCqcHistory is not null)
+            if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && BtnAuditCqcHistory is not null)
                 BtnAuditCqcHistory.IsEnabled = true;
         }
     }

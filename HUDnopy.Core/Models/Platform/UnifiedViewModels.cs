@@ -22,12 +22,12 @@ public sealed class UnifiedFactionRow
     public string DisplayName => IsWatched ? $"★ {Name}" : Name;
     public string SystemName { get; set; } = "";
     public double InfluencePercent { get; set; }
-    public string InfluenceDisplay => $"{InfluencePercent:0.0}%";
+    public string InfluenceDisplay => double.IsFinite(InfluencePercent) ? $"{InfluencePercent:0.0}%" : "—";
     public string FactionState { get; set; } = "";
     public string Government { get; set; } = "";
     public string Allegiance { get; set; } = "";
     public double? MyReputation { get; set; }
-    public string ReputationDisplay => MyReputation.HasValue ? $"{MyReputation.Value:0}%" : "—";
+    public string ReputationDisplay => MyReputation.HasValue && double.IsFinite(MyReputation.Value) ? $"{MyReputation.Value:0}%" : "—";
     public string ActiveStates { get; set; } = "—";
     public string PendingStates { get; set; } = "—";
     public string UpdatedDisplay { get; set; } = "—";
@@ -47,7 +47,7 @@ public sealed class UnifiedStationRow
     public string Type { get; set; } = "—";
     public string BodyName { get; set; } = "—";
     public double? ArrivalDistanceLs { get; set; }
-    public string ArrivalDistance => ArrivalDistanceLs.HasValue
+    public string ArrivalDistance => ArrivalDistanceLs.HasValue && double.IsFinite(ArrivalDistanceLs.Value)
         ? $"{ArrivalDistanceLs.Value.ToString("N0", CultureInfo.InvariantCulture)} ls"
         : "—";
     public string ControllingFaction { get; set; } = "—";

@@ -340,7 +340,7 @@ public static class AudioPlaybackHelper
                 continue;
             }
 
-            if (entry.Length > maxTotalBytes || totalBytes + entry.Length > maxTotalBytes)
+            if (entry.Length < 0 || entry.Length > maxTotalBytes || totalBytes + entry.Length > maxTotalBytes)
                 throw new InvalidDataException("Zip archive uncompressed size exceeds limit.");
 
             string? parentDir = Path.GetDirectoryName(destPath);
@@ -587,6 +587,7 @@ public static class AudioPlaybackHelper
                     continue;
                 }
                 _publishedBands.AsSpan(0, count).CopyTo(destination);
+                Thread.MemoryBarrier();
                 if (Volatile.Read(ref _fftSeq) == seq1)
                     return count;
             }
@@ -698,6 +699,7 @@ public static class AudioPlaybackHelper
 
             int seq = _fftSeq;
             Volatile.Write(ref _fftSeq, seq + 1);
+            Thread.MemoryBarrier();
             _smoothedBands.AsSpan().CopyTo(_publishedBands);
             Volatile.Write(ref _fftSeq, seq + 2);
         }

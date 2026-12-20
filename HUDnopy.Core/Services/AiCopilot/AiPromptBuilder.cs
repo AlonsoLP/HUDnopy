@@ -33,6 +33,7 @@ internal sealed class AiPromptBuilder
     private readonly AiConfigProposalManager _proposalManager;
     private readonly Func<CockpitRadioService?> _getCockpitRadio;
     private readonly Func<PowerplayTacticalService?>? _getPowerplayTactical;
+    private readonly Func<StreamerPrivacyService?>? _getStreamerPrivacy;
 
     private static readonly JsonSerializerOptions CompactTelemetryJsonOptions = new()
     {
@@ -43,7 +44,7 @@ internal sealed class AiPromptBuilder
     private static readonly ConditionalWeakTable<IReadOnlyList<MaterialItem>, List<NormalizedNameEntry>> MaterialsNormCache = new();
     private static readonly ConditionalWeakTable<IReadOnlyList<BackpackItem>, List<NormalizedNameEntry>> BackpackNormCache = new();
     private static readonly ConditionalWeakTable<IReadOnlyList<MarketCommodityItem>, List<NormalizedNameEntry>> MarketNormCache = new();
-    private static readonly ConditionalWeakTable<IReadOnlyList<SystemFactionItem>, List<string>> FactionsNormCache = new();
+    private static readonly ConditionalWeakTable<IReadOnlyList<SystemFactionItem>, List<(string RawName, string NormName)>> FactionsNormCache = new();
     private static readonly ConditionalWeakTable<IReadOnlyList<EngineerProgressItem>, List<(string NormFull, string[] NormTokens)>> EngineersNormCache = new();
     private static readonly ConditionalWeakTable<IReadOnlyList<PassengerItem>, List<(string NormType, string NormDest)>> PassengersNormCache = new();
 
@@ -97,7 +98,8 @@ internal sealed class AiPromptBuilder
         AiQueryExecutor queryExecutor,
         AiConfigProposalManager proposalManager,
         Func<CockpitRadioService?> getCockpitRadio,
-        Func<PowerplayTacticalService?>? getPowerplayTactical = null)
+        Func<PowerplayTacticalService?>? getPowerplayTactical = null,
+        Func<StreamerPrivacyService?>? getStreamerPrivacy = null)
     {
         _bindingsService = bindingsService;
         _galnetService = galnetService;
@@ -106,6 +108,7 @@ internal sealed class AiPromptBuilder
         _proposalManager = proposalManager;
         _getCockpitRadio = getCockpitRadio;
         _getPowerplayTactical = getPowerplayTactical;
+        _getStreamerPrivacy = getStreamerPrivacy;
     }
 
     /// <summary>
@@ -237,17 +240,18 @@ internal sealed class AiPromptBuilder
             sb.AppendLine("Claves permitidas: EnableEliteBgsWatchlist, AddBgsFaction, RemoveBgsFaction, EnableEdsmSync, EnableInaraSync, EnableEddnUpload, EnableFrontierCapi, EnableSpanshSystemData, EnableArdentMarketApi, EnableGalpedia, EnableEdastroDssa, EnableCanonnUpload, EnableDiscord, AiRequireWakeWord, AiWakeWord, AiWakeWordFollowUpEnabled, AiWakeWordFollowUpSeconds, AiPttAutoStopOnSilence, AiAutoDisableWhenNoMic, AiSpeakReplies, WhisperModelId (tiny|base), AudioMasterVolumePercent (0..100), AudioMasterMuted, AudioVoiceVolumePercent (0..100), AudioVoiceMuted, AlertSoundVolumePercent (0..100), AudioAlertsMuted, RadioVolumePercent (0..100), AudioRadioMuted, SpeechRate (-5..5), AudioVoiceDspMode (natural|covas|eva), AudioRogerBeepEnabled, FuelLowThresholdPercent (10..60), FuelCriticalThresholdPercent (5..30, menor que FuelLowThresholdPercent), HullCriticalThresholdPercent (15..80), HighGravityThresholdG (0.5..5.0).");
         }
 
+        string normalizedPrompt = AiTextUtilities.NormalizeVoiceMatchText(userPrompt ?? "", null);
         // =====================================================================
         // 2. COMPACT FILTERED JSON TELEMETRY (Dynamic suffix, pruned by intent)
         // =====================================================================
         sb.AppendLine();
         sb.AppendLine("=== TELEMETRÍA EN VIVO (JSON COMPACTO) ===");
-        sb.AppendLine(BuildCompactTelemetryJson(cfg, s, userPrompt));
+        sb.AppendLine(BuildCompactTelemetryJson(cfg, s, normalizedPrompt));
 
         // =====================================================================
         // 3. PRE-INJECTED 1-TURN ANALYTICS (Eliminates 2nd LLM round-trip)
         // =====================================================================
-        string preInjected = BuildPreInjectedAnalytics(cfg, s, userPrompt);
+        string preInjected = BuildPreInjectedAnalytics(cfg, s, userPrompt, normalizedPrompt);
         if (!string.IsNullOrWhiteSpace(preInjected))
         {
             sb.AppendLine();
@@ -321,9 +325,14 @@ internal sealed class AiPromptBuilder
     /// Serializes only non-empty, contextually relevant ShipState fields into minified JSON
     /// to cut prompt token usage by 60-70% without losing precision.
     /// </summary>
-    private string BuildCompactTelemetryJson(AppConfig cfg, ShipState s, string? userPrompt)
+    private string BuildCompactTelemetryJson(AppConfig cfg, ShipState s, string normalizedPrompt)
     {
-        string p = AiTextUtilities.NormalizeVoiceMatchText(userPrompt ?? "", null);
+        string p = normalizedPrompt;
+        StreamerPrivacySettings? privacySettings = _getStreamerPrivacy?.Invoke()?.GetSettingsSnapshot();
+        bool privacyDesktop = privacySettings is { } activePs &&
+            StreamerPrivacyService.ShouldRedact(activePs, "desktop");
+        bool hideLocation = privacyDesktop && privacySettings!.Value.HideLocation;
+        bool hideCredits = privacyDesktop && privacySettings!.Value.HideCredits;
         // When userPrompt is null (direct multimodal voice audio), include all compact telemetry summaries
         // (~150 tokens) so Gemini can answer in 1 single turn instead of emitting [[QUERY:...]] for a 2nd turn.
         bool isDirectAudioTurn = string.IsNullOrWhiteSpace(p);
@@ -427,7 +436,10 @@ internal sealed class AiPromptBuilder
         if (damaged.Count > 0) root["dmg"] = damaged;
 
         if (s.ExobiologyTracker is { } exo)
-            root["exo"] = $"{exo.Species}@{exo.BodyName} ({exo.SamplesCollected}/3, {exo.CurrentDistanceMeters:0}/{exo.RequiredDistanceMeters}m)";
+        {
+            string exoBody = hideLocation ? StreamerPrivacyService.RedactedTag : exo.BodyName;
+            root["exo"] = $"{exo.Species}@{exoBody} ({exo.SamplesCollected}/3, {exo.CurrentDistanceMeters:0}/{exo.RequiredDistanceMeters}m)";
+        }
 
         if (s.CurrentTarget is { } t && (!string.IsNullOrWhiteSpace(t.Ship) || !string.IsNullOrWhiteSpace(t.PilotName)))
         {
@@ -483,7 +495,9 @@ internal sealed class AiPromptBuilder
             if (s.PassengerManifest.Count > 0)
                 root["pax"] = s.PassengerManifest.Count;
             if (s.CombatSession.TotalKills > 0)
-                root["combat"] = $"{s.CombatSession.TotalKills} kills, {s.CombatSession.PendingCredits:N0}CR";
+                root["combat"] = hideCredits
+                    ? $"{s.CombatSession.TotalKills} kills"
+                    : $"{s.CombatSession.TotalKills} kills, {s.CombatSession.PendingCredits:N0}CR";
             if (s.MiningSession.TotalRefinedTons > 0)
                 root["mining"] = $"{s.MiningSession.TotalRefinedTons}t ({s.MiningSession.TonsPerHour:0.0}t/h)";
             if (s.Colonisation.Resources.Count > 0)
@@ -564,7 +578,7 @@ internal sealed class AiPromptBuilder
                 for (int i = 0; i < Math.Min(4, galnetArticles.Count); i++)
                 {
                     var a = galnetArticles[i];
-                    string excerpt = a.Body.Length > 240 ? a.Body[..240] + "..." : a.Body;
+                    string excerpt = AiTextUtilities.Truncate(a.Body, 240);
                     articles.Add($"[#{i + 1}{(i == 0 ? " LATEST" : "")}] ({a.DateDisplay}) {a.Title}: {excerpt}");
                 }
                 root["galnet"] = articles;
@@ -584,14 +598,25 @@ internal sealed class AiPromptBuilder
     /// so COVAS answers in 1 single LLM round-trip instead of 2.
     /// </summary>
     internal string BuildPreInjectedAnalytics(ShipState s, string? userPrompt) =>
-        BuildPreInjectedAnalytics(null, s, userPrompt);
+        BuildPreInjectedAnalytics(null, s, userPrompt, null);
 
-    internal string BuildPreInjectedAnalytics(AppConfig? cfg, ShipState s, string? userPrompt)
+    internal string BuildPreInjectedAnalytics(AppConfig? cfg, ShipState s, string? userPrompt, string? normalizedPromptOverride = null)
     {
         if (string.IsNullOrWhiteSpace(userPrompt))
             return "";
 
-        string p = AiTextUtilities.NormalizeVoiceMatchText(userPrompt, null);
+        bool privacyDesktop = false;
+        StreamerPrivacySettings privacy = default;
+        if (_getStreamerPrivacy?.Invoke()?.GetSettingsSnapshot() is { } ps &&
+            StreamerPrivacyService.ShouldRedact(ps, "desktop"))
+        {
+            privacyDesktop = true;
+            privacy = ps;
+        }
+        bool hideAnySensitive = privacyDesktop &&
+            (privacy.HideLocation || privacy.HideCarrier || privacy.HideTargetsAndCmdr || privacy.HideCredits);
+
+        string p = normalizedPromptOverride ?? AiTextUtilities.NormalizeVoiceMatchText(userPrompt, null);
         var chunks = new List<string>();
 
         // 1. Materials ranking / scarcity / fullness / specific grade (G1-G5) / specific material name
@@ -659,32 +684,44 @@ internal sealed class AiPromptBuilder
         if (AiTextUtilities.ContainsAny(p, "ruta", "route", "маршрут", "rota") && AiTextUtilities.ContainsAny(p, "salto", "jump", "saut", "sprung", "прыж", "repost", "fuel", "estrella", "star", "etoile", "stern", "звезд", "informe", "como", "parada", "destino", "final", "trazada", "how", "next", "prochain", "nachst", "следующ"))
             chunks.Add(_queryExecutor.QueryExplorationReport("route", s));
         var normFactions = GetNormalizedFactions(s.SystemFactions);
-        bool mentionsSystemFaction = normFactions.Any(nf => p.Contains(nf, StringComparison.OrdinalIgnoreCase));
-        if (mentionsSystemFaction || AiTextUtilities.ContainsAny(p, "faccion", "faction", "fraktion", "facao", "фракц", "bgs", "influencia", "influence", "einfluss", "влиян", "politico", "politic", "politique", "politik", "политик", "controla", "control"))
+        string? matchedSystemFactionName = null;
+        foreach (var nf in normFactions)
+        {
+            if (nf.NormName.Length >= 5 && p.Contains(nf.NormName, StringComparison.OrdinalIgnoreCase))
+            {
+                matchedSystemFactionName = nf.RawName;
+                break;
+            }
+        }
+        if (matchedSystemFactionName is not null || AiTextUtilities.ContainsAny(p, "faccion", "faction", "fraktion", "facao", "фракц", "bgs", "influencia", "influence", "einfluss", "влиян", "politico", "politic", "politique", "politik", "политик", "controla", "control"))
         {
             chunks.Add(_queryExecutor.QueryExplorationReport("factions", s));
             if (cfg?.EnableSpanshFactionsDump == true)
             {
-                static string? FindMention(string promptText, string? name)
+                string? mentionedFaction = matchedSystemFactionName;
+                if (mentionedFaction is null)
                 {
-                    if (string.IsNullOrWhiteSpace(name))
-                        return null;
-                    string norm = AiTextUtilities.NormalizeVoiceMatchText(name, null);
-                    return norm.Length >= 3 && promptText.Contains(norm, StringComparison.OrdinalIgnoreCase) ? name : null;
-                }
-
-                string? mentionedFaction = null;
-                foreach (var f in s.SystemFactions)
-                {
-                    mentionedFaction = FindMention(p, f.Name);
-                    if (mentionedFaction is not null) break;
+                    foreach (var nf in normFactions)
+                    {
+                        if (nf.NormName.Length >= 3 && p.Contains(nf.NormName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            mentionedFaction = nf.RawName;
+                            break;
+                        }
+                    }
                 }
                 if (mentionedFaction is null)
                 {
                     foreach (var bf in s.WatchedBgsFactions)
                     {
-                        mentionedFaction = FindMention(p, bf.FactionName);
-                        if (mentionedFaction is not null) break;
+                        if (string.IsNullOrWhiteSpace(bf.FactionName))
+                            continue;
+                        string norm = AiTextUtilities.NormalizeVoiceMatchText(bf.FactionName, null);
+                        if (norm.Length >= 3 && p.Contains(norm, StringComparison.OrdinalIgnoreCase))
+                        {
+                            mentionedFaction = bf.FactionName;
+                            break;
+                        }
                     }
                 }
                 if (!string.IsNullOrWhiteSpace(mentionedFaction))
@@ -805,7 +842,7 @@ internal sealed class AiPromptBuilder
             chunks.Add($"DSSA cercanos en caché: {string.Join(" | ", s.NearestDssaCarriers.Take(4).Select(static c => $"{c.Callsign} {c.Name} en {c.SystemName} ({c.DistanceDisplay})"))}");
         if (AiTextUtilities.ContainsAny(p, "plataforma", "landing pad", "donde aterrizo", "bahia", "aire d atterrissage", "landeplatz", "посадочн", "pista"))
             chunks.Add(_queryExecutor.QueryLandingPadReport(s));
-        if (AiTextUtilities.ContainsAny(p, "alerta", "alerte", "warnung", "оповещ", "тревог", "aviso", "peligro activo", "active alerts"))
+        if (!hideAnySensitive && AiTextUtilities.ContainsAny(p, "alerta", "alerte", "warnung", "оповещ", "тревог", "aviso", "peligro activo", "active alerts"))
             chunks.Add(_queryExecutor.QueryActiveAlertsReport());
         if (AiTextUtilities.ContainsAny(p, "web hud", "web mfd", "codigo de sesion", "url del servidor", "session code", "code de session", "sitzungscode", "код сессии"))
             chunks.Add(_queryExecutor.QueryWebHudStatus());
@@ -815,7 +852,7 @@ internal sealed class AiPromptBuilder
             chunks.Add(_queryExecutor.QueryOdysseyGearReport(s));
         if (AiTextUtilities.ContainsAny(p, "sin vender", "en riesgo", "unsold", "non vendu", "unverkauft", "непродан", "nao vendido", "valor exobio", "cartografia acumulada"))
             chunks.Add(_queryExecutor.QueryExobioAndCartoValueReport(s));
-        if (AiTextUtilities.ContainsAny(p, "acaba de pasar", "ultimo evento", "ultimos eventos", "recent events", "what happened", "derniers evenements", "letzte ereignisse", "последние события", "ultimos eventos"))
+        if (AiTextUtilities.ContainsAny(p, "acaba de pasar", "ultimo evento", "ultimos eventos", "recent events", "what happened", "derniers evenements", "letzte ereignisse", "последние события"))
             chunks.Add(_queryExecutor.QueryRecentEventsReport("", s));
         if (AiTextUtilities.ContainsAny(p, "modulo", "modulos", "module", "модул", "equipado", "equipados", "armamento", "loadout", "danado", "damaged", "endommage", "beschadigt", "поврежд", "danific", "hardpoints", "fsd") && s.ShipModules.Count > 0)
             chunks.Add(_queryExecutor.QueryShipLoadoutModules(AiTextUtilities.ContainsAny(p, "danado", "damaged", "endommage", "beschadigt", "поврежд", "danific") ? "damaged" : "all", s));
@@ -828,7 +865,7 @@ internal sealed class AiPromptBuilder
             "ajust", "config", "configur", "setting", "param", "reglag", "einstell", "настрой", "параметр",
             "umbral", "threshold", "seuil", "schwellenwert", "порог",
             "whisper", "micro", "volumen", "volume", "lautst", "громк",
-            "silenci", "mute", "muet", "stumm", "mudo", "τιш", "тиш",
+            "silenci", "mute", "muet", "stumm", "mudo", "тиш",
             "dsp", "roger", "pitido", "escala", "echelle", "skalier", "масштаб",
             "palabra clave", "wake word", "mot cle", "aktivierungswort", "ключев", "palavra chave",
             "push to talk", "ptt", "manos libres", "hands free", "mains libres", "freisprech", "свободные руки", "maos livres");
@@ -856,20 +893,20 @@ internal sealed class AiPromptBuilder
         return string.Join("\n", chunks.Take(5));
     }
 
-    private static IReadOnlyList<string> GetNormalizedFactions(IReadOnlyList<SystemFactionItem> factions)
+    private static IReadOnlyList<(string RawName, string NormName)> GetNormalizedFactions(IReadOnlyList<SystemFactionItem> factions)
     {
         if (factions.Count == 0)
-            return Array.Empty<string>();
+            return Array.Empty<(string, string)>();
         return FactionsNormCache.GetValue(factions, static list =>
         {
-            var res = new List<string>(list.Count);
+            var res = new List<(string, string)>(list.Count);
             foreach (var f in list)
             {
                 if (string.IsNullOrWhiteSpace(f.Name))
                     continue;
                 string norm = AiTextUtilities.NormalizeVoiceMatchText(f.Name, null);
-                if (norm.Length >= 5)
-                    res.Add(norm);
+                if (norm.Length >= 3)
+                    res.Add((f.Name, norm));
             }
             return res;
         });

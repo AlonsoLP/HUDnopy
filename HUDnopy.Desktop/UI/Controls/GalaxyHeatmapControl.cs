@@ -26,13 +26,20 @@ public sealed class GalaxyHeatmapControl : FrameworkElement
     private const double MinZ = -25000.0;
     private const double MaxZ = 70000.0;
 
-    private static readonly SolidColorBrush BgBrush = CreateFrozen(System.Windows.Media.Color.FromRgb(8, 11, 16));
+    private static readonly SolidColorBrush BgFallbackBrush = CreateFrozen(System.Windows.Media.Color.FromRgb(8, 11, 16));
+    private static readonly SolidColorBrush AccentFallbackBrush = CreateFrozen(Colors.Orange);
+    private static readonly SolidColorBrush SecondaryFallbackBrush = CreateFrozen(Colors.Gold);
+    private static readonly SolidColorBrush TextFallbackBrush = CreateFrozen(Colors.White);
+    private static readonly SolidColorBrush MutedFallbackBrush = CreateFrozen(Colors.Gray);
     private static readonly Pen GridPen = CreateFrozenPen(System.Windows.Media.Color.FromArgb(40, 255, 255, 255), 0.7);
     private static readonly Pen RingPen = CreateFrozenPen(System.Windows.Media.Color.FromArgb(55, 255, 255, 255), 1.0);
     private static readonly Typeface LandmarkTypeface = new("Consolas");
     private static readonly double[] GalacticRingRadiiLy = [15000.0, 30000.0, 45000.0];
     private const int RampBuckets = 32;
 
+    private static readonly DependencyProperty BgThemeProperty =
+        DependencyProperty.Register(nameof(BgTheme), typeof(System.Windows.Media.Brush), typeof(GalaxyHeatmapControl),
+            new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
     private static readonly DependencyProperty AccentThemeProperty =
         DependencyProperty.Register(nameof(AccentTheme), typeof(System.Windows.Media.Brush), typeof(GalaxyHeatmapControl),
             new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
@@ -46,6 +53,7 @@ public sealed class GalaxyHeatmapControl : FrameworkElement
         DependencyProperty.Register(nameof(MutedTheme), typeof(System.Windows.Media.Brush), typeof(GalaxyHeatmapControl),
             new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
 
+    private System.Windows.Media.Brush? BgTheme => (System.Windows.Media.Brush?)GetValue(BgThemeProperty);
     private System.Windows.Media.Brush? AccentTheme => (System.Windows.Media.Brush?)GetValue(AccentThemeProperty);
     private System.Windows.Media.Brush? SecondaryTheme => (System.Windows.Media.Brush?)GetValue(SecondaryThemeProperty);
     private System.Windows.Media.Brush? TextTheme => (System.Windows.Media.Brush?)GetValue(TextThemeProperty);
@@ -58,6 +66,7 @@ public sealed class GalaxyHeatmapControl : FrameworkElement
 
     public GalaxyHeatmapControl()
     {
+        SetResourceReference(BgThemeProperty, "HudBgBrush");
         SetResourceReference(AccentThemeProperty, "HudAccentBrush");
         SetResourceReference(SecondaryThemeProperty, "HudSecondaryBrush");
         SetResourceReference(TextThemeProperty, "HudTextBrush");
@@ -80,12 +89,13 @@ public sealed class GalaxyHeatmapControl : FrameworkElement
         if (w < 60 || h < 60)
             return;
 
-        dc.DrawRectangle(BgBrush, null, new Rect(0, 0, w, h));
+        var bgBrush = BgTheme as SolidColorBrush ?? BgFallbackBrush;
+        dc.DrawRectangle(bgBrush, null, new Rect(0, 0, w, h));
 
-        var accent = ResolveBrush("HudAccentBrush", Colors.Orange);
-        var secondary = ResolveBrush("HudSecondaryBrush", Colors.Gold);
-        var textBrush = ResolveBrush("HudTextBrush", Colors.White);
-        var mutedBrush = ResolveBrush("HudMutedBrush", Colors.Gray);
+        var accent = AccentTheme as SolidColorBrush ?? AccentFallbackBrush;
+        var secondary = SecondaryTheme as SolidColorBrush ?? SecondaryFallbackBrush;
+        var textBrush = TextTheme as SolidColorBrush ?? TextFallbackBrush;
+        var mutedBrush = MutedTheme as SolidColorBrush ?? MutedFallbackBrush;
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
 
         System.Windows.Point Project(double gx, double gz)
@@ -189,9 +199,6 @@ public sealed class GalaxyHeatmapControl : FrameworkElement
         _rampBrushes = ramp;
         return ramp;
     }
-
-    private SolidColorBrush ResolveBrush(string key, System.Windows.Media.Color fallback) =>
-        TryFindResource(key) as SolidColorBrush ?? CreateFrozen(fallback);
 
     private static SolidColorBrush CreateFrozen(System.Windows.Media.Color color)
     {

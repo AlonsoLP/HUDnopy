@@ -11,7 +11,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using HUDnopy.Localization;
 using HUDnopy.Models;
 
@@ -59,11 +58,13 @@ public static class StationQuickFlipEvaluator
                 ? (int)Math.Min(freeCargo, item.Stock)
                 : (int)Math.Min(100, item.Stock);
             long loadProfit = discountCr * loadTons;
-            int minDemand = Math.Max(1, loadTons * 4);
+            int minDemand = (int)Math.Clamp((long)loadTons * 4, 1, int.MaxValue);
+            string commName = item.Name ?? "";
+            string dispName = item.DisplayName ?? "";
 
             bargains.Add(new StationQuickFlipItem(
-                CommodityKey: string.IsNullOrWhiteSpace(item.Name) ? item.DisplayName : item.Name,
-                DisplayName: string.IsNullOrWhiteSpace(item.DisplayName) ? item.Name : item.DisplayName,
+                CommodityKey: string.IsNullOrWhiteSpace(commName) ? dispName : commName,
+                DisplayName: string.IsNullOrWhiteSpace(dispName) ? commName : dispName,
                 BuyPrice: item.BuyPrice,
                 MeanPrice: item.MeanPrice,
                 Stock: item.Stock,
@@ -74,11 +75,14 @@ public static class StationQuickFlipEvaluator
                 RecommendedMinDemand: minDemand));
         }
 
-        var ordered = bargains
-            .OrderByDescending(static b => b.EstimatedLoadProfitCredits)
-            .ThenByDescending(static b => b.DiscountPercent)
-            .Take(MaxReturnedItems)
-            .ToList();
+        bargains.Sort(static (a, b) =>
+        {
+            int cmp = b.EstimatedLoadProfitCredits.CompareTo(a.EstimatedLoadProfitCredits);
+            return cmp != 0 ? cmp : b.DiscountPercent.CompareTo(a.DiscountPercent);
+        });
+        var ordered = bargains.Count > MaxReturnedItems
+            ? bargains.GetRange(0, MaxReturnedItems)
+            : bargains;
 
         long bestProfit = ordered.Count > 0 ? ordered[0].EstimatedLoadProfitCredits : 0;
         string summary;

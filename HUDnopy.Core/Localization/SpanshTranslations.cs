@@ -66,13 +66,13 @@ internal static class SpanshTranslations
             snapshot.Bodies.Select(body => new SpanshBodyDisplay(
                 body.Name,
                 string.IsNullOrWhiteSpace(body.Type) ? text["unknown"] : body.Type,
-                body.DistanceToArrival?.ToString("N1", culture) ?? "—",
+                body.DistanceToArrival is double bd && double.IsFinite(bd) ? bd.ToString("N1", culture) : "—",
                 body.IsLandable.HasValue ? text[body.IsLandable.Value ? "yes" : "no"] : "—")).ToArray(),
             snapshot.Stations.Select(station => new SpanshStationDisplay(
                 station.Name,
                 string.IsNullOrWhiteSpace(station.Type) ? text["unknown"] : station.Type,
                 station.BodyName,
-                station.DistanceToArrival?.ToString("N1", culture) ?? "—",
+                station.DistanceToArrival is double sd && double.IsFinite(sd) ? sd.ToString("N1", culture) : "—",
                 station.ControllingFaction)).ToArray());
     }
 

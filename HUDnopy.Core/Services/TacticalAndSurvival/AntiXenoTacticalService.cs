@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/AntiXenoTacticalService.cs
+// File:        Services/TacticalAndSurvival/AntiXenoTacticalService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -11,7 +11,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Text.Json;
 using System.Threading;
 using HUDnopy.Models;
 
@@ -97,6 +96,7 @@ public sealed class AntiXenoTacticalService : IDisposable
         lock (_sync)
         {
             _causticActive = false;
+            _overheatStartUtc = null;
             _shutdownFieldWarning = false;
             _activeAlertCue = "";
             snap = BuildSnapshotLocked();
@@ -119,6 +119,7 @@ public sealed class AntiXenoTacticalService : IDisposable
         {
             _inThargoidEncounter = false;
             _causticActive = false;
+            _overheatStartUtc = null;
             _shutdownFieldWarning = false;
             _activeAlertCue = "";
             _sessionStartUtc = null;
@@ -161,9 +162,15 @@ public sealed class AntiXenoTacticalService : IDisposable
         if (snap.Hunters > 0) parts.Add($"{snap.Hunters} Hunter");
         if (snap.Scouts > 0) parts.Add($"{snap.Scouts} Scout");
 
-        return string.Create(
-            CultureInfo.InvariantCulture,
-            $"Anti-Xeno tactical status: {threat} Session kills: {snap.TotalKills} ({string.Join(", ", parts)}) totaling {snap.TotalAxBonds:N0} credits.");
+        StreamerPrivacySettings privacy;
+        lock (ConfigService.StateSyncRoot)
+            privacy = StreamerPrivacyService.CaptureSettings(_configService.Current);
+        bool hideCredits = StreamerPrivacyService.ShouldRedact(privacy, "tts") && privacy.HideCredits;
+
+        string bondsPart = hideCredits
+            ? ""
+            : string.Create(CultureInfo.InvariantCulture, $" totaling {snap.TotalAxBonds:N0} credits");
+        return $"Anti-Xeno tactical status: {threat} Session kills: {snap.TotalKills} ({string.Join(", ", parts)}){bondsPart}.";
     }
 
     private void OnStateUpdated(ShipState state)
@@ -177,10 +184,33 @@ public sealed class AntiXenoTacticalService : IDisposable
         lock (_sync)
         {
             bool changed = false;
-            if (_causticActive && (state.OverHeating || state.Docked))
+            if (_causticActive)
             {
-                _causticActive = false;
-                changed = true;
+                if (state.Docked)
+                {
+                    _causticActive = false;
+                    _overheatStartUtc = null;
+                    changed = true;
+                }
+                else if (state.OverHeating)
+                {
+                    _overheatStartUtc ??= now;
+                    // Status.json OverHeating triggers at 100%, while burning off caustic requires sustained >180% heat.
+                    if ((now - _overheatStartUtc.Value).TotalSeconds >= 8.0)
+                    {
+                        _causticActive = false;
+                        _overheatStartUtc = null;
+                        changed = true;
+                    }
+                }
+                else
+                {
+                    _overheatStartUtc = null;
+                }
+            }
+            else
+            {
+                _overheatStartUtc = null;
             }
 
             if (_shutdownFieldWarning && (now - _shutdownWarningUtc).TotalSeconds >= ShutdownBannerExpirySeconds)
@@ -228,14 +258,33 @@ public sealed class AntiXenoTacticalService : IDisposable
                     if (!isLiveEvent)
                         break;
 
+                    string channel = (JsonElementExtensions.GetStr(gameEvent.Data, "Channel") ?? "").Trim();
+                    if (!string.IsNullOrEmpty(channel) &&
+                        !string.Equals(channel, "npc", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(channel, "system", StringComparison.OrdinalIgnoreCase))
+                    {
+                        break;
+                    }
+
                     string rawMsg = JsonElementExtensions.GetStr(gameEvent.Data, "Message") ?? "";
                     string locMsg = JsonElementExtensions.GetStr(gameEvent.Data, "Message_Localised") ?? "";
                     string combined = $"{rawMsg} {locMsg}".Trim();
 
-                    if (IsCausticMessage(combined))
+                    if (IsCausticRemovedMessage(combined))
+                    {
+                        if (_causticActive)
+                        {
+                            _causticActive = false;
+                            _overheatStartUtc = null;
+                            RefreshAlertCueLocked();
+                            changed = true;
+                        }
+                    }
+                    else if (IsCausticMessage(combined))
                     {
                         _inThargoidEncounter = true;
                         _causticActive = true;
+                        _overheatStartUtc = null;
                         RefreshAlertCueLocked();
                         changed = true;
 
@@ -311,9 +360,23 @@ public sealed class AntiXenoTacticalService : IDisposable
 
                     if (reward > 0 && IsAxFactionBond(victim, awarding))
                     {
-                        _inThargoidEncounter = true;
+                        if (isLiveEvent)
+                            _inThargoidEncounter = true;
                         _sessionStartUtc ??= now;
                         ClassifyAndAddKillLocked(reward, victim);
+                        changed = true;
+                    }
+                    break;
+                }
+
+                case "FSDJump":
+                case "SupercruiseEntry":
+                {
+                    if (_inThargoidEncounter || _shutdownFieldWarning)
+                    {
+                        _inThargoidEncounter = false;
+                        _shutdownFieldWarning = false;
+                        RefreshAlertCueLocked();
                         changed = true;
                     }
                     break;
@@ -327,6 +390,7 @@ public sealed class AntiXenoTacticalService : IDisposable
                     if (_causticActive || _shutdownFieldWarning || _inThargoidEncounter)
                     {
                         _causticActive = false;
+                        _overheatStartUtc = null;
                         _shutdownFieldWarning = false;
                         _inThargoidEncounter = false;
                         RefreshAlertCueLocked();
@@ -349,6 +413,16 @@ public sealed class AntiXenoTacticalService : IDisposable
         if (alertTitle is not null && alertMessage is not null)
             PublishPriorityVoiceAlert(alertTitle, alertMessage, alertCritical);
     }
+
+    private DateTimeOffset? _overheatStartUtc;
+
+    private static bool IsCausticRemovedMessage(string combined) =>
+        combined.Contains("CausticRemoved", StringComparison.OrdinalIgnoreCase) ||
+        (combined.Contains("caustic", StringComparison.OrdinalIgnoreCase) &&
+         (combined.Contains("removed", StringComparison.OrdinalIgnoreCase) ||
+          combined.Contains("cleared", StringComparison.OrdinalIgnoreCase) ||
+          combined.Contains("neutralised", StringComparison.OrdinalIgnoreCase) ||
+          combined.Contains("neutralized", StringComparison.OrdinalIgnoreCase)));
 
     private static bool IsCausticMessage(string combined) =>
         combined.Contains("caustic", StringComparison.OrdinalIgnoreCase) ||
@@ -473,6 +547,8 @@ public sealed class AntiXenoTacticalService : IDisposable
 
     private void PublishSnapshot(AntiXenoTacticalSnapshot snapshot)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
         foreach (var handler in Delegate.EnumerateInvocationList(SnapshotUpdated))
         {
             try { handler(snapshot); }
@@ -482,6 +558,8 @@ public sealed class AntiXenoTacticalService : IDisposable
 
     private void PublishPriorityVoiceAlert(string title, string message, bool isCritical)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
         foreach (var handler in Delegate.EnumerateInvocationList(PriorityVoiceAlertRequested))
         {
             try { handler(title, message, isCritical); }

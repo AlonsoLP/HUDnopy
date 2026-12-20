@@ -18,6 +18,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using HUDnopy.Localization;
+using HUDnopy.Services;
 
 namespace HUDnopy;
 
@@ -36,7 +37,7 @@ public partial class MainWindow
         "vitals", "session", "plugins", "activity"
     ];
 
-    private sealed record DesktopPresetSpec(string[] Order, string[] Hidden, string[] Wide, string LabelKey, string FallbackLabel);
+    private sealed record DesktopPresetSpec(string[] Order, string[] Hidden, string[] Wide, string LabelKey);
 
     private static readonly IReadOnlyDictionary<string, DesktopPresetSpec> DesktopDashboardPresets =
         new Dictionary<string, DesktopPresetSpec>(StringComparer.OrdinalIgnoreCase)
@@ -45,20 +46,17 @@ public partial class MainWindow
                 ["vitals", "alerts", "route", "location", "commander", "plugins", "session", "activity"],
                 ["session", "activity"],
                 ["vitals", "alerts", "route", "plugins"],
-                "webLayoutPresetFlight",
-                "Flight"),
+                "webLayoutPresetFlight"),
             ["exobio"] = new(
                 ["location", "route", "vitals", "commander", "activity", "alerts", "plugins", "session"],
                 ["session"],
                 ["vitals", "route", "activity", "plugins"],
-                "webLayoutPresetExobio",
-                "Exobiology"),
+                "webLayoutPresetExobio"),
             ["combat"] = new(
                 ["vitals", "alerts", "commander", "location", "activity", "plugins", "route", "session"],
                 ["route", "session"],
                 ["vitals", "alerts", "activity", "plugins"],
-                "webLayoutPresetCombat",
-                "Combat")
+                "webLayoutPresetCombat")
         };
 
     private const string DashDragDataFormat = "HUDnopy.DashboardCardId";
@@ -135,6 +133,8 @@ public partial class MainWindow
         dragBtn.Cursor = Cursors.SizeAll;
         dragBtn.Tag = cardId;
         dragBtn.PreviewMouseLeftButtonDown += DashDragHandle_PreviewMouseLeftButtonDown;
+        dragBtn.PreviewMouseLeftButtonUp += (_, _) => _dashDragCardId = null;
+        dragBtn.LostMouseCapture += (_, _) => _dashDragCardId = null;
         dragBtn.PreviewMouseMove += DashDragHandle_PreviewMouseMove;
 
         var prevBtn = MakeBtn("◀", (_, e) => { e.Handled = true; MoveDesktopDashboardCard(cardId, -1); });
@@ -216,7 +216,9 @@ public partial class MainWindow
 
     private List<string> GetNormalizedDesktopOrder()
     {
-        var configured = _configService.Current.DashboardCardOrder ?? [];
+        List<string> configured;
+        lock (ConfigService.StateSyncRoot)
+            configured = _configService.Current.DashboardCardOrder?.ToList() ?? [];
         var list = new List<string>(DefaultDesktopDashboardOrder.Length);
         foreach (string id in configured)
         {
@@ -233,7 +235,9 @@ public partial class MainWindow
 
     private HashSet<string> GetConfiguredWideCardsSet()
     {
-        var wideCfg = _configService.Current.DashboardWideCards;
+        List<string>? wideCfg;
+        lock (ConfigService.StateSyncRoot)
+            wideCfg = _configService.Current.DashboardWideCards?.ToList();
         return wideCfg is not null
             ? wideCfg.ToHashSet(StringComparer.Ordinal)
             : DefaultDesktopWideCards.ToHashSet(StringComparer.Ordinal);
@@ -241,7 +245,9 @@ public partial class MainWindow
 
     private List<string> GetVisibleDesktopCardOrder()
     {
-        var hidden = (_configService.Current.DashboardHiddenCards ?? []).ToHashSet(StringComparer.Ordinal);
+        HashSet<string> hidden;
+        lock (ConfigService.StateSyncRoot)
+            hidden = (_configService.Current.DashboardHiddenCards ?? []).ToHashSet(StringComparer.Ordinal);
         return GetNormalizedDesktopOrder()
             .Where(id => !hidden.Contains(id) && (id != "plugins" || _hasActivePluginWidgets))
             .ToList();
@@ -341,7 +347,9 @@ public partial class MainWindow
 
     private void HighlightDesktopPresetButtons()
     {
-        string active = (_configService.Current.DashboardLayoutPreset ?? "default").ToLowerInvariant();
+        string active;
+        lock (ConfigService.StateSyncRoot)
+            active = (_configService.Current.DashboardLayoutPreset ?? "default").ToLowerInvariant();
         Button?[] btns = [BtnDashPresetDefault, BtnDashPresetFlight, BtnDashPresetExobio, BtnDashPresetCombat];
         foreach (var btn in btns)
         {
@@ -360,8 +368,15 @@ public partial class MainWindow
             return;
         DesktopLayoutHiddenTray.Children.Clear();
 
-        var hidden = _configService.Current.DashboardHiddenCards ?? [];
-        if (hidden.Count == 0)
+        List<string> hidden;
+        lock (ConfigService.StateSyncRoot)
+            hidden = _configService.Current.DashboardHiddenCards?.ToList() ?? [];
+        var restorableIds = DefaultDesktopDashboardOrder
+            .Where(id => hidden.Contains(id, StringComparer.Ordinal) &&
+                         _dashCardsById.ContainsKey(id) &&
+                         (id != "plugins" || _hasActivePluginWidgets))
+            .ToList();
+        if (restorableIds.Count == 0)
         {
             DesktopLayoutHiddenTray.Visibility = Visibility.Collapsed;
             return;
@@ -379,10 +394,8 @@ public partial class MainWindow
         label.SetResourceReference(TextBlock.ForegroundProperty, "HudMutedBrush");
         DesktopLayoutHiddenTray.Children.Add(label);
 
-        foreach (string id in DefaultDesktopDashboardOrder)
+        foreach (string id in restorableIds)
         {
-            if (!hidden.Contains(id, StringComparer.Ordinal) || !_dashCardsById.ContainsKey(id))
-                continue;
             var chip = new Button
             {
                 Content = $"+ {GetLocalizedDashboardCardTitle(id)}",
@@ -430,7 +443,11 @@ public partial class MainWindow
             return;
 
         order.Insert(insertAfter ? targetIdx + 1 : targetIdx, sourceId);
-        _configService.Current.DashboardCardOrder = order;
+        lock (HUDnopy.Services.ConfigService.StateSyncRoot)
+        {
+            _configService.Current.DashboardCardOrder = order;
+            _configService.Current.DashboardLayoutPreset = "custom";
+        }
         SaveDesktopDashboardLayoutChanges();
     }
 
@@ -439,7 +456,11 @@ public partial class MainWindow
         var wide = GetConfiguredWideCardsSet();
         if (!wide.Add(cardId))
             wide.Remove(cardId);
-        _configService.Current.DashboardWideCards = wide.ToList();
+        lock (HUDnopy.Services.ConfigService.StateSyncRoot)
+        {
+            _configService.Current.DashboardWideCards = wide.ToList();
+            _configService.Current.DashboardLayoutPreset = "custom";
+        }
         SaveDesktopDashboardLayoutChanges();
     }
 
@@ -450,7 +471,11 @@ public partial class MainWindow
             hidden.Remove(cardId);
         else
             hidden.Add(cardId);
-        _configService.Current.DashboardHiddenCards = hidden.ToList();
+        lock (HUDnopy.Services.ConfigService.StateSyncRoot)
+        {
+            _configService.Current.DashboardHiddenCards = hidden.ToList();
+            _configService.Current.DashboardLayoutPreset = "custom";
+        }
         SaveDesktopDashboardLayoutChanges();
     }
 
@@ -461,19 +486,25 @@ public partial class MainWindow
 
         if (name == "default" || !DesktopDashboardPresets.TryGetValue(name, out var spec))
         {
-            _configService.Current.DashboardLayoutPreset = "default";
-            _configService.Current.DashboardCardOrder = [];
-            _configService.Current.DashboardHiddenCards = [];
-            _configService.Current.DashboardWideCards = null;
+            lock (HUDnopy.Services.ConfigService.StateSyncRoot)
+            {
+                _configService.Current.DashboardLayoutPreset = "default";
+                _configService.Current.DashboardCardOrder = [];
+                _configService.Current.DashboardHiddenCards = [];
+                _configService.Current.DashboardWideCards = null;
+            }
             SaveDesktopDashboardLayoutChanges();
             SetStatusBarMessage($"⊞ {string.Format(CultureInfo.InvariantCulture, fl["webLayoutPresetAppliedToast"], fl["webLayoutPresetDefault"])}");
             return;
         }
 
-        _configService.Current.DashboardLayoutPreset = name;
-        _configService.Current.DashboardCardOrder = [.. spec.Order];
-        _configService.Current.DashboardHiddenCards = [.. spec.Hidden];
-        _configService.Current.DashboardWideCards = [.. spec.Wide];
+        lock (HUDnopy.Services.ConfigService.StateSyncRoot)
+        {
+            _configService.Current.DashboardLayoutPreset = name;
+            _configService.Current.DashboardCardOrder = [.. spec.Order];
+            _configService.Current.DashboardHiddenCards = [.. spec.Hidden];
+            _configService.Current.DashboardWideCards = [.. spec.Wide];
+        }
         SaveDesktopDashboardLayoutChanges();
         SetStatusBarMessage($"⊞ {string.Format(CultureInfo.InvariantCulture, fl["webLayoutPresetAppliedToast"], fl[spec.LabelKey])}");
     }
@@ -531,7 +562,14 @@ public partial class MainWindow
 
         string dragId = _dashDragCardId;
         _dashDragCardId = null;
-        DragDrop.DoDragDrop(source, new DataObject(DashDragDataFormat, dragId), DragDropEffects.Move);
+        try
+        {
+            DragDrop.DoDragDrop(source, new DataObject(DashDragDataFormat, dragId), DragDropEffects.Move);
+        }
+        catch (Exception ex)
+        {
+            HUDnopy.Services.AppDiagnosticsLogger.Warn("DashboardLayout", $"Drag-and-drop failed: {ex.Message}");
+        }
     }
 
     private void DashCard_DragOver(object sender, DragEventArgs e)

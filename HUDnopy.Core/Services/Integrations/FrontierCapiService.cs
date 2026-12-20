@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/FrontierCapiService.cs
+// File:        Services/Integrations/FrontierCapiService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -140,6 +140,8 @@ public sealed class FrontierCapiService : IDisposable
     {
         if (Volatile.Read(ref _disposed) != 0)
             return (false, "Frontier cAPI service disposed.");
+        if (!_configService.Current.EnableFrontierCapi)
+            return (false, "Frontier cAPI está desactivado.");
         if (Interlocked.CompareExchange(ref _authorizing, 1, 0) != 0)
             return (false, "Autenticación Frontier cAPI ya en curso.");
 
@@ -205,13 +207,15 @@ public sealed class FrontierCapiService : IDisposable
             using (timeoutCts)
             {
                 timeoutCts.CancelAfter(TimeSpan.FromMinutes(3));
+                // Hoist timeout task outside loop so repeated local probes don't accumulate timer registrations.
+                Task timeoutTask = Task.Delay(Timeout.Infinite, timeoutCts.Token);
 
                 try
                 {
                     while (true)
                     {
                         var contextTask = listener.GetContextAsync();
-                        var completed = await Task.WhenAny(contextTask, Task.Delay(Timeout.Infinite, timeoutCts.Token)).ConfigureAwait(false);
+                        var completed = await Task.WhenAny(contextTask, timeoutTask).ConfigureAwait(false);
                         if (completed != contextTask)
                         {
                             _ = contextTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
@@ -298,7 +302,12 @@ public sealed class FrontierCapiService : IDisposable
                 }
 
                 if (!string.IsNullOrWhiteSpace(receivedError))
-                    return (false, $"Frontier devolvió error: {receivedError}");
+                {
+                    string safeErr = AppDiagnosticsLogger.SanitizeText(receivedError);
+                    if (safeErr.Length > 128)
+                        safeErr = safeErr[..128];
+                    return (false, $"Frontier devolvió error: {safeErr}");
+                }
                 if (string.IsNullOrWhiteSpace(receivedCode) || !FixedTimeEqualsUtf8(receivedState, stateToken))
                     return (false, "Código o estado OAuth inválido.");
 
@@ -336,6 +345,8 @@ public sealed class FrontierCapiService : IDisposable
                     }
                     if (!saved)
                         return (false, "Respuesta de token inválida de Frontier.");
+                    if (Volatile.Read(ref _disposed) != 0 || Interlocked.Read(ref _authEpoch) != authEpochAtStart)
+                        return (false, "Sesión desconectada durante la autenticación.");
 
                     string authStatus = persistedToDisk
                         ? "Conectado con Frontier cAPI (tokens cifrados con DPAPI)."
@@ -384,7 +395,7 @@ public sealed class FrontierCapiService : IDisposable
     {
         long epoch = Interlocked.Read(ref _authEpoch);
         var currentTokens = _tokens;
-        if (Volatile.Read(ref _disposed) != 0 || currentTokens is null)
+        if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableFrontierCapi || currentTokens is null)
             return null;
 
         if (failedAccessToken is null &&
@@ -403,6 +414,7 @@ public sealed class FrontierCapiService : IDisposable
 
             var lockedTokens = _tokens;
             if (Volatile.Read(ref _disposed) != 0 ||
+                !_configService.Current.EnableFrontierCapi ||
                 Interlocked.Read(ref _authEpoch) != epoch ||
                 lockedTokens is null)
                 return null;
@@ -531,6 +543,8 @@ public sealed class FrontierCapiService : IDisposable
                 }
 
                 persistedToDisk = SaveTokensToDiskUnderIoLock(nextTokens, expectedEpoch);
+                if (Volatile.Read(ref _disposed) != 0 || Interlocked.Read(ref _authEpoch) != expectedEpoch)
+                    return false;
                 return true;
             }
         }
@@ -554,6 +568,9 @@ public sealed class FrontierCapiService : IDisposable
     {
         if (Volatile.Read(ref _disposed) != 0)
             return (false, "Frontier cAPI disposed.");
+
+        if (_fileWatcher.IsReplayMode)
+            return (false, "Frontier cAPI sync paused during Replay Mode.");
 
         if (!_configService.Current.EnableFrontierCapi || !IsConnected)
             return (false, "Frontier cAPI no conectado.");
@@ -579,6 +596,21 @@ public sealed class FrontierCapiService : IDisposable
             if (!acquired)
                 return (true, LastStatus);
 
+            if (Volatile.Read(ref _disposed) != 0)
+                return (false, "Frontier cAPI disposed.");
+            if (_fileWatcher.IsReplayMode)
+                return (false, "Frontier cAPI sync paused during Replay Mode.");
+            if (!_configService.Current.EnableFrontierCapi || !IsConnected)
+                return (false, "Frontier cAPI no conectado.");
+            if (DateTimeOffset.UtcNow.UtcTicks < Interlocked.Read(ref _maintenanceUntilTicks))
+                return (false, "Servidores Frontier cAPI en mantenimiento (pausa automática).");
+            if (!bypassCooldown)
+            {
+                int waitSeconds = GetSyncCooldownSeconds();
+                if (waitSeconds > 0)
+                    return (false, $"Frontier cAPI: espera {waitSeconds} s antes de volver a sincronizar.");
+            }
+
             string? token = await EnsureValidAccessTokenAsync(effectiveCt).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(token))
             {
@@ -588,7 +620,7 @@ public sealed class FrontierCapiService : IDisposable
             if (!bypassCooldown)
                 Interlocked.Exchange(ref _lastManualSyncTicks, DateTimeOffset.UtcNow.UtcTicks);
 
-            string? CurrentToken() => Volatile.Read(ref _disposed) == 0 && _tokens is { } t && !string.IsNullOrWhiteSpace(t.AccessToken) ? t.AccessToken : null;
+            string? CurrentToken() => Volatile.Read(ref _disposed) == 0 && !_fileWatcher.IsReplayMode && _configService.Current.EnableFrontierCapi && _tokens is { } t && !string.IsNullOrWhiteSpace(t.AccessToken) ? t.AccessToken : null;
             bool ShouldAbortEndpoint(string? err) => err is "MAINTENANCE" or "RATELIMIT" or "HTTP 401" || CurrentToken() is null;
             var syncedParts = new List<string>();
 
@@ -626,6 +658,8 @@ public sealed class FrontierCapiService : IDisposable
                                 }
                             }
                         }
+                        if (_fileWatcher.IsReplayMode)
+                            return (false, "Frontier cAPI sync paused during Replay Mode.");
                         ApplyProfileJson(profileRoot);
                         syncedParts.Add("Perfil/Flota");
                     }
@@ -666,6 +700,8 @@ public sealed class FrontierCapiService : IDisposable
                 {
                     if (fcDoc.RootElement.ValueKind == JsonValueKind.Object)
                     {
+                        if (_fileWatcher.IsReplayMode)
+                            return (false, "Frontier cAPI sync paused during Replay Mode.");
                         ApplyFleetCarrierJson(fcDoc.RootElement);
                         _hasSyncedFleetCarrier = true;
                         syncedParts.Add("Portanaves");
@@ -698,6 +734,8 @@ public sealed class FrontierCapiService : IDisposable
                 {
                     if (cgDoc.RootElement.ValueKind == JsonValueKind.Object)
                     {
+                        if (_fileWatcher.IsReplayMode)
+                            return (false, "Frontier cAPI sync paused during Replay Mode.");
                         ApplyCommunityGoalsJson(cgDoc.RootElement);
                         syncedParts.Add("CGs");
                     }
@@ -723,6 +761,8 @@ public sealed class FrontierCapiService : IDisposable
                     {
                         if (mDoc.RootElement.ValueKind == JsonValueKind.Object)
                         {
+                            if (_fileWatcher.IsReplayMode)
+                                return (false, "Frontier cAPI sync paused during Replay Mode.");
                             ApplyMarketJson(mDoc.RootElement);
                             syncedParts.Add("Mercado");
                         }
@@ -745,6 +785,8 @@ public sealed class FrontierCapiService : IDisposable
                     {
                         if (sDoc.RootElement.ValueKind == JsonValueKind.Object)
                         {
+                            if (_fileWatcher.IsReplayMode)
+                                return (false, "Frontier cAPI sync paused during Replay Mode.");
                             ApplyShipyardJson(sDoc.RootElement);
                             syncedParts.Add("Astillero");
                         }
@@ -815,14 +857,14 @@ public sealed class FrontierCapiService : IDisposable
 
                 if ((int)resp.StatusCode == 418)
                 {
-                    Interlocked.Exchange(ref _maintenanceUntilTicks, DateTimeOffset.UtcNow.AddMinutes(10).UtcTicks);
+                    CommunitySyncHelpers.ExtendCooldownUntil(ref _maintenanceUntilTicks, DateTimeOffset.UtcNow.AddMinutes(10).UtcTicks);
                     return (false, null, "MAINTENANCE", "Frontier cAPI en mantenimiento (HTTP 418).");
                 }
                 if ((int)resp.StatusCode == 429)
                 {
                     TimeSpan delay = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(10))
                         ?? TimeSpan.FromMinutes(5);
-                    Interlocked.Exchange(ref _maintenanceUntilTicks, DateTimeOffset.UtcNow.Add(delay).UtcTicks);
+                    CommunitySyncHelpers.ExtendCooldownUntil(ref _maintenanceUntilTicks, DateTimeOffset.UtcNow.Add(delay).UtcTicks);
                     return (false, null, "RATELIMIT", "Frontier cAPI rate-limit (HTTP 429).");
                 }
                 if (resp.StatusCode == HttpStatusCode.NoContent)
@@ -939,6 +981,7 @@ public sealed class FrontierCapiService : IDisposable
 
         _fileWatcher.ApplyCapiEnrichment(state =>
         {
+            if (_fileWatcher.IsReplayMode) return;
             DateTimeOffset now = DateTimeOffset.UtcNow;
             bool localShipsFresh = state.IsGameDetected &&
                 state.StoredShips.Count > 0 &&
@@ -1042,7 +1085,7 @@ public sealed class FrontierCapiService : IDisposable
                 totalCap = freeSpace.Value + shipPacks + modPacks + cargoUsed.Value + crew;
         }
 
-        var cargoItems = new List<CarrierCargoItem>();
+        var cargoByCommodity = new Dictionary<string, CarrierCargoItem>(StringComparer.OrdinalIgnoreCase);
         if (root.TryGetProperty("cargo", out var cargoArr) && cargoArr.ValueKind == JsonValueKind.Array)
         {
             foreach (var c in cargoArr.EnumerateArray())
@@ -1050,15 +1093,26 @@ public sealed class FrontierCapiService : IDisposable
                 string comm = GetStr(c, "locName") ?? GetStr(c, "commodity") ?? "";
                 int qty = (int)(GetLong(c, "qty") ?? 0);
                 if (string.IsNullOrWhiteSpace(comm) || qty <= 0) continue;
-                cargoItems.Add(new CarrierCargoItem
+                bool stolen = c.TryGetProperty("stolen", out var st) && st.ValueKind == JsonValueKind.True;
+                string origin = GetStr(c, "originSystem") ?? "";
+                if (cargoByCommodity.TryGetValue(comm, out var existing))
                 {
-                    Commodity = comm,
-                    Quantity = qty,
-                    Stolen = c.TryGetProperty("stolen", out var st) && st.ValueKind == JsonValueKind.True,
-                    OriginSystem = GetStr(c, "originSystem") ?? ""
-                });
+                    existing.Quantity += qty;
+                    if (stolen) existing.Stolen = true;
+                }
+                else
+                {
+                    cargoByCommodity[comm] = new CarrierCargoItem
+                    {
+                        Commodity = comm,
+                        Quantity = qty,
+                        Stolen = stolen,
+                        OriginSystem = origin
+                    };
+                }
             }
         }
+        var aggregatedCargo = cargoByCommodity.Values.OrderByDescending(static i => i.Quantity).ToList();
 
         var marketOrders = new List<CarrierMarketOrderItem>();
         if (root.TryGetProperty("market", out var mktObj) && mktObj.ValueKind == JsonValueKind.Object &&
@@ -1141,6 +1195,7 @@ public sealed class FrontierCapiService : IDisposable
 
         _fileWatcher.ApplyCapiEnrichment(state =>
         {
+            if (_fileWatcher.IsReplayMode) return;
             bool localCarrierFresh = state.IsGameDetected &&
                 state.Carrier?.Id == id &&
                 state.LastCarrierJournalUtc.HasValue &&
@@ -1181,17 +1236,7 @@ public sealed class FrontierCapiService : IDisposable
 
             state.Carrier = carrier;
             CarrierJournal.SyncFromExternal(carrier);
-            state.CarrierCargo = cargoItems
-                .GroupBy(static i => i.Commodity, StringComparer.OrdinalIgnoreCase)
-                .Select(static g => new CarrierCargoItem
-                {
-                    Commodity = g.First().Commodity,
-                    Quantity = g.Sum(static x => x.Quantity),
-                    Stolen = g.Any(static x => x.Stolen),
-                    OriginSystem = g.First().OriginSystem
-                })
-                .OrderByDescending(static i => i.Quantity)
-                .ToList();
+            state.CarrierCargo = aggregatedCargo;
             state.CarrierMarketOrders = marketOrders
                 .OrderBy(static o => o.OrderType, StringComparer.OrdinalIgnoreCase)
                 .ThenByDescending(static o => o.Quantity)
@@ -1251,7 +1296,7 @@ public sealed class FrontierCapiService : IDisposable
                 }
                 if ((int)resp.StatusCode == 418)
                 {
-                    Interlocked.Exchange(ref _maintenanceUntilTicks, DateTimeOffset.UtcNow.AddMinutes(10).UtcTicks);
+                    CommunitySyncHelpers.ExtendCooldownUntil(ref _maintenanceUntilTicks, DateTimeOffset.UtcNow.AddMinutes(10).UtcTicks);
                     UpdateStatus("Frontier cAPI en mantenimiento (HTTP 418).");
                     return (false, 0, LastStatus);
                 }
@@ -1259,7 +1304,7 @@ public sealed class FrontierCapiService : IDisposable
                 {
                     TimeSpan delay = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(10))
                         ?? TimeSpan.FromMinutes(2);
-                    Interlocked.Exchange(ref _maintenanceUntilTicks, DateTimeOffset.UtcNow.Add(delay).UtcTicks);
+                    CommunitySyncHelpers.ExtendCooldownUntil(ref _maintenanceUntilTicks, DateTimeOffset.UtcNow.Add(delay).UtcTicks);
                     UpdateStatus("Frontier cAPI rate-limit (HTTP 429).");
                     return (false, 0, LastStatus);
                 }
@@ -1365,7 +1410,7 @@ public sealed class FrontierCapiService : IDisposable
             }
         }
 
-        string summary = $"Frontier /journal ({dateUtc:yyyy-MM-dd}): {lineCount} events · {jumps} jumps ({systems.Count} systems) · {scans} scans · {organics} exo · {missions} missions · {earnedCredits:N0} CR earned";
+        string summary = $"Frontier /journal ({dateUtc.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}): {lineCount} events · {jumps} jumps ({systems.Count} systems) · {scans} scans · {organics} exo · {missions} missions · {earnedCredits:N0} CR earned";
         return (lineCount, summary);
     }
 
@@ -1446,6 +1491,7 @@ public sealed class FrontierCapiService : IDisposable
         if (items.Count == 0) return;
         _fileWatcher.ApplyCapiEnrichment(state =>
         {
+            if (_fileWatcher.IsReplayMode) return;
             if (state.IsGameDetected && state.Docked && !string.IsNullOrWhiteSpace(state.StationName))
             {
                 bool stationMismatch = !string.Equals(state.StationName, station, StringComparison.OrdinalIgnoreCase);
@@ -1466,7 +1512,6 @@ public sealed class FrontierCapiService : IDisposable
                     StarSystem = state.CurrentSystem,
                     Items = items
                 };
-                _fileWatcher.SyncMarketColonisationNeeds(force: true);
             }
         });
     }
@@ -1504,6 +1549,7 @@ public sealed class FrontierCapiService : IDisposable
         if (items.Count == 0) return;
         _fileWatcher.ApplyCapiEnrichment(state =>
         {
+            if (_fileWatcher.IsReplayMode) return;
             if (state.IsGameDetected && state.Docked && !string.IsNullOrWhiteSpace(state.StationName))
             {
                 bool stationMismatch = !string.Equals(state.StationName, station, StringComparison.OrdinalIgnoreCase);

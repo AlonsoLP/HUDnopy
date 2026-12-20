@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/HudOverlayWindow.cs
+// File:        UI/Windows/HudOverlayWindow.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -101,9 +101,21 @@ public sealed partial class HudOverlayWindow : Window
     private static partial bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
 
     private static readonly System.Windows.Media.FontFamily MonoFont = new("Consolas");
+    private static readonly DependencyProperty BgThemeBrushProperty =
+        DependencyProperty.Register(
+            "BgThemeBrush",
+            typeof(System.Windows.Media.Brush),
+            typeof(HudOverlayWindow),
+            new PropertyMetadata(null, OnBgThemeBrushChanged));
     private static readonly SolidColorBrush OverlayBgBrush = CreateFrozenBrush(System.Windows.Media.Color.FromArgb(205, 10, 14, 20));
     private static readonly SolidColorBrush OverlayVrBgBrush = CreateFrozenBrush(System.Windows.Media.Color.FromArgb(240, 6, 9, 14));
     private readonly StackPanel _contentStack;
+
+    private static void OnBgThemeBrushChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is HudOverlayWindow ow)
+            ow.ApplyShellBackground();
+    }
 
     private static SolidColorBrush CreateFrozenBrush(System.Windows.Media.Color color)
     {
@@ -219,6 +231,7 @@ public sealed partial class HudOverlayWindow : Window
             Child = stack
         };
         _shellBorder.SetResourceReference(Border.BorderBrushProperty, "HudAccentBrush");
+        SetResourceReference(BgThemeBrushProperty, "HudBgBrush");
 
         Content = _shellBorder;
         ApplyVisualPreferences();
@@ -235,8 +248,11 @@ public sealed partial class HudOverlayWindow : Window
         {
             if (IsLoaded && !_clickThrough)
             {
-                _configService.Current.OverlayLeft = Left;
-                _configService.Current.OverlayTop = Top;
+                lock (ConfigService.StateSyncRoot)
+                {
+                    _configService.Current.OverlayLeft = Left;
+                    _configService.Current.OverlayTop = Top;
+                }
             }
         };
 
@@ -244,10 +260,29 @@ public sealed partial class HudOverlayWindow : Window
         UpdateLockVisuals();
     }
 
+    private void ApplyShellBackground()
+    {
+        bool vr;
+        lock (ConfigService.StateSyncRoot)
+            vr = _configService.Current.OverlayVrCaptureMode;
+        if (TryFindResource("HudBgBrush") is SolidColorBrush scb)
+        {
+            byte alpha = vr ? (byte)240 : (byte)205;
+            var tinted = new SolidColorBrush(System.Windows.Media.Color.FromArgb(alpha, scb.Color.R, scb.Color.G, scb.Color.B));
+            tinted.Freeze();
+            _shellBorder.Background = tinted;
+        }
+        else
+        {
+            _shellBorder.Background = vr ? OverlayVrBgBrush : OverlayBgBrush;
+        }
+    }
+
     public void SetClickThrough(bool enabled)
     {
         _clickThrough = enabled;
-        _configService.Current.OverlayClickThrough = enabled;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.OverlayClickThrough = enabled;
         ApplyWin32ExtendedStyle();
         UpdateLockVisuals();
     }
@@ -257,35 +292,55 @@ public sealed partial class HudOverlayWindow : Window
     /// </summary>
     public void ApplyVisualPreferences()
     {
-        var cfg = _configService.Current;
-        _clickThrough = cfg.OverlayClickThrough;
+        bool clickThrough;
+        int fontScalePercent;
+        bool vrCaptureMode;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            clickThrough = cfg.OverlayClickThrough;
+            fontScalePercent = cfg.OverlayFontScalePercent;
+            vrCaptureMode = cfg.OverlayVrCaptureMode;
+        }
+        _clickThrough = clickThrough;
         ApplyEffectiveOpacity();
 
-        double scale = Math.Clamp(cfg.OverlayFontScalePercent, 80, 200) / 100.0;
+        double scale = Math.Clamp(fontScalePercent, 80, 200) / 100.0;
         _txtHeader.FontSize = Math.Round(13.0 * scale, 1);
         _txtVitals.FontSize = Math.Round(12.0 * scale, 1);
         _txtContext.FontSize = Math.Round(11.5 * scale, 1);
         _txtLockHint.FontSize = Math.Round(10.0 * scale, 1);
         _contentStack.MinWidth = 340.0 * scale;
         _contentStack.MaxWidth = 560.0 * scale;
-        _shellBorder.Background = cfg.OverlayVrCaptureMode ? OverlayVrBgBrush : OverlayBgBrush;
-        if (ShowInTaskbar != cfg.OverlayVrCaptureMode)
-            ShowInTaskbar = cfg.OverlayVrCaptureMode;
+        ApplyShellBackground();
+        if (ShowInTaskbar != vrCaptureMode)
+            ShowInTaskbar = vrCaptureMode;
 
         ApplyWin32ExtendedStyle();
         UpdateLockVisuals();
     }
 
-    public void UpdateTelemetry(ShipState s, string uiLanguage)
+    public void UpdateTelemetry(ShipState s, string uiLanguage, bool hideCredits = false)
     {
-        int fuelPct = s.FuelMax > 0 ? (int)Math.Round(Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100)) : -1;
-        int hullPct = s.HasHullTelemetry ? (int)Math.Round(Math.Clamp(s.HullHealth, 0, 100)) : -1;
+        int fuelPct = double.IsFinite(s.FuelMain) && double.IsFinite(s.FuelMax) && s.FuelMax > 0
+            ? (int)Math.Round(Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100))
+            : -1;
+        int hullPct = s.HasHullTelemetry && double.IsFinite(s.HullHealth)
+            ? (int)Math.Round(Math.Clamp(s.HullHealth, 0, 100))
+            : -1;
+        double safePipsSys = double.IsFinite(s.PipsSys) ? s.PipsSys : 0;
+        double safePipsEng = double.IsFinite(s.PipsEng) ? s.PipsEng : 0;
+        double safePipsWep = double.IsFinite(s.PipsWep) ? s.PipsWep : 0;
+        bool hasHighG = s.ApproachBodyGravityG is double abg && double.IsFinite(abg) && abg >= 1.5 && !string.IsNullOrWhiteSpace(s.ApproachBodyName);
+        double exoDist = s.ExobiologyTracker is not null && double.IsFinite(s.ExobiologyTracker.CurrentDistanceMeters)
+            ? s.ExobiologyTracker.CurrentDistanceMeters
+            : 0;
 
         int curIdx = -1;
         RouteWaypoint? nextWp = null;
         if (s.NavRoute.Count > 1 &&
             s.AssignedLandingPad is not (> 0) &&
-            !(s.ApproachBodyGravityG is >= 1.5 && !string.IsNullOrWhiteSpace(s.ApproachBodyName)) &&
+            !hasHighG &&
             s.ExobiologyTracker is not { SamplesCollected: > 0 and < 3 })
         {
             for (int i = 0; i < s.NavRoute.Count; i++)
@@ -329,20 +384,20 @@ public sealed partial class HudOverlayWindow : Window
             fuelPct.ToString(CultureInfo.InvariantCulture), "|",
             hullPct.ToString(CultureInfo.InvariantCulture), "|",
             s.ShieldsUp ? "1" : "0", "|",
-            s.PipsSys.ToString("0.#", CultureInfo.InvariantCulture), "/",
-            s.PipsEng.ToString("0.#", CultureInfo.InvariantCulture), "/",
-            s.PipsWep.ToString("0.#", CultureInfo.InvariantCulture), "|",
+            safePipsSys.ToString("0.#", CultureInfo.InvariantCulture), "/",
+            safePipsEng.ToString("0.#", CultureInfo.InvariantCulture), "/",
+            safePipsWep.ToString("0.#", CultureInfo.InvariantCulture), "|",
             s.AssignedLandingPad?.ToString(CultureInfo.InvariantCulture) ?? "", "|",
             s.AssignedLandingStationType ?? "", "|",
             s.ApproachBodyName ?? "", "|",
-            s.ApproachBodyGravityG?.ToString("0.00", CultureInfo.InvariantCulture) ?? "", "|",
+            (s.ApproachBodyGravityG is double gVal && double.IsFinite(gVal) ? gVal.ToString("0.00", CultureInfo.InvariantCulture) : ""), "|",
             s.ExobiologyTracker is { SamplesCollected: > 0 and < 3 } ex
-                ? $"{ex.Species}:{ex.SamplesCollected}:{(ex.CanSampleNext ? 1 : 0)}:{ex.CurrentDistanceMeters:0}:{ex.RequiredDistanceMeters}"
+                ? $"{ex.Species}:{ex.SamplesCollected}:{(ex.CanSampleNext ? 1 : 0)}:{exoDist.ToString("0", CultureInfo.InvariantCulture)}:{ex.RequiredDistanceMeters}"
                 : "", "|",
-            s.UnsoldExobiologyCredits.ToString(CultureInfo.InvariantCulture), "|",
-            watchedFaction is not null ? $"{watchedFaction.Name}:{watchedFaction.InfluencePercent:0.0}:{watchedFaction.FactionState}" : "", "|",
+            (hideCredits ? "HC" : s.UnsoldExobiologyCredits.ToString(CultureInfo.InvariantCulture)), "|",
+            watchedFaction is not null ? $"{watchedFaction.Name}:{watchedFaction.InfluencePercent.ToString("0.0", CultureInfo.InvariantCulture)}:{watchedFaction.FactionState}" : "", "|",
             s.CargoUsed.ToString(CultureInfo.InvariantCulture), "/", s.CargoCapacity.ToString(CultureInfo.InvariantCulture), ":",
-            topCargo?.Name ?? "", ":", topCargo?.Count.ToString(CultureInfo.InvariantCulture) ?? "", ":",
+            topCargo?.Name ?? "", ":", topCargo?.DisplayName ?? "", ":", topCargo?.Count.ToString(CultureInfo.InvariantCulture) ?? "", ":",
             s.Market?.Timestamp?.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture) ?? "", "|",
             nextWp is not null ? $"{nextWp.StarSystem}:{curIdx}:{s.NavRoute.Count}" : "", "|",
             uiLanguage);
@@ -363,7 +418,7 @@ public sealed partial class HudOverlayWindow : Window
         string fuel = fuelPct >= 0 ? $"{fuelPct}%" : "---";
         string hull = hullPct >= 0 ? $"{hullPct}%" : "---";
         string shd = s.ShieldsUp ? "UP" : "DOWN";
-        string pips = $"S{s.PipsSys:0.#} E{s.PipsEng:0.#} W{s.PipsWep:0.#}";
+        string pips = string.Create(CultureInfo.InvariantCulture, $"S{safePipsSys:0.#} E{safePipsEng:0.#} W{safePipsWep:0.#}");
         string vitals = $"SHD {shd} · HULL {hull} · FUEL {fuel} · {pips}";
         if (!string.Equals(vitals, _lastVitalsText, StringComparison.Ordinal))
         {
@@ -377,13 +432,13 @@ public sealed partial class HudOverlayWindow : Window
             var padInfo = LandingPadLocatorService.Resolve(pad, s.AssignedLandingStationType);
             context = $"🛬 {padInfo.FormatGuidance(uiLanguage)}";
         }
-        else if (s.ApproachBodyGravityG is >= 1.5 && !string.IsNullOrWhiteSpace(s.ApproachBodyName))
+        else if (hasHighG && s.ApproachBodyGravityG is double highGrav)
         {
-            context = $"⚠ HIGH-G {s.ApproachBodyName}: {s.ApproachBodyGravityG.Value.ToString("0.00", CultureInfo.InvariantCulture)} G";
+            context = $"⚠ HIGH-G {s.ApproachBodyName}: {highGrav.ToString("0.00", CultureInfo.InvariantCulture)} G";
         }
         else if (s.ExobiologyTracker is { SamplesCollected: > 0 and < 3 } exo)
         {
-            string ready = exo.CanSampleNext ? "✓ READY" : $"{exo.CurrentDistanceMeters:N0}/{exo.RequiredDistanceMeters} m";
+            string ready = exo.CanSampleNext ? "✓ READY" : $"{exoDist.ToString("N0", CultureInfo.InvariantCulture)}/{exo.RequiredDistanceMeters} m";
             context = $"🧬 {exo.Species} ({exo.SamplesCollected}/3) · {ready}";
         }
         else if (nextWp is not null)
@@ -392,7 +447,7 @@ public sealed partial class HudOverlayWindow : Window
             if (remJumps > 0)
                 context = $"🧭 NEXT: {nextWp.StarSystem} ({remJumps} jumps)";
         }
-        else if (s.UnsoldExobiologyCredits >= 1_000_000)
+        else if (!hideCredits && s.UnsoldExobiologyCredits >= 1_000_000)
         {
             context = $"🧬 EXO UNSOLD: {s.UnsoldExobiologyCredits.ToString("N0", CultureInfo.InvariantCulture)} CR";
         }
@@ -404,12 +459,16 @@ public sealed partial class HudOverlayWindow : Window
         else if (topCargo is not null)
         {
             long estValue = 0;
-            if (s.Market is { Available: true, Items.Count: > 0 })
+            if (!hideCredits && s.Market is { Available: true, Items.Count: > 0 })
             {
-                var prices = s.Market.Items
-                    .Where(static m => m.SellPrice > 0 && !string.IsNullOrWhiteSpace(m.Name))
-                    .GroupBy(static m => EliteFileWatcherService.NormalizeCommodityKey(m.Name), StringComparer.OrdinalIgnoreCase)
-                    .ToDictionary(static g => g.Key, static g => g.First().SellPrice, StringComparer.OrdinalIgnoreCase);
+                var prices = new System.Collections.Generic.Dictionary<string, long>(s.Market.Items.Count, StringComparer.OrdinalIgnoreCase);
+                foreach (var m in s.Market.Items)
+                {
+                    if (m.SellPrice <= 0 || string.IsNullOrWhiteSpace(m.Name))
+                        continue;
+                    string mk = EliteFileWatcherService.NormalizeCommodityKey(m.Name);
+                    prices.TryAdd(mk, m.SellPrice);
+                }
                 foreach (var c in s.CargoInventory)
                 {
                     if (c.Count <= 0) continue;
@@ -419,7 +478,7 @@ public sealed partial class HudOverlayWindow : Window
                 }
             }
             string topName = string.IsNullOrWhiteSpace(topCargo.DisplayName) ? topCargo.Name : topCargo.DisplayName;
-            string valPart = estValue > 0 ? $" · ~{estValue.ToString("N0", CultureInfo.InvariantCulture)} CR" : "";
+            string valPart = (!hideCredits && estValue > 0) ? $" · ~{estValue.ToString("N0", CultureInfo.InvariantCulture)} CR" : "";
             context = $"📦 CARGO: {s.CargoUsed}/{s.CargoCapacity} t · {topName} ×{topCargo.Count}{valPart}";
         }
 
@@ -461,7 +520,9 @@ public sealed partial class HudOverlayWindow : Window
 
     private void ApplyEffectiveOpacity()
     {
-        double rawOpacity = _configService.Current.OverlayOpacity;
+        double rawOpacity;
+        lock (ConfigService.StateSyncRoot)
+            rawOpacity = _configService.Current.OverlayOpacity;
         double baseOpacity = double.IsFinite(rawOpacity) ? Math.Clamp(rawOpacity, 0.25, 1.0) : 0.84;
         Opacity = Math.Clamp(baseOpacity * _headTrackingOpacityFactor, 0.05, 1.0);
     }
@@ -483,9 +544,12 @@ public sealed partial class HudOverlayWindow : Window
 
     private void UpdateLockVisuals()
     {
-        string hk = string.IsNullOrWhiteSpace(_configService.Current.OverlayToggleHotkey)
+        string rawHk;
+        lock (ConfigService.StateSyncRoot)
+            rawHk = _configService.Current.OverlayToggleHotkey;
+        string hk = string.IsNullOrWhiteSpace(rawHk)
             ? "Ctrl+Alt+O"
-            : _configService.Current.OverlayToggleHotkey;
+            : rawHk;
         _txtLockHint.Text = _clickThrough ? $"🔒 {hk}" : $"🔓 DRAG · {hk}";
         _shellBorder.BorderThickness = _clickThrough ? new Thickness(1) : new Thickness(2);
     }
@@ -572,8 +636,11 @@ public sealed partial class HudOverlayWindow : Window
         if (!TryGetWindowLongPtr(hwnd, GwlExStyle, out IntPtr currentStylePtr))
             return;
 
+        bool vrCaptureMode;
+        lock (ConfigService.StateSyncRoot)
+            vrCaptureMode = _configService.Current.OverlayVrCaptureMode;
         long exStyle = currentStylePtr.ToInt64() | WsExLayered;
-        if (_configService.Current.OverlayVrCaptureMode)
+        if (vrCaptureMode)
             exStyle &= ~(long)WsExToolWindow;
         else
             exStyle |= WsExToolWindow;

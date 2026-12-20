@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow.Localization.cs
+// File:        UI/MainWindow/MainWindow.Localization.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -176,7 +176,7 @@ public partial class MainWindow
             Converter = new MaterialValueConverter(_uiLanguage, false),
             TargetNullValue = text["unclassified"]
         };
-        UpdateMaterialsStatus(_fileWatcher.State);
+        UpdateMaterialsStatus(GetDesktopSanitizedState());
         ApplyMaterialFilters();
     }
 
@@ -200,7 +200,7 @@ public partial class MainWindow
         if (ViewNavigation.BtnRouteMapMode is not null && ViewNavigation.RouteStarMapControl is not null)
             ViewNavigation.BtnRouteMapMode.Content = text[ViewNavigation.RouteStarMapControl.UseSpanshRoute ? "routeMapSourceSpansh" : "routeMapSourceNav"];
         _lastBoxelKey = "";
-        UpdateBoxelSurveyUi(_fileWatcher.State);
+        UpdateBoxelSurveyUi(GetDesktopSanitizedState());
         UpdateNavigationActionsColumns();
         UpdateGalaxyStatusUi(_galaxyStatus.Current);
         if (ViewNavigation.TxtSpanshFactionSearch is not null)
@@ -390,31 +390,32 @@ public partial class MainWindow
         SetNumberColumn(ViewInventory.GridMarket, 7, nameof(MarketCommodityItem.Demand));
         SetNumberColumn(ViewInventory.GridOutfitting, 2, nameof(OutfittingItem.BuyPrice), true);
         SetNumberColumn(ViewInventory.GridShipyard, 1, nameof(ShipyardItem.ShipPrice), true);
-        UpdateOperationsStatus(_fileWatcher.State);
+        var sanitizedOpsState = GetDesktopSanitizedState();
+        UpdateOperationsStatus(sanitizedOpsState);
         UpdateAsteroidRespawnsUi();
         UpdateCommsHubUi();
-        UpdateSynthesisAdvisorUi(_fileWatcher.State);
+        UpdateSynthesisAdvisorUi(sanitizedOpsState);
         UpdateNotorietyUi();
         UpdateSlfCrewUi();
         UpdateCombatPostMortemUi();
         UpdateBuckyballTimerUi();
-        UpdateUnlockRoadmapUi(_fileWatcher.State);
+        UpdateUnlockRoadmapUi(sanitizedOpsState);
         UpdateAfkGuardianUi();
-        UpdateJumpSandboxUi(_fileWatcher.State);
-        UpdateStationQuickFlipUi(_fileWatcher.State);
-        UpdatePadSizeGuardUi(_fileWatcher.State);
+        UpdateJumpSandboxUi(sanitizedOpsState);
+        UpdateStationQuickFlipUi(sanitizedOpsState);
+        UpdatePadSizeGuardUi(sanitizedOpsState);
         UpdateCadetTutorUi();
         UpdateCqcTrackerUi();
         UpdateCodexTrackerUi();
         UpdateLoreRadarUi();
-        UpdateExplorationUi(_fileWatcher.State);
-        UpdateProfileUi(_fileWatcher.State);
-        UpdateMarketUi(_fileWatcher.State);
-        UpdateMaterialTraderSummary(_fileWatcher.State);
-        UpdateCarrierAdvancedUi(_fileWatcher.State);
-        UpdateBgsAndSystemNoteUi(_fileWatcher.State);
-        UpdateLandingPadUi(_fileWatcher.State);
-        UpdateSessionStatsUi(_fileWatcher.State);
+        UpdateExplorationUi(sanitizedOpsState);
+        UpdateProfileUi(sanitizedOpsState);
+        UpdateMarketUi(sanitizedOpsState);
+        UpdateMaterialTraderSummary(sanitizedOpsState);
+        UpdateCarrierAdvancedUi(sanitizedOpsState);
+        UpdateBgsAndSystemNoteUi(sanitizedOpsState);
+        UpdateLandingPadUi(sanitizedOpsState);
+        UpdateSessionStatsUi(sanitizedOpsState);
         RefreshJournalHistoryList();
         if (_viewingHistoricalJournal && _lastHistoricalJournalEntries is not null && ViewActivity.GridJournal is not null)
             ViewActivity.GridJournal.ItemsSource = _lastHistoricalJournalEntries.Select(entry => JournalTranslations.Present(entry, _uiLanguage)).ToList();
@@ -708,17 +709,29 @@ public partial class MainWindow
         RefreshWebServerUi();
         RefreshSoundDirectories();
         ApplyOperationsLabels();
-        UpdateJournalUi(_fileWatcher.State);
+        var sanitized = GetDesktopSanitizedState();
+        var privacy = GetDesktopPrivacyFlags();
+        UpdateJournalUi(sanitized);
         ApplyDeckLabels();
         _cockpitCardsKey = null;
-        UpdateFlightUi(_fileWatcher.State);
-        UpdateCarrierUi(_fileWatcher.State);
-        UpdateAvionicsVisuals(_fileWatcher.State);
-        UpdateSurfaceNavigationUi(_fileWatcher.State);
-        UpdatePowerplayTacticalUi(_powerplayTactical.Current);
-        UpdateWingSyncUi(_wingSync.Current);
-        UpdateAutonomyAndRebuyUi(_shipAutonomy.Current, _rebuyAudit.Current);
-        UpdateOutfittingComparatorUi(_outfittingComparator.Current);
+        UpdateFlightUi(sanitized);
+        UpdateCarrierUi(sanitized);
+        UpdateAvionicsVisuals(sanitized);
+        UpdateSurfaceNavigationUi(sanitized);
+        UpdatePowerplayTacticalUi(_powerplayTactical.GetSnapshot(privacy.HideLocation));
+        UpdateWingSyncUi(_wingSync.GetSnapshot(privacy.HideLocation, privacy.HideTargetsAndCmdr));
+        UpdateAutonomyAndRebuyUi(_shipAutonomy.Current, _rebuyAudit.GetSnapshot(privacy.HideCredits));
+        UpdateGroundCzUi(_groundCz.GetSnapshot(privacy.HideLocation, privacy.HideCredits));
+        UpdateEmergencyRescueAndCanopyUi(sanitized, _canopyBreach.GetSnapshot(privacy.HideLocation));
+        ApplyCarrierAnalyticsToUi();
+        ApplyAntiXenoToUi();
+        ApplySmugglingToUi();
+        ApplyRareGoodsToUi();
+        UpdateAsteroidRespawnsUi();
+        UpdateSlfCrewUi();
+        UpdateCombatPostMortemUi();
+        UpdateCqcTrackerUi();
+        UpdateOutfittingComparatorUi(_outfittingComparator.GetSnapshot(privacy.HideLocation));
         RefreshSessionLedgerUi();
         RefreshCockpitRadioUi(_cockpitRadio.GetStatus());
         UpdateAiAudioVisualizer(_alertSpeechService.IsSpeaking);
@@ -728,10 +741,10 @@ public partial class MainWindow
             BuildAlertSettingsGrid();
             ApplyDesktopFontScale(_desktopFontScale, sv.AlertSettingsGrid);
         }
-        UpdateDashboardUi(_fileWatcher.State);
+        UpdateDashboardUi(sanitized);
         RefreshAlertsUi();
         if (_overlayWindow is not null && _overlayWindow.IsVisible)
-            _overlayWindow.UpdateTelemetry(_fileWatcher.State, _uiLanguage);
+            _overlayWindow.UpdateTelemetry(sanitized, _uiLanguage, GetDesktopPrivacyFlags().HideCredits);
     }
 
 }

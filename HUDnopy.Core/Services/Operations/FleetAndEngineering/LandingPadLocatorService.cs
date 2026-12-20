@@ -37,12 +37,12 @@ public sealed record LandingPadInfo(
 
         if (!IsStandardStarport)
         {
-            return isEs ? $"Plataforma {PadNumber}" :
-                   isFr ? $"Plateforme {PadNumber}" :
-                   isDe ? $"Landeplatz {PadNumber}" :
-                   isRu ? $"Площадка {PadNumber}" :
-                   isPt ? $"Plataforma {PadNumber}" :
-                          $"Landing Pad {PadNumber}";
+            return isEs ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Plataforma {PadNumber}") :
+                   isFr ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Plateforme {PadNumber}") :
+                   isDe ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Landeplatz {PadNumber}") :
+                   isRu ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Площадка {PadNumber}") :
+                   isPt ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Plataforma {PadNumber}") :
+                          string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Landing Pad {PadNumber}");
         }
 
         string depth = DepthRow switch
@@ -53,16 +53,16 @@ public sealed record LandingPadInfo(
             _ => isEs ? "Fondo (atrás)" : isFr ? "Fond (arrière)" : isDe ? "Hinten (Ende)" : isRu ? "В глубине (дальняя)" : isPt ? "Fundo (atrás)" : "Far end (back)"
         };
 
-        string clock = isEs ? $"a las {ClockHour}" :
-                       isFr ? $"à {ClockHour} h" :
-                       isDe ? $"auf {ClockHour} Uhr" :
-                       isRu ? $"на {ClockHour} часов" :
-                       isPt ? $"às {ClockHour}h" :
-                              $"at {ClockHour} o'clock";
+        string clock = isEs ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"a las {ClockHour}") :
+                       isFr ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"à {ClockHour} h") :
+                       isDe ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"auf {ClockHour} Uhr") :
+                       isRu ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"на {ClockHour} часов") :
+                       isPt ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"às {ClockHour}h") :
+                              string.Create(System.Globalization.CultureInfo.InvariantCulture, $"at {ClockHour} o'clock");
 
         return isRu
-            ? $"Площадка {PadNumber} ({PadSize}) — {clock}, {depth}"
-            : $"Pad {PadNumber} ({PadSize}) — {clock}, {depth}";
+            ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Площадка {PadNumber} ({PadSize}) — {clock}, {depth}")
+            : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Pad {PadNumber} ({PadSize}) — {clock}, {depth}");
     }
 
     /// <summary>
@@ -71,12 +71,12 @@ public sealed record LandingPadInfo(
     public string BuildBayIndicator()
     {
         if (!IsStandardStarport)
-            return $"[ PAD {PadNumber:00} ]";
+            return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"[ PAD {PadNumber:00} ]");
 
         string[] rows = { "·", "·", "·", "·" };
         int idx = Math.Clamp(DepthRow - 1, 0, 3);
-        rows[idx] = $"[{PadNumber:00}]";
-        return $"MAILSLOT ▸ {rows[0]}  {rows[1]}  {rows[2]}  {rows[3]} ◂ BACK  |  CLOCK: {ClockHour:00}h  |  SIZE: {PadSize}";
+        rows[idx] = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"[{PadNumber:00}]");
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"MAILSLOT ▸ {rows[0]}  {rows[1]}  {rows[2]}  {rows[3]} ◂ BACK  |  CLOCK: {ClockHour:00}h  |  SIZE: {PadSize}");
     }
 }
 

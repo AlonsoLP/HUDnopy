@@ -16,7 +16,6 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -83,6 +82,9 @@ public sealed partial class RavenColonialService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return (false, "Raven Colonial service disposed.");
 
+        if (_fileWatcher.IsReplayMode)
+            return SetStatus(false, "Raven Colonial sync paused during Replay Mode.");
+
         var cfg = _configService.Current;
         if (!cfg.EnableRavenColonial)
             return SetStatus(false, "Raven Colonial is disabled.");
@@ -90,17 +92,6 @@ public sealed partial class RavenColonialService : IDisposable
         string buildId = (cfg.RavenColonialBuildId ?? "").Trim();
         if (!IsValidBuildId(buildId))
             return SetStatus(false, "Invalid Raven Colonial Build ID.");
-
-        if (force)
-        {
-            int waitSeconds = GetSyncCooldownSeconds();
-            if (waitSeconds > 0)
-                return SetStatus(false, $"Raven Colonial: espera {waitSeconds} s antes de volver a sincronizar.");
-        }
-        else if (Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
-        {
-            return SetStatus(false, "Raven Colonial rate-limited (cooldown active).");
-        }
 
         CancellationTokenSource? linked = null;
         bool gateAcquired = false;
@@ -114,87 +105,115 @@ public sealed partial class RavenColonialService : IDisposable
             if (Volatile.Read(ref _disposed) != 0)
                 return (false, "Raven Colonial service disposed.");
 
-            cfg = _configService.Current;
-            if (!cfg.EnableRavenColonial)
+            if (_fileWatcher.IsReplayMode)
             {
-                outcome = StoreStatus(false, "Raven Colonial is disabled.");
+                outcome = StoreStatus(false, "Raven Colonial sync paused during Replay Mode.");
             }
             else
             {
-                if (force)
-                    Interlocked.Exchange(ref _lastForcedSyncTicks, DateTimeOffset.UtcNow.UtcTicks);
-
-                string? pendingStamp = null;
-                long startContribEpoch = Interlocked.Read(ref _contribEpoch);
-                bool alreadyUpToDate = false;
-                if (!force)
+                cfg = _configService.Current;
+                buildId = (cfg.RavenColonialBuildId ?? "").Trim();
+                if (!cfg.EnableRavenColonial)
                 {
-                    using var lastReq = CreateRequest(HttpMethod.Get, $"/api/project/{Uri.EscapeDataString(buildId)}/last", cfg.RavenColonialApiKey);
-                    using var lastResp = await _httpClient.SendAsync(lastReq, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);
-                    if (lastResp.StatusCode == HttpStatusCode.TooManyRequests ||
-                        lastResp.StatusCode == HttpStatusCode.ServiceUnavailable)
-                    {
-                        TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(lastResp, TimeSpan.FromMinutes(2)) ?? TimeSpan.FromSeconds(20);
-                        Interlocked.Exchange(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
-                        outcome = StoreStatus(false, $"Raven Colonial HTTP {(int)lastResp.StatusCode}");
-                        goto NotifyAndReturn;
-                    }
-                    if (lastResp.IsSuccessStatusCode)
-                    {
-                        string stamp = (await HttpClientHeaderDefaults.ReadBoundedStringAsync(lastResp.Content, 4096, linked.Token).ConfigureAwait(false)).Trim();
-                        string compositeStamp = $"{buildId}|{stamp}";
-                        if (!string.IsNullOrEmpty(stamp) && string.Equals(compositeStamp, Volatile.Read(ref _lastRemoteStamp), StringComparison.Ordinal))
-                        {
-                            alreadyUpToDate = true;
-                        }
-                        else if (!string.IsNullOrEmpty(stamp))
-                        {
-                            pendingStamp = compositeStamp;
-                        }
-                    }
+                    outcome = StoreStatus(false, "Raven Colonial is disabled.");
                 }
-
-                if (alreadyUpToDate)
+                else if (!IsValidBuildId(buildId))
                 {
-                    outcome = StoreStatus(true, "Raven Colonial up to date.");
+                    outcome = StoreStatus(false, "Invalid Raven Colonial Build ID.");
+                }
+                else if (force && GetSyncCooldownSeconds() is int waitSeconds && waitSeconds > 0)
+                {
+                    outcome = StoreStatus(false, $"Raven Colonial: espera {waitSeconds} s antes de volver a sincronizar.");
+                }
+                else if (!force && Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
+                {
+                    outcome = StoreStatus(false, "Raven Colonial rate-limited (cooldown active).");
                 }
                 else
                 {
-                    using var req = CreateRequest(HttpMethod.Get, $"/api/project/{Uri.EscapeDataString(buildId)}", cfg.RavenColonialApiKey);
-                    using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);
-                    if (resp.StatusCode == HttpStatusCode.TooManyRequests || resp.StatusCode == HttpStatusCode.ServiceUnavailable)
+                    if (force)
+                        Interlocked.Exchange(ref _lastForcedSyncTicks, DateTimeOffset.UtcNow.UtcTicks);
+
+                    string? pendingStamp = null;
+                    long startContribEpoch = Interlocked.Read(ref _contribEpoch);
+                    bool alreadyUpToDate = false;
+                    if (!force)
                     {
-                        TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2)) ?? TimeSpan.FromSeconds(20);
-                        Interlocked.Exchange(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+                        using var lastReq = CreateRequest(HttpMethod.Get, $"/api/project/{Uri.EscapeDataString(buildId)}/last", cfg.RavenColonialApiKey);
+                        using var lastResp = await _httpClient.SendAsync(lastReq, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);
+                        if (lastResp.StatusCode == HttpStatusCode.TooManyRequests ||
+                            lastResp.StatusCode == HttpStatusCode.ServiceUnavailable)
+                        {
+                            TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(lastResp, TimeSpan.FromMinutes(2)) ?? TimeSpan.FromSeconds(20);
+                            CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+                            outcome = StoreStatus(false, $"Raven Colonial HTTP {(int)lastResp.StatusCode}");
+                            goto NotifyAndReturn;
+                        }
+                        if (lastResp.IsSuccessStatusCode)
+                        {
+                            string stamp = (await HttpClientHeaderDefaults.ReadBoundedStringAsync(lastResp.Content, 4096, linked.Token).ConfigureAwait(false)).Trim();
+                            string compositeStamp = $"{buildId}|{stamp}";
+                            if (!string.IsNullOrEmpty(stamp) && string.Equals(compositeStamp, Volatile.Read(ref _lastRemoteStamp), StringComparison.Ordinal))
+                            {
+                                alreadyUpToDate = true;
+                            }
+                            else if (!string.IsNullOrEmpty(stamp))
+                            {
+                                pendingStamp = compositeStamp;
+                            }
+                        }
                     }
-                    if (!resp.IsSuccessStatusCode)
+
+                    if (alreadyUpToDate)
                     {
-                        outcome = StoreStatus(false, $"Raven Colonial HTTP {(int)resp.StatusCode}");
+                        outcome = StoreStatus(true, "Raven Colonial up to date.");
                     }
                     else
                     {
-                        using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 2 * 1024 * 1024, linked.Token).ConfigureAwait(false);
-                        var snapshot = ParseProjectSnapshot(doc.RootElement, buildId);
-                        if (snapshot is null)
+                        using var req = CreateRequest(HttpMethod.Get, $"/api/project/{Uri.EscapeDataString(buildId)}", cfg.RavenColonialApiKey);
+                        using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);
+                        if (resp.StatusCode == HttpStatusCode.TooManyRequests || resp.StatusCode == HttpStatusCode.ServiceUnavailable)
                         {
-                            outcome = StoreStatus(false, "Could not parse Raven Colonial project response.");
+                            TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2)) ?? TimeSpan.FromSeconds(20);
+                            CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
                         }
-                        else if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableRavenColonial)
+                        if (!resp.IsSuccessStatusCode)
                         {
-                            outcome = StoreStatus(false, "Raven Colonial is disabled.");
+                            outcome = StoreStatus(false, $"Raven Colonial HTTP {(int)resp.StatusCode}");
                         }
                         else
                         {
-                            _fileWatcher.ApplyExternalColonisationSnapshot(snapshot);
-                            if (Interlocked.Read(ref _contribEpoch) == startContribEpoch)
+                            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 2 * 1024 * 1024, linked.Token).ConfigureAwait(false);
+                            var snapshot = ParseProjectSnapshot(doc.RootElement, buildId);
+                            if (snapshot is null)
                             {
-                                if (pendingStamp is not null)
-                                    Volatile.Write(ref _lastRemoteStamp, pendingStamp);
-                                else if (force)
-                                    Volatile.Write(ref _lastRemoteStamp, "");
+                                outcome = StoreStatus(false, "Could not parse Raven Colonial project response.");
                             }
-                            string label = string.IsNullOrWhiteSpace(snapshot.ProjectName) ? buildId : snapshot.ProjectName;
-                            outcome = StoreStatus(true, $"Raven synced: {label} ({snapshot.Resources.Count} items)");
+                            else if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableRavenColonial)
+                            {
+                                outcome = StoreStatus(false, "Raven Colonial is disabled.");
+                            }
+                            else if (_fileWatcher.IsReplayMode)
+                            {
+                                outcome = StoreStatus(false, "Raven Colonial sync paused during Replay Mode.");
+                            }
+                            else if (!string.Equals((_configService.Current.RavenColonialBuildId ?? "").Trim(), buildId, StringComparison.Ordinal))
+                            {
+                                outcome = StoreStatus(false, "Raven Colonial Build ID changed during sync.");
+                            }
+                            else
+                            {
+                                _fileWatcher.ApplyExternalColonisationSnapshot(snapshot);
+                                if (Interlocked.Read(ref _contribEpoch) == startContribEpoch)
+                                {
+                                    if (pendingStamp is not null)
+                                        Volatile.Write(ref _lastRemoteStamp, pendingStamp);
+                                    else if (force)
+                                        Volatile.Write(ref _lastRemoteStamp, "");
+                                }
+                                string label = string.IsNullOrWhiteSpace(snapshot.ProjectName) ? buildId : snapshot.ProjectName;
+                                outcome = StoreStatus(true, $"Raven synced: {label} ({snapshot.Resources.Count} items)");
+                            }
                         }
                     }
                 }
@@ -243,23 +262,24 @@ public sealed partial class RavenColonialService : IDisposable
         if (state.IsLegacyGalaxy || CommunitySyncHelpers.IsBetaVersion(state))
             return;
 
-        var cfg = _configService.Current;
-        if (!cfg.EnableRavenColonial || !cfg.RavenColonialAutoContribute)
-            return;
-
+        bool enabled;
+        bool autoContribute;
+        bool privacyBlocked;
+        string buildId;
+        string? apiKey;
         lock (ConfigService.StateSyncRoot)
         {
             var cur = _configService.Current;
-            if (cur.StreamerPrivacyEnabled &&
-                !string.Equals(StreamerPrivacyService.NormalizeScope(cur.StreamerPrivacyScope), "obs-only", StringComparison.Ordinal) &&
-                (cur.StreamerPrivacyHideLocation || cur.StreamerPrivacyHideTargetsAndCmdr))
-            {
-                return;
-            }
+            enabled = cur.EnableRavenColonial;
+            autoContribute = cur.RavenColonialAutoContribute;
+            buildId = (cur.RavenColonialBuildId ?? "").Trim();
+            apiKey = cur.RavenColonialApiKey;
+            var privacy = StreamerPrivacyService.CaptureSettings(cur);
+            privacyBlocked = privacy.Enabled &&
+                !string.Equals(privacy.Scope, "obs-only", StringComparison.OrdinalIgnoreCase) &&
+                (privacy.HideLocation || privacy.HideTargetsAndCmdr);
         }
-
-        string buildId = (cfg.RavenColonialBuildId ?? "").Trim();
-        if (!IsValidBuildId(buildId))
+        if (!enabled || !autoContribute || privacyBlocked || !IsValidBuildId(buildId))
             return;
 
         if (!gameEvent.Data.TryGetProperty("Contributions", out var contribs) ||
@@ -291,7 +311,6 @@ public sealed partial class RavenColonialService : IDisposable
             return;
         }
 
-        string apiKey = cfg.RavenColonialApiKey;
         _ = Task.Run(() => SendContributionAsync(buildId, cleanCmdr, dict, apiKey));
     }
 
@@ -303,8 +322,21 @@ public sealed partial class RavenColonialService : IDisposable
     {
         try
         {
+            bool enabled;
+            bool privacyBlocked;
+            lock (ConfigService.StateSyncRoot)
+            {
+                var cur = _configService.Current;
+                enabled = cur.EnableRavenColonial && cur.RavenColonialAutoContribute;
+                var privacy = StreamerPrivacyService.CaptureSettings(cur);
+                privacyBlocked = privacy.Enabled &&
+                    !string.Equals(privacy.Scope, "obs-only", StringComparison.OrdinalIgnoreCase) &&
+                    (privacy.HideLocation || privacy.HideTargetsAndCmdr);
+            }
             if (Volatile.Read(ref _disposed) != 0 ||
-                !_configService.Current.EnableRavenColonial ||
+                !enabled ||
+                privacyBlocked ||
+                _fileWatcher.IsReplayMode ||
                 Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
                 return;
 
@@ -318,7 +350,7 @@ public sealed partial class RavenColonialService : IDisposable
             if (resp.StatusCode == HttpStatusCode.TooManyRequests || resp.StatusCode == HttpStatusCode.ServiceUnavailable)
             {
                 TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2)) ?? TimeSpan.FromSeconds(20);
-                Interlocked.Exchange(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+                CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
             }
             if (resp.IsSuccessStatusCode)
             {
@@ -432,7 +464,20 @@ public sealed partial class RavenColonialService : IDisposable
     {
         var req = new HttpRequestMessage(method, BaseUrl + relativePath);
         if (!string.IsNullOrWhiteSpace(apiKey))
-            req.Headers.TryAddWithoutValidation("rcc-key", apiKey.Trim().Replace("\r", "").Replace("\n", ""));
+        {
+            string trimmed = apiKey.Trim();
+            bool validAscii = true;
+            for (int i = 0; i < trimmed.Length; i++)
+            {
+                if (trimmed[i] < 0x21 || trimmed[i] > 0x7E)
+                {
+                    validAscii = false;
+                    break;
+                }
+            }
+            if (validAscii)
+                req.Headers.TryAddWithoutValidation("rcc-key", trimmed);
+        }
         return req;
     }
 

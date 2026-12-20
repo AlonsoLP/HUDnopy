@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow.DeckEditor.cs
+// File:        UI/MainWindow/MainWindow.DeckEditor.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -37,8 +37,6 @@ public partial class MainWindow
 
     private static readonly SolidColorBrush DeckFavStarBrush = CreateFrozenDeckBrush(255, 250, 204, 21);
     private static readonly SolidColorBrush DeckConfirmWarnBrush = CreateFrozenDeckBrush(255, 248, 113, 113);
-    private static readonly SolidColorBrush DeckBindBadgeBgBrush = CreateFrozenDeckBrush(255, 7, 9, 12);
-    private static readonly SolidColorBrush DeckBindBadgeBorderBrush = CreateFrozenDeckBrush(51, 255, 255, 255);
     private static readonly SolidColorBrush DeckActiveBgBrush = CreateFrozenDeckBrush(55, 34, 197, 94);
     private static readonly SolidColorBrush DeckActiveBorderBrush = CreateFrozenDeckBrush(255, 34, 197, 94);
     private static readonly SolidColorBrush DeckConfirmPendingBorderBrush = CreateFrozenDeckBrush(255, 239, 68, 68);
@@ -166,13 +164,13 @@ public partial class MainWindow
 
             var bindBadge = new Border
             {
-                Background = DeckBindBadgeBgBrush,
-                BorderBrush = DeckBindBadgeBorderBrush,
                 BorderThickness = new Thickness(1),
                 Padding = new Thickness(6, 2, 6, 2),
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
                 Child = bindText
             };
+            bindBadge.SetResourceReference(Border.BackgroundProperty, "HudBgBrush");
+            bindBadge.SetResourceReference(Border.BorderBrushProperty, "HudBorderBrush");
             stack.Children.Add(bindBadge);
 
             var btn = new System.Windows.Controls.Button
@@ -247,6 +245,8 @@ public partial class MainWindow
                 {
                     AudioPlaybackHelper.PlayDeckClickSfx(_configService.Current);
                     var radioRes = await _cockpitRadio.TryHandleDeckActionAsync(captured.ActionId);
+                    if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                        return;
                     if (radioRes.Handled)
                     {
                         SetStatusBarMessage(radioRes.Success ? $"✓ {radioRes.Message}" : $"⚠ {radioRes.Message}");
@@ -255,6 +255,8 @@ public partial class MainWindow
                     }
 
                     var (ok, msg) = await _inputSimulator.ExecuteActionAsync(captured.ActionId, _windowLifetimeCts.Token);
+                    if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                        return;
                     SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
                 }
                 finally
@@ -339,7 +341,7 @@ public partial class MainWindow
     }
 
     private static string BuildDeckLiveSignature(ResolvedDeckTab tab) =>
-        $"{tab.Id}|{string.Join(",", tab.Buttons.Select(static b => $"{b.Id}:{(b.IsActive ? 1 : 0)}:{b.SizeScale}"))}";
+        $"{tab.Id}|{string.Join(",", tab.Buttons.Select(static b => $"{b.Id}:{(b.IsActive ? 1 : 0)}:{b.SizeScale}:{b.FormattedBind}:{b.Label}:{b.AccentHex}"))}";
 
     // =========================================================================
     // Settings -> Control Deck Editor (Tabs, Buttons, Macros, Size 0.5x-4.0x)
@@ -1362,7 +1364,7 @@ public partial class MainWindow
                 string tempPath = $"{dlg.FileName}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
                 try
                 {
-                    await File.WriteAllTextAsync(tempPath, json);
+                    await File.WriteAllTextAsync(tempPath, json, _windowLifetimeCts.Token);
                     File.Move(tempPath, dlg.FileName, overwrite: true);
                 }
                 finally
@@ -1398,7 +1400,9 @@ public partial class MainWindow
                     SetStatusBarMessage($"⚠ {t["deckImportTooLargeError"]}");
                     return;
                 }
-                string json = await File.ReadAllTextAsync(dlg.FileName);
+                string json = await File.ReadAllTextAsync(dlg.FileName, _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
                 if (!DeckLayoutService.TryImportTabsJson(json, out var imported, out string error))
                 {
                     SetStatusBarMessage($"⚠ {error}");

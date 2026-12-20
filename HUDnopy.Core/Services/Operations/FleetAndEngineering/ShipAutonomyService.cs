@@ -10,9 +10,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Threading;
 using HUDnopy.Models;
 
@@ -32,6 +30,10 @@ public sealed class ShipAutonomyService : IDisposable
     private DateTimeOffset? _prevSampleUtc;
     private double _ewmaBurnRateTph;
     private double _accumulatedBurnSeconds;
+    private IReadOnlyList<ShipModuleItem>? _lastModulesRef;
+    private int _lastModulesCount = -1;
+    private double _cachedActiveMw;
+    private double _cachedFsdMaxFuelPerJump = 5.0;
     private int _disposed;
 
     public FuelAutonomySnapshot Current => Volatile.Read(ref _current);
@@ -80,6 +82,8 @@ public sealed class ShipAutonomyService : IDisposable
             (7, 4) => 11.4,
             (7, _) => 9.5,
             (8, 5) => 20.0,
+            (8, 4) => 17.8,
+            (8, _) => 15.0,
             _ => 5.0
         };
         return isSco ? Math.Round(baseFuel * 1.04, 2) : baseFuel;
@@ -103,13 +107,14 @@ public sealed class ShipAutonomyService : IDisposable
             return 0;
         }
 
-        double main = Math.Max(0, currentFuelMain);
-        double res = Math.Max(0, currentFuelReserve);
+        double main = double.IsFinite(currentFuelMain) ? Math.Max(0, currentFuelMain) : 0;
+        double res = double.IsFinite(currentFuelReserve) ? Math.Max(0, currentFuelReserve) : 0;
         if (main + res <= 0.05)
             return 0;
 
-        double maxPerJump = fsdMaxFuelPerJump > 0.1 ? fsdMaxFuelPerJump : 5.0;
-        double baseRange = Math.Max(0, maxJumpRangeUnladen - Math.Max(0, fsdBoosterBonusLy));
+        double safeBooster = double.IsFinite(fsdBoosterBonusLy) ? Math.Max(0, fsdBoosterBonusLy) : 0;
+        double maxPerJump = double.IsFinite(fsdMaxFuelPerJump) && fsdMaxFuelPerJump > 0.1 ? fsdMaxFuelPerJump : 5.0;
+        double baseRange = Math.Max(0, maxJumpRangeUnladen - safeBooster);
         double referenceMass = unladenMass + maxPerJump;
         double actualMass = unladenMass + main + res + Math.Max(0, cargoTons);
 
@@ -119,10 +124,10 @@ public sealed class ShipAutonomyService : IDisposable
             : (main <= 0 ? 0 : 1.0);
 
         double jumpLy = baseRange * massRatio * partialFuelFactor;
-        if (main >= 0.05 && fsdBoosterBonusLy > 0)
-            jumpLy += fsdBoosterBonusLy * (main < maxPerJump ? partialFuelFactor : 1.0);
+        if (main >= 0.05 && safeBooster > 0)
+            jumpLy += safeBooster * (main < maxPerJump ? partialFuelFactor : 1.0);
 
-        return Math.Round(Math.Max(0, jumpLy), 2);
+        return double.IsFinite(jumpLy) ? Math.Round(Math.Max(0, jumpLy), 2) : 0;
     }
 
     /// <summary>
@@ -141,8 +146,8 @@ public sealed class ShipAutonomyService : IDisposable
         double nextRange = CalculateLoadedJumpRange(
             unladenMass, maxJumpRangeUnladen, currentFuelMain, currentFuelReserve, fsdMaxFuelPerJump, cargoTons, fsdBoosterBonusLy);
 
-        double maxPerJump = fsdMaxFuelPerJump > 0.1 ? fsdMaxFuelPerJump : 5.0;
-        double remMain = Math.Max(0, currentFuelMain);
+        double maxPerJump = double.IsFinite(fsdMaxFuelPerJump) && fsdMaxFuelPerJump > 0.1 ? fsdMaxFuelPerJump : 5.0;
+        double remMain = double.IsFinite(currentFuelMain) ? Math.Max(0, currentFuelMain) : 0;
         int jumps = 0;
         double totalLy = 0;
 
@@ -182,6 +187,8 @@ public sealed class ShipAutonomyService : IDisposable
         int cap = 0;
         foreach (var mod in state.ShipModules)
         {
+            if (mod is null)
+                continue;
             string item = (mod.Item ?? "").Trim();
             if (!item.Contains("cargorack", StringComparison.OrdinalIgnoreCase))
                 continue;
@@ -193,7 +200,9 @@ public sealed class ShipAutonomyService : IDisposable
                     cap += 1 << sizeClass;
             }
         }
-        return cap > 0 ? cap : Math.Max(state.CargoUsed, 64);
+        return cap > 0
+            ? cap
+            : (state.ShipModules.Count > 0 ? Math.Max(0, state.CargoUsed) : Math.Max(state.CargoUsed, 64));
     }
 
     /// <summary>
@@ -206,14 +215,23 @@ public sealed class ShipAutonomyService : IDisposable
             return new JumpSandboxTelemetrySnapshot(0, 0, 0, 0, 0, 5.0, 0, 0, 64, 0);
         }
 
-        double maxFuelPerJump = state.FsdMaxFuelPerJumpTons > 0.1
+        string? fsdItem = null;
+        foreach (var m in state.ShipModules)
+        {
+            if (m is not null && string.Equals(m.Slot, "FrameShiftDrive", StringComparison.OrdinalIgnoreCase))
+            {
+                fsdItem = m.Item;
+                break;
+            }
+        }
+        double maxFuelPerJump = state.FsdMaxFuelPerJumpTons > 0.1 && double.IsFinite(state.FsdMaxFuelPerJumpTons)
             ? state.FsdMaxFuelPerJumpTons
-            : EstimateFsdMaxFuelPerJump(state.ShipModules.FirstOrDefault(static m => m.Slot == "FrameShiftDrive")?.Item);
+            : EstimateFsdMaxFuelPerJump(fsdItem);
 
         double nextRouteJump = 0;
         foreach (var wp in state.NavRoute)
         {
-            if (!wp.IsCurrentSystem && wp.StepDistanceLy > 0)
+            if (wp is not null && !wp.IsCurrentSystem && wp.StepDistanceLy > 0)
             {
                 nextRouteJump = wp.StepDistanceLy;
                 break;
@@ -221,17 +239,19 @@ public sealed class ShipAutonomyService : IDisposable
         }
 
         int cargoCap = EstimateCargoCapacityTons(state);
+        if (cargoCap == 0)
+            cargoCap = 64;
         return new JumpSandboxTelemetrySnapshot(
-            UnladenMassTons: Math.Round(Math.Max(0, state.UnladenMassTons), 1),
-            MaxJumpRangeLy: Math.Round(Math.Max(0, state.MaxJumpRangeLy), 2),
-            FuelMainTons: Math.Round(Math.Max(0, state.FuelMain), 2),
-            FuelMaxTons: Math.Round(Math.Max(0, state.FuelMax), 1),
-            FuelReserveTons: Math.Round(Math.Max(0, state.FuelReservoir), 2),
+            UnladenMassTons: double.IsFinite(state.UnladenMassTons) ? Math.Round(Math.Max(0, state.UnladenMassTons), 1) : 0,
+            MaxJumpRangeLy: double.IsFinite(state.MaxJumpRangeLy) ? Math.Round(Math.Max(0, state.MaxJumpRangeLy), 2) : 0,
+            FuelMainTons: double.IsFinite(state.FuelMain) ? Math.Round(Math.Max(0, state.FuelMain), 2) : 0,
+            FuelMaxTons: double.IsFinite(state.FuelMax) ? Math.Round(Math.Max(0, state.FuelMax), 1) : 0,
+            FuelReserveTons: double.IsFinite(state.FuelReservoir) ? Math.Round(Math.Max(0, state.FuelReservoir), 2) : 0,
             FsdMaxFuelPerJumpTons: Math.Round(maxFuelPerJump, 2),
-            FsdBoosterBonusLy: Math.Round(Math.Max(0, state.FsdBoosterRangeBonusLy), 2),
+            FsdBoosterBonusLy: double.IsFinite(state.FsdBoosterRangeBonusLy) ? Math.Round(Math.Max(0, state.FsdBoosterRangeBonusLy), 2) : 0,
             CurrentCargoTons: Math.Max(0, state.CargoUsed),
             CargoCapacityTons: cargoCap,
-            NextRouteJumpLy: Math.Round(Math.Max(0, nextRouteJump), 2));
+            NextRouteJumpLy: double.IsFinite(nextRouteJump) ? Math.Round(Math.Max(0, nextRouteJump), 2) : 0);
     }
 
     /// <summary>
@@ -244,9 +264,11 @@ public sealed class ShipAutonomyService : IDisposable
         string? boostMode = "none")
     {
         int cargo = Math.Clamp(simulatedCargoTons, 0, Math.Max(1000, telemetry.CargoCapacityTons));
-        double fuel = telemetry.FuelMaxTons > 0
-            ? Math.Clamp(simulatedFuelTons, 0, telemetry.FuelMaxTons)
-            : Math.Max(0, simulatedFuelTons);
+        double safeSimFuel = double.IsFinite(simulatedFuelTons) ? Math.Max(0, simulatedFuelTons) : 0;
+        double safeMaxFuel = double.IsFinite(telemetry.FuelMaxTons) ? Math.Max(0, telemetry.FuelMaxTons) : 0;
+        double fuel = safeMaxFuel > 0
+            ? Math.Clamp(safeSimFuel, 0, safeMaxFuel)
+            : safeSimFuel;
 
         var (maxJumps, totalLy, baseSingle) = CalculateRemainingJumpsAndRange(
             telemetry.UnladenMassTons,
@@ -267,11 +289,14 @@ public sealed class ShipAutonomyService : IDisposable
         };
 
         double singleJump = Math.Round(baseSingle * boostMult, 2);
+        double adjustedTotalLy = singleJump > 0 && singleJump > baseSingle
+            ? Math.Round(totalLy + (singleJump - baseSingle), 1)
+            : totalLy;
         bool reachesNext = telemetry.NextRouteJumpLy <= 0 || singleJump >= telemetry.NextRouteJumpLy;
         return new JumpSandboxSimulationResult(
             SingleJumpLy: singleJump,
             MaxJumpsRemaining: maxJumps,
-            TotalRangeLy: totalLy,
+            TotalRangeLy: adjustedTotalLy,
             BoostMultiplier: boostMult,
             ReachesNextRouteJump: reachesNext);
     }
@@ -287,7 +312,9 @@ public sealed class ShipAutonomyService : IDisposable
         int totalMin = (int)Math.Floor(clamped);
         int hours = totalMin / 60;
         int mins = totalMin % 60;
-        return hours > 0 ? $"{hours}h {mins:00}m" : $"{Math.Max(1, mins)}m";
+        return hours > 0
+            ? string.Create(CultureInfo.InvariantCulture, $"{hours}h {mins:00}m")
+            : string.Create(CultureInfo.InvariantCulture, $"{Math.Max(1, mins)}m");
     }
 
     /// <summary>
@@ -318,17 +345,19 @@ public sealed class ShipAutonomyService : IDisposable
                     // Preserve anchor sample so sub-500ms telemetry bursts accumulate into a valid delta.
                     updateBaseline = false;
                 }
-                else if (dtSec >= 0.5 && dtSec <= 30.0 && dFuel >= 0 && dFuel <= 0.5)
+                else if (dtSec >= 0.5 && dtSec <= 30.0 && dFuel == 0)
+                {
+                    // Preserve anchor across quantized 0.001t zero-drop ticks so burn rate uses real elapsed time.
+                    updateBaseline = false;
+                }
+                else if (dtSec >= 0.5 && dtSec <= 30.0 && dFuel > 0 && dFuel <= 0.5)
                 {
                     // Only ingest steady continuous consumption (ignore refueling increases & large FSD jump tank drops).
-                    if (dFuel > 0)
-                    {
-                        double instTph = dFuel / dtSec * 3600.0;
-                        double alpha = Math.Clamp(dtSec / 12.0, 0.1, 0.5);
-                        _ewmaBurnRateTph = _accumulatedBurnSeconds <= 0.1
-                            ? instTph
-                            : (_ewmaBurnRateTph * (1.0 - alpha) + instTph * alpha);
-                    }
+                    double instTph = dFuel / dtSec * 3600.0;
+                    double alpha = Math.Clamp(dtSec / 12.0, 0.1, 0.5);
+                    _ewmaBurnRateTph = _ewmaBurnRateTph <= 0
+                        ? instTph
+                        : (_ewmaBurnRateTph * (1.0 - alpha) + instTph * alpha);
                     _accumulatedBurnSeconds += dtSec;
                 }
                 else if (dFuel < -0.05 || dFuel > 0.5)
@@ -350,8 +379,25 @@ public sealed class ShipAutonomyService : IDisposable
                 _prevSampleUtc = s.HasFuelTelemetry && !isReplay ? nowUtc : null;
             }
 
-            double rawMw = s.ShipModules.Where(static m => m.On && m.PowerDrawMw > 0 && double.IsFinite(m.PowerDrawMw)).Sum(static m => m.PowerDrawMw);
-            double activeMw = double.IsFinite(rawMw) ? Math.Round(rawMw, 2) : 0;
+            if (!ReferenceEquals(s.ShipModules, _lastModulesRef) || s.ShipModules.Count != _lastModulesCount)
+            {
+                _lastModulesRef = s.ShipModules;
+                _lastModulesCount = s.ShipModules.Count;
+                double rawMw = 0;
+                string? fsdItem = null;
+                foreach (var m in s.ShipModules)
+                {
+                    if (m is null)
+                        continue;
+                    if (m.On && m.PowerDrawMw > 0 && double.IsFinite(m.PowerDrawMw))
+                        rawMw += m.PowerDrawMw;
+                    if (fsdItem is null && string.Equals(m.Slot, "FrameShiftDrive", StringComparison.OrdinalIgnoreCase))
+                        fsdItem = m.Item;
+                }
+                _cachedActiveMw = double.IsFinite(rawMw) ? Math.Round(rawMw, 2) : 0;
+                _cachedFsdMaxFuelPerJump = EstimateFsdMaxFuelPerJump(fsdItem);
+            }
+            double activeMw = _cachedActiveMw;
             bool isMeasured = _accumulatedBurnSeconds >= 10.0 && double.IsFinite(_ewmaBurnRateTph) && _ewmaBurnRateTph > 0.01;
             double effectiveTph = isMeasured
                 ? Math.Round(_ewmaBurnRateTph, 2)
@@ -361,12 +407,15 @@ public sealed class ShipAutonomyService : IDisposable
                 ? Math.Round(totalFuel / effectiveTph * 60.0, 1)
                 : null;
 
+            double maxFuelPerJump = double.IsFinite(s.FsdMaxFuelPerJumpTons) && s.FsdMaxFuelPerJumpTons > 0.1
+                ? s.FsdMaxFuelPerJumpTons
+                : _cachedFsdMaxFuelPerJump;
             var (jumpsLeft, totalRangeLy, currentRangeLy) = CalculateRemainingJumpsAndRange(
                 double.IsFinite(s.UnladenMassTons) ? s.UnladenMassTons : 0,
                 double.IsFinite(s.MaxJumpRangeLy) ? s.MaxJumpRangeLy : 0,
                 safeMain,
                 safeRes,
-                double.IsFinite(s.FsdMaxFuelPerJumpTons) ? s.FsdMaxFuelPerJumpTons : 0,
+                maxFuelPerJump,
                 Math.Max(0, s.CargoUsed),
                 double.IsFinite(s.FsdBoosterRangeBonusLy) ? s.FsdBoosterRangeBonusLy : 0);
 
@@ -398,7 +447,13 @@ public sealed class ShipAutonomyService : IDisposable
         }
 
         if (snapshotChanged && Volatile.Read(ref _disposed) == 0)
-            SnapshotUpdated?.Invoke(snapshot);
+        {
+            foreach (var handler in Delegate.EnumerateInvocationList(SnapshotUpdated))
+            {
+                try { handler(snapshot); }
+                catch (Exception ex) { AppDiagnosticsLogger.Warn("ShipAutonomy", $"Snapshot subscriber failed: {ex.Message}"); }
+            }
+        }
         return snapshot;
     }
 

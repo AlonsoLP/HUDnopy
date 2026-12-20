@@ -8,7 +8,7 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { formatCount, postWebJson, showToast } from './utils.js';
+import { copyWebQuickText, formatCount, postWebJson, showToast } from './utils.js';
 
 export function confirmTwoTapReset(key, promptText) {
   const now = Date.now();
@@ -67,7 +67,7 @@ export async function applyWebPipPreset(preset) {
   _pipPresetBusy = true;
   try {
     const data = await postWebJson('/api/pips/preset', { preset });
-    showToast(`${data?.success ? '⚡' : '⚠'} PIP: ${preset}`);
+    showToast(data?.success ? `⚡ PIP: ${preset}` : `⚠ ${data?.message || `PIP: ${preset}`}`);
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
   } finally {
@@ -143,36 +143,27 @@ export async function importWebTargetBuild() {
 
 export async function clearWebTargetBuild() {
   const inputEl = document.getElementById('webTargetBuildInput');
-  if (inputEl) inputEl.value = '';
   try {
     const data = await postWebJson('/api/outfitting/target', { clear: true });
     if (data?.success === false || data?.ok === false) {
       if (data.message) showToast(`⚠ ${data.message}`);
       return;
     }
+    if (inputEl) inputEl.value = '';
     showToast('✕ Target build cleared.');
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
   }
 }
 
-export async function copyWebRescueReport(kind) {
+export function copyWebRescueReport(kind) {
   const rescue = state.lastPayload?.emergencyRescue;
   if (!rescue) return;
   const text = kind === 'hull'
     ? (rescue.HullSealsText || rescue.hullSealsText || '')
     : (rescue.FuelRatsText || rescue.fuelRatsText || '');
   if (!text) return;
-  if (!navigator.clipboard?.writeText) {
-    showToast('⚠ Clipboard unavailable');
-    return;
-  }
-  try {
-    await navigator.clipboard.writeText(text);
-    showToast(kind === 'hull' ? '🦭 Hull Seals report copied' : '🐀 Fuel Rats report copied');
-  } catch (err) {
-    showToast(`⚠ ${String(err)}`);
-  }
+  copyWebQuickText(text, kind === 'hull' ? '🦭 Hull Seals report copied' : '🐀 Fuel Rats report copied');
 }
 
 export async function findWebRepairStation() {
@@ -197,20 +188,11 @@ export async function findWebRepairStation() {
   }
 }
 
-export async function copyWebRepairSystem() {
+export function copyWebRepairSystem() {
   const canopy = state.lastPayload?.canopyBreach;
   const sys = canopy?.NearestRepairSystem || canopy?.nearestRepairSystem || '';
   if (!sys) return;
-  if (!navigator.clipboard?.writeText) {
-    showToast('⚠ Clipboard unavailable');
-    return;
-  }
-  try {
-    await navigator.clipboard.writeText(sys);
-    showToast(`📋 ${sys}`);
-  } catch (err) {
-    showToast(`⚠ ${String(err)}`);
-  }
+  copyWebQuickText(sys, `📋 ${sys}`);
 }
 
 export async function sendWebGczOutcome(outcome) {
@@ -304,7 +286,7 @@ export function renderWebFlightChecklist(snap) {
   if (host.dataset.sig === sig) return;
   host.dataset.sig = sig;
 
-  host.innerHTML = '';
+  host.replaceChildren();
   for (const item of items) {
     const id = item.Id || item.id || '';
     const isComplete = !!(item.IsComplete ?? item.isComplete);
@@ -433,17 +415,21 @@ export async function logWebCqcMatch() {
   const killsEl = document.getElementById('webCqcKillsInput');
   const deathsEl = document.getElementById('webCqcDeathsInput');
   const wonEl = document.getElementById('chkWebCqcWon');
+  const kills = Math.max(0, Math.round(Number(killsEl?.value || 0) || 0));
+  const deaths = Math.max(0, Math.round(Number(deathsEl?.value || 0) || 0));
   const res = await postWebJson('/api/cqc/match', {
     mode: 'CQC',
     map: (mapEl?.value || '').trim() || 'Arena Match',
-    kills: Number(killsEl?.value || 0),
-    deaths: Number(deathsEl?.value || 0),
+    kills,
+    deaths,
     won: !!wonEl?.checked
   });
   if (res && res.success && res.cqcTracker && state.lastPayload) {
     state.lastPayload.cqcTracker = res.cqcTracker;
     if (mapEl) mapEl.value = '';
+    showToast(`✓ CQC: ${kills}K / ${deaths}D`);
     return true;
   }
+  if (res && res.success === false && res.message) showToast(`⚠ ${res.message}`);
   return false;
 }

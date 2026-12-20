@@ -276,9 +276,12 @@ public sealed partial class CockpitRadioService : IDisposable
     public CockpitRadioService(ConfigService configService)
     {
         _configService = configService;
-        _currentStationId = string.IsNullOrWhiteSpace(configService.Current.RadioLastStationId)
+        string lastStationId;
+        lock (ConfigService.StateSyncRoot)
+            lastStationId = configService.Current.RadioLastStationId;
+        _currentStationId = string.IsNullOrWhiteSpace(lastStationId)
             ? BuiltInStations[0].Id
-            : configService.Current.RadioLastStationId;
+            : lastStationId;
         var st = GetAllStations().FirstOrDefault(s => string.Equals(s.Id, _currentStationId, StringComparison.OrdinalIgnoreCase)) ?? BuiltInStations[0];
         _currentStationName = st.Name;
         _currentFrequencyMhz = GetFrequencyMhz(_currentStationId);
@@ -364,7 +367,8 @@ public sealed partial class CockpitRadioService : IDisposable
         {
             try { pendingConnectCts.Cancel(); } catch { }
         }
-        _configService.Current.RadioLastStationId = station.Id;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.RadioLastStationId = station.Id;
         _configService.Save();
         NotifyStatus();
         return true;
@@ -482,6 +486,7 @@ public sealed partial class CockpitRadioService : IDisposable
         string signalState;
         int sleepRem = 0;
 
+        var cfgSnap = ReadRadioConfigSnapshot();
         lock (_sync)
         {
             if (_sleepEndsAtUtc is DateTimeOffset endUtc)
@@ -490,7 +495,7 @@ public sealed partial class CockpitRadioService : IDisposable
             isPlaying = _isPlaying;
             stationId = _currentStationId;
             stationName = _currentStationName;
-            isDucked = IsEffectivelyDuckedLocked();
+            isDucked = IsEffectivelyDuckedLocked(cfgSnap);
             statusMessage = _statusMessage;
             frequencyMhz = _currentFrequencyMhz;
             nowPlaying = _nowPlaying;
@@ -501,12 +506,12 @@ public sealed partial class CockpitRadioService : IDisposable
             isPlaying,
             stationId,
             stationName,
-            Math.Clamp(_configService.Current.RadioVolumePercent, 0, 100),
+            cfgSnap.VolumePercent,
             isDucked,
             statusMessage,
             frequencyMhz,
             nowPlaying,
-            NormalizeDspMode(_configService.Current.RadioDspMode),
+            cfgSnap.DspMode,
             signalState,
             sleepRem,
             IsFavorite(stationId));
@@ -655,14 +660,18 @@ public sealed partial class CockpitRadioService : IDisposable
             }
             case "RadioVolumeUp":
             {
-                int next = Math.Clamp(_configService.Current.RadioVolumePercent + 10, 0, 100);
+                int next;
+                lock (ConfigService.StateSyncRoot)
+                    next = Math.Clamp(_configService.Current.RadioVolumePercent + 10, 0, 100);
                 SetVolumePercent(next);
                 _configService.Save();
                 return (true, true, $"Radio volume {next}%");
             }
             case "RadioVolumeDown":
             {
-                int next = Math.Clamp(_configService.Current.RadioVolumePercent - 10, 0, 100);
+                int next;
+                lock (ConfigService.StateSyncRoot)
+                    next = Math.Clamp(_configService.Current.RadioVolumePercent - 10, 0, 100);
                 SetVolumePercent(next);
                 _configService.Save();
                 return (true, true, $"Radio volume {next}%");
@@ -720,16 +729,18 @@ public sealed partial class CockpitRadioService : IDisposable
         {
             try { prevConnectCts.Cancel(); } catch { }
         }
-        _configService.Current.RadioLastStationId = station.Id;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.RadioLastStationId = station.Id;
         _configService.Save();
         NotifyStatus();
 
         try
         {
-            string dspMode = NormalizeDspMode(_configService.Current.RadioDspMode);
-            bool squelch = _configService.Current.RadioSquelchEnabled;
-            string outDeviceId = _configService.Current.AudioRadioOutputDeviceId;
-            float initialGain = ComputeEffectiveGain(_configService.Current, IsEffectivelyDuckedSnapshot());
+            var cfgSnap = ReadRadioConfigSnapshot();
+            string dspMode = cfgSnap.DspMode;
+            bool squelch = cfgSnap.SquelchEnabled;
+            string outDeviceId = cfgSnap.OutputDeviceId;
+            float initialGain = ComputeEffectiveGain(cfgSnap.BaseChannelGain, IsEffectivelyDuckedSnapshot(cfgSnap));
 
             // Pre-flight async HTTP reachability & redirect validation so unresponsive hosts fail cleanly without pinning MediaFoundationReader.
             string resolvedStreamUrl = trimmedUrl;
@@ -765,6 +776,7 @@ public sealed partial class CockpitRadioService : IDisposable
                 }
             }, connectToken).ConfigureAwait(false);
 
+            var postConnectCfg = ReadRadioConfigSnapshot();
             CancellationTokenSource? newIcyCts = null;
             CancellationTokenSource? prevIcyCts = null;
             bool aborted = false;
@@ -785,7 +797,7 @@ public sealed partial class CockpitRadioService : IDisposable
                     _statusMessage = string.IsNullOrWhiteSpace(station.Genre)
                         ? $"♪ {station.Name}"
                         : $"♪ {station.Name} — {station.Genre}";
-                    ApplyEffectiveVolumeLocked();
+                    ApplyEffectiveVolumeLocked(postConnectCfg);
                     output.PlaybackStopped += (_, args) => OnOutputPlaybackStopped(output, station.Id, station.Name, args.Exception);
 
                     prevIcyCts = _icyCts;
@@ -890,16 +902,22 @@ public sealed partial class CockpitRadioService : IDisposable
     public void SetVolumePercent(int percent)
     {
         int clamped = Math.Clamp(percent, 0, 100);
-        _configService.Current.RadioVolumePercent = clamped;
+        RadioConfigSnapshot cfgSnap;
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.RadioVolumePercent = clamped;
+            cfgSnap = CaptureRadioConfigSnapshot(_configService.Current);
+        }
         lock (_sync)
-            ApplyEffectiveVolumeLocked();
+            ApplyEffectiveVolumeLocked(cfgSnap);
         NotifyStatus();
     }
 
     public void SetDspMode(string mode)
     {
         string norm = NormalizeDspMode(mode);
-        _configService.Current.RadioDspMode = norm;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.RadioDspMode = norm;
         _configService.Save();
         lock (_sync)
             _dspProvider?.SetDspMode(norm);
@@ -911,15 +929,16 @@ public sealed partial class CockpitRadioService : IDisposable
     /// </summary>
     public void SetDucked(bool ducked)
     {
+        var cfgSnap = ReadRadioConfigSnapshot();
         bool changed;
         lock (_sync)
         {
-            bool prev = IsEffectivelyDuckedLocked();
+            bool prev = IsEffectivelyDuckedLocked(cfgSnap);
             _speechDucked = ducked;
-            bool next = IsEffectivelyDuckedLocked();
+            bool next = IsEffectivelyDuckedLocked(cfgSnap);
             changed = prev != next;
             if (changed)
-                ApplyEffectiveVolumeLocked();
+                ApplyEffectiveVolumeLocked(cfgSnap);
         }
         if (changed)
             NotifyStatus();
@@ -930,15 +949,16 @@ public sealed partial class CockpitRadioService : IDisposable
     /// </summary>
     public void SetCombatDucked(bool combatDucked)
     {
+        var cfgSnap = ReadRadioConfigSnapshot();
         bool changed;
         lock (_sync)
         {
-            bool prev = IsEffectivelyDuckedLocked();
+            bool prev = IsEffectivelyDuckedLocked(cfgSnap);
             _combatDucked = combatDucked;
-            bool next = IsEffectivelyDuckedLocked();
+            bool next = IsEffectivelyDuckedLocked(cfgSnap);
             changed = prev != next;
             if (changed)
-                ApplyEffectiveVolumeLocked();
+                ApplyEffectiveVolumeLocked(cfgSnap);
         }
         if (changed)
             NotifyStatus();
@@ -949,7 +969,10 @@ public sealed partial class CockpitRadioService : IDisposable
     /// </summary>
     public void TriggerWitchspaceStatic()
     {
-        if (!_configService.Current.RadioWitchspaceStaticEnabled)
+        bool enabled;
+        lock (ConfigService.StateSyncRoot)
+            enabled = _configService.Current.RadioWitchspaceStaticEnabled;
+        if (!enabled)
             return;
         lock (_sync)
         {
@@ -1008,16 +1031,20 @@ public sealed partial class CockpitRadioService : IDisposable
     internal static float ComputeEffectiveGain(AppConfig cfg, bool isDucked)
     {
         float baseGain = AudioPlaybackHelper.ComputeChannelGain(cfg, "radio");
-        return isDucked ? baseGain * 0.25f : baseGain;
+        return ComputeEffectiveGain(baseGain, isDucked);
     }
+
+    private static float ComputeEffectiveGain(float baseChannelGain, bool isDucked) =>
+        isDucked ? baseChannelGain * 0.25f : baseChannelGain;
 
     /// <summary>
     /// Recomputes live playback gain when Master Volume or Radio Mute changes in the mixer.
     /// </summary>
     public void RefreshMixerGain()
     {
+        var cfgSnap = ReadRadioConfigSnapshot();
         lock (_sync)
-            ApplyEffectiveVolumeLocked();
+            ApplyEffectiveVolumeLocked(cfgSnap);
         NotifyStatus();
     }
 
@@ -1026,18 +1053,42 @@ public sealed partial class CockpitRadioService : IDisposable
     /// </summary>
     public void RefreshDuckingState() => RefreshMixerGain();
 
-    private bool IsEffectivelyDuckedLocked() =>
-        (_speechDucked && _configService.Current.RadioAutoDuckEnabled) ||
-        (_combatDucked && _configService.Current.RadioCombatDuckEnabled);
+    private readonly record struct RadioConfigSnapshot(
+        int VolumePercent,
+        string DspMode,
+        bool SquelchEnabled,
+        string OutputDeviceId,
+        float BaseChannelGain,
+        bool AutoDuckEnabled,
+        bool CombatDuckEnabled);
 
-    private bool IsEffectivelyDuckedSnapshot()
+    private RadioConfigSnapshot ReadRadioConfigSnapshot()
     {
-        lock (_sync) return IsEffectivelyDuckedLocked();
+        lock (ConfigService.StateSyncRoot)
+            return CaptureRadioConfigSnapshot(_configService.Current);
     }
 
-    private void ApplyEffectiveVolumeLocked()
+    private static RadioConfigSnapshot CaptureRadioConfigSnapshot(AppConfig cfg) => new(
+        VolumePercent: Math.Clamp(cfg.RadioVolumePercent, 0, 100),
+        DspMode: NormalizeDspMode(cfg.RadioDspMode),
+        SquelchEnabled: cfg.RadioSquelchEnabled,
+        OutputDeviceId: cfg.AudioRadioOutputDeviceId,
+        BaseChannelGain: AudioPlaybackHelper.ComputeChannelGain(cfg, "radio"),
+        AutoDuckEnabled: cfg.RadioAutoDuckEnabled,
+        CombatDuckEnabled: cfg.RadioCombatDuckEnabled);
+
+    private bool IsEffectivelyDuckedLocked(RadioConfigSnapshot cfgSnap) =>
+        (_speechDucked && cfgSnap.AutoDuckEnabled) ||
+        (_combatDucked && cfgSnap.CombatDuckEnabled);
+
+    private bool IsEffectivelyDuckedSnapshot(RadioConfigSnapshot cfgSnap)
     {
-        float target = ComputeEffectiveGain(_configService.Current, IsEffectivelyDuckedLocked());
+        lock (_sync) return IsEffectivelyDuckedLocked(cfgSnap);
+    }
+
+    private void ApplyEffectiveVolumeLocked(RadioConfigSnapshot cfgSnap)
+    {
+        float target = ComputeEffectiveGain(cfgSnap.BaseChannelGain, IsEffectivelyDuckedLocked(cfgSnap));
         _dspProvider?.SetTargetGain(target);
     }
 
@@ -1062,7 +1113,7 @@ public sealed partial class CockpitRadioService : IDisposable
             using var req = new HttpRequestMessage(HttpMethod.Get, currentUrl);
             if (requestIcyMeta)
                 req.Headers.TryAddWithoutValidation("Icy-MetaData", "1");
-            req.Headers.TryAddWithoutValidation("User-Agent", "HUDnopy/0.5 (Subspace Radio)");
+            req.Headers.UserAgent.Add(HttpClientHeaderDefaults.UserAgent);
 
             var resp = await IcyHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             int code = (int)resp.StatusCode;
@@ -1157,7 +1208,10 @@ public sealed partial class CockpitRadioService : IDisposable
         if (!match.Success)
             return "";
         string title = match.Groups[1].Value.Trim();
-        return title.Length > 120 ? title[..120].TrimEnd() + "…" : title;
+        if (title.Length <= 120)
+            return title;
+        int take = char.IsHighSurrogate(title[119]) ? 119 : 120;
+        return title[..take].TrimEnd() + "…";
     }
 
     private static async Task<(IcyFetchOutcome Outcome, string? Title)> FetchIcyNowPlayingAsync(string streamUrl, CancellationToken ct)
@@ -1505,6 +1559,7 @@ public sealed partial class CockpitRadioService : IDisposable
                     continue;
                 }
                 _publishedBands.AsSpan(0, count).CopyTo(destination);
+                Thread.MemoryBarrier();
                 if (Volatile.Read(ref _bandsSeq) == seq1)
                     return count;
             }
@@ -1641,6 +1696,7 @@ public sealed partial class CockpitRadioService : IDisposable
 
             int seq = _bandsSeq;
             Volatile.Write(ref _bandsSeq, seq + 1);
+            Thread.MemoryBarrier();
             _smoothedBands.AsSpan().CopyTo(_publishedBands);
             Volatile.Write(ref _bandsSeq, seq + 2);
         }

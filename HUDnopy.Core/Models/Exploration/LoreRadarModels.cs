@@ -31,7 +31,7 @@ public sealed record LoreLandmarkRow(
 {
     [JsonIgnore]
     public string DistanceDisplay => double.IsFinite(DistanceLy) && DistanceLy < 999999.0
-        ? string.Create(CultureInfo.InvariantCulture, $"{DistanceLy:0.0} AL")
+        ? string.Create(CultureInfo.InvariantCulture, $"{DistanceLy:0.0} LY")
         : "—";
 
     [JsonIgnore]

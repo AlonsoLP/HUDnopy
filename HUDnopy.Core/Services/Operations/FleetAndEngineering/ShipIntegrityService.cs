@@ -93,13 +93,15 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
         string? jsonToAdopt = null;
         lock (_ioLock)
         {
-            Dictionary<string, ShipIntegrityRecord>? loaded = File.Exists(targetPath) ? ReadFromDisk(targetPath) : null;
+            bool exists = File.Exists(targetPath);
+            Dictionary<string, ShipIntegrityRecord>? loaded = exists ? ReadFromDisk(targetPath) : null;
             lock (_syncLock)
             {
                 _storagePath = targetPath;
                 _lastSupercruiseActive = false;
                 _lastTickUtc = DateTimeOffset.MinValue;
                 _dirty = false;
+                _saveGeneration++;
 
                 if (loaded is not null)
                 {
@@ -107,11 +109,11 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
                     foreach (var kv in loaded)
                         _records[kv.Key] = kv.Value;
                 }
-                else if (isInitialAdoption && _records.Count > 0)
+                else if (isInitialAdoption && !exists && _records.Count > 0)
                 {
                     jsonToAdopt = JsonSerializer.Serialize(_records.Values.ToList(), JsonOptions);
                 }
-                else if (!isInitialAdoption)
+                else if (!isInitialAdoption && !exists)
                 {
                     _records.Clear();
                 }
@@ -119,13 +121,19 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
 
             if (jsonToAdopt is not null)
             {
-                try { JournalEventHelpers.AtomicWriteUtf8File(targetPath, jsonToAdopt); }
+                try
+                {
+                    string? dir = Path.GetDirectoryName(targetPath);
+                    if (!string.IsNullOrEmpty(dir))
+                        Directory.CreateDirectory(dir);
+                    JournalEventHelpers.AtomicWriteUtf8File(targetPath, jsonToAdopt);
+                }
                 catch (Exception ex) { AppDiagnosticsLogger.Warn("ShipIntegrity", $"Failed adopting integrity state: {ex.Message}"); }
             }
         }
 
         var snap = RebuildCurrentSnapshot(_fileWatcher.State);
-        SnapshotUpdated?.Invoke(snap);
+        PublishSnapshotUpdated(snap);
     }
 
     /// <summary>
@@ -139,7 +147,7 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
         var state = _fileWatcher.State;
         ResetActiveShipRecord(state, DateTimeOffset.UtcNow);
         var snap = RebuildCurrentSnapshot(state);
-        SnapshotUpdated?.Invoke(snap);
+        PublishSnapshotUpdated(snap);
         return snap;
     }
 
@@ -174,12 +182,13 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
                     LastUpdatedUtc = DateTimeOffset.UtcNow
                 };
                 _dirty = true;
+                _saveGeneration++;
                 ScheduleSaveLocked();
             }
         }
 
         var snap = RebuildCurrentSnapshot(state);
-        SnapshotUpdated?.Invoke(snap);
+        PublishSnapshotUpdated(snap);
         return snap;
     }
 
@@ -203,7 +212,7 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
 
         ApplyWearDelta(state, shipKey, seconds, ls, minutes * WearPercentPerSupercruiseMinute, DateTimeOffset.UtcNow);
         var snap = RebuildCurrentSnapshot(state);
-        SnapshotUpdated?.Invoke(snap);
+        PublishSnapshotUpdated(snap);
         return snap;
     }
 
@@ -214,8 +223,15 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
 
         if (_fileWatcher.IsReplayMode)
         {
+            lock (_syncLock)
+            {
+                _lastSupercruiseActive = false;
+                _lastTickUtc = DateTimeOffset.MinValue;
+            }
+            var prevReplay = Volatile.Read(ref _current);
             var idleSnap = RebuildCurrentSnapshot(state);
-            SnapshotUpdated?.Invoke(idleSnap);
+            if (idleSnap != prevReplay)
+                PublishSnapshotUpdated(idleSnap);
             return;
         }
 
@@ -229,13 +245,19 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
 
         lock (_syncLock)
         {
-            if (inSc && _lastSupercruiseActive &&
-                !string.IsNullOrEmpty(shipKey) &&
-                string.Equals(shipKey, _lastShipKey, StringComparison.OrdinalIgnoreCase) &&
-                _lastTickUtc > DateTimeOffset.MinValue)
+            bool sameShip = !string.IsNullOrEmpty(shipKey) &&
+                            string.Equals(shipKey, _lastShipKey, StringComparison.OrdinalIgnoreCase);
+            bool preserveTickAnchor = false;
+
+            if (inSc && _lastSupercruiseActive && sameShip && _lastTickUtc > DateTimeOffset.MinValue)
             {
                 double dt = (now - _lastTickUtc).TotalSeconds;
-                if (dt >= 0.5 && dt <= 60.0)
+                if (dt >= 0.0 && dt < 0.5)
+                {
+                    // Preserve anchor so 4 Hz Status.json bursts accumulate into a >= 0.5s delta.
+                    preserveTickAnchor = true;
+                }
+                else if (dt >= 0.5 && dt <= 60.0)
                 {
                     addSeconds = dt;
                     addLs = dt * EstimatedLsPerSupercruiseSecond;
@@ -245,14 +267,17 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
 
             _lastShipKey = shipKey;
             _lastSupercruiseActive = inSc;
-            _lastTickUtc = now;
+            if (!preserveTickAnchor)
+                _lastTickUtc = now;
         }
 
         if (addWearPct > 0 && !string.IsNullOrEmpty(shipKey))
             ApplyWearDelta(state, shipKey, addSeconds, addLs, addWearPct, now);
 
+        var prev = Volatile.Read(ref _current);
         var snap = RebuildCurrentSnapshot(state);
-        SnapshotUpdated?.Invoke(snap);
+        if (snap != prev)
+            PublishSnapshotUpdated(snap);
     }
 
     private void OnJournalEventReceived(GameJournalEvent ev)
@@ -262,14 +287,14 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
 
         var state = _fileWatcher.State;
         string shipKey = ResolveShipKey(state);
+        DateTimeOffset evUtc = ev.Timestamp == default ? DateTimeOffset.UtcNow : ev.Timestamp.ToUniversalTime();
 
         if (string.Equals(ev.EventType, "FSDJump", StringComparison.OrdinalIgnoreCase))
         {
             if (!string.IsNullOrEmpty(shipKey))
             {
-                ApplyWearDelta(state, shipKey, 1.0, ArrivalSupercruiseBaselineLs, WearPercentPerHyperspaceJump, ev.Timestamp.ToUniversalTime());
-                var snap = RebuildCurrentSnapshot(state);
-                SnapshotUpdated?.Invoke(snap);
+                ApplyWearDelta(state, shipKey, 1.0, ArrivalSupercruiseBaselineLs, WearPercentPerHyperspaceJump, evUtc);
+                PublishSnapshotUpdated(RebuildCurrentSnapshot(state));
             }
             return;
         }
@@ -277,21 +302,19 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
         if (string.Equals(ev.EventType, "Died", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(ev.EventType, "Resurrect", StringComparison.OrdinalIgnoreCase))
         {
-            ResetActiveShipRecord(state, ev.Timestamp.ToUniversalTime());
-            var snap = RebuildCurrentSnapshot(state);
-            SnapshotUpdated?.Invoke(snap);
+            ResetActiveShipRecord(state, evUtc);
+            PublishSnapshotUpdated(RebuildCurrentSnapshot(state));
             return;
         }
 
         if (string.Equals(ev.EventType, "Repair", StringComparison.OrdinalIgnoreCase))
         {
-            if (IsWearRepairEvent(ev.Data))
+            if (IsRepairTargetEvent(ev.Data, "wear"))
             {
-                ResetActiveShipRecord(state, ev.Timestamp.ToUniversalTime());
-                var snap = RebuildCurrentSnapshot(state);
-                SnapshotUpdated?.Invoke(snap);
+                ResetActiveShipRecord(state, evUtc);
+                PublishSnapshotUpdated(RebuildCurrentSnapshot(state));
             }
-            if (IsPaintRepairEvent(ev.Data))
+            if (IsRepairTargetEvent(ev.Data, "paint"))
             {
                 bool wasProtected = false;
                 if (!string.IsNullOrEmpty(shipKey))
@@ -303,29 +326,29 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
                             wasProtected = existing.ProtectZeroPaintjob;
                             _records[shipKey] = existing with
                             {
-                                LastPaintRepairedUtc = ev.Timestamp.ToUniversalTime(),
+                                LastPaintRepairedUtc = evUtc,
                                 LastUpdatedUtc = DateTimeOffset.UtcNow
                             };
                             _dirty = true;
+                            _saveGeneration++;
                             ScheduleSaveLocked();
                         }
                     }
                 }
-                var snap = RebuildCurrentSnapshot(state);
-                SnapshotUpdated?.Invoke(snap);
+                PublishSnapshotUpdated(RebuildCurrentSnapshot(state));
                 if (wasProtected)
-                    PaintRepairedWarningRaised?.Invoke($"Paintjob repaired on {ResolveShipLabel(state)} while 0% Paint Trophy Guard was active!");
+                    PublishPaintWarning($"Paintjob repaired on {ResolveShipLabel(state)} while 0% Paint Trophy Guard was active!");
             }
         }
     }
 
-    private static bool IsPaintRepairEvent(JsonElement data)
+    private static bool IsRepairTargetEvent(JsonElement data, string token)
     {
         if (data.ValueKind != JsonValueKind.Object)
             return false;
 
         if (JsonElementExtensions.GetStr(data, "Item") is string item &&
-            item.Contains("paint", StringComparison.OrdinalIgnoreCase))
+            item.Contains(token, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
@@ -336,34 +359,7 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
             {
                 if (entry.ValueKind == JsonValueKind.String &&
                     entry.GetString() is string s &&
-                    s.Contains("paint", StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-    private static bool IsWearRepairEvent(JsonElement data)
-    {
-        if (data.ValueKind != JsonValueKind.Object)
-            return false;
-
-        if (JsonElementExtensions.GetStr(data, "Item") is string item &&
-            item.Contains("wear", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        if (data.TryGetProperty("Items", out var items) && items.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var entry in items.EnumerateArray())
-            {
-                if (entry.ValueKind == JsonValueKind.String &&
-                    entry.GetString() is string s &&
-                    s.Contains("wear", StringComparison.OrdinalIgnoreCase))
+                    s.Contains(token, StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }
@@ -405,6 +401,7 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
                 LastUpdatedUtc = nowUtc
             };
             _dirty = true;
+            _saveGeneration++;
             ScheduleSaveLocked();
         }
     }
@@ -430,6 +427,7 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
                 keepPaintGuard,
                 keepLastPaint);
             _dirty = true;
+            _saveGeneration++;
             ScheduleSaveLocked();
         }
     }
@@ -446,10 +444,13 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
                 _records.TryGetValue(shipKey, out record);
         }
 
-        double integrity = Math.Clamp(record?.EstimatedIntegrityPercent ?? 100.0, 0.0, 100.0);
+        double rawIntegrity = record?.EstimatedIntegrityPercent ?? 100.0;
+        double integrity = double.IsFinite(rawIntegrity) ? Math.Clamp(rawIntegrity, 0.0, 100.0) : 100.0;
         double hullRes = Math.Round(70.0 + (0.30 * integrity), 1);
-        double ls = record?.EstimatedSupercruiseLs ?? 0.0;
-        double mins = (record?.AccumulatedSupercruiseSeconds ?? 0.0) / 60.0;
+        double rawLs = record?.EstimatedSupercruiseLs ?? 0.0;
+        double ls = double.IsFinite(rawLs) ? Math.Max(0.0, rawLs) : 0.0;
+        double rawSec = record?.AccumulatedSupercruiseSeconds ?? 0.0;
+        double mins = (double.IsFinite(rawSec) ? Math.Max(0.0, rawSec) : 0.0) / 60.0;
         bool needsMaint = integrity <= MaintenanceThresholdPercent;
         bool dockedReminder = state.Docked && needsMaint;
         string repairedDisp = record?.LastRepairedUtc is { } rep
@@ -487,9 +488,12 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
         return snap;
     }
 
+    private long _saveGeneration;
+    private bool _timerDisposed;
+
     private static string ResolveShipKey(ShipState state)
     {
-        if (state.ShipId is long id && id > 0)
+        if (state.ShipId is long id && id >= 0)
             return $"id:{id.ToString(CultureInfo.InvariantCulture)}";
         if (!string.IsNullOrWhiteSpace(state.ShipTypeInternal) && state.ShipTypeInternal != "---")
             return $"type:{state.ShipTypeInternal.Trim().ToLowerInvariant()}";
@@ -507,34 +511,40 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
 
     private void ScheduleSaveLocked()
     {
-        if (Volatile.Read(ref _disposed) == 0)
-            _saveTimer.Change(750, Timeout.Infinite);
+        if (_timerDisposed || Volatile.Read(ref _disposed) != 0)
+            return;
+        try { _saveTimer.Change(750, Timeout.Infinite); }
+        catch (ObjectDisposedException) { }
     }
 
     private void FlushPendingSave()
     {
-        string path;
-        string? json = null;
-        lock (_syncLock)
-        {
-            if (!_dirty)
-                return;
-            path = _storagePath;
-            json = JsonSerializer.Serialize(_records.Values.ToList(), JsonOptions);
-            _dirty = false;
-        }
-
-        if (json is null)
-            return;
-
         lock (_ioLock)
         {
+            string path;
+            List<ShipIntegrityRecord> snapshotList;
+            long gen;
+            lock (_syncLock)
+            {
+                if (!_dirty)
+                    return;
+                path = _storagePath;
+                gen = _saveGeneration;
+                snapshotList = _records.Values.ToList();
+            }
+
             try
             {
+                string json = JsonSerializer.Serialize(snapshotList, JsonOptions);
                 string? dir = Path.GetDirectoryName(path);
                 if (!string.IsNullOrEmpty(dir))
                     Directory.CreateDirectory(dir);
                 JournalEventHelpers.AtomicWriteUtf8File(path, json);
+                lock (_syncLock)
+                {
+                    if (_saveGeneration == gen && string.Equals(_storagePath, path, StringComparison.OrdinalIgnoreCase))
+                        _dirty = false;
+                }
             }
             catch (Exception ex)
             {
@@ -561,7 +571,10 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
     {
         try
         {
-            if (!File.Exists(path) || new FileInfo(path).Length > MaxFileBytes)
+            if (!File.Exists(path))
+                return null;
+            var info = new FileInfo(path);
+            if (info.Length <= 0 || info.Length > MaxFileBytes)
                 return null;
             string json = File.ReadAllText(path);
             var list = JsonSerializer.Deserialize<List<ShipIntegrityRecord>>(json);
@@ -570,8 +583,20 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
             var map = new Dictionary<string, ShipIntegrityRecord>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in list)
             {
-                if (!string.IsNullOrWhiteSpace(item.ShipKey))
-                    map[item.ShipKey] = item;
+                if (item is null || string.IsNullOrWhiteSpace(item.ShipKey))
+                    continue;
+                string key = item.ShipKey.Trim();
+                double sec = double.IsFinite(item.AccumulatedSupercruiseSeconds) ? Math.Max(0.0, item.AccumulatedSupercruiseSeconds) : 0.0;
+                double ls = double.IsFinite(item.EstimatedSupercruiseLs) ? Math.Max(0.0, item.EstimatedSupercruiseLs) : 0.0;
+                double pct = double.IsFinite(item.EstimatedIntegrityPercent) ? Math.Clamp(item.EstimatedIntegrityPercent, 0.0, 100.0) : 100.0;
+                map[key] = item with
+                {
+                    ShipKey = key,
+                    ShipLabel = string.IsNullOrWhiteSpace(item.ShipLabel) ? key : item.ShipLabel.Trim(),
+                    AccumulatedSupercruiseSeconds = sec,
+                    EstimatedSupercruiseLs = ls,
+                    EstimatedIntegrityPercent = pct
+                };
             }
             return map;
         }
@@ -582,6 +607,28 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
         }
     }
 
+    private void PublishSnapshotUpdated(ShipIntegritySnapshot snap)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        foreach (var handler in Delegate.EnumerateInvocationList(SnapshotUpdated))
+        {
+            try { handler(snap); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("ShipIntegrity", $"Snapshot subscriber failed: {ex.Message}"); }
+        }
+    }
+
+    private void PublishPaintWarning(string warning)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        foreach (var handler in Delegate.EnumerateInvocationList(PaintRepairedWarningRaised))
+        {
+            try { handler(warning); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("ShipIntegrity", $"PaintWarning subscriber failed: {ex.Message}"); }
+        }
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -589,8 +636,15 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
 
         _fileWatcher.StateUpdated -= OnShipStateUpdated;
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
-        try { _saveTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
+        lock (_syncLock)
+        {
+            _timerDisposed = true;
+            try { _saveTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
+        }
         FlushPendingSave();
-        _saveTimer.Dispose();
+        lock (_syncLock)
+        {
+            try { _saveTimer.Dispose(); } catch { }
+        }
     }
 }

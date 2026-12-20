@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/GalaxyStatusService.cs
+// File:        Services/Integrations/GalaxyStatusService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -228,7 +228,7 @@ public sealed class GalaxyStatusService : IDisposable
             using var resp = await _httpClient.GetAsync(EdcdTickUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (resp.IsSuccessStatusCode)
             {
-                string raw = (await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 512 * 1024, ct).ConfigureAwait(false)).Trim().TrimStart('\uFEFF');
+                string raw = (await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 512 * 1024, ct).ConfigureAwait(false)).TrimStart('\uFEFF').Trim();
                 string? candidate = raw;
                 if (raw.StartsWith('"'))
                 {
@@ -238,6 +238,7 @@ public sealed class GalaxyStatusService : IDisposable
                 }
                 else if (raw.StartsWith('{'))
                 {
+                    candidate = null;
                     using var doc = JsonDocument.Parse(raw);
                     if (doc.RootElement.ValueKind == JsonValueKind.Object)
                     {

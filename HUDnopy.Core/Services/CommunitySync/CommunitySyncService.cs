@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/CommunitySyncService.cs
+// File:        Services/CommunitySync/CommunitySyncService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -9,7 +9,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
@@ -71,7 +70,7 @@ public sealed class CommunitySyncService : IDisposable
 
         _eddn = new EddnSyncClient(_httpClient, isDisposed, UpdateStatus);
         _edsm = new EdsmSyncClient(_httpClient, _configService, _fileWatcher, isDisposed, getLifetimeToken, UpdateStatus);
-        _inara = new InaraSyncClient(_httpClient, _configService, _fileWatcher, isDisposed, getLifetimeToken, UpdateStatus);
+        _inara = new InaraSyncClient(_httpClient, _configService, _fileWatcher, isDisposed, getLifetimeToken);
 
         _edsm.SystemIntelUpdated += RaiseSystemIntelUpdated;
         _edsm.DiscoveryUpdated += RaiseDiscoveryUpdated;
@@ -120,12 +119,33 @@ public sealed class CommunitySyncService : IDisposable
         }
     }
 
+    private StreamerPrivacySettings CapturePrivacySettings()
+    {
+        lock (ConfigService.StateSyncRoot)
+            return StreamerPrivacyService.CaptureSettings(_configService.Current);
+    }
+
+    private static bool IsGlobalPrivacyActive(StreamerPrivacySettings p) =>
+        p.Enabled && !string.Equals(p.Scope, "obs-only", StringComparison.OrdinalIgnoreCase);
+
+    private static bool ShouldPauseEddnOrEdsm(StreamerPrivacySettings p) =>
+        IsGlobalPrivacyActive(p) && (p.HideLocation || p.HideCarrier || p.HideTargetsAndCmdr);
+
+    private static bool ShouldPauseInara(StreamerPrivacySettings p) =>
+        IsGlobalPrivacyActive(p) && (p.HideLocation || p.HideCarrier || p.HideTargetsAndCmdr || p.HideCredits);
+
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
-        if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsReplay)
+        if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsReplay || _fileWatcher.IsReplayMode)
             return;
 
-        var cfg = _configService.Current;
+        AppConfig cfg;
+        StreamerPrivacySettings privacy;
+        lock (ConfigService.StateSyncRoot)
+        {
+            cfg = _configService.Current;
+            privacy = StreamerPrivacyService.CaptureSettings(cfg);
+        }
         var state = _fileWatcher.State;
 
         if (!gameEvent.IsHistorical && gameEvent.EventType is "LoadGame" or "Commander")
@@ -155,7 +175,7 @@ public sealed class CommunitySyncService : IDisposable
         // is allowed to trigger once during the initial Journal read when enabled.
         if (HttpClientHeaderDefaults.TestHttpHandlerFactory is null || !gameEvent.IsHistorical)
         {
-            if (cfg.EnableEdsmSync && gameEvent.EventType is "FSDJump" or "Location" or "CarrierJump")
+            if (cfg.EnableEdsmSync && !ShouldPauseEddnOrEdsm(privacy) && gameEvent.EventType is "FSDJump" or "Location" or "CarrierJump")
             {
                 string arrivedSys = GetStr(gameEvent.Data, "StarSystem") ?? state.CurrentSystem;
                 if (_edsm.TryBeginAutoFetch(arrivedSys))
@@ -181,6 +201,7 @@ public sealed class CommunitySyncService : IDisposable
             }
 
             if (cfg.EnableInaraSync &&
+                !ShouldPauseInara(privacy) &&
                 gameEvent.EventType is "LoadGame" or "Location" &&
                 _inara.TryClaimStartupLoad())
             {
@@ -217,7 +238,9 @@ public sealed class CommunitySyncService : IDisposable
 
         if (cfg.EnableEddnUpload && EddnSyncClient.TryGetJournalSchema(gameEvent.EventType, out string? schemaRef) && schemaRef is not null)
         {
-            if (state.IsLegacyGalaxy)
+            if (ShouldPauseEddnOrEdsm(privacy))
+                UpdateStatus("EDDN paused (Streamer Privacy)");
+            else if (state.IsLegacyGalaxy)
                 UpdateStatus("EDDN omitido (galaxia Legacy)");
             else
                 _ = Task.Run(() => _eddn.SendJournalEventAsync(gameEvent, schemaRef, state, _lifetimeToken));
@@ -227,7 +250,9 @@ public sealed class CommunitySyncService : IDisposable
 
         if (cfg.EnableEdsmSync && !string.IsNullOrWhiteSpace(cfg.EdsmApiKey))
         {
-            if (state.IsLegacyGalaxy || isBeta)
+            if (ShouldPauseEddnOrEdsm(privacy))
+                UpdateStatus("EDSM paused (Streamer Privacy)");
+            else if (state.IsLegacyGalaxy || isBeta)
                 UpdateStatus("EDSM omitido (Legacy/Beta)");
             else
                 _edsm.EnqueueEvent(gameEvent, state);
@@ -235,7 +260,9 @@ public sealed class CommunitySyncService : IDisposable
 
         if (cfg.EnableInaraSync && !string.IsNullOrWhiteSpace(cfg.InaraApiKey))
         {
-            if (state.IsLegacyGalaxy || isBeta)
+            if (ShouldPauseInara(privacy))
+                UpdateStatus("Inara paused (Streamer Privacy)");
+            else if (state.IsLegacyGalaxy || isBeta)
                 UpdateStatus("Inara omitido (Legacy/Beta)");
             else
                 _inara.EnqueueEvents(gameEvent, state);
@@ -247,9 +274,15 @@ public sealed class CommunitySyncService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode)
             return;
 
-        var cfg = _configService.Current;
+        AppConfig cfg;
+        StreamerPrivacySettings privacy;
+        lock (ConfigService.StateSyncRoot)
+        {
+            cfg = _configService.Current;
+            privacy = StreamerPrivacyService.CaptureSettings(cfg);
+        }
         var state = _fileWatcher.State;
-        if (!cfg.EnableEddnUpload || state.IsLegacyGalaxy)
+        if (!cfg.EnableEddnUpload || state.IsLegacyGalaxy || ShouldPauseEddnOrEdsm(privacy))
             return;
 
         JsonElement rootClone = root.Clone();
@@ -268,8 +301,15 @@ public sealed class CommunitySyncService : IDisposable
         bool stripEddnForbidden = true) =>
         CommunitySyncHelpers.SanitizeElementToDictionary(obj, preserveLatLon, stripEddnForbidden);
 
-    public Task<bool> SetEdsmSystemCommentAsync(string systemName, string comment, CancellationToken ct = default) =>
-        _edsm.SetSystemCommentAsync(systemName, comment, ct);
+    public Task<bool> SetEdsmSystemCommentAsync(string systemName, string comment, CancellationToken ct = default)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode)
+            return Task.FromResult(false);
+        var privacy = CapturePrivacySettings();
+        if (ShouldPauseEddnOrEdsm(privacy))
+            return Task.FromResult(false);
+        return _edsm.SetSystemCommentAsync(systemName, comment, ct);
+    }
 
     public Task<EdsmSystemIntel?> FetchEdsmSystemIntelAsync(string systemName, CancellationToken ct = default) =>
         _edsm.FetchSystemIntelAsync(systemName, ct);
@@ -315,8 +355,12 @@ public sealed class CommunitySyncService : IDisposable
     /// </summary>
     public Task<(bool Success, InaraCommanderProfile? Profile, string Message)> FetchInaraCommanderProfileAsync(
         string? commanderName = null,
-        CancellationToken ct = default) =>
-        _inara.FetchCommanderProfileAsync(commanderName, ct);
+        CancellationToken ct = default)
+    {
+        var privacy = CapturePrivacySettings();
+        bool redactCmdr = IsGlobalPrivacyActive(privacy) && privacy.HideTargetsAndCmdr;
+        return _inara.FetchCommanderProfileAsync(commanderName, ct, redactCmdr: redactCmdr);
+    }
 
     /// <summary>
     /// Queries Inara Read API (getCommunityGoalsRecent) as an automatic fallback when Frontier cAPI is unavailable.
@@ -351,14 +395,14 @@ public sealed class CommunitySyncService : IDisposable
         }
     }
 
-    /// <summary>
-    /// Manually flushes or verifies only the EDSM sync client without touching Inara or EDDN.
-    /// </summary>
     public int GetInaraSyncCooldownSeconds() => _inara.GetUploadCooldownRemainingSeconds();
     public int GetInaraProfileCooldownSeconds() => _inara.GetProfileCooldownRemainingSeconds();
     public int GetInaraCgsCooldownSeconds() => _inara.GetCgCooldownRemainingSeconds();
     public int GetEdsmSyncCooldownSeconds() => _edsm.GetManualSyncCooldownRemainingSeconds();
 
+    /// <summary>
+    /// Manually flushes or verifies only the EDSM sync client without touching Inara or EDDN.
+    /// </summary>
     public async Task<(bool Success, string Summary)> SyncEdsmAsync(CancellationToken ct = default)
     {
         if (Volatile.Read(ref _disposed) != 0)
@@ -366,9 +410,17 @@ public sealed class CommunitySyncService : IDisposable
         if (_fileWatcher.IsReplayMode)
             return (false, "Modo Replay activo (sincronización pausada).");
 
-        var cfg = _configService.Current;
+        AppConfig cfg;
+        StreamerPrivacySettings privacy;
+        lock (ConfigService.StateSyncRoot)
+        {
+            cfg = _configService.Current;
+            privacy = StreamerPrivacyService.CaptureSettings(cfg);
+        }
         if (!cfg.EnableEdsmSync)
             return (false, "EDSM desactivado.");
+        if (ShouldPauseEddnOrEdsm(privacy))
+            return (false, "EDSM paused (Streamer Privacy).");
 
         int waitSeconds = GetEdsmSyncCooldownSeconds();
         if (waitSeconds > 0)
@@ -389,7 +441,7 @@ public sealed class CommunitySyncService : IDisposable
                 string stamped = $"{edsmRes} ({DateTime.Now:HH:mm:ss})";
                 lock (_statusLock) _lastEdsmStatus = stamped;
                 UpdateStatus(stamped);
-                return (edsmRes.Contains("OK", StringComparison.Ordinal), stamped);
+                return (edsmRes.StartsWith("EDSM OK", StringComparison.Ordinal), stamped);
             }
 
             var (ok, verifyMsg) = await _edsm.VerifyPositionOrSystemAsync(cfg, state, linkedCts.Token).ConfigureAwait(false);
@@ -413,9 +465,7 @@ public sealed class CommunitySyncService : IDisposable
         finally
         {
             if (gateAcquired)
-            {
-                try { _flushGate.Release(); } catch (ObjectDisposedException) { }
-            }
+                _flushGate.Release();
         }
     }
 
@@ -429,9 +479,17 @@ public sealed class CommunitySyncService : IDisposable
         if (_fileWatcher.IsReplayMode)
             return (false, "Modo Replay activo (sincronización pausada).");
 
-        var cfg = _configService.Current;
+        AppConfig cfg;
+        StreamerPrivacySettings privacy;
+        lock (ConfigService.StateSyncRoot)
+        {
+            cfg = _configService.Current;
+            privacy = StreamerPrivacyService.CaptureSettings(cfg);
+        }
         if (!cfg.EnableInaraSync)
             return (false, "Inara desactivado.");
+        if (ShouldPauseInara(privacy))
+            return (false, "Inara paused (Streamer Privacy).");
         if (string.IsNullOrWhiteSpace(cfg.InaraApiKey))
             return (false, "Inara: falta API Key.");
 
@@ -461,7 +519,7 @@ public sealed class CommunitySyncService : IDisposable
                 string stamped = $"{inaraRes} ({DateTime.Now:HH:mm:ss})";
                 lock (_statusLock) _lastInaraStatus = stamped;
                 UpdateStatus(stamped);
-                return (inaraRes.Contains("OK", StringComparison.Ordinal), stamped);
+                return (inaraRes.StartsWith("Inara OK", StringComparison.Ordinal), stamped);
             }
 
             int cooldownRemaining = GetInaraSyncCooldownSeconds();
@@ -484,9 +542,7 @@ public sealed class CommunitySyncService : IDisposable
         finally
         {
             if (gateAcquired)
-            {
-                try { _flushGate.Release(); } catch (ObjectDisposedException) { }
-            }
+                _flushGate.Release();
         }
     }
 
@@ -506,9 +562,19 @@ public sealed class CommunitySyncService : IDisposable
             if (!gateAcquired)
                 return (false, "Sincronización ya en curso.");
 
-            var cfg = _configService.Current;
+            AppConfig cfg;
+            StreamerPrivacySettings privacy;
+            lock (ConfigService.StateSyncRoot)
+            {
+                cfg = _configService.Current;
+                privacy = StreamerPrivacyService.CaptureSettings(cfg);
+            }
+            bool pauseEdsm = ShouldPauseEddnOrEdsm(privacy);
+            bool pauseInara = ShouldPauseInara(privacy);
+
             var state = _fileWatcher.State;
             if (seedInaraIfEmpty &&
+                !pauseInara &&
                 cfg.EnableInaraSync &&
                 !string.IsNullOrWhiteSpace(cfg.InaraApiKey) &&
                 !state.IsLegacyGalaxy &&
@@ -520,28 +586,34 @@ public sealed class CommunitySyncService : IDisposable
             }
 
             var results = new List<string>();
+            bool allOk = true;
 
-            if (await _edsm.FlushQueueAsync(cfg, state, ct).ConfigureAwait(false) is string edsmRes)
+            if (!pauseEdsm && await _edsm.FlushQueueAsync(cfg, state, ct).ConfigureAwait(false) is string edsmRes)
             {
                 results.Add(edsmRes);
+                if (!edsmRes.StartsWith("EDSM OK", StringComparison.Ordinal))
+                    allOk = false;
                 lock (_statusLock) _lastEdsmStatus = edsmRes;
             }
-            if (await _inara.FlushQueueAsync(cfg, state, ct, allowDuringDispose: allowDuringDispose).ConfigureAwait(false) is string inaraRes)
+            if (!pauseInara && await _inara.FlushQueueAsync(cfg, state, ct, allowDuringDispose: allowDuringDispose).ConfigureAwait(false) is string inaraRes)
             {
                 results.Add(inaraRes);
+                if (!inaraRes.StartsWith("Inara OK", StringComparison.Ordinal))
+                    allOk = false;
                 lock (_statusLock) _lastInaraStatus = inaraRes;
             }
 
             if (results.Count == 0)
             {
-                string idle = cfg.EnableEddnUpload ? "EDDN activo" : "Sin eventos pendientes";
+                string idle = (pauseEdsm && pauseInara)
+                    ? "Sync paused (Streamer Privacy)"
+                    : (cfg.EnableEddnUpload ? "EDDN activo" : "Sin eventos pendientes");
                 return (true, idle);
             }
 
             string joined = $"{string.Join(" · ", results)} ({DateTime.Now:HH:mm:ss})";
-            bool ok = results.Any(static r => r.Contains("OK", StringComparison.Ordinal));
             UpdateStatus(joined);
-            return (ok, joined);
+            return (allOk, joined);
         }
         catch (OperationCanceledException)
         {
@@ -554,9 +626,7 @@ public sealed class CommunitySyncService : IDisposable
         finally
         {
             if (gateAcquired)
-            {
-                try { _flushGate.Release(); } catch (ObjectDisposedException) { }
-            }
+                _flushGate.Release();
         }
     }
 
@@ -608,14 +678,44 @@ public sealed class CommunitySyncService : IDisposable
         try { _flushLoopCts.Cancel(); } catch (ObjectDisposedException) { }
         try { _flushTimer.Dispose(); } catch { }
         try { _flushLoopTask.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
+        CancellationTokenSource? shutdownCts = null;
+        Task? flushTask = null;
+        bool flushCompleted = true;
         try
         {
-            using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            Task.Run(() => FlushQueuesAsync(shutdownCts.Token, allowDuringDispose: true)).Wait(TimeSpan.FromSeconds(2));
+            shutdownCts = new CancellationTokenSource();
+            shutdownCts.CancelAfter(TimeSpan.FromMilliseconds(1500));
+            var token = shutdownCts.Token;
+            flushTask = Task.Run(() => FlushQueuesAsync(token, allowDuringDispose: true));
+            flushCompleted = flushTask.Wait(TimeSpan.FromMilliseconds(2200));
+            if (!flushCompleted)
+            {
+                try { shutdownCts.Cancel(); } catch { }
+            }
         }
         catch
         {
             // Ignore timeout on shutdown
+        }
+        finally
+        {
+            if (shutdownCts is not null)
+            {
+                if (flushTask is not null && !flushTask.IsCompleted)
+                {
+                    var ctsToDispose = shutdownCts;
+                    _ = flushTask.ContinueWith(
+                        static (_, state) => ((CancellationTokenSource)state!).Dispose(),
+                        ctsToDispose,
+                        CancellationToken.None,
+                        TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default);
+                }
+                else
+                {
+                    shutdownCts.Dispose();
+                }
+            }
         }
         _httpClient.Dispose();
         try { _flushLoopCts.Dispose(); } catch { }

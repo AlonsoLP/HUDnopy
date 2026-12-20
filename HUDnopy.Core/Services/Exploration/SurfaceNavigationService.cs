@@ -9,6 +9,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Globalization;
 
 namespace HUDnopy.Services;
 
@@ -54,7 +55,7 @@ public static class SurfaceNavigationService
         double a = Math.Clamp(sinDLat * sinDLat + Math.Cos(lat1) * Math.Cos(lat2) * sinDLon * sinDLon, 0.0, 1.0);
         double c = 2.0 * Math.Atan2(Math.Sqrt(a), Math.Sqrt(1.0 - a));
         double result = planetRadiusMeters * c;
-        return double.IsFinite(a) && double.IsFinite(result) ? result : 0;
+        return double.IsFinite(result) ? result : 0;
     }
 
     /// <summary>
@@ -69,6 +70,12 @@ public static class SurfaceNavigationService
         if (!double.IsFinite(lat1Deg) || !double.IsFinite(lon1Deg) ||
             !double.IsFinite(lat2Deg) || !double.IsFinite(lon2Deg))
             return 0;
+
+        // Guard polar singularity where azimuth becomes undefined.
+        if (lat1Deg >= 89.9999)
+            return 180.0;
+        if (lat1Deg <= -89.9999)
+            return 0.0;
 
         double lat1 = DegreesToRadians(lat1Deg);
         double lat2 = DegreesToRadians(lat2Deg);
@@ -119,7 +126,9 @@ public static class SurfaceNavigationService
     {
         if (!double.IsFinite(meters) || meters < 0)
             meters = 0;
-        return meters >= 1000.0 ? $"{meters / 1000.0:0.00} km" : $"{meters:0} m";
+        return meters >= 1000.0
+            ? string.Create(CultureInfo.InvariantCulture, $"{meters / 1000.0:0.00} km")
+            : string.Create(CultureInfo.InvariantCulture, $"{meters:0} m");
     }
 
     private static string BuildCompassTape(double headingDeg, double targetBearingDeg, double delta)
@@ -136,7 +145,7 @@ public static class SurfaceNavigationService
 
         int hdgRounded = (((int)Math.Round(headingDeg) % 360) + 360) % 360;
         int brgRounded = (((int)Math.Round(targetBearingDeg) % 360) + 360) % 360;
-        return $"[{new string(chars)}]  HDG {hdgRounded:000}°  ▸  BRG {brgRounded:000}°";
+        return string.Create(CultureInfo.InvariantCulture, $"[{chars}]  HDG {hdgRounded:000}°  ▸  BRG {brgRounded:000}°");
     }
 
     private static double DegreesToRadians(double deg) => deg * (Math.PI / 180.0);

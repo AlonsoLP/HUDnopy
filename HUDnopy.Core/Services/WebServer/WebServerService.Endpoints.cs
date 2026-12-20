@@ -10,7 +10,6 @@
 
 using System;
 using System.Collections.Frozen;
-using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
@@ -31,7 +30,8 @@ public partial class WebServerService
         PrecompressedAsset? webUiSwJs,
         PrecompressedAsset? webUiIconSvg,
         PrecompressedAsset? obsHtmlAsset = null,
-        PrecompressedAsset? obsJsAsset = null)
+        PrecompressedAsset? obsJsAsset = null,
+        FrozenDictionary<string, byte[]>? pngIcons = null)
     {
             app.MapGet("/login", async context =>
             {
@@ -128,7 +128,7 @@ public partial class WebServerService
                 int hullPct = st.HasHullTelemetry && double.IsFinite(st.HullHealth)
                     ? (int)Math.Round(Math.Clamp(st.HullHealth, 0, 100))
                     : -1;
-                int fuelPct = double.IsFinite(st.FuelMax) && st.FuelMax > 0 && double.IsFinite(st.FuelMain)
+                int fuelPct = st.HasFuelTelemetry && double.IsFinite(st.FuelMax) && st.FuelMax > 0 && double.IsFinite(st.FuelMain)
                     ? (int)Math.Round(Math.Clamp(st.FuelMain / st.FuelMax * 100.0, 0, 100))
                     : -1;
 
@@ -184,14 +184,14 @@ public partial class WebServerService
                     Volatile.Write(ref _cachedManifestTemplate, template);
                 }
                 string accentHex = _configService.Current.ThemeAccentHex ?? "#FF7100";
-                var cached = _cachedManifestAsset;
-                if (cached is null || !string.Equals(cached.Value.AccentHex, accentHex, StringComparison.OrdinalIgnoreCase))
+                var cached = Volatile.Read(ref _cachedManifestAsset);
+                if (cached is null || !string.Equals(cached.AccentHex, accentHex, StringComparison.OrdinalIgnoreCase))
                 {
                     string text = template.Replace("#FF7100", accentHex, StringComparison.OrdinalIgnoreCase);
-                    cached = (accentHex, new PrecompressedAsset(text, "application/manifest+json; charset=utf-8"));
-                    _cachedManifestAsset = cached;
+                    cached = new ManifestAssetCache(accentHex, new PrecompressedAsset(text, "application/manifest+json; charset=utf-8"));
+                    Volatile.Write(ref _cachedManifestAsset, cached);
                 }
-                await cached.Value.Asset.WriteAsync(context);
+                await cached.Asset.WriteAsync(context);
             });
             app.MapGet("/sw.js", context =>
             {
@@ -217,13 +217,11 @@ public partial class WebServerService
                 string capturedPng = pngName;
                 app.MapGet($"/{capturedPng}", async context =>
                 {
-                    string pngPath = Path.Combine(webDir, capturedPng);
-                    if (!File.Exists(pngPath))
+                    if (pngIcons is null || !pngIcons.TryGetValue(capturedPng, out byte[]? bytes))
                     {
                         context.Response.StatusCode = StatusCodes.Status404NotFound;
                         return;
                     }
-                    byte[] bytes = await File.ReadAllBytesAsync(pngPath, context.RequestAborted);
                     context.Response.ContentType = "image/png";
                     context.Response.Headers["Cache-Control"] = "public, max-age=86400";
                     await context.Response.Body.WriteAsync(bytes, context.RequestAborted);
@@ -259,43 +257,38 @@ public partial class WebServerService
                 var radio = CockpitRadio;
                 if (radio is null)
                 {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
                     await WriteJsonAsync(context, new { success = false, message = "Cockpit Radio unavailable." });
                     return;
                 }
                 if (action == "play")
                 {
                     var (ok, msg) = await radio.PlayAsync(stationId);
-                    _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = ok, message = msg, status = radio.GetStatus() }, camelCase: true);
                 }
                 else if (action == "next")
                 {
                     var (ok, msg) = await radio.PlayNextAsync();
-                    _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = ok, message = msg, status = radio.GetStatus() }, camelCase: true);
                 }
                 else if (action == "prev")
                 {
                     var (ok, msg) = await radio.PlayPreviousAsync();
-                    _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = ok, message = msg, status = radio.GetStatus() }, camelCase: true);
                 }
                 else if (action == "favorite")
                 {
                     bool isFav = radio.ToggleFavorite(stationId);
-                    _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = true, isFavorite = isFav, status = radio.GetStatus(), presets = radio.GetPresetStations() }, camelCase: true);
                 }
                 else if (action == "dsp" && !string.IsNullOrWhiteSpace(dspMode))
                 {
                     radio.SetDspMode(dspMode);
-                    _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = true, status = radio.GetStatus() }, camelCase: true);
                 }
                 else if (action == "sleep" && sleepMinutes.HasValue)
                 {
                     radio.SetSleepTimerMinutes(sleepMinutes.Value);
-                    _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = true, status = radio.GetStatus() }, camelCase: true);
                 }
                 else if (action == "options")
@@ -321,7 +314,6 @@ public partial class WebServerService
                 else if (action == "stop")
                 {
                     radio.Stop();
-                    _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = true, status = radio.GetStatus() }, camelCase: true);
                 }
                 else
@@ -408,25 +400,34 @@ public partial class WebServerService
 
             app.MapPost("/api/command/{actionId}", async (HttpContext context, string actionId) =>
             {
+                var (privacySettings, privacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
                 if (CockpitRadio is not null)
                 {
                     var radioRes = await CockpitRadio.TryHandleDeckActionAsync(actionId);
                     if (radioRes.Handled)
                     {
-                        _ = BroadcastStateAsync();
-                        await WriteJsonAsync(context, new { success = radioRes.Success, message = radioRes.Message });
+                        string radioMsg = privacyActive
+                            ? StreamerPrivacyService.RedactFreeText(radioRes.Message, _fileWatcher.State, privacySettings, "web")
+                            : radioRes.Message;
+                        await WriteJsonAsync(context, new { success = radioRes.Success, message = radioMsg });
                         return;
                     }
                 }
                 var (success, message) = await _inputSimulator.ExecuteActionAsync(actionId, context.RequestAborted);
                 if (!string.IsNullOrWhiteSpace(message))
                     SetStatusBarMessage(success ? $"✓ {message}" : $"⚠ {message}", notifyDesktop: true);
-                var state = _fileWatcher.State;
+                var rawState = _fileWatcher.State;
+                var state = privacyActive && _streamerPrivacy is not null
+                    ? _streamerPrivacy.CreateSanitizedSnapshot(rawState, privacySettings, "web")
+                    : rawState;
+                string safeMessage = privacyActive
+                    ? StreamerPrivacyService.RedactFreeText(message, rawState, privacySettings, "web")
+                    : message;
                 string language = _configService.Current.InterfaceLanguage;
                 await WriteJsonAsync(context, new
                 {
                     success,
-                    message,
+                    message = safeMessage,
                     state,
                     sectionLanguage = language,
                     onFootStatus = FlightTranslations.OnFootStatus(state, language),
