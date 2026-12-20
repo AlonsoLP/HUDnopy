@@ -1,6 +1,7 @@
 # Frontier cAPI & Opt-In Integrations
 
-All external services in HUDnopy are **strictly opt-in** (disabled in default `AppConfig`) and produce **zero outbound network traffic** when turned off (enforced automatically by CI Test Suite #19). Disabling an integration also clears its cached external telemetry cleanly.
+> [!IMPORTANT]
+> **Strict Opt-In & Streamer Privacy:** All external services in HUDnopy start **disabled** with **zero outbound network traffic** (enforced automatically by CI Test Suite #19). Disabling an integration clears its cached external telemetry, and enabling global **Streamer Privacy Mode** automatically pauses live uploads and notifications across **EDDN, EDSM, Inara, Canonn, Raven Colonial, Discord, and Mobile Push**.
 
 ---
 
@@ -19,7 +20,7 @@ Third-party API keys, tokens, PSKs, and webhook URLs are **encrypted at rest in 
 
 | Integration | Scope, Legacy Guards & Hardening |
 | --- | --- |
-| **1. EDDN (`eddn.edcd.io`)** | Relays **14 official schemas** (`journal/1`, `commodity/3`, `outfitting/2`, `shipyard/2`, `fssdiscoveryscan/1`, `fsssignaldiscovered/1`, `fssbodysignals/1`, `scanbarycentre/1`, `navroute/1`, `navbeaconscan/1`, `dockinggranted/1`, `dockingdenied/1`, `approachsettlement/1`, `codexentry/1`), stripping personal flags/`Lat`/`Lon`, skipping empty `NavRoute`, and committing SHA-256 deduplication fingerprints strictly after HTTP `2xx`. |
+| **1. EDDN (`eddn.edcd.io`)** | Relays **14 official schemas** (`journal/1`, `commodity/3`, `outfitting/2`, `shipyard/2`, `fssdiscoveryscan/1`, `fssallbodiesfound/1`, `fssbodysignals/1`, `scanbarycentre/1`, `navroute/1`, `navbeaconscan/1`, `dockinggranted/1`, `fcmaterials_journal/1`, `approachsettlement/1`, `codexentry/1`), stripping personal flags/`Lat`/`Lon`, skipping empty `NavRoute`, and committing SHA-256 deduplication fingerprints strictly after HTTP `2xx`. |
 | **2. EDSM** | Bidirectional commander sync (blocked automatically in **Legacy/Beta** sessions), automatic **Shipyard fallback**, system traffic/deaths/factions intel, discovery badges, and system notes via HTTPS POST. |
 | **3. Inara** | Commander profile, Squadron/Allegiance, Community Goals fallback, and event sync (blocked automatically in **Legacy/Beta**), dropping poison batches instead of looping forever and enforcing `429`/`5xx` cooldowns. |
 | **4. Spansh** | System body/station enrichment (`EnableSpanshSystemData` + L1/L2 GZip LRU cache under `Spansh/systems/`), **7-mode Route Plotter**, opt-in offline **`factions.json.gz`** index (`SpanshFactionsDumpService`), Services, Ships/LYR, Bodies, Carriers, Trade, Mining, and Colonisation queries. |
@@ -36,8 +37,12 @@ Third-party API keys, tokens, PSKs, and webhook URLs are **encrypted at rest in 
 
 ## Live External Services LED Monitor, Anti-Spam Cooldowns & Isolation
 
-- **Simplified Settings → Integrations UX:** All 12 integration cards (`ExpInt*`) display right-aligned `ON` / `OFF` header badges (`RefreshIntegrationHeaderBadges`). Frontier cAPI uses fixed standard PKCE/port defaults, and EDSM / Inara detect your active Commander automatically from live Journal telemetry without manual CMDR fields or legacy cross-service buttons.
+- **Simplified Settings → Integrations UX:** All 9 integration cards (`ExpInt*`) display right-aligned `ON` / `OFF` header badges (`RefreshIntegrationHeaderBadges`). Frontier cAPI uses fixed standard PKCE/port defaults, and EDSM / Inara detect your active Commander automatically from live Journal telemetry without manual CMDR fields or legacy cross-service buttons.
 - **Core Anti-Spam Rate Limiting & UI Countdowns:** Manual action buttons enforce Core-layer cooldowns (`60 s` Frontier cAPI, Inara CGs & Spansh Factions Dump; `35 s` Inara sync; `30 s` Inara profile & EliteBGS manual refresh; `15 s` EDSM sync & Raven Colonial forced sync; `10 s` Discord & Mobile Push test notifications) with synchronized live **`⏳ Xs`** UI countdown locks.
 - **Bottom Status Bar LEDs & Startup Retry:** Real-time connection LEDs for enabled services; clicking any service opens its metrics in the **Touch Detail Inspector** with a 1-tap refresh trigger. Startup and `LoadGame` schedule one cancellable `15 s` delayed retry if slow logins initially left data empty.
 - **Zero-Egress Replay (`IsReplay`) & Multi-CMDR (`FID`) Isolation:** Flight Recorder playback cleanly suppresses all outbound uploaders (`EDDN`, `EDSM`, `Inara`, `RavenColonial`, `Discord`, `MobilePush`), and switching active Commander (`FID`) resets community sync pipelines cleanly without mixing histories.
 - **Transient Error Hygiene (`ExternalFailure`):** Network timeouts, DNS outages, or upstream `5xx` errors log at `INFO` level so brief external downtime never falsely lights up the bottom-bar `🐛` bug indicator.
+
+---
+
+[← Web HUD, PWA & Network Security](Web-HUD-and-Security.md) | [🏠 Wiki Home](Home.md) | [Diagnostics & Troubleshooting →](Diagnostics-and-Troubleshooting.md)

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Telemetry/EliteFileWatcherService.Journal.cs
+// File:        HUDnopy.Core/Services/Telemetry/EliteFileWatcherService.Journal.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -9,6 +9,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -170,14 +171,16 @@ public partial class EliteFileWatcherService
     /// <c>CarrierStats</c> (name, callsign, tritium fuel, balance, reserve, capacity, docking access)
     /// is populated immediately even when the current session's Journal only contains <c>CarrierLocation</c>.
     /// </summary>
-    private void RestoreCarrierHistoryFromRecentJournals(string folder, string latestJournalPath)
+    private void RestoreCarrierHistoryFromRecentJournals(string folder, string latestJournalPath, string? preferredConfigFid = null)
     {
         try
         {
             string probePath = !string.IsNullOrWhiteSpace(latestJournalPath)
                 ? latestJournalPath
                 : (FindLatestJournalFileInfo(folder)?.FullName ?? "");
-            string activeFid = ResolveCommanderFidFromJournalOrConfig(folder, probePath);
+            string activeFid = string.IsNullOrWhiteSpace(latestJournalPath) && !string.IsNullOrEmpty(preferredConfigFid)
+                ? CommanderProfileService.SanitizeFid(preferredConfigFid)
+                : ResolveCommanderFidFromJournalOrConfig(folder, probePath);
             _carrierHistoryRestoredFid = activeFid;
 
             string latestName = string.IsNullOrWhiteSpace(latestJournalPath) ? "" : Path.GetFileName(latestJournalPath);
@@ -441,7 +444,7 @@ public partial class EliteFileWatcherService
         int dot = stem.LastIndexOf('.');
         if (dot <= 0 || dot + 1 >= stem.Length)
             return false;
-        if (!int.TryParse(stem.AsSpan(dot + 1), out partNumber) || partNumber < 0)
+        if (!int.TryParse(stem.AsSpan(dot + 1), NumberStyles.None, CultureInfo.InvariantCulture, out partNumber) || partNumber < 0)
             return false;
         sessionPrefix = stem[..dot];
         return true;

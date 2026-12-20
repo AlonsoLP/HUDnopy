@@ -144,10 +144,12 @@ public sealed class ApplicationServices : IDisposable
             SessionLedger = new SessionLedgerService(GameEvents);
             FlightRecorder = new FlightRecorderService(ShipState, GameEvents);
             DeclarativePlugins = new DeclarativePluginService(Configuration, ShipState, GameEvents);
+            DeclarativePlugins.StreamerPrivacy = StreamerPrivacy;
             _onPluginAlertRaised = (title, msg) => Alerts?.NotifyPluginAlert(title, msg);
             DeclarativePlugins.PluginAlertRaised += _onPluginAlertRaised;
             Haptics = new HapticTelemetryService(Configuration, ShipState, GameEvents);
             HardwareBridge = new HardwareTelemetryBridgeService(Configuration, ShipState);
+            HardwareBridge.StreamerPrivacy = StreamerPrivacy;
             HeadTracking = new HeadTrackingService(Configuration, ShipState);
             SystemHealth = new SystemHealthMonitorService(Configuration);
             PowerplayTactical = new PowerplayTacticalService(GameEvents, ShipState);
@@ -394,6 +396,7 @@ public sealed class ApplicationServices : IDisposable
                 FieldNotes = FieldNotes,
                 GalnetPlayer = GalnetPlayer,
                 CockpitSoundboard = CockpitSoundboard,
+                CommsHub = CommsHub,
                 StreamerPrivacy = StreamerPrivacy,
                 JournalArchiver = JournalArchiver,
                 ShipIntegrity = ShipIntegrity,

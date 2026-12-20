@@ -1,6 +1,9 @@
 # Spansh, GalNet & Galpedia
 
-All **Spansh**, **EDAstro**, and **Wikipedia Galpedia** features respect opt-in privacy settings (`EnableSpanshSystemData`, `EnableEdastroDssa`, `EnableGalpedia`), use cancellation-safe sequence tokens (`Interlocked` sequence guards so slow earlier queries never overwrite newer UI results), and run cleanly on both Desktop and Web HUD.
+**Contents:** [Spansh Plotters](#1-all-7-spansh-route-plotter-modes-navigation--route) · [CSV Import](#2-spansh-csv-route-import) · [Services & Cache](#3-spansh-services-shipmodule-finder--deep-search-navigation--spansh-services) · [Trade & Mining](#4-trade-pristine-mining--colonisation-operations--inventory--market) · [GalNet News](#galnet-news-activity--galnet) · [Galpedia](#galpedia-station-lore--reference-navigation--current-system)
+
+> [!NOTE]
+> All **Spansh**, **Ardent**, **EDAstro**, and **Wikipedia Galpedia** features respect opt-in privacy settings (`EnableSpanshSystemData`, `EnableArdentMarketApi`, `EnableEdastroDssa`, `EnableGalpedia`), pause/redact automatically under global **Streamer Privacy (`HideLocation`)**, use cancellation-safe sequence tokens (`Interlocked` sequence guards), and run identically on Desktop and Web HUD.
 
 ---
 
@@ -22,7 +25,7 @@ Jump range is clamped safely to **`10–120 LY`**, and completed routes support 
 ### 2. Spansh CSV Route Import
 Import `.csv` exports generated externally from [spansh.co.uk](https://spansh.co.uk):
 - Matches columns automatically by substring (`System` or col `0` fallback, `Distance`, `Body`, `Fuel`/`Tritium`), neutralizing quotes safely with a proper CSV row parser.
-- Enforces safety limits: **`10 MB / 10,000 rows`** on Desktop (`ParseSpanshCsvRoute`), **`2 MB / 1,000 rows`** on Web HUD display (`Web/js/operations.js`).
+- Enforces safety limits: **`10 MB / 10,000 rows`** on Desktop (`ParseSpanshCsvRoute`), **`1.4 MB` client import / `2 MiB` server upload** for Route Feeder, and **`1,000` displayed rows** on Web HUD (`Web/js/operations.js`).
 
 ### 3. Spansh Services, Ship/Module Finder & Deep Search (**Navigation → Spansh Services**)
 - **4 Nearest Service Buttons:**
@@ -39,7 +42,7 @@ Import `.csv` exports generated externally from [spansh.co.uk](https://spansh.co
 - **Nearest DSSA Carriers (`EdastroCanonnService`):** Fetches deep-space permanent Fleet Carrier outposts from EDAstro's daily POI dataset (`https://edastro.com/mapcharts/files/edsmPOI.csv`) sorted by 3D distance.
 
 ### 4. Trade, Pristine Mining & Colonisation (**Operations** / **Inventory → Market**)
-- **Trade Route Planner (`Inventory → Market`):** 4-hop profit route planner (`15–80 LY` max hop), automatically requiring Large Landing Pads whenever `CargoCapacity >= 200`.
+- **Trade Route Planner (`Inventory → Market`):** 4-hop profit route planner (`15–80 LY` max hop), automatically requiring Large Landing Pads whenever `CargoCapacity >= 200`, paired with **Ardent Insight `minDemand` filtering** (`GET /api/ardent/market?minDemand=...`) used by **Bulk Sales Tax** and **Station Quick-Flip** lookups.
 - **Pristine Mining Rings (`Operations → Mining`):** Searches pristine rings across **8 target minerals**: `Platinum`, `Painite`, `Monazite`, `Void Opals`, `Tritium`, `Osmium`, `Musgravite`, and `Low Temperature Diamonds`.
 - **Colonisation Supplier Finder (`Operations → Colonisation`):** Locates nearby large-pad suppliers stocked with the pending resource tonnage selected in your Colonisation Depot table.
 
@@ -59,3 +62,7 @@ Located inside **`Navigation → Current System`** (right alongside live system 
 - **Opt-In Wikipedia & Inara Station Lore (`EnableGalpedia`):**
   - Strictly enforces HTTPS domain allowlists (`wikipedia.org`, `inara.cz`, max 2 same-host summary redirects) when parsing or loading cached articles from `%LocalAppData%\HUDnopy\galpedia_cache.json`.
   - Skips Fleet Carrier callsigns cleanly, never lets transient network errors poison the disk cache, uses atomic `.tmp` saves, and applies sequence tokens so slow lookups never overwrite newer selections.
+
+---
+
+[← Operations, Inventory & Fleet Carrier](Operations-Inventory-and-Carrier.md) | [🏠 Wiki Home](Home.md) | [Alerts System (81 Native Alerts) →](Alerts-System.md)

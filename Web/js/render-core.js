@@ -37,7 +37,7 @@ export function renderState(payload) {
       || !payload.deckTranslations || typeof payload.deckTranslations !== 'object' || Array.isArray(payload.deckTranslations)
       || !Array.isArray(payload.deckTabs)
       || !payload.languageSettings || typeof payload.languageSettings.partialWarning !== 'string') {
-      console.error('Faltan las traducciones de navegación recibidas del servidor.');
+      console.error('Missing navigation translations received from server.');
       return;
     } else {
       state.sectionLanguage = payload.sectionLanguage;

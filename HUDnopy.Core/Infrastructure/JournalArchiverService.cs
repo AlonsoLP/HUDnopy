@@ -960,6 +960,18 @@ public sealed partial class JournalArchiverService : IDisposable
             return n;
         }
 
+        public override int Read(Span<byte> buffer)
+        {
+            int n = _inner.Read(buffer);
+            if (n > 0)
+            {
+                _bytesRead += n;
+                if (_bytesRead > _maxBytes)
+                    throw new InvalidDataException("Archive journal entry exceeds maximum decompressed size.");
+            }
+            return n;
+        }
+
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
             int n = await _inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);

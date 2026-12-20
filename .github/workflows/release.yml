@@ -231,7 +231,7 @@ jobs:
 
           __BANNER__### Highlights
           - **Two-Layer Modular Architecture & Touch-First UX (Desktop WPF + Web MFD Parity):**
-            - Strictly isolated headless core (`HUDnopy.Core` with zero WPF/WinForms dependencies) + modular Desktop WPF views (`HUDnopy.Desktop/UI/Views/*`, `HUDnopy.Desktop/UI/Themes/*`, `HUDnopy.Desktop/UI/Controls/*`) and 19 acyclic ES module Web HUD scripts (`Web/js/*.js`) with real installable `hudnopy-shell-v2` PWA caching and visual panel layout editors.
+            - Strictly isolated headless core (`HUDnopy.Core` with zero WPF/WinForms dependencies) + modular Desktop WPF views (`HUDnopy.Desktop/UI/Views/*`, `HUDnopy.Desktop/UI/Themes/*`, `HUDnopy.Desktop/UI/Controls/*`) and 19 acyclic ES module Web HUD scripts (`Web/app.js`, `Web/obs-overlay.js`, and 17 `Web/js/*.js` modules) with real installable `hudnopy-shell-v2` PWA caching and visual panel layout editors.
             - Universal Touch Detail Inspector across **10 customizable Dashboard KPI cards**, **14 Header Telemetry Modules**, all **DataGrid/table rows**, the bottom status bar, and External Services Health cards, plus 100% **6-language** localization (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`).
           - **COVAS AI Copilot Level 3, Voice Ergonomics & Audio/Radio Suite:**
             - Secret-free `QueryAppConfigAudit()` + whitelisted Level 3 Config Proposals (`1/N` FIFO queue, 6-language Hands-Free voice confirm/dismiss), 18-band mic equalizer, WhatsApp-style bubbles, Screen Vision, hot-plug mic handling, fuzzy Wake Word, Resident Offline Whisper STT, warm Piper Neural TTS daemon (14 voices), and 21-station Cockpit Radio with 4-channel WASAPI mixer.

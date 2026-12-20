@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Telemetry/TelemetryStateEngine.Exploration.cs
+// File:        HUDnopy.Core/Services/Telemetry/TelemetryStateEngine.Exploration.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -353,7 +353,7 @@ internal sealed partial class TelemetryStateEngine
             }
         }
 
-        ExplorationValueEstimator.UpdateEstimate(body, updateInsights: isHistoryRestore);
+        ExplorationValueEstimator.UpdateEstimate(body, updateInsights: false);
         if (!isHistoryRestore)
         {
             var currentSysBodies = GetSystemBodies(systemName);
@@ -478,6 +478,7 @@ internal sealed partial class TelemetryStateEngine
         string? stationType = GetJournalRawText(data, "StationType");
         if (!string.IsNullOrWhiteSpace(stationType) &&
             (stationType.Contains("FleetCarrier", StringComparison.OrdinalIgnoreCase) ||
+             stationType.Contains("SquadronCarrier", StringComparison.OrdinalIgnoreCase) ||
              stationType.Equals("OnFootSettlement", StringComparison.OrdinalIgnoreCase) ||
              stationType.Contains("Crater", StringComparison.OrdinalIgnoreCase) ||
              stationType.Contains("Surface", StringComparison.OrdinalIgnoreCase)))

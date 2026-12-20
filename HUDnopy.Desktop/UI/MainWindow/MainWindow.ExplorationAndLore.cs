@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow/MainWindow.ExplorationAndLore.cs
+// File:        HUDnopy.Desktop/UI/MainWindow/MainWindow.ExplorationAndLore.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -419,8 +419,15 @@ public partial class MainWindow
             ? $"{(string.IsNullOrWhiteSpace(s.BodyName) ? s.CurrentSystem : s.BodyName)} · LAT: {s.Latitude.ToString("0.0000", culture)}° · LON: {s.Longitude.ToString("0.0000", culture)}° · ALT: {s.Altitude.ToString("0.0", culture)} m · {flight["heading"]}: {s.Heading.ToString("0", culture)}°"
             : flight["noSurface"];
 
-        if (!ReferenceEquals(ViewNavigation.GridSurfaceEvents.ItemsSource, s.RecentSurfaceEvents))
+        if (GetDesktopPrivacyFlags().HideLocation)
+        {
+            if (ViewNavigation.GridSurfaceEvents.ItemsSource is not IReadOnlyList<SurfaceEventItem> { Count: 0 })
+                ViewNavigation.GridSurfaceEvents.ItemsSource = Array.Empty<SurfaceEventItem>();
+        }
+        else if (!ReferenceEquals(ViewNavigation.GridSurfaceEvents.ItemsSource, s.RecentSurfaceEvents))
+        {
             ViewNavigation.GridSurfaceEvents.ItemsSource = s.RecentSurfaceEvents;
+        }
 
         UpdateSurfaceGuidance(s);
     }
@@ -430,7 +437,7 @@ public partial class MainWindow
         if (ViewNavigation.TxtSurfaceGuidance is null || ViewNavigation.TxtTargetLat is null || ViewNavigation.TxtTargetLon is null)
             return;
 
-        if (!_syncingSurfaceTargetUi)
+        if (!_syncingSurfaceTargetUi && !GetDesktopPrivacyFlags().HideLocation)
         {
             if (double.TryParse(ViewNavigation.TxtTargetLat.Text.Trim().Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double targetLat) &&
                 double.TryParse(ViewNavigation.TxtTargetLon.Text.Trim().Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double targetLon) &&
@@ -605,7 +612,7 @@ public partial class MainWindow
             {
                 SystemName = StreamerPrivacyService.RedactedTag,
                 BodyName = StreamerPrivacyService.RedactedTag,
-                Label = b.Label,
+                Label = StreamerPrivacyService.RedactedTag,
                 Latitude = 0,
                 Longitude = 0,
                 CreatedAt = b.CreatedAt

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Models/Tactical/CombatPostMortemModels.cs
+// File:        HUDnopy.Core/Models/Tactical/CombatPostMortemModels.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -29,7 +29,7 @@ public sealed record CombatTimelineEntry(
     public string TimeDisplay => TimestampUtc.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
 
     [JsonIgnore]
-    public string ValueDisplay => ValuePercent.HasValue
+    public string ValueDisplay => ValuePercent.HasValue && double.IsFinite(ValuePercent.Value)
         ? string.Create(CultureInfo.InvariantCulture, $"{ValuePercent.Value:0}%")
         : "—";
 }
@@ -57,7 +57,7 @@ public sealed record CombatPostMortemReport(
     public string TimestampDisplay => TimestampUtc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
     [JsonIgnore]
-    public string ShieldSurvivalDisplay => ShieldSurvivalSeconds.HasValue
+    public string ShieldSurvivalDisplay => ShieldSurvivalSeconds.HasValue && double.IsFinite(ShieldSurvivalSeconds.Value)
         ? string.Create(CultureInfo.InvariantCulture, $"{ShieldSurvivalSeconds.Value:0.0} s")
         : "—";
 

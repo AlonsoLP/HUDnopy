@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/CockpitRadioService.cs
+// File:        HUDnopy.Core/Audio/CockpitRadioService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -222,7 +222,7 @@ public sealed partial class CockpitRadioService : IDisposable
             Exception? lastConnectException = null;
             foreach (var addr in addresses)
             {
-                if (IsForbiddenIpAddress(addr))
+                if (HttpClientHeaderDefaults.IsForbiddenIpAddress(addr))
                     continue;
 
                 var socket = new Socket(addr.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
@@ -543,55 +543,10 @@ public sealed partial class CockpitRadioService : IDisposable
             uri.Host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
             return false;
 
-        if (IPAddress.TryParse(uri.Host.Trim('[', ']'), out var ip) && IsForbiddenIpAddress(ip))
+        if (IPAddress.TryParse(uri.Host.Trim('[', ']'), out var ip) && HttpClientHeaderDefaults.IsForbiddenIpAddress(ip))
             return false;
 
         return true;
-    }
-
-    private static bool IsForbiddenIpAddress(IPAddress ip)
-    {
-        if (ip.IsIPv4MappedToIPv6)
-            ip = ip.MapToIPv4();
-
-        if (IPAddress.IsLoopback(ip) ||
-            ip.Equals(IPAddress.Any) ||
-            ip.Equals(IPAddress.IPv6Any) ||
-            ip.IsIPv6LinkLocal ||
-            ip.IsIPv6Multicast ||
-            ip.IsIPv6SiteLocal)
-        {
-            return true;
-        }
-
-        if (ip.AddressFamily == AddressFamily.InterNetwork)
-        {
-            Span<byte> b = stackalloc byte[4];
-            if (ip.TryWriteBytes(b, out int written) && written == 4)
-            {
-                if (b[0] == 0 || b[0] == 127 || b[0] == 10 ||
-                    (b[0] == 169 && b[1] == 254) ||
-                    (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
-                    (b[0] == 192 && b[1] == 168) ||
-                    (b[0] == 100 && b[1] >= 64 && b[1] <= 127) ||
-                    b[0] >= 224)
-                {
-                    return true;
-                }
-            }
-        }
-        else if (ip.AddressFamily == AddressFamily.InterNetworkV6)
-        {
-            Span<byte> b = stackalloc byte[16];
-            if (ip.TryWriteBytes(b, out int written) && written == 16)
-            {
-                // Reject Unique Local Addresses (fc00::/7)
-                if ((b[0] & 0xFE) == 0xFC)
-                    return true;
-            }
-        }
-
-        return false;
     }
 
     public static string NormalizeDspMode(string? mode) =>
@@ -991,8 +946,10 @@ public sealed partial class CockpitRadioService : IDisposable
     {
         int clamped = Math.Clamp(minutes, 0, 240);
         System.Threading.Timer? oldTimer;
+        bool wasDisposed;
         lock (_sync)
         {
+            wasDisposed = _disposed;
             oldTimer = _sleepTimer;
             _sleepTimer = null;
             long timerGen = ++_sleepTimerGeneration;
@@ -1019,6 +976,8 @@ public sealed partial class CockpitRadioService : IDisposable
             }
         }
         oldTimer?.Dispose();
+        if (wasDisposed)
+            return;
         NotifyStatus();
     }
 

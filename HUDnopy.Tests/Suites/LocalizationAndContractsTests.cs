@@ -1023,9 +1023,14 @@ internal static partial class Program
         string docsJs = ReadRepoTextCached("docs", "app.js");
         string callbackJs = ReadRepoTextCached("docs", "callback.js");
         Assert(docsIndex.Contains("Content-Security-Policy", StringComparison.Ordinal) &&
+               !docsIndex.Contains("'unsafe-inline'", StringComparison.Ordinal) &&
+               !Regex.IsMatch(docsIndex, @"\bstyle\s*=", RegexOptions.IgnoreCase) &&
+               docsIndex.Contains("summary_large_image", StringComparison.Ordinal) &&
+               docsIndex.Contains("og-preview.png", StringComparison.Ordinal) &&
+               File.Exists(Path.Combine(repoRoot, "docs", "og-preview.png")) &&
                docsJs.Contains("prefers-reduced-motion", StringComparison.Ordinal) &&
                callbackJs.Contains("history.replaceState", StringComparison.Ordinal),
-            "docs/ site must enforce CSP, reduced-motion pause, and query history scrubbing.");
+            "docs/ site must enforce strict CSP without unsafe-inline or inline style attributes, ship og-preview.png with summary_large_image, reduced-motion pause, and query history scrubbing.");
 
         string readme = ReadRepoTextCached("README.md");
         string wikiIntegrations = ReadRepoTextCached("wiki", "Frontier-cAPI-and-Integrations.md");
@@ -1147,7 +1152,7 @@ internal static partial class Program
             ("es", $"{alertCount} Alertas"),
             ("fr", $"{alertCount} Alertes"),
             ("de", $"{alertCount} Alarme"),
-            ("ru", $"{alertCount} оповещений"),
+            ("ru", $"{alertCount} оповещение"),
             ("pt", $"{alertCount} Alertas")
         };
         foreach (var (lang, phrase) in expectedI18nAlerts)

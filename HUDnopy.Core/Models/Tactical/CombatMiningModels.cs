@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Models/CombatMiningModels.cs
+// File:        HUDnopy.Core/Models/Tactical/CombatMiningModels.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -11,7 +11,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Text.Json.Serialization;
 
 namespace HUDnopy.Models;
 
@@ -41,7 +40,8 @@ public sealed class ProspectedAsteroidState
                 parts.Add($"★ {MotherlodeMaterial}");
             if (!string.IsNullOrWhiteSpace(Content))
                 parts.Add(Content);
-            parts.AddRange(Materials.Select(static m => $"{m.Name} {m.Proportion:0.0}%"));
+            parts.AddRange(Materials.Select(static m =>
+                double.IsFinite(m.Proportion) ? $"{m.Name} {m.Proportion:0.0}%" : m.Name));
             return string.Join(" · ", parts);
         }
     }

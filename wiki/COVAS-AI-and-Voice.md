@@ -1,6 +1,23 @@
 # COVAS AI Copilot & Voice Pipeline
 
+**Contents:** [Providers Comparison](#3-supported-providers) · [Voice Pipeline Diagram](#voice--ai-pipeline-overview) · [Chat, Cadet Tutor & Vision](#whatsapp-style-chat-bubbles-token-savings--pinned-18-band-mic-equalizer) · [Zero-LLM, 48 Queries & 46 Actions](#zero-llm-instant-telemetry-48-query--46-action-handlers) · [Level 3 Config Auditor (36 Keys)](#level-3-config-auditor--global-floating-confirmation-popup) · [Whisper STT & 14 Piper Voices](#voice-input-wake-word-whisper-stt--piper-neural-tts)
+
 HUDnopy's modular AI Copilot (`HUDnopy.Core/Services/AiCopilot/AiCopilotService.cs` + `HUDnopy.Core/Services/AiCopilot/*`) unifies local/cloud LLM streaming with zero-token cockpit analytics, multimodal screen vision (including Mission Board & Pioneer/Bartender OCR), Ship COVAS Profiles, Approach Briefings, Level 3 safe self-configuration, offline Whisper STT, and a RAM-resident Piper Neural TTS daemon.
+
+## Voice & AI Pipeline Overview
+
+```mermaid
+flowchart LR
+  MIC["Mic / PTT / Hands-Free VAD"] --> STT["Offline Whisper STT (tiny / base)"]
+  STT --> WAKE{"Wake Word / Follow-Up"}
+  WAKE --> ZERO{"Zero-LLM Match?"}
+  ZERO -- "Yes (0 tokens)" --> FAST["Instant Local Telemetry Reply"]
+  ZERO -- "No" --> LLM["LLM SSE Stream (Ollama / Gemini / OpenAI)"]
+  LLM --> TAGS["ReAct [[QUERY]] (48) & [[ACTION]] (46)"]
+  TAGS --> PROP["Level 3 Config Proposal Popup (36 keys)"]
+  FAST --> TTS["Piper Neural TTS (14 voices) + WASAPI DSP"]
+  LLM --> TTS
+```
 
 ---
 
@@ -10,6 +27,12 @@ HUDnopy's modular AI Copilot (`HUDnopy.Core/Services/AiCopilot/AiCopilotService.
 1. **Ollama / LM Studio *(Local, Free, Private)*:** Connects to loopback endpoints (e.g., `http://localhost:11434`), fetches installed models automatically, and supports local vision models (`llava`, `qwen2.5-vl`, `gemma3`).
 2. **Google Gemini *(Default: `gemini-flash-lite-latest`)*:** DPAPI-encrypted API key transmitted strictly via **`x-goog-api-key` HTTP header** (never in query URLs). Supports real-time **SSE streaming** (bounded `4 MB` / `45 s` idle timeout), direct native audio input, Screen Vision, and configurable **Thinking Mode** (`off` / `auto` / `on` mapped to `"no"` / `"auto"` / `"yes"` — `<thinking>` / `thought:true` parts stripped cleanly).
 3. **OpenAI / Groq / OpenRouter:** Supports OpenAI-compatible SSE streaming, model discovery, and Screen Vision (`TryBuildAiEndpointUri` blocks plain non-loopback `http://` URLs whenever an API key is supplied).
+
+| Provider | Cost | Privacy | Screen Vision | Native Audio | Recommended Setup |
+| --- | --- | --- | :---: | :---: | --- |
+| **Ollama / LM Studio** | Free | 100% Local | ✅ *(vision models)* | ❌ *(use Whisper)* | `qwen2.5` / `llama3.2` / `llava` |
+| **Google Gemini** | Free tier / Paid | Cloud (`x-goog-api-key`) | ✅ | ✅ | `gemini-flash-lite-latest` |
+| **OpenAI / Groq / OpenRouter** | Paid / Free tiers | Cloud (DPAPI key) | ✅ *(model-dependent)* | ❌ *(use Whisper)* | OpenAI-compatible SSE models |
 
 ### WhatsApp-Style Chat Bubbles, Token Savings & Pinned 18-Band Mic Equalizer
 - **WhatsApp-Style Bubbles (Desktop & Web Parity):** **CMDR** bubbles align right (`#182232`), **COVAS** bubbles align left (`#10151E`) with live token streaming inside the active bubble (`SentenceStreamSpeaker` + in-flight `[[CALLSIGN:...]]` tag stripping), read-only `Ctrl+C` selection, **double-click / double-tap anywhere on a bubble to copy**, **150-bubble** UI cap on Desktop / **200-bubble** UI cap on Web HUD, and a clean 4-button toolbar (**`⏹ Stop Voice`**, **`📋 Copy Chat`**, **`📝 Export Chat`**, **`🧹 Clear Chat`**).
@@ -22,8 +45,10 @@ HUDnopy's modular AI Copilot (`HUDnopy.Core/Services/AiCopilot/AiCopilotService.
 - **Ship COVAS Profiles (`ShipCovasProfileResolver`):**
   - Automatically classifies the active loadout across **5 ship roles** (`combat`, `exploration`, `mining`, `trade`, `carrier`) or applies per-ship custom overrides.
   - Dynamically overrides COVAS **Personality**, **Verbosity** (tuning LLM `maxTokensOverride` & thinking budget), **Voice DSP** (`natural`, `covas`, `eva`), and **Piper Neural TTS voice** (safely falling back to installed voices if an override is not yet downloaded), showing active profile badges in Desktop (`TxtAiActiveProfileBadge`) and Web (`#webAiProfileBadge`).
-- **Approach Briefing & Low-Fuel / Comms Cues (`AiApproachBriefing`, `AiChatterUseCommsDsp`):**
+- **Approach Briefing & Tactical Signal Filtering (`AiApproachBriefing`, `AiChatterUseCommsDsp`):**
   - Opt-in spoken settlement/station briefing on `ApproachSettlement` and `SupercruiseExit` (with 3-minute deduplication), subspace Comms DSP chatter (`ReceiveText` authority & scan narration), and a proactive warning cue when jumping (`StartJump`) to a **non-scoopable star below `30%` fuel**.
+  - Tactical `FSSSignalDiscovered` callouts automatically exclude player **Fleet/Squadron Carriers**, Megaships, Stations, Outposts, Installations, and Nav Beacons (preventing false alerts from carrier names containing keywords like *"Guardian"*), and restrict HGE fallback detection strictly to `SignalType == "USS"`.
+  - For player chat translation and quick-reply presets, see **[Local Chat Translator & Comms Quick-Reply](Flight-Combat-and-Docking.md)**.
 - **Specialized Screen Vision (`SpecializedVisionService`):**
   - Runs high-legibility stateless capture (`1600 px`, JPEG quality `85`, `maxTokensOverride: 1600`) triggered from UI buttons, REST (`/api/vision/mission-board`, `/api/vision/pioneer`, `/api/vision/pioneer-finds`), or 6-language voice triggers:
     - **Mission Board Analyzer:** Evaluates visible offers against missing `EngineeringWishlistService` materials, overlapping vs non-overlapping **Massacre Stacks**, and watched **BGS** factions.
@@ -75,7 +100,8 @@ Short voice/text commands answer directly from live `ShipState` and local servic
 - **Hands-Free Adaptive VAD & Barge-In:** Self-calibrating ambient noise floor + ZCR speech detector with a **`900 ms` barge-in pre-buffer grace window** so interrupting COVAS TTS preserves opening words cleanly.
 - **Strict Wake Word + Fuzzy Match + Follow-Up Window:** Matches `"COVAS"` phonetically (`v`/`b`, `k`/`c`, `z`/`s` + Levenshtein `<= 1`: `"cobas"`, `"kovas"`, `"copas"`) in Whisper STT and strictly classifies Gemini audio via `[[WAKE]]`/`[[IGNORE]]`. Opt-in **Follow-Up Window** (off by default; `5–60 s`, default `15 s`) allows natural follow-up turns without repeating `"COVAS"`.
 - **Hot-Plug Mic Auto-Disable (`AiAutoDisableWhenNoMic`, default `true`):** Watches Windows `MMDeviceEnumerator` (`250 ms` debounce) & Web `devicechange`, disposing `WaveIn` handles cleanly when unplugged and guarding Safari/Firefox/Brave empty device lists prior to permission grant.
-- **Dangerous Hands-Free Gate (`DangerousHandsFreeBindings`):** Blocks **`EjectAllCargo`**, **`EjectAllCargo_Buggy`**, **`SilentRunning`**, **`ToggleButtonUpInput`**, and **`Macro:SilentEscape`** recursively (failing closed at `depth >= 3`) across `Seq:` and custom macros during unattended Hands-Free execution, and explicitly blocks `WISHLIST_CLEAR` and `DISCORD_SCREENSHOT` during Hands-Free voice turns.
+> [!WARNING]
+> **Hands-Free Safety Gate (`DangerousHandsFreeBindings`):** **`EjectAllCargo`**, **`EjectAllCargo_Buggy`**, **`SilentRunning`**, **`ToggleButtonUpInput`**, and **`Macro:SilentEscape`** are blocked recursively (failing closed at `depth >= 3`, including `*N` repeat suffixes) across `Seq:` and custom macros during unattended Hands-Free execution, alongside `WISHLIST_CLEAR` and `DISCORD_SCREENSHOT`.
 
 ### Resident Offline Whisper STT (`WhisperSttService.Catalog` — 2 Models)
 Runs `whisper-server.exe` on loopback HTTP (`~120–250 ms`, Elite vocabulary `--prompt`: `COVAS, BGS, tick, FSD, Supercruise`, auto-recovery + CLI fallback):
@@ -101,3 +127,7 @@ Kept warm in RAM with parallel next-sentence pre-synthesis (`~100–150 ms`; eng
 | `ru-RU` | `ru_RU-irina-medium` | Medium | — | Russian Female |
 | `pt-BR` | `pt_BR-faber-medium` | Medium | ★ | Brazilian Portuguese Male |
 | `pt-BR` | `pt_BR-edresson-low` | Low | — | Brazilian Portuguese Alt |
+
+---
+
+[← Audio Mixer & Cockpit Radio](Audio-Mixer-and-Cockpit-Radio.md) | [🏠 Wiki Home](Home.md) | [Keybindings, Macros & Control Deck →](Keybindings-and-Control-Deck.md)

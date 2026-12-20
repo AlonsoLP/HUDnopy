@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/WebServer/WebServerService.Endpoints.Tactical.cs
+// File:        HUDnopy.Core/Services/WebServer/WebServerService.Endpoints.Tactical.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -189,6 +189,7 @@ public partial class WebServerService
                     await WriteJsonAsync(context, new { success = false, message = "Flight recorder unavailable." }, camelCase: true);
                     return;
                 }
+                var (ps, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
                 var cur = _flightRecorder.GetStatus();
                 bool ok;
                 string msg;
@@ -196,16 +197,22 @@ public partial class WebServerService
                 {
                     var (stopped, path, frames) = _flightRecorder.StopRecording();
                     ok = stopped;
-                    msg = stopped ? $"Saved {Path.GetFileName(path)} ({frames} frames)." : "Not recording.";
+                    string fileLabel = hideLoc ? StreamerPrivacyService.RedactedTag : Path.GetFileName(path);
+                    msg = stopped ? $"Saved {fileLabel} ({frames} frames)." : "Not recording.";
                 }
                 else
                 {
-                    var (started, startMsg, _) = _flightRecorder.StartRecording();
+                    var (started, startMsg, startedPath) = _flightRecorder.StartRecording();
                     ok = started;
                     msg = startMsg;
+                    if (hideLoc && !string.IsNullOrWhiteSpace(startedPath))
+                    {
+                        string startedFile = Path.GetFileName(startedPath);
+                        if (!string.IsNullOrWhiteSpace(startedFile))
+                            msg = msg.Replace(startedFile, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+                    }
                 }
                 _ = BroadcastStateAsync();
-                var (ps, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
                 string safeMsg = hideLoc ? StreamerPrivacyService.RedactFreeText(msg, _fileWatcher.State, ps, "web") : msg;
                 await WriteJsonAsync(context, new
                 {

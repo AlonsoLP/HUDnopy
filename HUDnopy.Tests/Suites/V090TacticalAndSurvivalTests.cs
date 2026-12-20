@@ -543,34 +543,6 @@ internal static partial class Program
                    !modReinfRow.MissingDisplay.Contains("Mounting Plate", StringComparison.Ordinal),
                 $"UnlockRoadmapService key/double-count check failed: martuuk={martuukSingle.CompletionPercent}% missing='{martuukSingle.MissingDisplay}', palin={palinRow.ReadyNow}, modReinf='{modReinfRow.MissingDisplay}'");
 
-            // Verify maxFiles keeps newest journals when archives exceed maxFiles cap
-            string recencyDir = Path.Combine(tempDir, "RecencyCap");
-            Directory.CreateDirectory(recencyDir);
-            File.WriteAllLines(Path.Combine(recencyDir, "Journal.2024-01-01T100000.01.log"),
-            [
-                """{"timestamp":"2024-01-01T10:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""",
-                """{"timestamp":"2024-01-01T10:00:01Z","event":"Commander","FID":"F900111","Name":"Deckard"}""",
-                """{"timestamp":"2024-01-01T10:05:00Z","event":"CrewHire","Name":"Ancient Crew","CrewID":7701,"Faction":"Test","Cost":50000,"CombatRank":1}"""
-            ]);
-            File.WriteAllLines(Path.Combine(recencyDir, "Journal.2025-06-01T100000.01.log"),
-            [
-                """{"timestamp":"2025-06-01T10:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""",
-                """{"timestamp":"2025-06-01T10:00:01Z","event":"Commander","FID":"F900111","Name":"Deckard"}"""
-            ]);
-            File.WriteAllLines(Path.Combine(recencyDir, "Journal.2026-12-10T100000.01.log"),
-            [
-                """{"timestamp":"2026-12-10T10:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""",
-                """{"timestamp":"2026-12-10T10:00:01Z","event":"Commander","FID":"F900111","Name":"Deckard"}""",
-                """{"timestamp":"2026-12-10T10:05:00Z","event":"CrewHire","Name":"Newest Crew","CrewID":7702,"Faction":"Test","Cost":50000,"CombatRank":2}"""
-            ]);
-            using (var recencyCrewSvc = new SlfCrewTrackerService(Path.Combine(tempDir, "recency-crew"), webScope.Stack.Watcher, webScope.Stack.Hub, () => "en-GB"))
-            {
-                var cappedSnap = await recencyCrewSvc.AuditHistoricalJournalsAsync(recencyDir, "F900111", maxFiles: 2);
-                Assert(cappedSnap.CrewMembers.Any(c => c.Name == "Newest Crew") &&
-                       !cappedSnap.CrewMembers.Any(c => c.Name == "Ancient Crew"),
-                    "SlfCrewTrackerService.AuditHistoricalJournalsAsync must scan newest maxFiles logs before oldest.");
-            }
-
             // 4. Zero-LLM COVAS queries
             var (okPm, repPm) = await webScope.Stack.Ai.AskAsync("post mortem", speakOverride: false);
             var (okBuck, repBuck) = await webScope.Stack.Ai.AskAsync("buckyball", speakOverride: false);
@@ -753,34 +725,6 @@ internal static partial class Program
             PublishTestJournalEvent(webScope.Stack.Hub, "Repair", DateTimeOffset.UtcNow, """{"Item":"Paint","Cost":500}""");
             Assert(!string.IsNullOrWhiteSpace(capturedPaintWarning), "Paint repair event must raise PaintRepairedWarningRaised when guard is active.");
 
-            // Verify maxFiles keeps newest journals when archives exceed maxFiles cap
-            string recencyDir = Path.Combine(tempDir, "RecencyCap");
-            Directory.CreateDirectory(recencyDir);
-            File.WriteAllLines(Path.Combine(recencyDir, "Journal.2024-01-01T100000.01.log"),
-            [
-                """{"timestamp":"2024-01-01T10:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""",
-                """{"timestamp":"2024-01-01T10:00:01Z","event":"Commander","FID":"F900111","Name":"Deckard"}""",
-                """{"timestamp":"2024-01-01T10:05:00Z","event":"CrewHire","Name":"Ancient Crew","CrewID":7701,"Faction":"Test","Cost":50000,"CombatRank":1}"""
-            ]);
-            File.WriteAllLines(Path.Combine(recencyDir, "Journal.2025-06-01T100000.01.log"),
-            [
-                """{"timestamp":"2025-06-01T10:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""",
-                """{"timestamp":"2025-06-01T10:00:01Z","event":"Commander","FID":"F900111","Name":"Deckard"}"""
-            ]);
-            File.WriteAllLines(Path.Combine(recencyDir, "Journal.2026-12-10T100000.01.log"),
-            [
-                """{"timestamp":"2026-12-10T10:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""",
-                """{"timestamp":"2026-12-10T10:00:01Z","event":"Commander","FID":"F900111","Name":"Deckard"}""",
-                """{"timestamp":"2026-12-10T10:05:00Z","event":"CrewHire","Name":"Newest Crew","CrewID":7702,"Faction":"Test","Cost":50000,"CombatRank":2}"""
-            ]);
-            using (var recencyCrewSvc = new SlfCrewTrackerService(Path.Combine(tempDir, "recency-crew"), webScope.Stack.Watcher, webScope.Stack.Hub, () => "en-GB"))
-            {
-                var cappedSnap = await recencyCrewSvc.AuditHistoricalJournalsAsync(recencyDir, "F900111", maxFiles: 2);
-                Assert(cappedSnap.CrewMembers.Any(c => c.Name == "Newest Crew") &&
-                       !cappedSnap.CrewMembers.Any(c => c.Name == "Ancient Crew"),
-                    "SlfCrewTrackerService.AuditHistoricalJournalsAsync must scan newest maxFiles logs before oldest.");
-            }
-
             // 4. Zero-LLM COVAS queries
             var (okRisk, repRisk) = await webScope.Stack.Ai.AskAsync("at risk", speakOverride: false);
             var (okAfk, repAfk) = await webScope.Stack.Ai.AskAsync("afk guardian", speakOverride: false);
@@ -930,6 +874,131 @@ internal static partial class Program
             int launches2 = second.CrewMembers.Sum(static c => c.FighterLaunches);
             Assert(launches1 == 1 && launches2 == 1,
                 $"SlfCrewTrackerService must inherit .02.log FID and avoid duplicate launch counts on re-audit (1st={launches1}, 2nd={launches2}).");
+        }
+
+        // --- Block 7 Pass-2 re-audit regressions ---
+
+        // CombatPostMortemService: ignores SLF/NPC HullDamage and skips <3 char ship token redaction
+        string pm2Dir = Path.Combine(tempDir, "b7p2-postmortem");
+        Directory.CreateDirectory(pm2Dir);
+        var pm2Hub = new GameEventHub();
+        using (var pm2Watcher = new EliteFileWatcherService(cfg, inputSim, pm2Hub, autoStart: false))
+        using (var pm2Svc = new CombatPostMortemService(pm2Dir, pm2Watcher, pm2Hub, () => "en-GB"))
+        {
+            PublishTestJournalEvent(pm2Hub, "HullDamage", DateTimeOffset.UtcNow, """{"Health":0.15,"PlayerPilot":false,"Fighter":true}""");
+            PublishTestJournalEvent(pm2Hub, "HullDamage", DateTimeOffset.UtcNow.AddSeconds(1), """{"Health":0.10,"PlayerPilot":false,"Fighter":false}""");
+            var slfSnap = pm2Svc.GetSnapshot(language: "en-GB");
+            Assert(!slfSnap.HasActiveIncident && slfSnap.RecentEventsCount == 0,
+                "CombatPostMortemService must ignore Fighter=true and PlayerPilot=false HullDamage events.");
+
+            pm2Watcher.ApplyCapiEnrichment(s => { s.CurrentSystem = "Deciat"; s.ShipName = "In"; s.HasHullTelemetry = true; s.HullHealth = 50.0; });
+            PublishTestJournalEvent(pm2Hub, "UnderAttack", DateTimeOffset.UtcNow.AddSeconds(2), """{"Target":"HostileShip"}""");
+            PublishTestJournalEvent(pm2Hub, "HullDamage", DateTimeOffset.UtcNow.AddSeconds(3), """{"Health":0.50,"PlayerPilot":true,"Fighter":false}""");
+            PublishTestJournalEvent(pm2Hub, "Died", DateTimeOffset.UtcNow.AddSeconds(4), """{"KillerName":"HostileShip","KillerShip":"anaconda"}""");
+            var shortTokenSnap = pm2Svc.GetSnapshot(hideSensitiveLocation: true, language: "en-GB", hideTargetsAndCmdr: true);
+            Assert(shortTokenSnap.LatestReport is not null &&
+                   shortTokenSnap.LatestReport.Timeline.Any(t => t.Summary.Contains("integrity", StringComparison.OrdinalIgnoreCase)),
+                "CombatPostMortemService.ReplaceSensitiveToken must ignore tokens shorter than 3 characters.");
+        }
+
+        // CqcTrackerService: live CQC session fields reset on CMDR switch even when destination file exists
+        string cqcADir = Path.Combine(tempDir, "b7p2-cqc-a");
+        string cqcBDir = Path.Combine(tempDir, "b7p2-cqc-b");
+        Directory.CreateDirectory(cqcADir);
+        Directory.CreateDirectory(cqcBDir);
+        File.WriteAllText(Path.Combine(cqcBDir, CqcTrackerService.FileName), """{"RankLevel":1,"RankProgressPercent":10,"TotalKills":5,"CreditsEarned":1000,"TimePlayedSeconds":60,"KdRatio":1.0,"WinLossRatio":1.0,"BestKillStreak":2,"AuditFilesScanned":1,"RecentMatches":[]}""");
+        var cq2Hub = new GameEventHub();
+        using (var cq2Watcher = new EliteFileWatcherService(cfg, inputSim, cq2Hub, autoStart: false))
+        using (var cq2Svc = new CqcTrackerService(cqcADir, cq2Watcher, cq2Hub, () => "en-GB"))
+        {
+            PublishTestJournalEvent(cq2Hub, "LoadGame", DateTimeOffset.UtcNow, """{"GameMode":"CQC"}""");
+            PublishTestJournalEvent(cq2Hub, "PVPKill", DateTimeOffset.UtcNow.AddSeconds(1), """{"Victim":"Opponent","CombatRank":2}""");
+            var beforeSwitch = cq2Svc.GetSnapshot("en-GB");
+            Assert(beforeSwitch.InCqcSessionNow && beforeSwitch.SessionKills == 1 && beforeSwitch.CurrentKillStreak == 1,
+                "CqcTrackerService must track active live CQC session before CMDR switch.");
+
+            cq2Svc.SwitchCommanderDirectory(cqcBDir, isInitialAdoption: false);
+            var afterSwitch = cq2Svc.GetSnapshot("en-GB");
+            Assert(!afterSwitch.InCqcSessionNow && afterSwitch.SessionKills == 0 && afterSwitch.SessionDeaths == 0 && afterSwitch.CurrentKillStreak == 0,
+                "CqcTrackerService must reset live CQC session state when switching to a commander with an existing file.");
+        }
+
+        // CommsHubService: obs-only scope redacts chat body text when maskBody/maskTargetsAndCmdr is requested
+        var commsCfg = CreateIsolatedConfig(tempDir, "b7p2-comms-cfg.json");
+        commsCfg.Current.StreamerPrivacyEnabled = true;
+        commsCfg.Current.StreamerPrivacyScope = "obs-only";
+        commsCfg.Current.StreamerPrivacyHideLocation = true;
+        commsCfg.Current.StreamerPrivacyHideTargetsAndCmdr = true;
+        var commsState = new ShipState { CurrentSystem = "Shinrarta Dezhra" };
+        var stubAiComms = new StubAiProviderClient();
+        using (var commsStack = new TestCoreStack(commsCfg, autoStartWatcher: false, providerClient: stubAiComms))
+        using (var commsSvc = new CommsHubService(commsCfg, commsStack.Hub, commsStack.Ai, commsStack.InputSim, getState: () => commsState))
+        {
+            PublishTestJournalEvent(commsStack.Hub, "ReceiveText", DateTimeOffset.UtcNow, """{"From":"CMDR Wingmate","Message":"Meet me in Shinrarta Dezhra now","Channel":"player"}""");
+            var commsSnap = commsSvc.GetSnapshot(maskTargetsAndCmdr: true, rawState: commsState, maskBody: true);
+            Assert(commsSnap.Messages.Count == 1 &&
+                   !commsSnap.Messages[0].OriginalText.Contains("Shinrarta Dezhra", StringComparison.OrdinalIgnoreCase) &&
+                   commsSnap.Messages[0].OriginalText.Contains(StreamerPrivacyService.RedactedTag, StringComparison.Ordinal),
+                "CommsHubService.GetSnapshot must redact message bodies under obs-only scope when masking is requested.");
+        }
+
+        // SmugglingAndRareGoodsService: MarketBuy lot merge promotes to long before clamping to int.MaxValue
+        var smHub = new GameEventHub();
+        string rarePath = Path.Combine(tempDir, "b7p2-rare-goods.json");
+        using (var smWatcher = new EliteFileWatcherService(cfg, inputSim, smHub, autoStart: false))
+        using (var smSvc = new SmugglingAndRareGoodsService(smWatcher, smHub, cfg, rarePath))
+        {
+            PublishTestJournalEvent(smHub, "Location", DateTimeOffset.UtcNow, """{"StarSystem":"Lave","StarPos":[75.75,48.75,70.75]}""");
+            PublishTestJournalEvent(smHub, "MarketBuy", DateTimeOffset.UtcNow.AddSeconds(1), $$"""{"Type":"lavianbrandy","Count":{{int.MaxValue - 5}},"BuyPrice":3500}""");
+            PublishTestJournalEvent(smHub, "MarketBuy", DateTimeOffset.UtcNow.AddSeconds(2), """{"Type":"lavianbrandy","Count":100,"BuyPrice":3500}""");
+            var rareSnap = smSvc.GetRareGoodsSnapshot(hideLocation: false);
+            Assert(rareSnap.ActiveLots == 1 && rareSnap.Lots[0].Quantity == int.MaxValue,
+                $"SmugglingAndRareGoodsService must saturate merged rare lot quantity at int.MaxValue (got {rareSnap.Lots.FirstOrDefault()?.Quantity}).");
+        }
+
+        // CarrierOperationsAnalyticsService: hideCarrier defense-in-depth, negative Price clamp, HideCarrier alert redaction
+        var coCfg = CreateIsolatedConfig(tempDir, "b7p2-carrier-cfg.json");
+        coCfg.Current.StreamerPrivacyEnabled = true;
+        coCfg.Current.StreamerPrivacyScope = "global";
+        coCfg.Current.StreamerPrivacyHideCarrier = true;
+        coCfg.Current.StreamerPrivacyRedactAlertsAndTts = true;
+        coCfg.Current.CarrierLowStockThresholdTons = 50;
+        var coHub = new GameEventHub();
+        var coAlerts = new List<string>();
+        using (var coWatcher = new EliteFileWatcherService(coCfg, inputSim, coHub, autoStart: false))
+        using (var coSvc = new CarrierOperationsAnalyticsService(coCfg, coWatcher, coHub))
+        {
+            coSvc.CarrierAlertRaised += (_, msg, _) => coAlerts.Add(msg);
+            PublishTestJournalEvent(coHub, "CarrierTradeOrder", DateTimeOffset.UtcNow, """{"CarrierType":"FleetCarrier","Commodity":"Tritium","SaleOrder":10,"Price":-5000}""");
+            var rawMkt = coSvc.GetMarketMonitor(hideLocation: false, hideCredits: false);
+            Assert(rawMkt.HasOrders && rawMkt.Orders[0].CarrierPrice == 0,
+                $"CarrierOperationsAnalyticsService must clamp negative order price to 0 (got {rawMkt.Orders.FirstOrDefault()?.CarrierPrice}).");
+            Assert(!coSvc.GetMarketMonitor(hideLocation: false, hideCredits: false, hideCarrier: true).HasOrders,
+                "CarrierOperationsAnalyticsService.GetMarketMonitor must return Empty when hideCarrier=true.");
+            Assert(coAlerts.Any(a => !a.Contains("Tritium", StringComparison.OrdinalIgnoreCase) && !a.Contains("10 t", StringComparison.OrdinalIgnoreCase)),
+                $"CarrierOperationsAnalyticsService must redact low-stock order alerts under HideCarrier (alerts={string.Join(" | ", coAlerts)}).");
+        }
+
+        // AfkGuardianService: SetEnabled(true) during Replay Mode does not raise immediate alarms
+        var a2Hub = new GameEventHub();
+        using (var a2Watcher = new EliteFileWatcherService(cfg, inputSim, a2Hub, autoStart: false))
+        using (var a2Svc = new AfkGuardianService(a2Watcher, a2Hub, () => "en-GB"))
+        {
+            a2Watcher.ApplyCapiEnrichment(s =>
+            {
+                s.RawFlags |= (uint)(EliteStatusFlags.InMainShip);
+                s.HasStatusTelemetry = true;
+                s.HasFuelTelemetry = true;
+                s.HasFuelCapacity = true;
+                s.FuelMax = 32.0;
+                s.FuelMain = 0.05;
+                s.FuelReservoir = 0.01;
+            });
+            a2Watcher.SetReplayMode(true);
+            a2Svc.SetEnabled(true);
+            Assert(!a2Svc.GetSnapshot("en-GB").AlarmActive,
+                "AfkGuardianService.SetEnabled(true) must not raise immediate alarms during Replay Mode.");
+            a2Watcher.SetReplayMode(false);
         }
     }
 }

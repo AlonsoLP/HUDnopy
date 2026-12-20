@@ -1,5 +1,7 @@
 # Operations, Inventory & Fleet Carrier
 
+**Contents:** [Operations](#operations-missions-passengers-mining--colonisation) · [Inventory & Fleet Maintenance](#inventory-cargo-materials-wishlist-backpack-market-outfitting--shipyard) · [Engineers & Unlock Roadmap](#engineers-tech-brokers-unlock-roadmap--wishlist-inventory--engineers) · [Fleet Carrier Manager](#fleet-carrier-manager-navigation--fleet-carrier)
+
 ---
 
 ## Operations (**Missions, Passengers, Mining & Colonisation**)
@@ -26,6 +28,9 @@
 ---
 
 ## Inventory (**Cargo, Materials, Wishlist, Backpack, Market, Outfitting & Shipyard**)
+
+> [!WARNING]
+> **Protect Worn 0% Paintjobs & Avoid Bulk Sales Tax:** Enable **`ProtectZeroPaintjob`** per ship in Outfitting to get docked Advanced Maintenance reminders before accidentally clicking *Repair Paint*, and watch the **`bulk-sales-tax`** alert whenever your cargo exceeds **`25%` / `50%`** of a station's market demand.
 
 - **Cargo, Bulk Sales Tax Warning, Smuggling Protocol & Rare Goods (`inventory → cargo`):**
   - Separates Legal vs Stolen inventory, tracks active market demand/profit, highlights **Colonisation** requirements, and provides 1-tap **Ardent Market** profit search.
@@ -86,3 +91,7 @@ HUDnopy restores Fleet Carrier state from recent historical Journals on startup 
   - Uses Frontier's live mass curve: `5 + (leg / 8) * (1 + (usedCapacity + depotFuel) / 25000)` across each `<= 500 LY` jump.
   - Computes total route Tritium required, remaining depot jump range, and handles up to `100,000 LY` routes cleanly (with `Cargo >= 0` & positive step-cost safety guards).
   - Can also be calculated hands-free via COVAS (`[[ACTION:TRITIUM_CALC|22000]]`) or `carrier upkeep`.
+
+---
+
+[← Exploration, 2D Map & Exobiology](Exploration-Map-and-Exobiology.md) | [🏠 Wiki Home](Home.md) | [Spansh, GalNet & Galpedia →](Spansh-GalNet-and-Galpedia.md)

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Integrations/EliteBgsWatchlistService.cs
+// File:        HUDnopy.Core/Services/Integrations/EliteBgsWatchlistService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -362,7 +362,11 @@ public sealed class EliteBgsWatchlistService : IDisposable
                     if (fallback.Count > 0 && previousItems.Count == 0)
                     {
                         var orderedFallback = OrderWatchItems(fallback, latestWatchlist);
-                        _fileWatcher.ApplyCapiEnrichment(state => state.WatchedBgsFactions = orderedFallback);
+                        _fileWatcher.ApplyCapiEnrichment(state =>
+                        {
+                            if (_fileWatcher.IsReplayMode) return;
+                            state.WatchedBgsFactions = orderedFallback;
+                        });
                         LastStatus = hitRateLimit
                             ? $"EliteBGS rate-limited · Spansh dump fallback ({orderedFallback.Count})"
                             : $"EliteBGS unavailable · Spansh dump fallback ({orderedFallback.Count})";
@@ -392,17 +396,17 @@ public sealed class EliteBgsWatchlistService : IDisposable
                     results.AddRange(TryGetSpanshFallbackItems(missingFactions));
 
                 var ordered = OrderWatchItems(results, latestWatchlist);
+                if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableEliteBgsWatchlist)
+                    return (false, new List<EliteBgsFactionWatchItem>(), "EliteBGS Watchlist is disabled.");
+                if (_fileWatcher.IsReplayMode)
+                    return (false, new List<EliteBgsFactionWatchItem>(), "EliteBGS Watchlist paused during Replay Mode.");
+
                 var roundChanges = ProcessBaselinesAndDeltas(ordered, succeededFactions, latestWatchlist, _configService.Current.EliteBgsInfluenceAlertThreshold);
                 if (roundChanges.Count > 0)
                 {
                     pendingChanges ??= new List<BgsWatchChangeEvent>(roundChanges.Count);
                     pendingChanges.AddRange(roundChanges);
                 }
-
-                if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableEliteBgsWatchlist)
-                    return (false, new List<EliteBgsFactionWatchItem>(), "EliteBGS Watchlist is disabled.");
-                if (_fileWatcher.IsReplayMode)
-                    return (false, new List<EliteBgsFactionWatchItem>(), "EliteBGS Watchlist paused during Replay Mode.");
 
                 _fileWatcher.ApplyCapiEnrichment(state =>
                 {
@@ -468,7 +472,7 @@ public sealed class EliteBgsWatchlistService : IDisposable
             }
             linkedCts?.Dispose();
 
-            if (Volatile.Read(ref _disposed) == 0 && _configService.Current.EnableEliteBgsWatchlist)
+            if (Volatile.Read(ref _disposed) == 0 && _configService.Current.EnableEliteBgsWatchlist && !_fileWatcher.IsReplayMode)
             {
                 if (pendingConflicts is { Count: > 0 })
                 {

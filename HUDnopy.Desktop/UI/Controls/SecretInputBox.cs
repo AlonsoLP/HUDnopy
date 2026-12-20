@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/Controls/SecretInputBox.cs
+// File:        HUDnopy.Desktop/UI/Controls/SecretInputBox.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -76,6 +76,17 @@ public sealed class SecretInputBox : Grid
         _toggleButton.Click += (_, _) => IsRevealed = !IsRevealed;
         SetColumn(_toggleButton, 1);
         Children.Add(_toggleButton);
+
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible && _isRevealed)
+                IsRevealed = false;
+        };
+        Unloaded += (_, _) =>
+        {
+            if (_isRevealed)
+                IsRevealed = false;
+        };
     }
 
     public string Text
@@ -109,11 +120,14 @@ public sealed class SecretInputBox : Grid
                 if (_isRevealed)
                 {
                     _textBox.Text = _text;
+                    string coerced = _textBox.Text ?? "";
+                    if (!string.Equals(_text, coerced, StringComparison.Ordinal))
+                        _text = coerced;
                     _passwordBox.Visibility = Visibility.Collapsed;
                     _textBox.Visibility = Visibility.Visible;
                     _toggleButton.Content = "🙈";
                     _textBox.Focus();
-                    _textBox.CaretIndex = _textBox.Text.Length;
+                    _textBox.CaretIndex = coerced.Length;
                 }
                 else
                 {

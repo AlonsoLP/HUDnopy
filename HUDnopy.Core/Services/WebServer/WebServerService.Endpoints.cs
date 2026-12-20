@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/WebServer/WebServerService.Endpoints.cs
+// File:        HUDnopy.Core/Services/WebServer/WebServerService.Endpoints.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -125,9 +125,12 @@ public partial class WebServerService
                 var (rawPrompt, rawReply, replyUtc) = _aiCopilot.LastCovasExchange;
                 string prompt = privacy is not null ? privacy.RedactFreeText(rawPrompt, rawSt, "obs") : rawPrompt;
                 string reply = privacy is not null ? privacy.RedactFreeText(rawReply, rawSt, "obs") : rawReply;
-                int hullPct = st.HasHullTelemetry && double.IsFinite(st.HullHealth)
-                    ? (int)Math.Round(Math.Clamp(st.HullHealth, 0, 100))
-                    : -1;
+                int hullPct = -1;
+                if (st.HasHullTelemetry && double.IsFinite(st.HullHealth))
+                {
+                    double clampedHull = Math.Clamp(st.HullHealth, 0, 100);
+                    hullPct = clampedHull > 0 && clampedHull < 1 ? 1 : (int)Math.Floor(clampedHull);
+                }
                 int fuelPct = st.HasFuelTelemetry && double.IsFinite(st.FuelMax) && st.FuelMax > 0 && double.IsFinite(st.FuelMain)
                     ? (int)Math.Round(Math.Clamp(st.FuelMain / st.FuelMax * 100.0, 0, 100))
                     : -1;

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/AlertSoundService.cs
+// File:        HUDnopy.Core/Audio/AlertSoundService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -36,7 +36,8 @@ public sealed class AlertSoundService : IDisposable
     private readonly string _baseDirectory = AppContext.BaseDirectory;
     private readonly AlertService _alertService;
     private readonly ConfigService _configService;
-    private volatile bool _disposed;
+    private int _disposed;
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
     private readonly SoundLibrary _library;
     private readonly Dictionary<string, SoundProfile> _profiles;
     private readonly Lock _playbacksLock = new();
@@ -174,7 +175,7 @@ public sealed class AlertSoundService : IDisposable
     /// </summary>
     public void PlayInstrumentTone(double frequencyHz, int durationMs, double gainScale = 0.25)
     {
-        if (_disposed)
+        if (IsDisposed)
             return;
 
         double safeFreq = double.IsFinite(frequencyHz) ? Math.Clamp(frequencyHz, 220.0, 2400.0) : 880.0;
@@ -187,7 +188,7 @@ public sealed class AlertSoundService : IDisposable
             return;
 
         double quantizedFreq = Math.Round(safeFreq / 5.0) * 5.0;
-        string key = $"tone:{quantizedFreq:0}:{safeDuration}";
+        string key = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"tone:{quantizedFreq:0}:{safeDuration}");
         StartBackgroundPlayback($"Instrument {Math.Round(safeFreq):0}Hz", volume, () =>
         {
             if (!_synthesizedWaveCache.TryGetValue(key, out byte[]? wav))
@@ -210,7 +211,7 @@ public sealed class AlertSoundService : IDisposable
         int gapMs = 20,
         double gainScale = 0.25)
     {
-        if (_disposed || notes.Length == 0)
+        if (IsDisposed || notes.Length == 0)
             return;
 
         double safeScale = double.IsFinite(gainScale) ? Math.Clamp(gainScale, 0.05, 0.8) : 0.25;
@@ -253,9 +254,8 @@ public sealed class AlertSoundService : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
-        _disposed = true;
         _alertService.AlertTriggered -= OnAlertTriggered;
 
         Action[] disposers;
@@ -270,7 +270,7 @@ public sealed class AlertSoundService : IDisposable
 
     private void Play(string alertId, AlertSeverity severity, string? selectedProfile)
     {
-        if (_disposed)
+        if (IsDisposed)
             return;
         double volume;
         lock (ConfigService.StateSyncRoot)
@@ -361,7 +361,7 @@ public sealed class AlertSoundService : IDisposable
                 bool alreadyDisposed = false;
                 lock (_playbacksLock)
                 {
-                    if (_disposed)
+                    if (IsDisposed)
                         alreadyDisposed = true;
                     else
                         _activeDisposers.Add(disposeSelf);
@@ -376,7 +376,7 @@ public sealed class AlertSoundService : IDisposable
                 bool abortAfterReader = false;
                 lock (playbackLock)
                 {
-                    if (playbackDisposed || _disposed)
+                    if (playbackDisposed || IsDisposed)
                     {
                         abortAfterReader = true;
                     }
@@ -402,7 +402,7 @@ public sealed class AlertSoundService : IDisposable
                 bool abortAfterOutput = false;
                 lock (playbackLock)
                 {
-                    if (playbackDisposed || _disposed)
+                    if (playbackDisposed || IsDisposed)
                     {
                         abortAfterOutput = true;
                     }
@@ -422,7 +422,7 @@ public sealed class AlertSoundService : IDisposable
                 {
                     try
                     {
-                        if (eventArgs.Exception is not null && !_disposed)
+                        if (eventArgs.Exception is not null && !IsDisposed)
                         {
                             string language;
                             lock (ConfigService.StateSyncRoot)
@@ -441,7 +441,7 @@ public sealed class AlertSoundService : IDisposable
 
                 lock (playbackLock)
                 {
-                    if (playbackDisposed || _disposed)
+                    if (playbackDisposed || IsDisposed)
                         abortAfterOutput = true;
                     else
                         localOutput.Play();
@@ -452,7 +452,7 @@ public sealed class AlertSoundService : IDisposable
             catch (Exception exception)
             {
                 DisposePlayback();
-                if (!_disposed)
+                if (!IsDisposed)
                 {
                     string language;
                     lock (ConfigService.StateSyncRoot)
@@ -678,12 +678,17 @@ public sealed class AlertSoundService : IDisposable
                      profile.Notes.Count is < 1 or > MaximumNotesPerProfile ||
                      profile.Notes.Any(note => note is null) ||
                      profile.Notes.Any(note =>
+                         !double.IsFinite(note.Frequency) ||
                          note.Frequency <= 0 ||
                          note.Frequency >= library.SampleRate / 2 ||
                          note.DurationMilliseconds is < 20 or > MaximumNoteDurationMilliseconds) ||
+                     !double.IsFinite(profile.Amplitude) ||
                      profile.Amplitude is <= 0 or > 1 ||
+                     !double.IsFinite(profile.HarmonicRatio) ||
                      profile.HarmonicRatio is < -1 or > 1 ||
+                     !double.IsFinite(profile.ModulationFrequency) ||
                      profile.ModulationFrequency is < 0 or > 20 ||
+                     !double.IsFinite(profile.ModulationDepth) ||
                      profile.ModulationDepth is < 0 or > 1 ||
                      profile.Waveform is not ("Sine" or "Saturated" or "Square" or "Triangle" or "Sawtooth"))
             {

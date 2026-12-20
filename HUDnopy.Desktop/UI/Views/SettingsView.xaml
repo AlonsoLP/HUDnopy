@@ -567,12 +567,12 @@
                                             </WrapPanel>
                                             <TextBlock Text="Widgets:" local:UiText.Key="obsWidgetsLabel" Foreground="{DynamicResource HudMutedBrush}" FontSize="12" Margin="0,0,0,4" />
                                             <WrapPanel Margin="0,0,0,8">
-                                                <CheckBox x:Name="ChkObsShip" Content="Ship" IsChecked="True" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,12,4" Click="ObsOverlayOption_Changed" />
-                                                <CheckBox x:Name="ChkObsSystem" Content="System" IsChecked="True" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,12,4" Click="ObsOverlayOption_Changed" />
-                                                <CheckBox x:Name="ChkObsExobio" Content="Exobiology" IsChecked="True" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,12,4" Click="ObsOverlayOption_Changed" />
-                                                <CheckBox x:Name="ChkObsSession" Content="Session CR" IsChecked="False" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,12,4" Click="ObsOverlayOption_Changed" />
-                                                <CheckBox x:Name="ChkObsCovas" Content="COVAS" IsChecked="True" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,12,4" Click="ObsOverlayOption_Changed" />
-                                                <CheckBox x:Name="ChkObsRadio" Content="Radio" IsChecked="False" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,0,4" Click="ObsOverlayOption_Changed" />
+                                                <CheckBox x:Name="ChkObsShip" Content="Ship" local:UiText.Key="obsWidgetShip" IsChecked="True" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,12,4" Click="ObsOverlayOption_Changed" />
+                                                <CheckBox x:Name="ChkObsSystem" Content="System" local:UiText.Key="obsWidgetSystem" IsChecked="True" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,12,4" Click="ObsOverlayOption_Changed" />
+                                                <CheckBox x:Name="ChkObsExobio" Content="Exobiology" local:UiText.Key="obsWidgetExobio" IsChecked="True" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,12,4" Click="ObsOverlayOption_Changed" />
+                                                <CheckBox x:Name="ChkObsSession" Content="Session CR" local:UiText.Key="obsWidgetSession" IsChecked="False" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,12,4" Click="ObsOverlayOption_Changed" />
+                                                <CheckBox x:Name="ChkObsCovas" Content="COVAS" local:UiText.Key="obsWidgetCovas" IsChecked="True" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,12,4" Click="ObsOverlayOption_Changed" />
+                                                <CheckBox x:Name="ChkObsRadio" Content="Radio" local:UiText.Key="obsWidgetRadio" IsChecked="False" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,0,4" Click="ObsOverlayOption_Changed" />
                                             </WrapPanel>
                                             <DockPanel Margin="0,0,0,6">
                                                 <Button x:Name="BtnOpenObsPreview" DockPanel.Dock="Right" Content="🌐 Vista previa" local:UiText.Key="obsPreviewBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="6,0,0,0" Click="BtnOpenObsPreview_Click" />
@@ -2379,7 +2379,7 @@
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <TextBlock Text="HUDnopy" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="22" VerticalAlignment="Center" Margin="0,0,10,0" />
                                     <Button x:Name="BtnAboutVersion" Style="{StaticResource HudButtonStyle}" Background="{DynamicResource HudAccentDimBrush}" BorderBrush="{DynamicResource HudAccentBrush}" MinHeight="38" Padding="12,4" VerticalAlignment="Center" Click="BtnOpenExternalUrl_Click">
-                                        <TextBlock x:Name="TxtAboutVersion" Text="v0.8.0" Foreground="{DynamicResource HudAccentBrush}" FontFamily="Consolas" FontWeight="Bold" FontSize="12.5" />
+                                        <TextBlock x:Name="TxtAboutVersion" Text="v0.9.0" Foreground="{DynamicResource HudAccentBrush}" FontFamily="Consolas" FontWeight="Bold" FontSize="12.5" />
                                     </Button>
                                 </StackPanel>
                             </DockPanel>

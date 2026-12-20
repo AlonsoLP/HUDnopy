@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Models/FleetAndGoalsModels.cs
+// File:        HUDnopy.Core/Models/Operations/FleetAndGoalsModels.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -9,9 +9,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
-using System.Linq;
-using System.Text.Json.Serialization;
 
 namespace HUDnopy.Models;
 
@@ -34,12 +31,12 @@ public sealed class SystemFactionItem
 {
     public string Name { get; set; } = "";
     public double InfluencePercent { get; set; }
-    public string InfluenceDisplay => $"{InfluencePercent:0.0}%";
+    public string InfluenceDisplay => double.IsFinite(InfluencePercent) ? $"{InfluencePercent:0.0}%" : "—";
     public string FactionState { get; set; } = "";
     public string Government { get; set; } = "";
     public string Allegiance { get; set; } = "";
     public double? MyReputation { get; set; }
-    public string ReputationDisplay => MyReputation.HasValue ? $"{MyReputation.Value:0}%" : "—";
+    public string ReputationDisplay => MyReputation.HasValue && double.IsFinite(MyReputation.Value) ? $"{MyReputation.Value:0}%" : "—";
     public string DataSource { get; set; } = "Local";
     public bool IsWatched { get; set; }
     public string DisplayName => IsWatched ? $"★ {Name}" : Name;

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/TacticalAndSurvival/CqcTrackerService.cs
+// File:        HUDnopy.Core/Services/TacticalAndSurvival/CqcTrackerService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -123,6 +123,13 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
 
                 _storagePath = targetPath;
                 _commanderGeneration++;
+                if (!isInitialAdoption)
+                {
+                    _inCqcSessionNow = false;
+                    _sessionKills = 0;
+                    _sessionDeaths = 0;
+                    _currentKillStreak = 0;
+                }
                 if (loaded is not null)
                 {
                     ApplyPersistedLocked(loaded);

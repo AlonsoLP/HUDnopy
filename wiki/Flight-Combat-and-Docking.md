@@ -1,12 +1,14 @@
 # Flight, Combat & Docking
 
+**Contents:** [Ship Vitals & Modules](#ship-vitals-systems--modules-flight) · [45-Pad Locator](#45-pad-starport-landing-pad-locator-dashboard--tts) · [Combat & Tactical](#combat-tactical-systems-wingman-sync--survival-flight--combat) · [Odyssey On-Foot](#odyssey-on-foot-telemetry-flight--on-foot) · [Surface Compass](#spherical-surface-compass--bookmarks-navigation--surface) · [Journal & Analytics](#historical-journal--expedition-analytics-activity--journal)
+
 HUDnopy tracks ship, SRV, Ship-Launched Fighter (SLF), and Odyssey On-Foot telemetry in real time via `Status.json`, `ModulesInfo.json`, and multi-part `Journal` rollover logs (`EliteFileWatcherService`).
 
 ---
 
 ## Ship Vitals, Systems & Modules (**Flight**)
 
-- **Status & Resources (`status-resources`):** High-contrast circular gauges (`ShipVitalsGaugeControl` on Desktop & `buildWebVitalsSvg` on Web) displaying live **Hull integrity %**, **Shields state**, **Main & Reservoir fuel (`t`)**, and **Cargo hold (`t`)** over subtle themed ship/SRV/on-foot vector backdrop icons.
+- **Status & Resources (`status-resources`):** High-contrast circular gauges (`ShipVitalsGaugeControl` on Desktop & `buildWebVitalsSvg` on Web) displaying live **Hull integrity %** (*floor-not-zero* rounding: `39.7% → 39%`, `<1% → 1%`, with exact **1-decimal `0.#%`** precision inside the Touch Detail Inspector), **Shields state**, **Main & Reservoir fuel (`t`)**, and **Cargo hold (`t`)** over subtle themed ship/SRV/on-foot vector backdrop icons.
 - **Ship Systems (`ship-systems`):** Status chips (*Landing Gear*, *Cargo Scoop*, *Flight Assist*, *Hardpoints*, *Supercruise*, *Silent Running*, *Analysis Mode*, *Night Vision*, *Overheating*, *Fuel Scoop*), Power Distributor (`SYS | ENG | WEP` half-pips), thermal/speed/pip telemetry, and active ship identity.
 - **Modules & Vehicles (`ship-modules`):** Lists every equipped slot from `Loadout` + live power/priority updates from `ModulesInfo.json` (preserving unpowered/disabled slots cleanly instead of deleting them), localized official module names across all 6 languages (`ModuleDisplayCatalog`), and SRV / SLF deployment status.
 - **1-Click EDSY & Coriolis Ship Loadout Export (`ShipLoadoutExportService`):**
@@ -48,7 +50,7 @@ Purely advisory (never injects unprompted keypresses) with 4 deterministic vital
 
 ### Encrypted Wingman Sync (`WingSyncService`)
 Opt-in squad telemetry sharing (**ship vitals**, **combat target**, and live **`ScanOrganic` Exobiology sightings**) secured end-to-end:
-- **Cryptography:** `HKDF-SHA256` key derivation + **`AES-256-GCM`** with envelope version (`v`) and timestamp (`ts`) bound into AAD, `4,096 B` max frame size, **`±90 s` clock-skew** tolerance, and a **`256`-nonce anti-replay cache**. Room secret key (`WingSyncSecretKey`) is stored DPAPI-encrypted.
+- **Cryptography:** `HKDF-SHA256` key derivation + **`AES-256-GCM`** with envelope version (`v`) and timestamp (`ts`) bound into AAD, `4,096 B` max frame size, **`±90 s` clock-skew** tolerance, a **`256`-nonce anti-replay cache**, independent `RandomNumberGenerator`-backed Room IDs, and `CryptographicOperations.ZeroMemory` clearing of plaintext buffers. Room secret key (`WingSyncSecretKey`) is stored DPAPI-encrypted.
 - **Modes & Transport Security:**
   - **Host (`WS /ws/wing`):** Embedded Kestrel WebSocket server supporting up to `MaxHostPeers = 8`, `30 s` idle timeout, `4 s` heartbeat, and `SHA-256` certificate pinning.
   - **Client / Relay:** Connects to a Host or relay (`wss://`, or private loopback/RFC1918/Tailscale `ws://`), enforcing TLS `WingSyncCertFingerprint` verification when pinned (`GET /api/wing/status`).
@@ -57,10 +59,12 @@ Opt-in squad telemetry sharing (**ship vitals**, **combat target**, and live **`
 - Tracks kills across **7 payout-calibrated Thargoid variants** (`Scout`, `Hunter`, `Cyclops`, `Basilisk`, `Medusa`, `Orthrus`, `Hydra`).
 - Emits priority caustic damage alerts (`12 s` cooldown, auto-cleared on overheat decontamination, docking, or repair) and **Shutdown Field / EMP surge** banners (`12 s` expiry, `8 s` cooldown) when `EnableAxTacticalAlerts` is enabled, plus zero-LLM voice `ax status` and `/api/tactical/ax*`.
 
+> [!IMPORTANT]
+> **Canopy Breach & Code Red Safety:** When your canopy breaches, HUDnopy pins the grade-calibrated O₂ countdown to the Tactical Mini-Overlay and generates ready-to-paste **Fuel Rats / Hull Seals** distress details including **Code Red** main-menu log-out guidance.
+
 ### Canopy Breach Protocol, Emergency Rescue & Ground Conflict Zones
 - **Canopy Breach Protocol (`CanopyBreachProtocolService`):** Calibrates remaining emergency O₂ countdown strictly to equipped Life Support grade (**A: `25:00` · B: `15:00` · C: `10:00` · D: `07:30` · E: `05:00`**), counts available **`2 Iron + 1 Nickel`** synthesis charges (auto-resetting timer on `Synthesis` *"Life Support"*), protects the critical banner + Mini-HUD overlay timer, and queries opt-in nearest **Spansh `"repair"` docks** with single-jump reachability (`/api/emergency/*`).
 - **Emergency Rescue (`EmergencyRescueService`):** Generates ready-to-paste **Fuel Rats** and **Hull Seals** distress templates (CMDR, system, nearest body, game mode, Hull/Fuel %) with automatic **Code Red** O₂ main-menu log-out guidance.
-### Ground Conflict Zone Tracker & Community Tools
 - **Ground Conflict Zone Tracker (`GroundConflictZoneService`):** Monitors Frontline Solutions `DropshipDeploy`, on-foot `FactionKillBond` credits/hour, win/loss rounds, and `90 s` idle dropship/relog reminders (`/api/gcz/*`).
 
 ### Combat Post-Mortem, Notoriety, SLF Crew, AFK Guardian & CQC / Arena
@@ -72,7 +76,7 @@ Opt-in squad telemetry sharing (**ship vitals**, **combat target**, and live **`
 
 ### Local Chat Translator & Comms Quick-Reply Panel (`CommsHubService`)
 - Filters player `ReceiveText` channels (ignoring `$` NPC canned lines) and supports strictly opt-in AI translation into your active HUD language (`"SAME"` skips same-language lines) with optional TTS readout (`EnableCommsTranslator`, `CommsTranslatorSpeakTts`).
-- Provides touch-friendly quick-reply presets and voice triggers (e.g., `"send salute"`) transmitted via Unicode `SendInput` (`QuickCommsPanel` focus with CR/LF sanitization) across Desktop `ActivityView` (`CommsHubCard`) and Web HUD (`#webCommsHubCard`, `POST /api/comms/quick-reply`, `POST /api/comms/settings`).
+- Provides touch-friendly quick-reply presets and voice triggers (e.g., `"send salute"`) transmitted via Unicode `SendInput` (`QuickCommsPanel` focus with CR/LF sanitization) across Desktop `ActivityView` (`CommsHubCard`) and Web HUD (`#webCommsHubCard`, `POST /api/comms/quick-reply`, `POST /api/comms/settings`). Uses your configured [COVAS AI provider](COVAS-AI-and-Voice.md) when translation is enabled.
 
 ### Community Goals Evolution & Career Trophies
 - **Community Goals (`CommunityGoalItem`):** Displays `PlayerPercentileBand`, `PlayerInTopRank`, `TierReached` / `TopTierName`, `NumContributors`, live `RemainingDisplay`, and cargo-aware `HaulEstimateDisplay` (`GET /api/community-goals`).
@@ -101,3 +105,7 @@ When approaching or landing on a planet (`HasLatLong` in `Status.json`):
 - **Multi-Part Journal Rollover Continuity:** Drains trailing events seamlessly across `Journal.*.01.log` → `Journal.*.02.log` rollovers without losing session profit, materials, or system state, while ignoring stale snapshots on folder switches.
 - **Journal History Viewer & Safe Export:** Searchable per-session log viewer supporting **JSON** and **CSV** export — both Desktop and Web neutralize leading spreadsheet formula triggers (`=`, `+`, `-`, `@`, `\t`, `\r` prefixed with `'` before quoting, protecting against **CWE-1236**).
 - **Historical Expedition Analytics & Career Trophy Heatmap (`ExpeditionAnalyticsService`):** Analyzes your entire Journal folder (scoped cleanly by **Multi-CMDR `FID`**) for total systems visited, light-years jumped, best jump, bodies scanned/mapped, organic species sold (`BioData[].Value + Bonus`), trading net, galactic exploration **Career Trophies & 2D Heatmap**, and system logbook searches — with **1-click Markdown Expedition Report export**.
+
+---
+
+[← Cockpit UI & Navigation Guide](Cockpit-UI-Guide.md) | [🏠 Wiki Home](Home.md) | [Exploration, 2D Map & Exobiology →](Exploration-Map-and-Exobiology.md)

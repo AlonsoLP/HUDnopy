@@ -241,12 +241,10 @@ internal static partial class Program
 
         using var tempScope = new TempTestDir("v060-reg");
         string tempDir = tempScope.Path;
-        int port = ReserveLoopbackPort();
 
         {
             var cfg = CreateIsolatedConfig(tempDir);
             cfg.Current.WebAccessMode = "local";
-            cfg.Current.WebServerPort = port;
             cfg.Current.EnableSpanshSystemData = false;
             cfg.Current.EnableEdsmSync = false;
             cfg.Current.EnableInaraSync = false;
@@ -278,6 +276,31 @@ internal static partial class Program
             Assert(!alerts.ActiveAlerts.Any(a => a.AlertId == "fighter-srv-damage"), "Popup-styled 'fighter-srv-damage' must NOT appear in ActiveAlerts.");
             int dismissed = alerts.DismissAllActiveAlerts();
             Assert(dismissed >= 1 && alerts.ActiveAlerts.Count == 0, "DismissAllActiveAlerts must clear active banner alerts.");
+
+            // Verify COVAS FSSSignalDiscovered classifier filters player carriers & StationMegaShips while keeping genuine tactical signals
+            var opsText = HUDnopy.Localization.OperationsTranslations.ForLanguage("en-GB");
+            foreach (string ignoredJson in new[]
+            {
+                """{"SignalName":"LAMBDA'S GUARDIAN J7G-N3Z","SignalType":"FleetCarrier","IsStation":true}""",
+                """{"SignalName":"GGEP guardian | GGDD","SignalType":"SquadronCarrier","IsStation":true}""",
+                """{"SignalName":"Stronghold Carrier","SignalType":"StationMegaShip","IsStation":true}""",
+                """{"SignalName":"High Grade Station","SignalType":"StationCoriolis","IsStation":true}""",
+                """{"SignalName":"Guardian Carrier","SignalType":"FleetCarrier"}"""
+            })
+            {
+                using var sigDoc = JsonDocument.Parse(ignoredJson);
+                Assert(!AiCopilotService.TryClassifyTacticalFssSignal(sigDoc.RootElement, opsText, out _),
+                    $"TryClassifyTacticalFssSignal must ignore carrier/station signal: {ignoredJson}");
+            }
+            using (var megaDoc = JsonDocument.Parse("""{"SignalName":"G 268-47 Lowell-class Researcher","SignalType":"Megaship"}"""))
+                Assert(AiCopilotService.TryClassifyTacticalFssSignal(megaDoc.RootElement, opsText, out string megaCat) && megaCat.Contains("Lowell-class", StringComparison.Ordinal),
+                    "TryClassifyTacticalFssSignal must announce genuine Megaship signals.");
+            using (var hgeDoc = JsonDocument.Parse("""{"SignalName":"$USS_Type_VeryValuableSalvage;","SignalType":"USS","USSType":"$USS_Type_VeryValuableSalvage;"}"""))
+                Assert(AiCopilotService.TryClassifyTacticalFssSignal(hgeDoc.RootElement, opsText, out _),
+                    "TryClassifyTacticalFssSignal must announce genuine HGE signals.");
+            using (var guardDoc = JsonDocument.Parse("""{"SignalName":"$Ancient_Tiny;","SignalName_Localised":"Guardian Beacon","SignalType":"Generic"}"""))
+                Assert(AiCopilotService.TryClassifyTacticalFssSignal(guardDoc.RootElement, opsText, out _),
+                    "TryClassifyTacticalFssSignal must announce genuine non-station Guardian signals.");
 
             // 3. Static Web HUD v0.6.0 contracts (formatNumber, 7 dashboard cards, PWA tools, meta tag)
             string webDir = Path.Combine(FindRepoRoot(), "Web");
@@ -1353,6 +1376,156 @@ internal static partial class Program
                 fx.State);
             Assert(clampedPioneer.Items.Count == 1 && clampedPioneer.Items[0].Grade == 5,
                 $"Overflow grade 3000000000 must clamp to 5 (got {clampedPioneer.Items.FirstOrDefault()?.Grade}).");
+
+            // Block 4 third-pass deep re-audit regression checks:
+            // 1. ShipCovasProfileResolver case-insensitive mining hardpoint exclusion
+            var b4Pass2MineState = new ShipState
+            {
+                ShipType = "Python",
+                ShipModules =
+                [
+                    new ShipModuleItem { Slot = "MediumHardpoint1", Item = "Hpt_Mining_AbrasionBlaster" },
+                    new ShipModuleItem { Slot = "MediumHardpoint2", Item = "Hpt_Mining_SubSurfDispMissile" },
+                    new ShipModuleItem { Slot = "MediumHardpoint3", Item = "Hpt_Mining_SeismicChargeLauncher" },
+                    new ShipModuleItem { Slot = "Slot6_Size6", Item = "Int_Refinery_Size4_Class1" }
+                ]
+            };
+            var b4Pass2MineProfile = ShipCovasProfileResolver.ResolveActiveProfile(cfg.Current, b4Pass2MineState);
+            Assert(b4Pass2MineProfile.RoleKey == "mining",
+                $"Expected uppercase mining hardpoints to resolve role 'mining', got '{b4Pass2MineProfile.RoleKey}'.");
+
+            var b4Pass2NoRefineryState = new ShipState
+            {
+                ShipType = "Asp Explorer",
+                ShipModules =
+                [
+                    new ShipModuleItem { Slot = "SmallHardpoint1", Item = "Hpt_Mining_AbrasionBlaster" },
+                    new ShipModuleItem { Slot = "SmallHardpoint2", Item = "Hpt_Mining_SubSurfDispMissile" },
+                    new ShipModuleItem { Slot = "SmallHardpoint3", Item = "Hpt_Mining_SeismicChargeLauncher" },
+                    new ShipModuleItem { Slot = "Slot5_Size5", Item = "Int_DetailedSurfaceScanner_Tiny" },
+                    new ShipModuleItem { Slot = "Slot6_Size6", Item = "Int_FuelScoop_Size6_Class5" }
+                ]
+            };
+            var b4Pass2NoRefineryProfile = ShipCovasProfileResolver.ResolveActiveProfile(cfg.Current, b4Pass2NoRefineryState);
+            Assert(b4Pass2NoRefineryProfile.RoleKey != "combat",
+                $"Uppercase mining hardpoints must not be miscounted as combat weapons (got '{b4Pass2NoRefineryProfile.RoleKey}').");
+
+            // 2. CadetTutorService ignores SLF/NPC HullDamage and triggers on main-ship HullDamage
+            string b4Pass2CadetDir = Path.Combine(dir, "cadet-b4p2");
+            Directory.CreateDirectory(b4Pass2CadetDir);
+            using (var b4Pass2Cadet = new CadetTutorService(cfg, fx.Watcher, fx.Hub, b4Pass2CadetDir))
+            {
+                cfg.Current.EnableCadetTutorMode = true;
+                var b4Pass2Tips = new List<string>();
+                b4Pass2Cadet.TipTriggered += t => b4Pass2Tips.Add(t.MilestoneId);
+                using (var d1 = JsonDocument.Parse("""{"Fighter":true,"PlayerPilot":true}"""))
+                    fx.Hub.Publish(new GameJournalEvent("HullDamage", DateTimeOffset.UtcNow, d1.RootElement.Clone(), IsHistorical: false));
+                using (var d2 = JsonDocument.Parse("""{"Fighter":false,"PlayerPilot":false}"""))
+                    fx.Hub.Publish(new GameJournalEvent("HullDamage", DateTimeOffset.UtcNow, d2.RootElement.Clone(), IsHistorical: false));
+                Assert(!b4Pass2Tips.Contains("first-hull-damage"),
+                    "CadetTutorService must ignore SLF/NPC HullDamage events.");
+                using (var d3 = JsonDocument.Parse("""{"Fighter":false,"PlayerPilot":true}"""))
+                    fx.Hub.Publish(new GameJournalEvent("HullDamage", DateTimeOffset.UtcNow, d3.RootElement.Clone(), IsHistorical: false));
+                Assert(b4Pass2Tips.Contains("first-hull-damage"),
+                    "CadetTutorService must trigger first-hull-damage for main-ship HullDamage.");
+                cfg.Current.EnableCadetTutorMode = false;
+            }
+
+            // 3. Streamer Privacy guards in AiQueryExecutor, SpecializedVisionService, and HUD_MODE isolation
+            var b4Pass2Privacy = new StreamerPrivacyService(cfg);
+            b4Pass2Privacy.SetPrivacy(enabled: true, scope: "global", hideLocation: true, hideCarrier: true, hideTargetsAndCmdr: true, hideCredits: true, redactAlertsAndTts: true);
+            fx.Ai.StreamerPrivacy = b4Pass2Privacy;
+            visSvc.StreamerPrivacy = b4Pass2Privacy;
+            using var b4Pass2Spansh = new SpanshSystemDataService(cfg, fx.Watcher);
+            using var b4Pass2Comm = new CommunitySyncService(cfg, fx.Watcher, fx.Hub);
+            using var b4Pass2Gal = new GalaxyStatusService(autoStart: false);
+            try
+            {
+                fx.Watcher.ApplyCapiEnrichment(s =>
+                {
+                    s.CurrentSystem = "SecretSystem42";
+                    s.StationName = "SecretStation99";
+                    s.ExobiologyTracker = new ExobiologyTrackerState
+                    {
+                        BodyName = "SecretBody 1 a",
+                        Species = "Stratum Tectonicas",
+                        SamplesCollected = 1,
+                        RequiredDistanceMeters = 500,
+                        CurrentDistanceMeters = 120
+                    };
+                    s.CombatSession.TotalKills = 3;
+                    s.CombatSession.PendingCredits = 987654;
+                    s.ShipModules = [new ShipModuleItem { DisplayName = "FSD", Slot = "FrameShiftDrive", On = true, PowerDrawMw = double.NaN, HealthPercent = double.NaN }];
+                });
+
+                var b4Pass2Exec = new AiQueryExecutor(
+                    cfg, fx.Watcher, b4Pass2Spansh, b4Pass2Comm, b4Pass2Gal, stub,
+                    eliteBgsWatchlist: null, ardentMarket: null, edastroCanonn: null, discord: null,
+                    frontierCapi: null, alertService: null,
+                    getGalpedia: () => null, getCockpitRadio: () => null, getWebHudStatus: () => null,
+                    onCopySystem: _ => { }, getStreamerPrivacy: () => b4Pass2Privacy);
+
+                string b4Pass2ExoReport = b4Pass2Exec.QueryExobioAndCartoValueReport();
+                Assert(!b4Pass2ExoReport.Contains("SecretBody 1 a", StringComparison.OrdinalIgnoreCase),
+                    $"QueryExobioAndCartoValueReport leaked body name under HideLocation: '{b4Pass2ExoReport}'.");
+
+                string b4Pass2CombatReport = b4Pass2Exec.QueryOperationalReport("combat");
+                Assert(!b4Pass2CombatReport.Contains("987,654", StringComparison.OrdinalIgnoreCase) &&
+                       !b4Pass2CombatReport.Contains("987654", StringComparison.OrdinalIgnoreCase),
+                    $"QueryOperationalReport('combat') leaked PendingCredits under HideCredits: '{b4Pass2CombatReport}'.");
+
+                string b4Pass2ShipReport = b4Pass2Exec.QueryOperationalReport("ship");
+                Assert(!b4Pass2ShipReport.Contains("NaN", StringComparison.OrdinalIgnoreCase),
+                    $"QueryOperationalReport('ship') emitted NaN: '{b4Pass2ShipReport}'.");
+
+                string b4Pass2DamagedMods = b4Pass2Exec.QueryShipLoadoutModules("damaged");
+                Assert(!b4Pass2DamagedMods.Contains("NaN", StringComparison.OrdinalIgnoreCase),
+                    $"QueryShipLoadoutModules('damaged') emitted NaN: '{b4Pass2DamagedMods}'.");
+
+                bool b4Pass2SavedEdsm = cfg.Current.EnableEdsmSync;
+                cfg.Current.EnableEdsmSync = true;
+                try
+                {
+                    stub.OnText = (_, _, _, _, _) => (true, "No leaks.");
+                    string b4Pass2NearbyFollowUp = await b4Pass2Exec.ResolveQueriesAndFollowUpAsync(
+                        cfg.Current, "sys", [("user", "nearby")], "[[QUERY:EDSM_NEARBY||25]]");
+                    Assert(!b4Pass2NearbyFollowUp.Contains("SecretSystem42", StringComparison.OrdinalIgnoreCase),
+                        $"EDSM_NEARBY implicit origin leaked current system under HideLocation: '{b4Pass2NearbyFollowUp}'.");
+                    string b4Pass2NearbyToolMsg = stub.TextCalls[^1].Messages[^1].Content;
+                    Assert(b4Pass2NearbyToolMsg.Contains("Streamer Privacy", StringComparison.OrdinalIgnoreCase),
+                        $"Expected EDSM_NEARBY implicit origin to be blocked by Streamer Privacy, got '{b4Pass2NearbyToolMsg}'.");
+                }
+                finally
+                {
+                    cfg.Current.EnableEdsmSync = b4Pass2SavedEdsm;
+                }
+
+                var (b4Pass2ShareOk, b4Pass2ShareMsg) = await visSvc.SharePioneerFindToDiscordAsync("f1");
+                Assert(!b4Pass2ShareOk && b4Pass2ShareMsg.Contains("Privacy", StringComparison.OrdinalIgnoreCase),
+                    $"SharePioneerFindToDiscordAsync must block under Streamer Privacy (ok={b4Pass2ShareOk}, msg='{b4Pass2ShareMsg}').");
+
+                cfg.Current.EnableAiCopilot = true;
+                cfg.Current.AiAllowActions = true;
+                stub.OnText = (_, _, _, _, _) => (true, "Switching view [[ACTION:HUD_MODE|overlay]]");
+                Action<string> b4Pass2ThrowNav = _ => throw new InvalidOperationException("HUD_MODE subscriber fault");
+                fx.Ai.UiNavigationRequested += b4Pass2ThrowNav;
+                try
+                {
+                    var (b4Pass2HudOk, b4Pass2HudReply) = await fx.Ai.AskAsync("overlay mode", speakOverride: false, streamToUi: false);
+                    Assert(b4Pass2HudOk && b4Pass2HudReply.Contains("overlay", StringComparison.OrdinalIgnoreCase),
+                        $"HUD_MODE must isolate throwing UiNavigationRequested subscribers (ok={b4Pass2HudOk}, reply='{b4Pass2HudReply}').");
+                }
+                finally
+                {
+                    fx.Ai.UiNavigationRequested -= b4Pass2ThrowNav;
+                }
+            }
+            finally
+            {
+                fx.Ai.StreamerPrivacy = null;
+                visSvc.StreamerPrivacy = null;
+                b4Pass2Privacy.SetPrivacy(enabled: false);
+            }
         }
     }
 }

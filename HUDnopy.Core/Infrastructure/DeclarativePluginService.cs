@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/DeclarativePluginService.cs
+// File:        Infrastructure/DeclarativePluginService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -110,6 +110,8 @@ public sealed partial class DeclarativePluginService : IDisposable
     private List<DeclarativePluginManifest> _manifests = new();
     private string _lastEventName = "---";
     private int _disposed;
+
+    public StreamerPrivacyService? StreamerPrivacy { get; set; }
 
     public event Action? PluginsChanged;
     public event Action<string, string>? PluginAlertRaised;
@@ -474,13 +476,22 @@ public sealed partial class DeclarativePluginService : IDisposable
                     }
                     if (shouldSend)
                     {
+                        var privacy = StreamerPrivacy?.GetSettingsSnapshot();
+                        bool redactWebhook = privacy is { } p && StreamerPrivacyService.ShouldRedact(p, "web");
+                        var webhookState = redactWebhook
+                            ? StreamerPrivacy!.CreateSanitizedSnapshot(state, privacy!.Value, "web")
+                            : state;
                         string payload = JsonSerializer.Serialize(new
                         {
                             pluginId = manifest.Id,
                             eventType = gameEvent.EventType,
-                            system = state.CurrentSystem,
-                            ship = state.ShipType,
-                            message = RenderTemplate(rule.AlertMessage, state, gameEvent.EventType, gameEvent.Data),
+                            system = webhookState.CurrentSystem,
+                            ship = webhookState.ShipType,
+                            message = RenderTemplate(
+                                rule.AlertMessage,
+                                webhookState,
+                                gameEvent.EventType,
+                                redactWebhook ? null : gameEvent.Data),
                             timestampUtc = gameEvent.Timestamp.ToUniversalTime()
                         });
                         _ = PostWebhookAsync(rule.WebhookUrl.Trim(), payload);
@@ -538,9 +549,12 @@ public sealed partial class DeclarativePluginService : IDisposable
         int fuelPct = double.IsFinite(s.FuelMax) && s.FuelMax > 0 && double.IsFinite(s.FuelMain)
             ? (int)Math.Round(Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100))
             : 0;
-        int hullPct = s.HasHullTelemetry && double.IsFinite(s.HullHealth)
-            ? (int)Math.Round(Math.Clamp(s.HullHealth, 0, 100))
-            : 0;
+        int hullPct = 0;
+        if (s.HasHullTelemetry && double.IsFinite(s.HullHealth))
+        {
+            double clampedHull = Math.Clamp(s.HullHealth, 0, 100);
+            hullPct = clampedHull > 0 && clampedHull < 1 ? 1 : (int)Math.Floor(clampedHull);
+        }
 
         string rendered = template
             .Replace("{CurrentSystem}", s.CurrentSystem ?? "---", StringComparison.Ordinal)

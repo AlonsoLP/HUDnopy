@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Integrations/EdastroCanonnService.cs
+// File:        HUDnopy.Core/Services/Integrations/EdastroCanonnService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -80,12 +80,22 @@ public sealed class EdastroCanonnService : IDisposable
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
     }
 
+    private bool IsCanonnUploadPausedByPrivacy()
+    {
+        lock (ConfigService.StateSyncRoot)
+        {
+            var privacy = StreamerPrivacyService.CaptureSettings(_configService.Current);
+            return StreamerPrivacyService.ShouldRedact(privacy, "desktop") &&
+                   (privacy.HideLocation || privacy.HideTargetsAndCmdr);
+        }
+    }
+
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
         if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsHistorical || gameEvent.IsReplay || _fileWatcher.IsReplayMode)
             return;
 
-        if (!_configService.Current.EnableCanonnUpload)
+        if (!_configService.Current.EnableCanonnUpload || IsCanonnUploadPausedByPrivacy())
             return;
 
         var state = _fileWatcher.State;
@@ -141,6 +151,7 @@ public sealed class EdastroCanonnService : IDisposable
         string? signalType = GetStr(data, "SignalType");
         if (!string.IsNullOrEmpty(signalType) &&
             (signalType.Equals("FleetCarrier", StringComparison.OrdinalIgnoreCase) ||
+             signalType.Equals("SquadronCarrier", StringComparison.OrdinalIgnoreCase) ||
              signalType.Contains("Station", StringComparison.OrdinalIgnoreCase) ||
              signalType.Equals("Outpost", StringComparison.OrdinalIgnoreCase) ||
              signalType.Equals("MegaShip", StringComparison.OrdinalIgnoreCase) ||
@@ -557,7 +568,10 @@ public sealed class EdastroCanonnService : IDisposable
         {
             await _canonnGate.WaitAsync(_lifetimeToken).ConfigureAwait(false);
             gateAcquired = true;
-            if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode || !_configService.Current.EnableCanonnUpload)
+            if (Volatile.Read(ref _disposed) != 0 ||
+                _fileWatcher.IsReplayMode ||
+                !_configService.Current.EnableCanonnUpload ||
+                IsCanonnUploadPausedByPrivacy())
                 return;
 
             if (Interlocked.Read(ref _canonnCooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)

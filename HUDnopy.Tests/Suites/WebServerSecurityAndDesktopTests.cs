@@ -1381,11 +1381,11 @@ internal static partial class Program
             {
                 var b8Privacy = new StreamerPrivacyService(cfgSvc);
                 webServer.StreamerPrivacy = b8Privacy;
-                var b8Ledger = new SessionLedgerService(webScope.Stack.Hub, Path.Combine(tempDir, "b8-ledger.json"));
+                using var b8Ledger = new SessionLedgerService(webScope.Stack.Hub, Path.Combine(tempDir, "b8-ledger.json"));
                 webServer.SessionLedger = b8Ledger;
-                var b8Afk = new AfkGuardianService(webScope.Stack.Watcher, webScope.Stack.Hub, () => "en-GB");
+                using var b8Afk = new AfkGuardianService(webScope.Stack.Watcher, webScope.Stack.Hub, () => "en-GB");
                 webServer.AfkGuardian = b8Afk;
-                var b8Cqc = new CqcTrackerService(Path.Combine(tempDir, "b8-cqc"), webScope.Stack.Watcher, webScope.Stack.Hub, () => "en-GB");
+                using var b8Cqc = new CqcTrackerService(Path.Combine(tempDir, "b8-cqc"), webScope.Stack.Watcher, webScope.Stack.Hub, () => "en-GB");
                 webServer.CqcTracker = b8Cqc;
 
                 using (var bountyDoc = JsonDocument.Parse("""{"event":"Bounty","TotalReward":500000,"VictimFaction":"Pirates"}"""))
@@ -1602,12 +1602,16 @@ internal static partial class Program
                         try
                         {
                             var (started, _, _) = b8Rec.StartRecording();
-                            if (started)
+                            Assert(started, "FlightRecorderService.StartRecording() must succeed in B8-P2.4 test.");
+                            try
                             {
                                 string recJson = await client.GetStringAsync($"{baseUrl}/api/recorder/status");
                                 Assert(!recJson.Contains(".hudrec", StringComparison.OrdinalIgnoreCase) &&
                                        recJson.Contains(StreamerPrivacyService.RedactedTag, StringComparison.Ordinal),
                                     $"GET /api/recorder/status leaked ActiveFileName under HideLocation: {recJson}");
+                            }
+                            finally
+                            {
                                 b8Rec.StopRecording();
                             }
                         }
@@ -1674,9 +1678,6 @@ internal static partial class Program
                     webServer.SessionLedger = null;
                     webServer.AfkGuardian = null;
                     webServer.CqcTracker = null;
-                    b8Ledger.Dispose();
-                    b8Afk.Dispose();
-                    b8Cqc.Dispose();
                 }
             }
 
@@ -1745,6 +1746,172 @@ internal static partial class Program
             string avionicsMapsJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "avionics-maps.js"));
             Assert(avionicsMapsJs.Contains("wp.X ?? wp.x", StringComparison.Ordinal),
                 "Web/js/avionics-maps.js must accept PascalCase and camelCase Spansh route coordinates.");
+        }
+
+        // Block 8 Pass-2 re-audit regressions: privacy redaction across /api/state, checklist, AI, recorder, and astro summary
+        {
+            using var b8Scope = new TempTestDir("b8p2_privacy");
+            var b8Cfg = CreateIsolatedConfig(b8Scope.Path);
+            b8Cfg.Current.EnableAiCopilot = true;
+            b8Cfg.Current.AiActiveProvider = "gemini";
+            b8Cfg.Current.AiGeminiApiKey = "stub-key";
+            b8Cfg.Current.AiSpeakReplies = false;
+            b8Cfg.Current.StreamerPrivacyEnabled = true;
+            b8Cfg.Current.StreamerPrivacyScope = "global";
+            b8Cfg.Current.StreamerPrivacyHideLocation = true;
+            b8Cfg.Current.StreamerPrivacyHideTargetsAndCmdr = true;
+            b8Cfg.Current.StreamerPrivacyHideCredits = true;
+            b8Cfg.Current.StreamerPrivacyRedactAlertsAndTts = true;
+
+            var stubAi = new StubAiProviderClient
+            {
+                OnText = (_, _, _, _, _) => (true, "Dock at Sol right now.")
+            };
+            FlightChecklistService? checklist = null;
+            FlightRecorderService? recorder = null;
+            string checklistDir = Path.Combine(b8Scope.Path, "checklist");
+            string recordingsDir = Path.Combine(b8Scope.Path, "recordings");
+            Directory.CreateDirectory(checklistDir);
+            Directory.CreateDirectory(recordingsDir);
+
+            await using var b8Web = await TestWebServerScope.StartAsync(
+                b8Cfg,
+                accessMode: "local",
+                providerClient: stubAi,
+                attachWithStack: (stack, srv) =>
+                {
+                    srv.StreamerPrivacy = new StreamerPrivacyService(stack.Config);
+                    checklist = new FlightChecklistService(stack.Watcher, stack.Hub, checklistDir);
+                    recorder = new FlightRecorderService(stack.Watcher, stack.Hub, recordingsDir);
+                    srv.FlightChecklist = checklist;
+                    srv.FlightRecorder = recorder;
+                });
+
+            try
+            {
+                DateTimeOffset recentScan = DateTimeOffset.UtcNow.AddMinutes(-5);
+                b8Web.Stack.Watcher.ApplyCapiEnrichment(s =>
+                {
+                    s.CurrentSystem = "Sol";
+                    s.BodyName = "Sol";
+                    s.Credits = 50_000_000;
+                    s.ShipRebuyCost = 2_000_000;
+                    s.LastLoadoutJson = """{"event":"Loadout","Ship":"anaconda","ShipName":"SecretShip","ShipIdent":"ABC-12","HullValue":100000000,"Rebuy":2000000,"Modules":[]}""";
+                    s.ExplorationBodies =
+                    [
+                        new ExplorationBodyItem
+                        {
+                            BodyId = 10,
+                            BodyName = "Earth",
+                            PlanetClass = "Sudarsky class I gas giant",
+                            RadiusMeters = 55_000_000.0,
+                            Rings =
+                            [
+                                new ExplorationRingItem { Name = "A Ring", RingClass = "eRingClass_Metallic", InnerRadiusMeters = 70_000_000.0, OuterRadiusMeters = 140_000_000.0 }
+                            ]
+                        },
+                        new ExplorationBodyItem
+                        {
+                            BodyId = 11,
+                            ParentPlanetBodyId = 10,
+                            Parents = [new ExplorationParentRef("Planet", 10)],
+                            BodyName = "Moon",
+                            PlanetClass = "Rocky body",
+                            RadiusMeters = 1_200_000.0,
+                            SemiMajorAxisMeters = 350_000_000.0,
+                            OrbitalPeriodSeconds = 36_000.0,
+                            OrbitalInclination = 14.0,
+                            Periapsis = 10.0,
+                            MeanAnomalyDegrees = 20.0,
+                            Eccentricity = 0.01,
+                            Landable = true,
+                            ScanTimestampUtc = recentScan
+                        },
+                        new ExplorationBodyItem
+                        {
+                            BodyId = 12,
+                            ParentPlanetBodyId = 10,
+                            Parents = [new ExplorationParentRef("Planet", 10)],
+                            BodyName = "Phobos",
+                            PlanetClass = "Icy body",
+                            RadiusMeters = 900_000.0,
+                            SemiMajorAxisMeters = 420_000_000.0,
+                            OrbitalPeriodSeconds = 40_000.0,
+                            OrbitalInclination = 15.5,
+                            Periapsis = 12.0,
+                            MeanAnomalyDegrees = 21.0,
+                            Eccentricity = 0.01,
+                            Landable = false,
+                            ScanTimestampUtc = recentScan
+                        }
+                    ];
+                });
+
+                string stateJson = await b8Web.Http.GetStringAsync($"{b8Web.BaseUrl}/api/state");
+                using (var doc = JsonDocument.Parse(stateJson))
+                {
+                    var root = doc.RootElement;
+                    Assert(root.TryGetProperty("loadoutLinks", out var ll) && ll.ValueKind == JsonValueKind.Null,
+                        "/api/state must suppress loadoutLinks when HideTargetsAndCmdr or HideCredits is active.");
+
+                    var rebuyItem = root.GetProperty("flightChecklist").GetProperty("Items").EnumerateArray()
+                        .FirstOrDefault(i => i.GetProperty("Id").GetString() == "rebuy_ok");
+                    Assert(rebuyItem.ValueKind == JsonValueKind.Object &&
+                           rebuyItem.GetProperty("StatusDetail").GetString() == StreamerPrivacyService.RedactedTag,
+                        "/api/state must redact flightChecklist rebuy_ok StatusDetail when HideCredits is active.");
+
+                    var astro = root.GetProperty("astrophotography");
+                    string astroSummary = astro.GetProperty("Summary").GetString() ?? "";
+                    Assert(!astroSummary.Contains("Moon", StringComparison.OrdinalIgnoreCase) &&
+                           !astroSummary.Contains("Phobos", StringComparison.OrdinalIgnoreCase) &&
+                           !astroSummary.Contains("Earth", StringComparison.OrdinalIgnoreCase),
+                        $"/api/state astrophotography.Summary must redact non-current body names under HideLocation (got '{astroSummary}').");
+                }
+
+                string clJson = await b8Web.Http.GetStringAsync($"{b8Web.BaseUrl}/api/checklist/state");
+                Assert(clJson.Contains("\"[HIDDEN]\"", StringComparison.Ordinal) &&
+                       !clJson.Contains("25.0x coverage", StringComparison.OrdinalIgnoreCase),
+                    $"/api/checklist/state must redact rebuy_ok StatusDetail under HideCredits: {clJson}");
+
+                using (var askReq = new HttpRequestMessage(HttpMethod.Post, $"{b8Web.BaseUrl}/api/ai/ask"))
+                {
+                    askReq.Headers.Add("Origin", b8Web.BaseUrl);
+                    askReq.Content = new StringContent("""{"prompt":"where should I dock"}""", Encoding.UTF8, "application/json");
+                    using var askRes = await b8Web.Http.SendAsync(askReq);
+                    string askBody = await askRes.Content.ReadAsStringAsync();
+                    Assert(askRes.StatusCode == HttpStatusCode.OK &&
+                           askBody.Contains("[HIDDEN]", StringComparison.Ordinal) &&
+                           !askBody.Contains("Sol", StringComparison.OrdinalIgnoreCase),
+                        $"POST /api/ai/ask must redact reply text under Streamer Privacy: {askBody}");
+                }
+
+                using (var recStart = new HttpRequestMessage(HttpMethod.Post, $"{b8Web.BaseUrl}/api/recorder/record/toggle"))
+                {
+                    recStart.Headers.Add("Origin", b8Web.BaseUrl);
+                    using var startRes = await b8Web.Http.SendAsync(recStart);
+                    string startBody = await startRes.Content.ReadAsStringAsync();
+                    Assert(startRes.StatusCode == HttpStatusCode.OK && !startBody.Contains("Sol", StringComparison.OrdinalIgnoreCase),
+                        $"POST /api/recorder/record/toggle (start) must redact filename under HideLocation: {startBody}");
+                }
+
+                b8Web.Stack.Watcher.ApplyCapiEnrichment(s => { s.CurrentSystem = "Alpha Centauri"; s.BodyName = "Alpha Centauri"; });
+
+                using (var recStop = new HttpRequestMessage(HttpMethod.Post, $"{b8Web.BaseUrl}/api/recorder/record/toggle"))
+                {
+                    recStop.Headers.Add("Origin", b8Web.BaseUrl);
+                    using var stopRes = await b8Web.Http.SendAsync(recStop);
+                    string stopBody = await stopRes.Content.ReadAsStringAsync();
+                    Assert(stopRes.StatusCode == HttpStatusCode.OK &&
+                           stopBody.Contains("[HIDDEN]", StringComparison.Ordinal) &&
+                           !stopBody.Contains("Sol", StringComparison.OrdinalIgnoreCase),
+                        $"POST /api/recorder/record/toggle (stop) must redact origin system in saved filename under HideLocation: {stopBody}");
+                }
+            }
+            finally
+            {
+                checklist?.Dispose();
+                recorder?.Dispose();
+            }
         }
     }
 
@@ -2168,6 +2335,34 @@ internal static partial class Program
                indexHtml.Contains("<button type=\"button\" class=\"pip-col\" data-action=\"send-cmd\" data-arg=\"ResetPowerDistribution\">", StringComparison.Ordinal),
             "B9-P2.8: Web/index.html must use native <button type=\"button\" class=\"pip-col\"> elements for keyboard-accessible Pips controls.");
 
+        // Block 9 pass-2 Web HUD contracts (B9-P3.1 .. B9-P3.5)
+        Assert(indexHtml.Contains("<th data-translation-key=\"actionCol\">Share</th>", StringComparison.Ordinal) &&
+               !indexHtml.Contains("<th>Share</th>", StringComparison.Ordinal),
+            "B9-P3.1: Web/index.html Pioneer Finds action header must use data-translation-key=\"actionCol\".");
+
+        string b9OpsJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "operations.js"));
+        Assert(b9OpsJs.Contains("isRedactedValue(targetStation)", StringComparison.Ordinal) &&
+               b9OpsJs.Contains("fetchWithTimeout(", StringComparison.Ordinal) &&
+               b9OpsJs.Contains("if (resp.status === 401)", StringComparison.Ordinal),
+            "B9-P3.2: Web/js/operations.js must guard Galpedia Inara URL with isRedactedValue(targetStation) and use fetchWithTimeout with 401 redirects.");
+
+        string b9ImmersionJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "ops-immersion.js"));
+        Assert(b9ImmersionJs.Contains("const res = await postWebJson('/api/vision/pioneer-clear', {});", StringComparison.Ordinal) &&
+               b9ImmersionJs.Contains("if (res?.ok)", StringComparison.Ordinal) &&
+               b9ImmersionJs.Contains("if (_cheatsheetAbort === ac) _cheatsheetAbort = null;", StringComparison.Ordinal) &&
+               b9ImmersionJs.Contains("btn.setAttribute('aria-pressed', res.enabled ? 'true' : 'false');", StringComparison.Ordinal),
+            "B9-P3.3: Web/js/ops-immersion.js must check res?.ok on pioneer clear, clear _cheatsheetAbort in finally, and update aria-pressed on privacy toggle.");
+
+        Assert(detailPopupJs.Contains("let _routeIntelAbort = null;", StringComparison.Ordinal) &&
+               detailPopupJs.Contains("if (_routeIntelAbort === ac) _routeIntelAbort = null;", StringComparison.Ordinal) &&
+               detailPopupJs.Contains("if (r.status === 401)", StringComparison.Ordinal),
+            "B9-P3.4: Web/js/detail-popup.js must abort stale _routeIntelAbort requests on navigation, close, and pagehide with 401 handling.");
+
+        string b9RenderPanelsJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "render-panels.js"));
+        Assert(!renderCoreJs.Contains("Faltan las traducciones", StringComparison.Ordinal) &&
+               !b9RenderPanelsJs.Contains("Falta la presentación", StringComparison.Ordinal),
+            "B9-P3.5: Web/js/render-core.js and render-panels.js console.error messages must be in English.");
+
         // 14. Block 10 second-pass Desktop MainWindow contracts (B10-P2.1 .. B10-P2.10)
         string b10DesktopRoot = Path.Combine(repoRoot, "HUDnopy.Desktop");
         string b10MainWindowCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "MainWindow.xaml.cs"));
@@ -2232,9 +2427,49 @@ internal static partial class Program
         foreach (string mwPartial in Directory.EnumerateFiles(Path.Combine(b10DesktopRoot, "UI", "MainWindow"), "*.cs"))
         {
             string headerText = File.ReadAllText(mwPartial);
-            Assert(!headerText.Contains("// File:        UI/MainWindow.", StringComparison.Ordinal),
-                $"B10-P2.10: {Path.GetFileName(mwPartial)} must use updated File header 'UI/MainWindow/{Path.GetFileName(mwPartial)}'.");
+            Assert(headerText.Contains($"// File:        HUDnopy.Desktop/UI/MainWindow/{Path.GetFileName(mwPartial)}", StringComparison.Ordinal),
+                $"B10-P2.10: {Path.GetFileName(mwPartial)} must use repo-relative File header 'HUDnopy.Desktop/UI/MainWindow/{Path.GetFileName(mwPartial)}'.");
         }
+
+        // Block 10 pass-2 Desktop contracts (B10-P3.1 .. B10-P3.7)
+        string b10IntegrationsCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.Integrations.cs"));
+        Assert(!b10IntegrationsCs.Contains("generated[..6]", StringComparison.Ordinal) &&
+               b10IntegrationsCs.Contains("RandomNumberGenerator.GetBytes(4)", StringComparison.Ordinal) &&
+               b10IntegrationsCs.Contains("ApplyEdsmDiscoveryIntel(EdsmSystemDiscoveryIntel intel, bool allowSpeech = true)", StringComparison.Ordinal) &&
+               b10IntegrationsCs.Contains("if (GetDesktopPrivacyFlags().HideLocation)", StringComparison.Ordinal) &&
+               b10IntegrationsCs.Contains("if (GetDesktopPrivacyFlags().HideTargetsAndCmdr)", StringComparison.Ordinal),
+            "B10-P3.1: MainWindow.Integrations.cs must generate independent Room ID bytes, gate EDSM discovery TTS with allowSpeech, and guard Ardent/Inara privacy.");
+
+        string b10ExplorationCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.ExplorationAndLore.cs"));
+        Assert(b10ExplorationCs.Contains("if (!_syncingSurfaceTargetUi && !GetDesktopPrivacyFlags().HideLocation)", StringComparison.Ordinal) &&
+               b10ExplorationCs.Contains("Label = StreamerPrivacyService.RedactedTag,", StringComparison.Ordinal),
+            "B10-P3.2: MainWindow.ExplorationAndLore.cs must not wipe planetary nav targets under HideLocation and must redact bookmark labels.");
+
+        string b10DiscoveryRendererCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "Platform", "WpfDiscoveryCardRenderer.cs"));
+        Assert(b10DiscoveryRendererCs.Contains("Dispatcher.FromThread(Thread.CurrentThread)?.InvokeShutdown();", StringComparison.Ordinal),
+            "B10-P3.3: WpfDiscoveryCardRenderer.cs must shut down throwaway STA Dispatcher in finally.");
+
+        string b10SecretBoxCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "Controls", "SecretInputBox.cs"));
+        Assert(b10SecretBoxCs.Contains("IsVisibleChanged +=", StringComparison.Ordinal) &&
+               b10SecretBoxCs.Contains("Unloaded +=", StringComparison.Ordinal) &&
+               b10SecretBoxCs.Contains("string coerced = _textBox.Text ?? \"\";", StringComparison.Ordinal),
+            "B10-P3.4: SecretInputBox.cs must reset IsRevealed on hide/unload and re-sync coerced text.");
+
+        string b10NavViewXaml = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "Views", "NavigationView.xaml"));
+        string b10SettingsViewXaml = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "Views", "SettingsView.xaml"));
+        Assert(!b10NavViewXaml.Contains("#18FFFFFF", StringComparison.OrdinalIgnoreCase) &&
+               !b10NavViewXaml.Contains("#18FF7100", StringComparison.OrdinalIgnoreCase) &&
+               b10SettingsViewXaml.Contains("local:UiText.Key=\"obsWidgetShip\"", StringComparison.Ordinal) &&
+               b10SettingsViewXaml.Contains("local:UiText.Key=\"obsWidgetRadio\"", StringComparison.Ordinal),
+            "B10-P3.5: NavigationView.xaml must use dynamic brushes and SettingsView.xaml must localize OBS widget checkboxes.");
+
+        Assert(b10DetailInspectorCs.Contains("or DataGridRow", StringComparison.Ordinal) &&
+               b10DetailInspectorCs.Contains("Math.Max(0, state.NavRoute.Count - 1 - Math.Max(0, curRouteIdx))", StringComparison.Ordinal),
+            "B10-P3.6: MainWindow.DetailInspector.cs must ignore DataGridRow clicks inside Dashboard cards and subtract current waypoint index for jumpsRemaining.");
+
+        Assert(b10TacticalCs.Contains("EmergencyRescueService.BuildSnapshot(GetDesktopSanitizedState(), _canopyBreach.GetSnapshot(hideLoc))", StringComparison.Ordinal) &&
+               b10TacticalCs.Contains("_fieldNotes.AddNote(text, hideSensitiveLocation: GetDesktopPrivacyFlags().HideLocation)", StringComparison.Ordinal),
+            "B10-P3.7: MainWindow.TacticalAndUtilities.cs must sanitize Fuel Rats / Hull Seals copy and pass hideSensitiveLocation to AddNote.");
 
         // 15. Block 11 second-pass Desktop UI views, windows, controls & platform contracts (B11-P2.1 .. B11-P2.6)
         string b11UiRoot = Path.Combine(b10DesktopRoot, "UI");
@@ -2285,8 +2520,8 @@ internal static partial class Program
             {
                 string fileName = Path.GetFileName(csPath);
                 string headerText = File.ReadAllText(csPath);
-                Assert(headerText.Contains($"// File:        UI/{sub}/{fileName}", StringComparison.Ordinal),
-                    $"B11-P2.6: {sub}/{fileName} must use updated File header 'UI/{sub}/{fileName}'.");
+                Assert(headerText.Contains($"// File:        HUDnopy.Desktop/UI/{sub}/{fileName}", StringComparison.Ordinal),
+                    $"B11-P2.6: {sub}/{fileName} must use repo-relative File header 'HUDnopy.Desktop/UI/{sub}/{fileName}'.");
             }
         }
     }

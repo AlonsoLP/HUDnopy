@@ -1010,7 +1010,7 @@ internal static partial class Program
         regCfg.Current.ScreenshotSendToDiscord = true;
 
         var throwingRenderer = new B5ThrowingDiscoveryCardRenderer();
-        var passthroughConverter = new B5StubScreenshotConverter();
+        var passthroughConverter = new FakeScreenshotConverter();
         using var regShots = new ScreenshotManagerService(regCfg, regStack.Watcher, regStack.Hub, passthroughConverter, null, throwingRenderer);
         var cardFail = await regShots.GenerateDiscoveryCardAsync(sourceImagePath: Path.Combine(shotsSrcDir, "TestShot.bmp"));
         Assert(!cardFail.Success && cardFail.Message.Contains("Render boom", StringComparison.Ordinal),
@@ -1167,6 +1167,133 @@ internal static partial class Program
                !nanBodyMap.Nodes[0].IsPristineRing &&
                nanBodyMap.Nodes[0].Eccentricity is null,
             "SystemMapLayoutBuilder must handle null ReserveLevel/Rings and strip NaN orbital parameters.");
+
+        // 10. Third-pass Block 5 regressions
+        // 10a. Single-dot journal filename ("Journal.log") inside an archive ZIP must not throw ArgumentOutOfRangeException under FID filter
+        string singleDotDir = Path.Combine(b5RegScope.Path, "single-dot-journal");
+        string singleDotArchiveDir = Path.Combine(singleDotDir, "Archive");
+        Directory.CreateDirectory(singleDotArchiveDir);
+        using (var zip = System.IO.Compression.ZipFile.Open(Path.Combine(singleDotArchiveDir, "HUDnopy-Journals-2026-12.zip"), System.IO.Compression.ZipArchiveMode.Create))
+        {
+            var entry = zip.CreateEntry("Journal.log");
+            using var writer = new StreamWriter(entry.Open(), Encoding.UTF8);
+            writer.Write(
+                """{"timestamp":"2026-12-20T12:00:00Z","event":"LoadGame","Commander":"TestCMDR","FID":"F1234567"}""" + "\n" +
+                """{"timestamp":"2026-12-20T12:01:00Z","event":"FSDJump","StarSystem":"Sol","JumpDist":10.5}""" + "\n");
+        }
+        var singleDotStats = await ExpeditionAnalyticsService.AnalyzeFolderAsync(singleDotDir, maxFiles: 10, commanderFidFilter: "F1234567");
+        Assert(singleDotStats.JournalsScanned == 1 && singleDotStats.TotalJumps == 1,
+            $"ExpeditionAnalyticsService must enumerate and filter single-dot archived Journal.log cleanly (scanned={singleDotStats.JournalsScanned}, jumps={singleDotStats.TotalJumps}).");
+        regCfg.Current.JournalFolderPath = singleDotDir;
+        var singleDotLogbook = new CommanderLogbookService(regCfg, regStack.Watcher, storageDirectoryOverride: Path.Combine(b5RegScope.Path, "logbook-p3"));
+        var (_, _, singleDotMsg) = await singleDotLogbook.GenerateEntryAsync("expedition", useAiNarrative: false);
+        Assert(singleDotMsg is not null, "CommanderLogbookService must handle single-dot journal filenames without crashing.");
+
+        // 10b. ExpeditionStatsSnapshot.ToMarkdownReport must guard NaN TotalDistanceLy
+        var nanExpSnap = new ExpeditionStatsSnapshot(1, 1, double.NaN, 1, 0, 0, 0, 0, 0, 0, null, null);
+        Assert(!nanExpSnap.ToMarkdownReport("CMDR").Contains("NaN", StringComparison.OrdinalIgnoreCase),
+            "ExpeditionStatsSnapshot.ToMarkdownReport must not emit NaN.");
+
+        // 10c. PlanetaryNavigationAssistService suppresses voice/glide cues in Replay Mode
+        regCfg.Current.EnableSurfaceVoiceGuidance = true;
+        regCfg.Current.EnableGlideHelperAudio = true;
+        using var replayPlanNav = new PlanetaryNavigationAssistService(regCfg, regStack.Watcher);
+        int replayVoiceCount = 0;
+        int replayToneCount = 0;
+        replayPlanNav.VoiceGuidanceRequested += _ => replayVoiceCount++;
+        replayPlanNav.GlideToneRequested += (_, _) => replayToneCount++;
+        regStack.Watcher.SetReplayMode(true);
+        try
+        {
+            replayPlanNav.SetTarget(10.0, 20.0, "Pad");
+            var replaySurfState = new ShipState
+            {
+                Latitude = 10.5,
+                Longitude = 20.0,
+                Heading = 180,
+                Altitude = 80_000,
+                PlanetRadius = 1_500_000,
+                RawFlags = (uint)(EliteStatusFlags.HasLatLong | EliteStatusFlags.Supercruise),
+                RawFlags2 = (uint)EliteStatusFlags2.GlideMode
+            };
+            replayPlanNav.EvaluateState(replaySurfState);
+            Assert(replayVoiceCount == 0 && replayToneCount == 0,
+                $"PlanetaryNavigationAssistService must suppress voice/glide audio during Replay Mode (voice={replayVoiceCount}, tone={replayToneCount}).");
+        }
+        finally
+        {
+            regStack.Watcher.SetReplayMode(false);
+        }
+
+        // 10d. ScreenshotManagerService.GenerateDiscoveryCardAsync honors global Streamer Privacy
+        var capRenderer = new B5CapturingDiscoveryCardRenderer();
+        using var privCardShots = new ScreenshotManagerService(regCfg, regStack.Watcher, regStack.Hub, passthroughConverter, null, capRenderer);
+        regCfg.Current.StreamerPrivacyEnabled = true;
+        regCfg.Current.StreamerPrivacyScope = "global";
+        regCfg.Current.StreamerPrivacyHideLocation = true;
+        regCfg.Current.StreamerPrivacyHideTargetsAndCmdr = true;
+        regStack.Watcher.ApplyCapiEnrichment(s =>
+        {
+            s.CurrentSystem = "PrivateStar99";
+            s.BodyName = "PrivateStar99 A 1";
+            s.CommanderName = "SecretPilot";
+            s.ShipName = "HiddenShip";
+            s.ShipType = "CobraMkIII";
+        });
+        var capRes = await privCardShots.GenerateDiscoveryCardAsync(
+            sourceImagePath: Path.Combine(shotsSrcDir, "TestShot.bmp"),
+            hideSensitiveInfo: false);
+        Assert(capRes.Success &&
+               capRenderer.LastOverlay is not null &&
+               capRenderer.LastOverlay.SystemName == StreamerPrivacyService.RedactedTag &&
+               capRenderer.LastOverlay.BodyName == StreamerPrivacyService.RedactedTag &&
+               capRenderer.LastOverlay.CommanderName == StreamerPrivacyService.RedactedTag &&
+               capRenderer.LastOverlay.ShipName == StreamerPrivacyService.RedactedTag &&
+               privCardShots.LastDiscoveryCardHiddenSensitive,
+            "GenerateDiscoveryCardAsync must enforce global Streamer Privacy even when hideSensitiveInfo=false.");
+
+        // 10e. RouteFeederService advances automatically on CarrierJump
+        var cjFeederState = new List<string>();
+        regFeeder.ClipboardCopyRequested += s => cjFeederState.Add(s);
+        regFeeder.ImportRouteText("CarrierStopA\nCarrierStopB", "CarrierRoute");
+        using (var rfcjDoc = JsonDocument.Parse("""{"StarSystem":"CarrierStopA"}"""))
+        {
+            regStack.Hub.Publish(new GameJournalEvent("CarrierJump", DateTimeOffset.UtcNow, rfcjDoc.RootElement.Clone(), IsHistorical: false));
+        }
+        Assert(regFeeder.Current.CompletedCount >= 1 && regFeeder.Current.NextSystemName == "CarrierStopB",
+            $"RouteFeederService must advance on CarrierJump (completed={regFeeder.Current.CompletedCount}, next='{regFeeder.Current.NextSystemName}').");
+
+        // 10f. BuckyballTimerService preserves monotonic elapsed timestamp when Died is older than FSDJump
+        string buckyP3Dir = Path.Combine(b5RegScope.Path, "bucky-p3");
+        Directory.CreateDirectory(buckyP3Dir);
+        using var buckyP3 = new BuckyballTimerService(buckyP3Dir, regStack.Watcher, regStack.Hub, () => "en-GB");
+        DateTimeOffset bT0 = new(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        using (var uDoc = JsonDocument.Parse("{}"))
+            regStack.Hub.Publish(new GameJournalEvent("Undocked", bT0, uDoc.RootElement.Clone(), IsHistorical: false));
+        using (var jDoc = JsonDocument.Parse("""{"StarSystem":"Jump1","StarClass":"G"}"""))
+            regStack.Hub.Publish(new GameJournalEvent("FSDJump", bT0.AddSeconds(45), jDoc.RootElement.Clone(), IsHistorical: false));
+        using (var dDoc = JsonDocument.Parse("{}"))
+            regStack.Hub.Publish(new GameJournalEvent("Died", bT0.AddSeconds(10), dDoc.RootElement.Clone(), IsHistorical: false));
+        var buckySnapP3 = buckyP3.GetSnapshot(nowOverride: bT0.AddSeconds(50));
+        Assert(!buckySnapP3.IsRunActive && buckySnapP3.ElapsedRunSeconds >= 45.0,
+            $"BuckyballTimerService must keep monotonic elapsed seconds on out-of-order Died (elapsed={buckySnapP3.ElapsedRunSeconds}).");
+    }
+
+    private sealed class B5CapturingDiscoveryCardRenderer : IDiscoveryCardRenderer
+    {
+        public DiscoveryCardOverlayData? LastOverlay { get; private set; }
+
+        public bool RenderDiscoveryCard(
+            string sourceImagePath,
+            string outputPngPath,
+            DiscoveryCardOverlayData overlay,
+            out string errorMessage)
+        {
+            LastOverlay = overlay;
+            File.WriteAllBytes(outputPngPath, [0x89, 0x50, 0x4E, 0x47, 0x01]);
+            errorMessage = "";
+            return true;
+        }
     }
 
     private sealed class B5ThrowingDiscoveryCardRenderer : IDiscoveryCardRenderer
@@ -1178,22 +1305,6 @@ internal static partial class Program
             out string errorMessage)
         {
             throw new InvalidOperationException("Render boom");
-        }
-    }
-
-    private sealed class B5StubScreenshotConverter : IScreenshotImageConverter
-    {
-        public bool ConvertBmp(
-            string sourceBmpPath,
-            string targetPath,
-            string format,
-            int jpegQuality,
-            ScreenshotMetadata metadata,
-            out string errorMessage)
-        {
-            File.WriteAllBytes(targetPath, [0x89, 0x50, 0x4E, 0x47, 0x01]);
-            errorMessage = "";
-            return true;
         }
     }
 }

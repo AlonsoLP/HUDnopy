@@ -1,5 +1,7 @@
 # Exploration, 2D Orbital Map & Exobiology
 
+**Contents:** [2D Map, Orrery & 3D Route](#interactive-2d-orbital-system-map-concentric-orrery--3d-route-projector-navigation--exploration) · [Exobiology Radar & 21 Genera](#2d-exobiology-sample-radar-navigation--surface) · [Anomaly & HGE Predictor](#automatic-anomaly--g5-hge-predictors-explorationanomalyengine-expanomalypredictor) · [Surface Tactical Sites](#offline-surface-tactical-site-schematics-8-layouts) · [Glide, Codex, Lore & Discovery Cards](#planetary-glide-helper-route-feeder-exobiology-visual-guide-logbook--screenshots) · [Cartographics Formulas](#universal-cartographics-payout-formulas-explorationvalueestimator)
+
 HUDnopy combines live local FSS/DSS Journal scans with opt-in **Spansh** and **EDSM** system data inside an interactive 2D system visualizer, a heading-up Exobiology diversity radar, and precision payout estimators.
 
 ---
@@ -8,7 +10,7 @@ HUDnopy combines live local FSS/DSS Journal scans with opt-in **Spansh** and **E
 
 - **Schematic Mode, Concentric Orrery 2D & 7 Filter Chips (`SystemMapLayoutBuilder` + `SystemMap2DControl`):** Switch seamlessly between the hierarchical orbital tree layout and a concentric distance-scaled **2D Orrery** with **7 live body filter chips** (`All`, `Bio`, `Geo`, `TF`, `Pristine`, `Stations`, `High-G`) and semantic node badges (`GEO`, `TF`, `PRIS`, `💎`, `🧬`).
 - **Interactive 3D Route & Star Environment Projector (`RouteStarMapControl` / `#webRouteStarMapCanvas`):** Zero-dependency rotatable X/Y/Z projection of `NavRoute.json` or synced **Spansh** routes showing KGBFOAM/Neutron/Dry-streak indicators, your recent visited trail, and nearest **DSSA** Fleet Carriers.
-- **Procedural Boxel Survey (`BoxelSurveyService`):** Decodes procedural system mass codes **`a–h`** (`10` to `1,280 Ly` boxel cubes: `a=10, b=20, c=40, d=80, e=160, f=320, g=640, h=1280`), profiles expected stellar/bio yields, tracks Helium-rich gas giants (`>= 29% He`), scans local Journal logs (`60` default, `1–150` max files), copies next sequential candidates, and supports opt-in **Spansh** unvisited existence checks (`POST /api/exploration/boxel-check`).
+- **Procedural Boxel Survey (`BoxelSurveyService`):** Decodes procedural system mass codes **`a–h`** (`10` to `1,280 Ly` boxel cubes: `a=10, b=20, c=40, d=80, e=160, f=320, g=640, h=1280`), profiles expected stellar/bio yields, tracks Helium-rich gas giants (`>= 29% He`), scans local Journal logs **and archived monthly `.zip` journals transparently** (`60` default, `1–150` max files), copies next sequential candidates, and supports opt-in **Spansh** unvisited existence checks (`POST /api/exploration/boxel-check`).
 - **True Orbital Tree Layout:**
   - Renders root stars, **pure companion letter stars** (e.g., *Sirius B*), binary star parent brackets, planets, moons, and **L-shaped nested sub-moons** directly from Elite Dangerous `Scan` `Parents` chains.
   - Handles multi-word systems cleanly (accurate boundary prefix stripping so `HIP 366010` never mangles), protects against cyclic parent chains, sorts siblings deterministically by `BodyID`, and unifies Local Journal + Spansh + EDSM bodies **without duplicates**.
@@ -28,6 +30,9 @@ The **2D Exobiology Sample Radar** (`ExobiologyRadarControl` on Desktop & SVG ra
 ### Complete Exobiology Genus Catalog (`ExobiologyPredictor` — 21 Genera)
 
 Base payouts shown in **Credits (`CR`)**; **First Footfall** multiplies payouts by **`×5`** (`!WasFootfalled`, with fallback `!WasDiscovered || !WasMapped` when `WasFootfalled` is omitted):
+
+> [!TIP]
+> **First Footfall Bonus & `+15 m` Hysteresis:** Undiscovered atmospheric planets with *Stratum Tectonicas* pay **`95.05M CR`** (`×5` First Footfall). HUDnopy enforces a **`+15 m` clearance hysteresis band** (`exobio-radius-reentry`) so stepping back inside a cleared diversity radius warns you before scanning.
 
 #### 15 Odyssey Atmospheric Genera (`100 m – 1000 m`)
 *(Gated on planetary atmosphere presence before pre-DSS heuristic prediction)*
@@ -85,7 +90,7 @@ HUDnopy embeds an offline tactical site library (`SurfaceSiteTacticalCatalog` / 
 
 - **Exobiology Visual Guide (`ExobiologyVisualGuideCatalog`) & `+15 m` Re-Entry Hysteresis:** Displays original GPL-3.0 vector silhouettes and 6-language habitat recognition tips for all **15 Odyssey genera** (`ExoGuidePanel` / `#webExoGuidePanel`). `AlertService` applies a **`+15 m` clearance hysteresis band** (`exobio-radius-reentry`) so stepping back inside a cleared diversity radius warns you before scanning.
 - **Planetary Glide Helper (`PlanetaryNavigationAssistService`, `/api/surface/*`):** Smooths velocity (`EMA alpha = 0.45`) to classify **Supercruise approach (`25–500 km`)** angles (`> 54°` Too Steep · `24°–50°` Optimal Glideslope · `< 18°` Shallow) and **Final descent (`5–2,500 m`)** sink rate (`< -45 m/s` GPWS Sink Rate), announces voice milestones (`50 km`, `10 km`, `2 km`, `500 m`, `<= 150 m` Arrival) with subtle NAudio instrument glide tones (`EnableGlideHelperAudio`), and responds to `navigate to <lat>, <lon>`, `clear surface target`, and `glide status`.
-- **Persistent Route Feeder (`RouteFeederService`, `/api/route-feeder/*`):** Imports plain-text lists or **Spansh CSV** exports (up to **`2,000` waypoints** / `2 MiB` upload), advances automatically on `FSDJump`/`Location`, auto-copies the next waypoint (`RouteFeederAutoCopy`), announces hops via TTS (`RouteFeederVoiceAnnounce`), and supports `StepNext` / `StepPrevious` plus voice `next route system`.
+- **Persistent Route Feeder (`RouteFeederService`, `/api/route-feeder/*`):** Imports plain-text lists or **Spansh CSV** exports (up to **`2,000` waypoints** / `1.4 MB` client import, `2 MiB` server upload), advances automatically on `FSDJump`, `Location`, **and `CarrierJump`**, auto-copies the next waypoint (`RouteFeederAutoCopy`), announces hops via TTS (`RouteFeederVoiceAnnounce`), and supports `StepNext` / `StepPrevious` plus voice `next route system`.
 - **Opt-In Screenshot Manager (`ScreenshotManagerService`, `ExpPathsScreenshots`):** Watches Journal `Screenshot` events with immediate path-traversal rejection and high-res BMP stabilization retries; converts `.bmp` → **`.png` or `.jpg`** (`50–100` quality, default `92`) using filename templates (`{date}`, `{system}`, `{body}`, `{lat}`, `{lon}`), system subfolders, embedded EXIF/metadata, optional verified-only BMP cleanup, and opt-in **Discord webhook upload** (`8 MiB` cap), synced across Desktop & Web tables (last 20 captures).
 - **Commander Logbook (`CommanderLogbookService`, `/api/logbook/*`) & Voice-to-Pin Field Notes (`FieldNotesService`, `/api/field-notes*`):** Summarizes `session`, `7d`, `30d`, or `expedition` milestones into Markdown & Inara BBCode (zero-LLM template or single-turn COVAS AI narrative, `[[ACTION:LOGBOOK_GENERATE|...]]`, capped at `50` entries / `8 MiB`), while Field Notes pins System/Body/Lat/Lon notes cleanly via `save note: <text>` (bypassing word/connector caps) and `list field notes`.
 - **Astrophotography Orbital Alignment & Eclipse Detector (`AstrophotographyService`):** Uses Keplerian `MeanAnomaly` propagation from `Scan` events to forecast imminent sibling-moon eclipses/transits, close orbital approaches, and well-lit landable ringed-planet vistas across Desktop `NavigationView` and Web HUD (`#webAstrophotographyCard`).
@@ -112,3 +117,7 @@ HUDnopy computes accurate scan + DSS mapping payouts matching Frontier's live cu
 - **DSS Mapping Multipliers & Floor Ordering:**
   - *First Discovery + First Mapped:* `×3.699622554` · *First Mapped only:* `×8.0956` · *Already Mapped:* `×3.3333333333` · *Efficiency Target Bonus:* `×1.25`.
   - Applies the **minimum `500 CR` body value floor** strictly *after* mapping/efficiency multipliers and *before* the **First Discovery** multiplier (**`×2.6`** for planets, **`×1.5`** for stars — matching live in-game Universal Cartographics payouts).
+
+---
+
+[← Flight, Combat & Docking](Flight-Combat-and-Docking.md) | [🏠 Wiki Home](Home.md) | [Operations, Inventory & Fleet Carrier →](Operations-Inventory-and-Carrier.md)

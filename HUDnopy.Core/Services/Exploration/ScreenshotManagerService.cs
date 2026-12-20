@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/ScreenshotManagerService.cs
+// File:        HUDnopy.Core/Services/Exploration/ScreenshotManagerService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -122,23 +122,30 @@ public sealed class ScreenshotManagerService : IDisposable
         string srcFolder;
         string outFolder;
         bool cfgEnableDiscord;
+        bool hideLoc;
+        bool hideCmdr;
         lock (ConfigService.StateSyncRoot)
         {
             srcFolder = _configService.Current.ScreenshotSourceFolder;
             outFolder = _configService.Current.ScreenshotOutputFolder;
             cfgEnableDiscord = _configService.Current.EnableDiscord;
+            var privacy = StreamerPrivacyService.CaptureSettings(_configService.Current);
+            bool privacyDesktop = StreamerPrivacyService.ShouldRedact(privacy, "desktop");
+            hideLoc = hideSensitiveInfo || (privacyDesktop && privacy.HideLocation);
+            hideCmdr = hideSensitiveInfo || (privacyDesktop && privacy.HideTargetsAndCmdr);
         }
+        bool effectiveHidden = hideLoc || hideCmdr;
 
         string source = await Task.Run(() => ResolveSourceImageForDiscoveryCard(sourceImagePath, outFolder, srcFolder), ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(source) || !File.Exists(source))
             return new DiscoveryCardResult(false, "", "", "No source screenshot found yet.", now);
 
         ShipState state = _fileWatcher.State;
-        string sys = hideSensitiveInfo ? StreamerPrivacyService.RedactedTag : (string.IsNullOrWhiteSpace(state.CurrentSystem) ? "---" : state.CurrentSystem.Trim());
-        string body = hideSensitiveInfo ? StreamerPrivacyService.RedactedTag : (string.IsNullOrWhiteSpace(state.BodyName) ? "" : state.BodyName.Trim());
-        string cmdr = hideSensitiveInfo ? StreamerPrivacyService.RedactedTag : (string.IsNullOrWhiteSpace(state.CommanderName) ? "CMDR" : state.CommanderName.Trim());
+        string sys = hideLoc ? StreamerPrivacyService.RedactedTag : (string.IsNullOrWhiteSpace(state.CurrentSystem) ? "---" : state.CurrentSystem.Trim());
+        string body = hideLoc ? StreamerPrivacyService.RedactedTag : (string.IsNullOrWhiteSpace(state.BodyName) ? "" : state.BodyName.Trim());
+        string cmdr = hideCmdr ? StreamerPrivacyService.RedactedTag : (string.IsNullOrWhiteSpace(state.CommanderName) ? "CMDR" : state.CommanderName.Trim());
         string shipTypeTrim = (state.ShipType ?? "").Trim();
-        string ship = hideSensitiveInfo
+        string ship = hideCmdr
             ? StreamerPrivacyService.RedactedTag
             : (!string.IsNullOrWhiteSpace(state.ShipName) && !string.IsNullOrWhiteSpace(shipTypeTrim)
                 ? $"{state.ShipName.Trim()} ({shipTypeTrim})"
@@ -146,7 +153,7 @@ public sealed class ScreenshotManagerService : IDisposable
         double? rawGrav = state.ApproachBodyGravityG ?? state.Gravity;
         double? gravityG = rawGrav is double rg && double.IsFinite(rg) && rg > 0 ? rg : null;
         double? distSol = null;
-        if (!hideSensitiveInfo &&
+        if (!hideLoc &&
             state.StarPos is { Length: >= 3 } &&
             double.IsFinite(state.StarPos[0]) &&
             double.IsFinite(state.StarPos[1]) &&
@@ -159,7 +166,7 @@ public sealed class ScreenshotManagerService : IDisposable
             if (double.IsFinite(rawDist))
                 distSol = Math.Round(rawDist, 1);
         }
-        var matchedBody = !string.IsNullOrWhiteSpace(body)
+        var matchedBody = !hideLoc && !string.IsNullOrWhiteSpace(body)
             ? state.ExplorationBodies.FirstOrDefault(b => string.Equals(b.BodyName, body, StringComparison.OrdinalIgnoreCase))
             : null;
         string? bodyClass = matchedBody is null
@@ -181,7 +188,7 @@ public sealed class ScreenshotManagerService : IDisposable
             return new DiscoveryCardResult(false, "", "", $"Failed creating output directory: {ex.Message}", now);
         }
 
-        string safeSys = SanitizePathSegment(sys == StreamerPrivacyService.RedactedTag ? "REDACTED" : sys, 32);
+        string safeSys = SanitizePathSegment(hideLoc ? "REDACTED" : sys, 32);
         string cardPath = ResolveUniqueTargetPath(cardsDir, $"HUDnopy_Discovery_{now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture)}_{safeSys}", ".png");
 
         var overlay = new DiscoveryCardOverlayData(sys, body, bodyClass, gravityG, distSol, species, cmdr, ship, accentHex, now);
@@ -220,7 +227,7 @@ public sealed class ScreenshotManagerService : IDisposable
         lock (_historyLock)
         {
             _lastDiscoveryCardPath = cardPath;
-            _lastDiscoveryCardHiddenSensitive = hideSensitiveInfo;
+            _lastDiscoveryCardHiddenSensitive = effectiveHidden;
             _hasLatestDiscoveryCard = true;
         }
 
@@ -395,6 +402,9 @@ public sealed class ScreenshotManagerService : IDisposable
         DateTimeOffset timestampUtc,
         CancellationToken ct = default)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, null, "Screenshot manager disposed.");
+
         bool enabled;
         string cfgSourceFolder;
         string cfgOutputFolder;

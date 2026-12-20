@@ -448,7 +448,7 @@
                           Foreground="{DynamicResource HudTextBrush}"
                           BorderBrush="{DynamicResource HudBorderBrush}"
                           GridLinesVisibility="Horizontal"
-                          HorizontalGridLinesBrush="#18FFFFFF"
+                          HorizontalGridLinesBrush="{DynamicResource HudBorderBrush}"
                           HeadersVisibility="Column"
                           ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}">
                     <DataGrid.Resources>
@@ -672,7 +672,7 @@
                                     <DockPanel>
                                         <Viewbox Width="44" Height="44" DockPanel.Dock="Left" Margin="0,0,10,0" VerticalAlignment="Center">
                                             <Canvas Width="64" Height="64">
-                                                <Path x:Name="ExoGuideSvgPath" Stroke="{DynamicResource HudAccentBrush}" StrokeThickness="2.4" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="#18FF7100" />
+                                                <Path x:Name="ExoGuideSvgPath" Stroke="{DynamicResource HudAccentBrush}" StrokeThickness="2.4" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="{DynamicResource HudAccentDimBrush}" />
                                             </Canvas>
                                         </Viewbox>
                                         <StackPanel VerticalAlignment="Center">

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow/MainWindow.SettingsAndAlerts.cs
+// File:        HUDnopy.Desktop/UI/MainWindow/MainWindow.SettingsAndAlerts.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -1695,9 +1695,12 @@ public partial class MainWindow
             if (!journalChanged && !bindingsChanged)
                 return;
 
-            _configService.Current.JournalFolderPath = journalFolder;
-            _configService.Current.BindingsFolderPath = bindingsFolder;
-            _configService.Current.SelectedBindsFile = selectedBindsFile;
+            lock (ConfigService.StateSyncRoot)
+            {
+                _configService.Current.JournalFolderPath = journalFolder;
+                _configService.Current.BindingsFolderPath = bindingsFolder;
+                _configService.Current.SelectedBindsFile = selectedBindsFile;
+            }
             if (!TrySaveConfig("Game Paths"))
                 return;
             _displayedBindsFile = null;
@@ -2246,6 +2249,8 @@ public partial class MainWindow
                     RenderCockpitSystemCards(GetDesktopSanitizedState());
                     _bindingsService.ReloadBindings();
                     _headTracking.ConfigureFromConfig();
+                    _wingSync.ConfigureFromConfig();
+                    RegisterGlobalPttHotkey();
                     RefreshTacticalEncountersUi();
                     RefreshSessionLedgerUi();
                     RefreshLogbookEntriesUi();
@@ -2517,16 +2522,21 @@ public partial class MainWindow
     internal void BtnTestHardwareUdp_Click(object sender, RoutedEventArgs e)
     {
         bool ok = _hardwareBridge.SendTestPacket();
-        RefreshHardwareStatusUi(GetDesktopSanitizedState());
+        RefreshHardwareStatusUi(GetDesktopSanitizedState(), force: true);
         SetStatusBarMessage(ok ? "📡 Sent UDP LED test packet." : "⚠ Invalid local/LAN UDP host.");
     }
 
-    internal void RefreshHardwareStatusUi(ShipState s)
+    internal void RefreshHardwareStatusUi(ShipState s, bool force = false)
     {
-        if (_settingsView?.TxtHardwareLedStatus is not { } st || _configService is null)
+        if (_settingsView is not { } sv || (!force && !sv.IsVisible) || sv.TxtHardwareLedStatus is not { } st || _configService is null)
             return;
-        var led = HardwareTelemetrySnapshotBuilder.ResolveLedState(s, _configService.Current.ThemeAccentHex);
-        st.Text = $"LED: {led.Hex} ({led.Pattern} · {led.Reason}) · UDP packets: {_hardwareBridge.PacketsSent}";
+        string accentHex;
+        lock (ConfigService.StateSyncRoot)
+            accentHex = _configService.Current.ThemeAccentHex;
+        var led = HardwareTelemetrySnapshotBuilder.ResolveLedState(s, accentHex);
+        string text = $"LED: {led.Hex} ({led.Pattern} · {led.Reason}) · UDP packets: {_hardwareBridge.PacketsSent}";
+        if (!string.Equals(st.Text, text, StringComparison.Ordinal))
+            st.Text = text;
     }
 
     internal void CmbColorAccessibilityMode_SelectionChanged(object sender, SelectionChangedEventArgs e)

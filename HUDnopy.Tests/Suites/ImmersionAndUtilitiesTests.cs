@@ -709,7 +709,7 @@ internal static partial class Program
                    Volatile.Read(ref externalUploadCalls) == 0,
                 $"Offline replay must update ShipState to Beagle Point, exit IsReplayMode, and make 0 external uploads (calls={externalUploadCalls}).");
 
-            // 3b. Bloque 1 FlightRecorder hardening: idle PauseReplay guard, IsReplay tag, and BoundedReadStream zip-bomb guard
+            // 3b. Block 1 FlightRecorder hardening: idle PauseReplay guard, IsReplay tag, and BoundedReadStream zip-bomb guard
             recorder.PauseReplay();
             Assert(!recorder.GetStatus().IsPaused, "PauseReplay when idle must be ignored.");
 
@@ -743,7 +743,7 @@ internal static partial class Program
             var bombRes = await recorder.StartReplayAsync(bombRec);
             Assert(!bombRes.Success, "StartReplayAsync must reject oversized single-line decompressed streams without allocating full line.");
 
-            // 3c. Bloque 2 FlightRecorder & InjectReplayFrame: batched Journal flush during replay + non-object JSON guard + superseding replay preserves IsReplayMode
+            // 3c. Block 2 FlightRecorder & InjectReplayFrame: batched Journal flush during replay + non-object JSON guard + superseding replay preserves IsReplayMode
             watcher.SetReplayMode(true);
             try
             {
@@ -777,10 +777,10 @@ internal static partial class Program
 
             var s1 = await recorder.StartReplayAsync(slowRec1, speedMultiplier: 1.0);
             Assert(s1.Success && watcher.IsReplayMode, "First replay must enable IsReplayMode.");
-            var s2 = await recorder.StartReplayAsync(slowRec2, speedMultiplier: 5.0);
+            var s2 = await recorder.StartReplayAsync(slowRec2, speedMultiplier: 1.0);
             Assert(s2.Success && watcher.IsReplayMode, "Superseding an active replay must preserve IsReplayMode for the second replay.");
-            await Task.Delay(120);
-            Assert(watcher.IsReplayMode || recorder.GetStatus().ActiveFileName == "supersede-2.hudrec.gz",
+            await Task.Delay(80);
+            Assert(watcher.IsReplayMode && recorder.GetStatus().ActiveFileName == "supersede-2.hudrec.gz",
                 "Cancelled first replay must not clear IsReplayMode while second replay owns the session.");
             recorder.StopReplay();
             Assert(!watcher.IsReplayMode, "StopReplay must exit IsReplayMode cleanly.");

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Telemetry/EliteFileWatcherService.Exploration.cs
+// File:        HUDnopy.Core/Services/Telemetry/EliteFileWatcherService.Exploration.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -30,13 +30,13 @@ public partial class EliteFileWatcherService
     /// </summary>
     public void SyncEdsmSystemBodies(string systemName, string? systemAddress, IReadOnlyList<SpanshBodySummary> bodies)
     {
-        if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(systemName) || bodies.Count == 0)
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _isReplayMode) != 0 || string.IsNullOrWhiteSpace(systemName) || bodies.Count == 0)
             return;
 
         PendingDispatchBatch? batch = null;
         lock (_refreshLock)
         {
-            if (Volatile.Read(ref _disposed) != 0)
+            if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _isReplayMode) != 0)
                 return;
             if (_engine.SyncEdsmSystemBodies(systemName, systemAddress, bodies))
             {
@@ -55,13 +55,13 @@ public partial class EliteFileWatcherService
     /// </summary>
     public void SyncSpanshSystemBodies(SpanshSystemSnapshot? snapshot)
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _isReplayMode) != 0)
             return;
 
         PendingDispatchBatch? batch = null;
         lock (_refreshLock)
         {
-            if (Volatile.Read(ref _disposed) != 0)
+            if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _isReplayMode) != 0)
                 return;
             if (_engine.SyncSpanshSystemBodies(snapshot))
             {

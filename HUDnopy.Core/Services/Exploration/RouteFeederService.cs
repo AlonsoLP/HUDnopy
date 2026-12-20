@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/RouteFeederService.cs
+// File:        HUDnopy.Core/Services/Exploration/RouteFeederService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -655,6 +655,7 @@ public sealed partial class RouteFeederService : IDisposable
         }
 
         if (!string.Equals(ev.EventType, "FSDJump", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(ev.EventType, "CarrierJump", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(ev.EventType, "Location", StringComparison.OrdinalIgnoreCase))
         {
             return;
@@ -662,7 +663,11 @@ public sealed partial class RouteFeederService : IDisposable
 
         string? sys = JsonElementExtensions.GetStr(ev.Data, "StarSystem");
         if (!string.IsNullOrWhiteSpace(sys))
-            AdvanceForSystem(sys, allowVoice: string.Equals(ev.EventType, "FSDJump", StringComparison.OrdinalIgnoreCase));
+        {
+            bool allowVoice = string.Equals(ev.EventType, "FSDJump", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(ev.EventType, "CarrierJump", StringComparison.OrdinalIgnoreCase);
+            AdvanceForSystem(sys, allowVoice: allowVoice);
+        }
     }
 
     private RouteFeederSnapshot BuildSnapshotLocked(bool autoCopy, bool voiceAnnounce)

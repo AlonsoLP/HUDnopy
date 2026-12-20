@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Operations/Trade/SmugglingAndRareGoodsService.cs
+// File:        HUDnopy.Core/Services/Operations/Trade/SmugglingAndRareGoodsService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -543,7 +543,7 @@ public sealed class SmugglingAndRareGoodsService : ICommanderScopedService, IDis
 
                         if (existing is not null)
                         {
-                            long nextQty = existing.Quantity + count;
+                            long nextQty = (long)existing.Quantity + count;
                             decimal totalCost = ((decimal)existing.UnitBuyPrice * existing.Quantity) + ((decimal)buyPrice * count);
                             existing.Quantity = (int)Math.Min(int.MaxValue, nextQty);
                             existing.UnitBuyPrice = existing.Quantity > 0

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/AlertSpeechService.cs
+// File:        HUDnopy.Core/Audio/AlertSpeechService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -31,7 +31,8 @@ public sealed class AlertSpeechService : IDisposable
     private SpeechRequest? _currentRequest;
     private bool _workerRunning;
     private bool _lastNotifiedSpeaking;
-    private volatile bool _disposed;
+    private int _disposed;
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
     private volatile HashSet<string>? _installedVoicesCache;
 
     private sealed class SpeechRequest(
@@ -276,7 +277,7 @@ public sealed class AlertSpeechService : IDisposable
 
     public void SpeakTest()
     {
-        if (_disposed)
+        if (IsDisposed)
             return;
         string language;
         lock (ConfigService.StateSyncRoot)
@@ -293,7 +294,7 @@ public sealed class AlertSpeechService : IDisposable
     public void SpeakPreview(AlertDefinition definition)
     {
         ArgumentNullException.ThrowIfNull(definition);
-        if (_disposed)
+        if (IsDisposed)
             return;
         string text;
         lock (ConfigService.StateSyncRoot)
@@ -312,7 +313,7 @@ public sealed class AlertSpeechService : IDisposable
 
     public void SpeakCustomText(string text, string? dspModeOverride = null, string? piperVoiceIdOverride = null)
     {
-        if (_disposed || string.IsNullOrWhiteSpace(text))
+        if (IsDisposed || string.IsNullOrWhiteSpace(text))
             return;
         EnqueueSpeech(new SpeechRequest(
             text.Trim(),
@@ -331,7 +332,7 @@ public sealed class AlertSpeechService : IDisposable
     /// </summary>
     public void SpeakStreamSentence(string text, bool interruptPrevious, string? dspModeOverride = null, string? piperVoiceIdOverride = null)
     {
-        if (_disposed || string.IsNullOrWhiteSpace(text))
+        if (IsDisposed || string.IsNullOrWhiteSpace(text))
             return;
         EnqueueSpeech(new SpeechRequest(
             text.Trim(),
@@ -479,9 +480,8 @@ public sealed class AlertSpeechService : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
-        _disposed = true;
         _alertService.AlertTriggered -= OnAlertTriggered;
         _alertService.AlertsChanged -= OnAlertsChanged;
         StopSpeaking();
@@ -547,7 +547,7 @@ public sealed class AlertSpeechService : IDisposable
         float voiceGainCheck;
         lock (ConfigService.StateSyncRoot)
             voiceGainCheck = AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "voice");
-        if (_disposed || voiceGainCheck <= 0.001f)
+        if (IsDisposed || voiceGainCheck <= 0.001f)
         {
             request.Dispose();
             return;
@@ -561,7 +561,7 @@ public sealed class AlertSpeechService : IDisposable
 
         lock (_queueLock)
         {
-            if (_disposed)
+            if (IsDisposed)
             {
                 rejectedDisposed = true;
             }
@@ -651,7 +651,7 @@ public sealed class AlertSpeechService : IDisposable
                 }
             }
 
-            if (!_disposed && !_workerRunning)
+            if (!IsDisposed && !_workerRunning)
             {
                 _workerRunning = true;
                 startWorker = true;
@@ -691,7 +691,7 @@ public sealed class AlertSpeechService : IDisposable
         try
         {
             NotifySpeakingState();
-            while (!_disposed)
+            while (!IsDisposed)
             {
                 SpeechRequest? next = null;
                 List<SpeechRequest>? expired = null;
@@ -743,7 +743,7 @@ public sealed class AlertSpeechService : IDisposable
             lock (_queueLock)
             {
                 _currentRequest = null;
-                if (!_disposed && _pendingRequests.Count > 0)
+                if (!IsDisposed && _pendingRequests.Count > 0)
                     restart = true;
                 else
                     _workerRunning = false;
@@ -758,7 +758,7 @@ public sealed class AlertSpeechService : IDisposable
 
     private void TryPreSynthesizeNextQueued()
     {
-        if (_disposed)
+        if (IsDisposed)
             return;
 
         string speechEngine;
@@ -853,7 +853,7 @@ public sealed class AlertSpeechService : IDisposable
 
     private async Task SpeakSingleAsync(SpeechRequest request)
     {
-        if (_disposed || request.IsCancellationRequested)
+        if (IsDisposed || request.IsCancellationRequested)
             return;
 
         float initialGain;
@@ -982,7 +982,7 @@ public sealed class AlertSpeechService : IDisposable
                 }
             }
 
-            if (request.IsCancellationRequested || _disposed || audioStream is null || audioStream.Length <= 44)
+            if (request.IsCancellationRequested || IsDisposed || audioStream is null || audioStream.Length <= 44)
                 return;
 
             audioStream.Position = 0;
@@ -1029,7 +1029,7 @@ public sealed class AlertSpeechService : IDisposable
             {
                 lock (playGate)
                 {
-                    if (playCancelled || request.IsCancellationRequested || _disposed)
+                    if (playCancelled || request.IsCancellationRequested || IsDisposed)
                         return;
                     playStarted = true;
                     output.Play();

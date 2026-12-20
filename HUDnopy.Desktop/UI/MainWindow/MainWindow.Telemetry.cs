@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow/MainWindow.Telemetry.cs
+// File:        HUDnopy.Desktop/UI/MainWindow/MainWindow.Telemetry.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -937,6 +937,15 @@ public partial class MainWindow
     internal async void BtnFetchEdsmIntel_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("EDSM Intel", async () =>
         {
+            if (GetDesktopPrivacyFlags().HideLocation)
+            {
+                if (ViewNavigation.TxtEdsmSystemIntel is not null)
+                {
+                    ViewNavigation.TxtEdsmSystemIntel.Text = StreamerPrivacyService.RedactedTag;
+                    ViewNavigation.TxtEdsmSystemIntel.Visibility = Visibility.Visible;
+                }
+                return;
+            }
             string sys = _fileWatcher.State.CurrentSystem;
             if (string.IsNullOrWhiteSpace(sys) || string.Equals(sys.Trim(), "---", StringComparison.Ordinal))
                 return;
@@ -967,6 +976,13 @@ public partial class MainWindow
             return;
         if (!string.Equals(intel.SystemName, _fileWatcher.State.CurrentSystem, StringComparison.OrdinalIgnoreCase))
             return;
+
+        if (GetDesktopPrivacyFlags().HideLocation)
+        {
+            ViewNavigation.TxtEdsmSystemIntel.Text = "";
+            ViewNavigation.TxtEdsmSystemIntel.Visibility = Visibility.Collapsed;
+            return;
+        }
 
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
         var culture = UiCulture;
@@ -1168,30 +1184,7 @@ public partial class MainWindow
 
                 _viewingHistoricalJournal = true;
                 _lastHistoricalJournalEntries = entries;
-                var privacy = GetDesktopPrivacyFlags();
-                var rawState = _fileWatcher.State;
-                bool redactHist = privacy.Active && (privacy.HideLocation || privacy.HideTargetsAndCmdr || privacy.HideCarrier || privacy.HideCredits);
-                var presented = entries.Select(entry =>
-                {
-                    if (!redactHist)
-                        return JournalTranslations.Present(entry, _uiLanguage);
-
-                    var item = entry.Snapshot();
-                    item.Summary = _streamerPrivacy.RedactFreeText(item.Summary, rawState, "desktop");
-                    if (item.SummaryArguments.Length > 0)
-                    {
-                        var argsCopy = new object?[item.SummaryArguments.Length];
-                        for (int idx = 0; idx < item.SummaryArguments.Length; idx++)
-                        {
-                            argsCopy[idx] = item.SummaryArguments[idx] is string strArg
-                                ? _streamerPrivacy.RedactFreeText(strArg, rawState, "desktop")
-                                : item.SummaryArguments[idx];
-                        }
-                        item.SummaryArguments = argsCopy;
-                    }
-                    return JournalTranslations.Present(item, _uiLanguage);
-                }).ToList();
-                ViewActivity.GridJournal.ItemsSource = presented;
+                RefreshHistoricalJournalPrivacyUi();
             }
             finally
             {
@@ -1199,6 +1192,36 @@ public partial class MainWindow
                     ViewActivity.CmbJournalHistoryFiles.IsEnabled = true;
             }
         });
+
+    private void RefreshHistoricalJournalPrivacyUi()
+    {
+        if (!_viewingHistoricalJournal || _lastHistoricalJournalEntries is null || ViewActivity.GridJournal is null)
+            return;
+        var privacy = GetDesktopPrivacyFlags();
+        var rawState = _fileWatcher.State;
+        bool redactHist = privacy.Active && (privacy.HideLocation || privacy.HideTargetsAndCmdr || privacy.HideCarrier || privacy.HideCredits);
+        var presented = _lastHistoricalJournalEntries.Select(entry =>
+        {
+            if (!redactHist)
+                return JournalTranslations.Present(entry, _uiLanguage);
+
+            var item = entry.Snapshot();
+            item.Summary = _streamerPrivacy.RedactFreeText(item.Summary, rawState, "desktop");
+            if (item.SummaryArguments.Length > 0)
+            {
+                var argsCopy = new object?[item.SummaryArguments.Length];
+                for (int idx = 0; idx < item.SummaryArguments.Length; idx++)
+                {
+                    argsCopy[idx] = item.SummaryArguments[idx] is string strArg
+                        ? _streamerPrivacy.RedactFreeText(strArg, rawState, "desktop")
+                        : item.SummaryArguments[idx];
+                }
+                item.SummaryArguments = argsCopy;
+            }
+            return JournalTranslations.Present(item, _uiLanguage);
+        }).ToList();
+        ViewActivity.GridJournal.ItemsSource = presented;
+    }
 
     internal void BtnExportJournalCsv_Click(object sender, RoutedEventArgs e)
     {
@@ -1455,8 +1478,17 @@ public partial class MainWindow
                            !string.Equals(state.CurrentSystem.Trim(), "---", StringComparison.Ordinal);
         if (ViewNavigation.TxtSystemNote is not null)
         {
-            _lastSystemNoteLoaded = state.CurrentSystem ?? "";
-            ViewNavigation.TxtSystemNote.Text = validSystem ? (state.CurrentSystemNote ?? "") : "";
+            bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
+            if (hideLocation)
+            {
+                _lastSystemNoteLoaded = "";
+                ViewNavigation.TxtSystemNote.Text = "";
+            }
+            else
+            {
+                _lastSystemNoteLoaded = state.CurrentSystem ?? "";
+                ViewNavigation.TxtSystemNote.Text = validSystem ? (state.CurrentSystemNote ?? "") : "";
+            }
         }
         if (ViewNavigation.TxtEdsmSystemIntel is not null)
         {

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/Platform/WpfDiscoveryCardRenderer.cs
+// File:        HUDnopy.Desktop/UI/Platform/WpfDiscoveryCardRenderer.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -38,7 +38,17 @@ public sealed class WpfDiscoveryCardRenderer : IDiscoveryCardRenderer
 
         bool staOk = false;
         string staErr = "";
-        var staThread = new Thread(() => staOk = RenderCore(sourceImagePath, outputPngPath, overlay, out staErr))
+        var staThread = new Thread(() =>
+        {
+            try
+            {
+                staOk = RenderCore(sourceImagePath, outputPngPath, overlay, out staErr);
+            }
+            finally
+            {
+                System.Windows.Threading.Dispatcher.FromThread(Thread.CurrentThread)?.InvokeShutdown();
+            }
+        })
         {
             IsBackground = true
         };

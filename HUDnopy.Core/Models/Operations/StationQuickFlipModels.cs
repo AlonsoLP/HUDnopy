@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Models/Operations/StationQuickFlipModels.cs
+// File:        HUDnopy.Core/Models/Operations/StationQuickFlipModels.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -33,7 +33,9 @@ public sealed record StationQuickFlipItem(
 
     public string MeanPriceDisplay => $"{MeanPrice.ToString("N0", ShipState.EsCulture)} CR";
 
-    public string DiscountDisplay => string.Create(CultureInfo.InvariantCulture, $"-{DiscountPercent:0.0}% (-{UnitDiscountCredits:N0} CR)");
+    public string DiscountDisplay => double.IsFinite(DiscountPercent)
+        ? string.Create(CultureInfo.InvariantCulture, $"-{DiscountPercent:0.0}% (-{UnitDiscountCredits:N0} CR)")
+        : "—";
 
     public string ProfitDisplay => $"{EstimatedLoadProfitCredits.ToString("N0", ShipState.EsCulture)} CR";
 }

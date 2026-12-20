@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Models/ExplorationModels.cs
+// File:        HUDnopy.Core/Models/Exploration/ExplorationModels.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -9,7 +9,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Text.Json.Serialization;
 
@@ -137,7 +136,9 @@ public class ExplorationBodyItem
     public string MaterialsDisplay => Materials.Count == 0
         ? "---"
         : string.Join(", ", Materials.Select(material =>
-            $"{material.Name} {material.Percent.ToString("0.##", ShipState.EsCulture)}%"));
+            double.IsFinite(material.Percent)
+                ? $"{material.Name} {material.Percent.ToString("0.##", ShipState.EsCulture)}%"
+                : material.Name));
     public string RingsDisplay => Rings.Count == 0
         ? "---"
         : string.Join(", ", Rings.Select(ring => string.IsNullOrWhiteSpace(ring.Name) ? ring.RingClass : ring.Name));
@@ -159,18 +160,20 @@ public class ExplorationBodyItem
     public string AtmosphereCompositionDisplay => AtmosphereComposition.Count == 0
         ? "---"
         : string.Join(", ", AtmosphereComposition.Select(item =>
-            $"{item.Name} {item.Percent.ToString("0.##", ShipState.EsCulture)}%"));
+            double.IsFinite(item.Percent)
+                ? $"{item.Name} {item.Percent.ToString("0.##", ShipState.EsCulture)}%"
+                : item.Name));
     [JsonIgnore]
     public string OrbitalDetailsDisplay
     {
         get
         {
             var sb = new System.Text.StringBuilder(160);
-            if (AgeMillionsOfYears.HasValue) AppendPart(sb, $"Edad: {FormatExplorationNumber(AgeMillionsOfYears)} Ma");
-            if (RotationPeriodSeconds.HasValue) AppendPart(sb, $"Rotación: {FormatExplorationNumber(RotationPeriodSeconds)} s");
-            if (OrbitalPeriodSeconds.HasValue) AppendPart(sb, $"Órbita: {FormatExplorationNumber(OrbitalPeriodSeconds)} s");
-            if (DistanceFromArrivalLs.HasValue) AppendPart(sb, $"Distancia de llegada: {FormatExplorationNumber(DistanceFromArrivalLs)} LS");
-            if (SemiMajorAxisMeters.HasValue) AppendPart(sb, $"Semieje mayor: {FormatExplorationNumber(SemiMajorAxisMeters)} m");
+            if (AgeMillionsOfYears.HasValue && double.IsFinite(AgeMillionsOfYears.Value)) AppendPart(sb, $"Edad: {FormatExplorationNumber(AgeMillionsOfYears)} Ma");
+            if (RotationPeriodSeconds.HasValue && double.IsFinite(RotationPeriodSeconds.Value)) AppendPart(sb, $"Rotación: {FormatExplorationNumber(RotationPeriodSeconds)} s");
+            if (OrbitalPeriodSeconds.HasValue && double.IsFinite(OrbitalPeriodSeconds.Value)) AppendPart(sb, $"Órbita: {FormatExplorationNumber(OrbitalPeriodSeconds)} s");
+            if (DistanceFromArrivalLs.HasValue && double.IsFinite(DistanceFromArrivalLs.Value)) AppendPart(sb, $"Distancia de llegada: {FormatExplorationNumber(DistanceFromArrivalLs)} LS");
+            if (SemiMajorAxisMeters.HasValue && double.IsFinite(SemiMajorAxisMeters.Value)) AppendPart(sb, $"Semieje mayor: {FormatExplorationNumber(SemiMajorAxisMeters)} m");
             if (Eccentricity.HasValue && double.IsFinite(Eccentricity.Value)) AppendPart(sb, $"Excentricidad: {Eccentricity.Value.ToString("0.###", ShipState.EsCulture)}");
             if (OrbitalInclination.HasValue && double.IsFinite(OrbitalInclination.Value)) AppendPart(sb, $"Inclinación: {OrbitalInclination.Value.ToString("0.##", ShipState.EsCulture)}°");
             if (AxialTilt.HasValue && double.IsFinite(AxialTilt.Value)) AppendPart(sb, $"Inclinación axial: {(AxialTilt.Value * (180.0 / Math.PI)).ToString("0.#", ShipState.EsCulture)}°");

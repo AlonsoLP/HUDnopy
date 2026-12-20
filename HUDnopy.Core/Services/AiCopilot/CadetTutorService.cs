@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/AiCopilot/CadetTutorService.cs
+// File:        HUDnopy.Core/Services/AiCopilot/CadetTutorService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -257,7 +257,7 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
             "HeatWarning" => "first-overheat",
             "Interdicted" => "first-interdiction",
             "ShieldState" when hasDataObject && ev.Data.TryGetProperty("ShieldsUp", out var su) && su.ValueKind == JsonValueKind.False => "first-shields-down",
-            "HullDamage" => "first-hull-damage",
+            "HullDamage" when !IsNonMainShipHullDamage(ev.Data) => "first-hull-damage",
             "FSSDiscoveryScan" => "first-fss-scan",
             "SAAScanComplete" => "first-dss-map",
             "DockingGranted" => "first-docking-granted",
@@ -284,6 +284,11 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
         if (milestone is not null)
             TryTriggerMilestone(milestone, ev.Timestamp);
     }
+
+    private static bool IsNonMainShipHullDamage(JsonElement data) =>
+        data.ValueKind == JsonValueKind.Object &&
+        ((data.TryGetProperty("Fighter", out var fighterProp) && fighterProp.ValueKind == JsonValueKind.True) ||
+         (data.TryGetProperty("PlayerPilot", out var pilotProp) && pilotProp.ValueKind == JsonValueKind.False));
 
     private void TryTriggerMilestone(string milestoneId, DateTimeOffset ts)
     {
@@ -533,6 +538,12 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
         try
         {
             if (!File.Exists(path)) return null;
+            const long maxStateFileBytes = 2L * 1024 * 1024;
+            if (new FileInfo(path).Length > maxStateFileBytes)
+            {
+                AppDiagnosticsLogger.Warn("CadetTutor", $"State file '{path}' exceeded 2 MiB safety limit; skipping load.");
+                return null;
+            }
             return JsonSerializer.Deserialize<CadetStateRecord>(File.ReadAllText(path), JsonOptions);
         }
         catch (Exception ex)

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Telemetry/TelemetryStateEngine.cs
+// File:        HUDnopy.Core/Services/Telemetry/TelemetryStateEngine.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -11,7 +11,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
-using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;

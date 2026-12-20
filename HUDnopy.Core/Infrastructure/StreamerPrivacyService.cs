@@ -348,10 +348,52 @@ public sealed class StreamerPrivacyService
 
         if (hideCarrier)
         {
+            string? ownCallsign = source.Carrier?.Callsign?.Trim();
+            string? ownCarrierName = source.Carrier?.Name?.Trim();
+            bool IsCarrierText(string? value) =>
+                !string.IsNullOrWhiteSpace(value) &&
+                (LooksLikeCarrierCallsign(value) ||
+                 (!string.IsNullOrWhiteSpace(ownCallsign) &&
+                  value.Contains(ownCallsign, StringComparison.OrdinalIgnoreCase)) ||
+                 (!string.IsNullOrWhiteSpace(ownCarrierName) &&
+                  ownCarrierName.Length >= 3 &&
+                  value.Contains(ownCarrierName, StringComparison.OrdinalIgnoreCase)));
+
+            if (!hideLocation)
+            {
+                if (IsCarrierText(source.StationName))
+                    masked.StationName = MaskedCallsign;
+                if (IsCarrierText(source.AssignedLandingStation))
+                    masked.AssignedLandingStation = MaskedCallsign;
+                if (IsCarrierText(source.DestinationName))
+                    masked.DestinationName = MaskedCallsign;
+
+                if (source.Market is not null && IsCarrierText(source.Market.StationName))
+                {
+                    var marketCopy = source.Market.Snapshot();
+                    marketCopy.StationName = MaskedCallsign;
+                    masked.Market = marketCopy;
+                }
+                if (source.Outfitting is not null && IsCarrierText(source.Outfitting.StationName))
+                {
+                    var outfittingCopy = source.Outfitting.Snapshot();
+                    outfittingCopy.StationName = MaskedCallsign;
+                    masked.Outfitting = outfittingCopy;
+                }
+                if (source.Shipyard is not null && IsCarrierText(source.Shipyard.StationName))
+                {
+                    var shipyardCopy = source.Shipyard.Snapshot();
+                    shipyardCopy.StationName = MaskedCallsign;
+                    masked.Shipyard = shipyardCopy;
+                }
+            }
+
             if (source.CarrierCargo.Count > 0)
                 masked.CarrierCargo = new List<CarrierCargoItem>();
             if (source.CarrierMarketOrders.Count > 0)
                 masked.CarrierMarketOrders = new List<CarrierMarketOrderItem>();
+            if (source.CarrierMaterials.Count > 0)
+                masked.CarrierMaterials = new List<CarrierMaterialItem>();
         }
         else
         {
@@ -423,9 +465,56 @@ public sealed class StreamerPrivacyService
             masked.ShipRebuyCost = 0;
             masked.CargoValueAtRiskCredits = 0;
             var stats = source.SessionStats.Snapshot();
+            stats.StartCredits = null;
             stats.NetCredits = 0;
             stats.CreditsPerHour = 0;
             masked.SessionStats = stats;
+
+            if (masked.ActiveMissions.Count > 0)
+            {
+                var missions = ReferenceEquals(masked.ActiveMissions, source.ActiveMissions)
+                    ? source.ActiveMissions.ConvertAll(static m => m.Snapshot())
+                    : masked.ActiveMissions;
+                foreach (var m in missions)
+                    m.Reward = null;
+                masked.ActiveMissions = missions;
+            }
+
+            if (masked.StoredShips.Count > 0)
+            {
+                var ships = ReferenceEquals(masked.StoredShips, source.StoredShips)
+                    ? source.StoredShips.ConvertAll(static s => s.Snapshot())
+                    : masked.StoredShips;
+                foreach (var s in ships)
+                    s.Value = 0;
+                masked.StoredShips = ships;
+            }
+
+            if (masked.StoredModules.Count > 0)
+            {
+                var modules = ReferenceEquals(masked.StoredModules, source.StoredModules)
+                    ? source.StoredModules.ConvertAll(static m => m.Snapshot())
+                    : masked.StoredModules;
+                foreach (var m in modules)
+                {
+                    m.BuyPrice = 0;
+                    m.TransferCost = 0;
+                }
+                masked.StoredModules = modules;
+            }
+
+            if (masked.ExplorationBodies.Count > 0)
+            {
+                var bodies = ReferenceEquals(masked.ExplorationBodies, source.ExplorationBodies)
+                    ? source.ExplorationBodies.ConvertAll(static b => b.Snapshot())
+                    : masked.ExplorationBodies;
+                foreach (var b in bodies)
+                {
+                    b.EstimatedCredits = null;
+                    b.EstimatedExobiologyCredits = null;
+                }
+                masked.ExplorationBodies = bodies;
+            }
 
             if (masked.Carrier is not null)
             {

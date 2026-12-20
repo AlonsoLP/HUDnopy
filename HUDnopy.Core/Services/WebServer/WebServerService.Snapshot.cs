@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/WebServer/WebServerService.Snapshot.cs
+// File:        HUDnopy.Core/Services/WebServer/WebServerService.Snapshot.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -749,7 +749,7 @@ public partial class WebServerService
             emergencyRescue = EmergencyRescueService.BuildSnapshot(state, _canopyBreach?.GetSnapshot(privacyHideLocationWeb)),
             canopyBreach = _canopyBreach?.GetSnapshot(privacyHideLocationWeb) ?? CanopyBreachSnapshot.Empty,
             groundCz = _groundCz?.GetSnapshot(privacyHideLocationWeb, privacyHideCreditsWeb) ?? GroundConflictZoneSnapshot.Empty,
-            flightChecklist = _flightChecklist?.Current ?? FlightChecklistSnapshot.Empty,
+            flightChecklist = MaskFlightChecklist(_flightChecklist?.Current ?? FlightChecklistSnapshot.Empty, privacyHideCreditsWeb),
             systemHealth = _systemHealth?.Current ?? ProcessNetworkHealthSnapshot.Empty,
             planetaryNav = privacyHideLocationWeb ? PlanetaryNavigationSnapshot.Empty : (_planetaryNav?.Current ?? PlanetaryNavigationSnapshot.Empty),
             routeFeeder = privacyHideLocationWeb ? RouteFeederSnapshot.Empty : (_routeFeeder?.Current ?? RouteFeederSnapshot.Empty),
@@ -784,7 +784,7 @@ public partial class WebServerService
             pluginWidgets = _declarativePlugins?.GetRenderedWidgets(state),
             activeSpanshRoute = privacyHideLocationWeb ? Array.Empty<SpanshRouteWaypoint>() : Volatile.Read(ref _activeSpanshRoute),
             boxelInfo = privacyHideLocationWeb ? null : BuildBoxelWebView(state),
-            loadoutLinks = GetCachedLoadoutLinks(state.LastLoadoutJson),
+            loadoutLinks = (privacyHideTargetsWeb || privacyHideCreditsWeb) ? null : GetCachedLoadoutLinks(state.LastLoadoutJson),
             engineeringWishlist = wishlistRows,
             galnetArticles = GetCachedGalnetArticles(),
             galpedia = Galpedia is null || privacyHideLocationWeb ? null : new
@@ -1136,10 +1136,12 @@ public partial class WebServerService
             try
             {
                 var currentState = _fileWatcher.State;
+                bool currentHeliumRich = currentState.CurrentBoxelHeliumRich;
+                int currentRecentCount = currentState.RecentVisitedSystems.Count;
                 var visited = BoxelSurveyService.CollectVisitedSystemsInBoxel(journalFolder, targetInfo.BoxelPrefix, currentState);
                 var (candidates, next) = BoxelSurveyService.BuildCandidates(targetInfo, visited, count: 12);
-                object fullView = BuildBoxelViewModel(targetInfo, heliumRich, visited.Count, candidates, next);
-                Volatile.Write(ref _cachedBoxelView, new BoxelViewCache(targetSystem, heliumRich, recentCount, fullView));
+                object fullView = BuildBoxelViewModel(targetInfo, currentHeliumRich, visited.Count, candidates, next);
+                Volatile.Write(ref _cachedBoxelView, new BoxelViewCache(targetSystem, currentHeliumRich, currentRecentCount, fullView));
                 if (Volatile.Read(ref _disposed) == 0 && IsRunning && !_sockets.IsEmpty)
                     OnBroadcastRequested();
             }
@@ -1510,7 +1512,7 @@ public partial class WebServerService
         writer.WriteStartArray("bands");
         int count = Math.Min(bands.Length, 48);
         for (int i = 0; i < count; i++)
-            writer.WriteNumberValue(Math.Clamp((int)Math.Round(bands[i] * 100f), 0, 100));
+            writer.WriteNumberValue(float.IsFinite(bands[i]) ? Math.Clamp((int)Math.Round(bands[i] * 100f), 0, 100) : 0);
         writer.WriteEndArray();
         writer.WriteEndObject();
         writer.Flush();
@@ -1677,6 +1679,30 @@ public partial class WebServerService
         };
     }
 
+    private static FlightChecklistSnapshot MaskFlightChecklist(FlightChecklistSnapshot snap, bool hideCredits)
+    {
+        if (!hideCredits || snap.Items.Count == 0)
+            return snap;
+
+        bool changed = false;
+        var items = new List<FlightChecklistItemSnapshot>(snap.Items.Count);
+        foreach (var item in snap.Items)
+        {
+            if (string.Equals(item.Id, "rebuy_ok", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(item.StatusDetail) &&
+                !string.Equals(item.StatusDetail, "Rebuy pending Loadout", StringComparison.OrdinalIgnoreCase))
+            {
+                items.Add(item with { StatusDetail = StreamerPrivacyService.RedactedTag });
+                changed = true;
+            }
+            else
+            {
+                items.Add(item);
+            }
+        }
+        return changed ? snap with { Items = items } : snap;
+    }
+
     private static AstrophotographySnapshot BuildWebAstrophotographySnapshot(
         ShipState rawState,
         StreamerPrivacyService? privacy,
@@ -1687,14 +1713,21 @@ public partial class WebServerService
         if (!hideLocation || privacy is null || snap.OpportunityCount == 0)
             return snap;
 
+        string maskedTopSummary = snap.Summary;
         var maskedOps = snap.Opportunities
             .Select(o =>
             {
                 string maskedSummary = o.Summary;
                 if (!string.IsNullOrWhiteSpace(o.PrimaryBody))
+                {
                     maskedSummary = maskedSummary.Replace(o.PrimaryBody, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+                    maskedTopSummary = maskedTopSummary.Replace(o.PrimaryBody, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+                }
                 if (!string.IsNullOrWhiteSpace(o.SecondaryBody))
+                {
                     maskedSummary = maskedSummary.Replace(o.SecondaryBody, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+                    maskedTopSummary = maskedTopSummary.Replace(o.SecondaryBody, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+                }
                 return o with
                 {
                     PrimaryBody = StreamerPrivacyService.RedactedTag,
@@ -1706,7 +1739,7 @@ public partial class WebServerService
 
         return snap with
         {
-            Summary = privacy.RedactFreeText(snap.Summary, rawState, "web"),
+            Summary = privacy.RedactFreeText(maskedTopSummary, rawState, "web"),
             Opportunities = maskedOps
         };
     }

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow/MainWindow.DetailInspector.cs
+// File:        HUDnopy.Desktop/UI/MainWindow/MainWindow.DetailInspector.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -968,7 +968,9 @@ public partial class MainWindow
                 string dest = state.NavRoute.Count > 0 ? state.NavRoute[^1].StarSystem : state.JumpTargetSystem;
                 title = string.IsNullOrWhiteSpace(dest) ? module.Value : dest;
                 fields.Add((dp["destination"], string.IsNullOrWhiteSpace(dest) ? "—" : dest));
-                fields.Add((dp["jumpsRemaining"], state.NavRoute.Count > 0 ? Math.Max(0, state.NavRoute.Count - 1).ToString() : "0"));
+                int curRouteIdx = state.NavRoute.FindIndex(static w => w.IsCurrentSystem);
+                int remainingJumps = state.NavRoute.Count > 0 ? Math.Max(0, state.NavRoute.Count - 1 - Math.Max(0, curRouteIdx)) : 0;
+                fields.Add((dp["jumpsRemaining"], remainingJumps.ToString()));
                 if (!string.IsNullOrWhiteSpace(state.JumpTargetSystem))
                     fields.Add((dp["nextJump"], $"{state.JumpTargetSystem} ({state.JumpTargetStarClass})"));
                 if (state.JumpsToNextFuelStar is int fuelJumps)
@@ -981,7 +983,7 @@ public partial class MainWindow
 
             case "hullShield":
                 title = $"{state.ShipName} ({state.ShipType})";
-                fields.Add((dp["hull"], $"{Math.Round(state.HullHealth):0}%"));
+                fields.Add((dp["hull"], $"{state.HullHealth.ToString("0.#", UiCulture)}%"));
                 fields.Add((dp["shields"], state.ShieldsUp ? dp["shieldsUp"] : dp["shieldsDown"]));
                 fields.Add((dp["hardpoints"], state.HardpointsDeployed ? dp["yes"] : dp["no"]));
                 fields.Add((dp["silentRunning"], state.SilentRunning ? dp["yes"] : dp["no"]));
@@ -1082,11 +1084,15 @@ public partial class MainWindow
             return;
         if (sender is not FrameworkElement { Tag: string cardId })
             return;
-        // Do not intercept clicks on nested interactive buttons (e.g. session/galaxy refresh buttons)
+        // Do not intercept clicks on nested interactive buttons, DataGrid rows/headers, or scrollbars
         DependencyObject? src = e.OriginalSource as DependencyObject;
         while (src is not null && !ReferenceEquals(src, sender))
         {
-            if (src is System.Windows.Controls.Primitives.ButtonBase)
+            if (src is System.Windows.Controls.Primitives.ButtonBase
+                or DataGridRow
+                or System.Windows.Controls.Primitives.DataGridColumnHeader
+                or System.Windows.Controls.Primitives.ScrollBar
+                or System.Windows.Controls.Primitives.Thumb)
                 return;
             src = GetParentSafe(src);
         }
@@ -1183,7 +1189,7 @@ public partial class MainWindow
                 title = $"{state.ShipName} ({state.ShipType})";
                 covasKind = "module";
                 double fuelPct = state.FuelMax > 0 ? (state.FuelMain / state.FuelMax) * 100.0 : 0;
-                fields.Add((dp["hull"], $"{Math.Round(state.HullHealth).ToString("0", culture)}%"));
+                fields.Add((dp["hull"], $"{state.HullHealth.ToString("0.#", UiCulture)}%"));
                 fields.Add((dp["shields"], state.ShieldsUp ? dp["shieldsUp"] : dp["shieldsDown"]));
                 fields.Add((dp["mainTank"], $"{state.FuelMain.ToString("F2", culture)} / {state.FuelMax.ToString("F2", culture)} t ({fuelPct.ToString("F1", culture)}%)"));
                 fields.Add((dp["reservoir"], $"{state.FuelReservoir.ToString("F2", culture)} t"));
@@ -1236,7 +1242,9 @@ public partial class MainWindow
                 title = string.IsNullOrWhiteSpace(dest) ? "—" : dest;
                 covasKind = "system";
                 fields.Add((dp["destination"], title));
-                fields.Add((dp["jumpsRemaining"], state.NavRoute.Count > 0 ? Math.Max(0, state.NavRoute.Count - 1).ToString() : "0"));
+                int curCardRouteIdx = state.NavRoute.FindIndex(static w => w.IsCurrentSystem);
+                int cardRemainingJumps = state.NavRoute.Count > 0 ? Math.Max(0, state.NavRoute.Count - 1 - Math.Max(0, curCardRouteIdx)) : 0;
+                fields.Add((dp["jumpsRemaining"], cardRemainingJumps.ToString()));
                 if (!string.IsNullOrWhiteSpace(state.JumpTargetSystem))
                     fields.Add((dp["nextJump"], $"{state.JumpTargetSystem} ({state.JumpTargetStarClass} · {(state.JumpTargetIsScoopable ? dp["scoopable"] : dp["notScoopable"])})"));
                 if (state.JumpsToNextFuelStar is int fj)

@@ -1,5 +1,7 @@
 # Installation & Setup
 
+**Contents:** [Prerequisites](#prerequisites) · [Installing or Running from Source](#installing-or-running-from-source) · [Runtime Files & Storage](#runtime-files--localappdatahudnopy-fallback) · [First-Run Wizard](#first-run-wizard--game-paths) · [Themes & EDHM Import](#appearance-themes--game-hud--edhm-importer) · [Multi-CMDR Isolation](#multi-cmdr-fid-isolation-commanderprofileservice--icommander-scoped-service) · [Auto-Updater & Touch Ergonomics](#holographic-settings--about-1-click-auto-updater--touchscreen-ergonomics)
+
 ---
 
 ## Prerequisites
@@ -16,7 +18,9 @@
 Download from [GitHub Releases](https://github.com/AlonsoLP/HUDnopy/releases/latest):
 - **Per-User Installer (`HUDnopy-v<Version>-Setup.exe`):** Built with Inno Setup 6 (`PrivilegesRequired=lowest`, `MinVersion=10.0.14393`, single-instance `AppMutex`), installs per-user under `%LocalAppData%\Programs\HUDnopy` with no admin/UAC prompt, creates Start Menu and optional Desktop icons, cleans obsolete binaries/`Web/` files cleanly across upgrades (`[InstallDelete]`) while preserving `config.json*` and paired `web-certificate.dat`, and optionally prompts to remove both Local and Roaming user data on interactive uninstall.
 - **Portable Archive (`HUDnopy-v<Version>-win-x64-portable.zip`):** Self-contained Windows x64 ReadyToRun archive; extract to any writable folder and launch `HUDnopy.exe`.
-- *(Windows SmartScreen note)* Because open-source builds are unsigned, Windows SmartScreen may show an initial prompt (**More info → Run anyway**). Verify integrity anytime with `SHA256SUMS.txt` attached to each release.
+
+> [!NOTE]
+> **Windows SmartScreen:** Because open-source builds are unsigned, Windows SmartScreen may show an initial prompt (**More info → Run anyway**). Verify binary integrity anytime using `SHA256SUMS.txt` attached to each GitHub Release.
 
 ### Option 2 — Build & Test from Source
 ```powershell
@@ -49,7 +53,7 @@ HUDnopy probes directory write access using a GUID-unique test file (`ConfigServ
 | `Spansh/systems/` | L2 GZip LRU multi-system cache & opt-in `factions-index.json.gz` | Bounded to 100 systems / 20 MiB (`SpanshSystemDataService`) & 128 MiB local factions index |
 | `Commanders/` | Multi-CMDR `FID`-isolated profile payloads & `registry.json` | `%LocalAppData%\HUDnopy\Commanders\{FID}\` (`CommanderProfileService`) |
 | `BindsVault/` | `.binds` Vault backups, launcher manifests & snapshots | Backed up cleanly prior to game upgrades (`BindsProfileLauncherService`) |
-| `Recordings/`, `Plugins/`, `Logbook/`, `FieldNotes/`, `Vision/`, `Checklists/` | Recorded `.hudrec.gz` sessions & declarative `*.plugin.json` (`%AppData%\HUDnopy\`), CMDR logbooks, pinned field notes, Pioneer vision finds & checklists (`%LocalAppData%\HUDnopy\`) | Atomic per-file JSON/GZip persistence (`tactical-encounters.json`, `session-ledger.json`, `bgs-watchlist-history.json` in `%AppData%\HUDnopy\`; `route-feeder.json`, `galpedia_cache.json` in `%LocalAppData%\HUDnopy\`) |
+| `Recordings/`, `Plugins/`, `Logbook/`, `FieldNotes/`, `Vision/`, `Checklists/` | Recorded `.hudrec.gz` sessions & declarative `*.plugin.json` (`%AppData%\HUDnopy\`), CMDR logbooks, Pioneer vision finds & checklists (`%LocalAppData%\HUDnopy\`), and pinned field notes (`field-notes.json` in the active config/commander folder, `%LocalAppData%\HUDnopy\FieldNotes\` fallback) | Atomic per-file JSON/GZip persistence (`tactical-encounters.json`, `session-ledger.json`, `bgs-watchlist-history.json` in `%AppData%\HUDnopy\`; `route-feeder.json`, `galpedia_cache.json` in `%LocalAppData%\HUDnopy\`) |
 
 ---
 
@@ -63,7 +67,8 @@ On first launch (`HasCompletedFirstRunWizard == false`), HUDnopy opens a 4-step 
 3. **Web HUD / PWA Access Mode & TLS Root Trust:** Pick `local`, `code`, or `vpn`, and optionally trust the local self-signed HTTPS root certificate (`CurrentUser\Root`) on Windows.
 4. **Companion Features:** Toggle **COVAS AI Copilot** or external community integrations, or jump directly to **Settings**.
 
-> Re-run the wizard anytime from **Settings → About → 🪄 Launch First-Run Wizard**.
+> [!TIP]
+> Re-run the setup wizard anytime from **Settings → About → 🪄 Launch First-Run Wizard**.
 
 ---
 
@@ -107,7 +112,7 @@ HUDnopy also supports exporting **7 portrait-safe calibrated 3×3 XML presets** 
 
 Playing multiple Commanders on the same PC (alternate accounts or Legacy/Live profiles) stays 100% separated by Frontier `FID` (`F123456` from `Commander` / `LoadGame` Journal events):
 - Enabled by default (`AutoSwitchCommanderProfile = true`), tracked in `%LocalAppData%\HUDnopy\Commanders\registry.json`, with a manual profile selector in **Activity → Commander profile** (and `/api/commanders/*`).
-- All **15 `ICommanderScopedService` stores** automatically isolate per-Commander **Engineering Wishlist**, **Surface Bookmarks**, **System Notes**, **COVAS Memory**, **Rare Goods**, **Aviation Checklists**, **Tactical Encounters**, **Session Ledger**, **Commander Logbook**, **Field Notes**, **Ship Structural Integrity / Paint Guard**, **Asteroid Respawns**, **Notoriety Timer**, **SLF Crew Audit**, **Combat Post-Mortem**, **Buckyball Records**, **Cadet Milestones**, **CQC Tracker**, **Codex Discoveries**, and **Lore Visited Marks**, plus startup **Shipyard/Carrier state**.
+- All **16 `ICommanderScopedService` stores** automatically isolate per-Commander **Rare Goods**, **Aviation Checklists**, **Tactical Encounters**, **Session Ledger**, **Field Notes**, **Ship Structural Integrity / Paint Guard**, **Asteroid Respawns**, **Notoriety Timer**, **SLF Crew Audit**, **Combat Post-Mortem**, **Buckyball Records**, **Cadet Milestones**, **CQC Tracker**, **Codex Discoveries**, **Lore Visited Marks**, and **Pioneer Vision Finds** (`SpecializedVisionService`), while `CommanderProfileService` persists per-FID **Engineering Wishlist**, **Surface Bookmarks**, **System Notes**, and **COVAS Memory**, and `CommanderLogbookService` writes globally to `Logbook/logbook-entries.json`.
 - Global DPAPI-protected API keys/tokens and audio/hardware settings stay safely shared on the local PC without cross-leaking history.
 
 ---
@@ -119,4 +124,6 @@ Playing multiple Commanders on the same PC (alternate accounts or Legacy/Live pr
 - **1-Click Verified Auto-Updater (`UpdateCheckService`):** Fetches official GitHub Releases metadata and release notes directly inside **Settings → About**, enforces strict HTTPS download/redirect allowlists, streams `HUDnopy-v*-Setup.exe` into a bounded `.partial` file, verifies **PE `MZ` executable header + SHA-256 checksum (`SHA256SUMS.txt` / GitHub asset digest fail-closed)**, and launches the installer cleanly.
 - **Holographic `Settings → About`:** Displays the animated `HUDnopy.png` orbital emblem (`24 FPS`, automatically stopped when not visible for 0% idle CPU/GPU usage), an instant **`✨ Visual effects`** toggle (`EnableUiVisualEffects`), a clickable version badge opening GitHub Releases, an opt-in **Update Checker**, **Copy System Info**, and 3 collapsible info accordions (*Ecosystem*, *Environment & Tech Stack*, *License & Legal*).
 
-> Next: explore every view and clickable element in **[Cockpit UI & Navigation Guide](Cockpit-UI-Guide.md)**.
+---
+
+[← Home](Home.md) | [🏠 Wiki Home](Home.md) | [Cockpit UI & Navigation Guide →](Cockpit-UI-Guide.md)

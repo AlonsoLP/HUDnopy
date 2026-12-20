@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/AlertService.cs
+// File:        HUDnopy.Core/Services/Alerts/AlertService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -721,9 +721,14 @@ public sealed partial class AlertService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || change is null || string.IsNullOrWhiteSpace(change.FactionName))
             return;
 
-        string deltaStr = change.DeltaPercent > 0
-            ? $"+{change.DeltaPercent.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}%"
-            : $"{change.DeltaPercent.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}%";
+        string infStr = double.IsFinite(change.CurrentInfluencePercent)
+            ? $"{change.CurrentInfluencePercent.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}%"
+            : "—";
+        string deltaStr = double.IsFinite(change.DeltaPercent)
+            ? (change.DeltaPercent > 0
+                ? $"+{change.DeltaPercent.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}%"
+                : $"{change.DeltaPercent.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}%")
+            : "—";
         string stateDisplay = string.Equals(change.PreviousState, change.CurrentState, StringComparison.OrdinalIgnoreCase) ||
                               string.IsNullOrWhiteSpace(change.PreviousState)
             ? (string.IsNullOrWhiteSpace(change.CurrentState) ? "None" : change.CurrentState)
@@ -735,14 +740,14 @@ public sealed partial class AlertService : IDisposable
         NotifyActivity(
             "bgs-watchlist-change",
             $"BGS: {change.FactionName}",
-            $"{change.FactionName} ({change.SystemName}): {change.CurrentInfluencePercent.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}% ({deltaStr}) · {stateDisplay}",
+            $"{change.FactionName} ({change.SystemName}): {infStr} ({deltaStr}) · {stateDisplay}",
             severity,
             DateTimeOffset.Now,
             "bgsWatchlistChangeTitle",
             "bgsWatchlistChangeBody",
             change.FactionName,
             change.SystemName,
-            $"{change.CurrentInfluencePercent.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}%",
+            infStr,
             deltaStr,
             stateDisplay);
     }
@@ -780,7 +785,9 @@ public sealed partial class AlertService : IDisposable
 
         string creditsStr = $"{snap.Credits:N0} CR";
         string rebuyStr = $"{snap.RebuyCost:N0} CR";
-        string ratioStr = $"{snap.CoverageRatio.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}x";
+        string ratioStr = double.IsFinite(snap.CoverageRatio)
+            ? $"{snap.CoverageRatio.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}x"
+            : "—";
 
         if (string.Equals(snap.RiskLevel, "critical", StringComparison.OrdinalIgnoreCase))
         {

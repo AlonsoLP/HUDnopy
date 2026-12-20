@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Models/OperationsModels.cs
+// File:        HUDnopy.Core/Models/Operations/OperationsModels.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -206,7 +206,7 @@ public class ColonisationSnapshot
     [JsonIgnore]
     public string TimestampDisplay => Timestamp?.ToLocalTime().ToString("dd/MM/yyyy HH:mm") ?? "---";
     [JsonIgnore]
-    public string ProgressDisplay => ConstructionProgress.HasValue
+    public string ProgressDisplay => ConstructionProgress.HasValue && double.IsFinite(ConstructionProgress.Value)
         ? $"{(ConstructionProgress.Value * 100).ToString("0.#", ShipState.EsCulture)}%"
         : "---";
     [JsonIgnore]
@@ -548,8 +548,8 @@ public sealed class ShipModuleItem
         (null, int h) => h.ToString(CultureInfo.InvariantCulture),
         _ => "—"
     };
-    public string HealthDisplay => $"{HealthPercent:0}%";
-    public string PowerDisplay => PowerDrawMw > 0 ? $"{PowerDrawMw:0.00} MW" : "—";
+    public string HealthDisplay => double.IsFinite(HealthPercent) ? $"{HealthPercent:0}%" : "—";
+    public string PowerDisplay => double.IsFinite(PowerDrawMw) && PowerDrawMw > 0 ? $"{PowerDrawMw:0.00} MW" : "—";
     public string PriorityDisplay => Priority > 0 ? $"P{Priority}" : "—";
 
     internal ShipModuleItem Snapshot() => (ShipModuleItem)MemberwiseClone();
@@ -589,7 +589,9 @@ public sealed record BulkSalesTaxItem(
     string Severity,
     int RecommendedMinDemand)
 {
-    public string DemandPercentDisplay => string.Create(CultureInfo.InvariantCulture, $"{DemandPercent:0.0}%");
+    public string DemandPercentDisplay => double.IsFinite(DemandPercent)
+        ? string.Create(CultureInfo.InvariantCulture, $"{DemandPercent:0.0}%")
+        : "—";
 
     public string DemandDisplay => StationDemand.ToString("N0", ShipState.EsCulture);
 

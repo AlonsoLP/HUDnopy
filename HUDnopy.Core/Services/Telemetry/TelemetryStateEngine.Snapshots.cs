@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Telemetry/TelemetryStateEngine.Snapshots.cs
+// File:        HUDnopy.Core/Services/Telemetry/TelemetryStateEngine.Snapshots.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -657,9 +657,10 @@ internal sealed partial class TelemetryStateEngine
         var carrierCargoByKey = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         foreach (var fc in _state.CarrierCargo)
         {
-            if (fc.Quantity <= 0) continue;
-            if (!string.IsNullOrWhiteSpace(fc.Commodity))
-                carrierCargoByKey[NormalizeCommodityKey(fc.Commodity)] = carrierCargoByKey.GetValueOrDefault(NormalizeCommodityKey(fc.Commodity)) + fc.Quantity;
+            if (fc.Quantity <= 0 || string.IsNullOrWhiteSpace(fc.Commodity)) continue;
+            string fcKey = NormalizeCommodityKey(fc.Commodity);
+            if (!string.IsNullOrEmpty(fcKey))
+                carrierCargoByKey[fcKey] = carrierCargoByKey.GetValueOrDefault(fcKey) + fc.Quantity;
         }
 
         bool colChanged = false;

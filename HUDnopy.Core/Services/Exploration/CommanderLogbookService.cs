@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/CommanderLogbookService.cs
+// File:        HUDnopy.Core/Services/Exploration/CommanderLogbookService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -302,7 +302,8 @@ public sealed class CommanderLogbookService
                 if (!string.IsNullOrEmpty(activeFid))
                 {
                     int partIdx = f.FileName.LastIndexOf('.');
-                    string sessionStem = partIdx > 3 ? f.FileName[..f.FileName.LastIndexOf('.', partIdx - 1)] : f.FileName;
+                    int secondDot = partIdx > 0 ? f.FileName.LastIndexOf('.', partIdx - 1) : -1;
+                    string sessionStem = secondDot > 0 ? f.FileName[..secondDot] : f.FileName;
                     bool resolved;
                     string fileFid;
                     if (sessionFidCache.TryGetValue(sessionStem, out string? cachedFid))
@@ -359,9 +360,9 @@ public sealed class CommanderLogbookService
             {
                 throw;
             }
-            catch
+            catch (Exception ex)
             {
-                // Skip unreadable log lines/files
+                AppDiagnosticsLogger.Warn("Logbook", $"Skipping unreadable journal '{entry.FileName}': {ex.Message}");
             }
         }
 
@@ -399,6 +400,8 @@ public sealed class CommanderLogbookService
         {
             using var doc = JsonDocument.Parse(line);
             var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return;
             string evt = JsonElementExtensions.GetStr(root, "event") ?? "";
             if (string.IsNullOrEmpty(evt))
                 return;

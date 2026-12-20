@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/WhisperSttService.cs
+// File:        HUDnopy.Core/Audio/WhisperSttService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -14,7 +14,6 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -95,7 +94,8 @@ public sealed partial class WhisperSttService : IDisposable
     private volatile string? _cachedServerExePath;
     private long _lastMissingCliTick;
     private long _lastMissingServerTick;
-    private volatile bool _disposed;
+    private int _disposed;
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     [GeneratedRegex(@"\[[^\]]*\]|\([^\)]*\)", RegexOptions.CultureInvariant)]
     private static partial Regex BracketNoiseRegex();
@@ -281,7 +281,7 @@ public sealed partial class WhisperSttService : IDisposable
         IProgress<string>? progress = null,
         CancellationToken ct = default)
     {
-        if (_disposed)
+        if (IsDisposed)
             return (false, "Whisper service is disposed.");
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
@@ -386,7 +386,7 @@ public sealed partial class WhisperSttService : IDisposable
         {
             throw;
         }
-        catch (OperationCanceledException) when (_disposed)
+        catch (OperationCanceledException) when (IsDisposed)
         {
             return (false, "Whisper service is disposed.");
         }
@@ -413,7 +413,7 @@ public sealed partial class WhisperSttService : IDisposable
         string? promptHint = null,
         CancellationToken ct = default)
     {
-        if (_disposed)
+        if (IsDisposed)
             return (false, "Whisper service is disposed.");
         if (wavBytes is null || wavBytes.Length <= 44)
             return (true, "");
@@ -435,14 +435,14 @@ public sealed partial class WhisperSttService : IDisposable
         {
             await _inferenceLock.WaitAsync(sttCt).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (_disposed && !ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsDisposed && !ct.IsCancellationRequested)
         {
             return (false, "Whisper service is disposed.");
         }
 
         try
         {
-            if (_disposed)
+            if (IsDisposed)
                 return (false, "Whisper service is disposed.");
 
             // 1. Fast path: resident in-memory whisper-server.exe (zero model reload, zero temp WAV files)
@@ -455,13 +455,13 @@ public sealed partial class WhisperSttService : IDisposable
                     return (false, transcript);
             }
 
-            if (_disposed)
+            if (IsDisposed)
                 return (false, "Whisper service is disposed.");
 
             // 2. Fallback path: one-shot whisper-cli.exe
             return await TranscribeViaCliAsync(wavBytes, lang, modelPath, hint, sttCt).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (_disposed && !ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsDisposed && !ct.IsCancellationRequested)
         {
             return (false, "Whisper service is disposed.");
         }
@@ -553,7 +553,7 @@ public sealed partial class WhisperSttService : IDisposable
                 {
                     return (_serverPort, _serverGeneration);
                 }
-                if (_disposed)
+                if (IsDisposed)
                     return (0, _serverGeneration);
             }
 
@@ -561,7 +561,7 @@ public sealed partial class WhisperSttService : IDisposable
             int myGen;
             lock (_serverProcLock)
             {
-                if (_disposed)
+                if (IsDisposed)
                     return (0, _serverGeneration);
                 myGen = _serverGeneration;
             }
@@ -607,13 +607,13 @@ public sealed partial class WhisperSttService : IDisposable
 
                     // Wait for the loopback HTTP listener to respond (up to 12s for cold model load / AV scan)
                     var sw = Stopwatch.StartNew();
-                    while (sw.ElapsedMilliseconds < 12000 && !proc.HasExited && !ct.IsCancellationRequested && !_disposed)
+                    while (sw.ElapsedMilliseconds < 12000 && !proc.HasExited && !ct.IsCancellationRequested && !IsDisposed)
                     {
                         if (await IsServerHttpReadyAsync(port, ct).ConfigureAwait(false))
                         {
                             lock (_serverProcLock)
                             {
-                                if (_disposed || _serverGeneration != myGen || proc.HasExited)
+                                if (IsDisposed || _serverGeneration != myGen || proc.HasExited)
                                     return (0, myGen);
                                 _serverProcess = proc;
                                 _serverPort = port;
@@ -1006,8 +1006,7 @@ public sealed partial class WhisperSttService : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { }
         bool locked = false;
         try { locked = _inferenceLock.Wait(500); } catch (ObjectDisposedException) { }

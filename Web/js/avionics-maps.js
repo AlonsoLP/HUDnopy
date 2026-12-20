@@ -606,7 +606,7 @@ function buildWebVitalsSvg(hullPct, shieldsUp, fuelPct, cargoPct, modeTag, fuelL
     `<path d="${buildAvionicsArcPath(60, 58, 46, 210, 300)}" fill="none" stroke="${shdCol}" stroke-width="${shieldsUp ? 5 : 3}" stroke-linecap="round" ${shieldsUp ? '' : 'stroke-dasharray="4 4"'} />` +
     (hullPct > 0.5 ? `<path d="${buildAvionicsArcPath(60, 58, 37, 210, 300 * Math.min(100, Math.max(0, hullPct)) / 100)}" fill="none" stroke="${hullCol}" stroke-width="6" stroke-linecap="round" />` : '') +
     `<path d="${silD}" fill="var(--hud-accent)" fill-opacity="0.20" stroke="var(--hud-text)" stroke-opacity="0.28" stroke-width="0.85" />` +
-    `<text x="60" y="58" text-anchor="middle" fill="var(--hud-text)" ${pctHalo} font-family="Consolas,monospace" font-size="13" font-weight="900">${Math.round(hullPct)}%</text>` +
+    `<text x="60" y="58" text-anchor="middle" fill="var(--hud-text)" ${pctHalo} font-family="Consolas,monospace" font-size="13" font-weight="900">${hullPct > 0 && hullPct < 1 ? 1 : Math.floor(hullPct)}%</text>` +
     (shieldsUp ? `<text x="60" y="105" text-anchor="middle" fill="${shdCol}" font-family="Consolas,monospace" font-size="8.5" font-weight="700">${escapeHtml(t('gaugeShieldOn', 'SHD ON'))}</text>` : '') +
     `<path d="${buildAvionicsArcPath(166, 58, 38, 210, 300)}" fill="none" stroke="${track}" stroke-width="6" stroke-linecap="round" />` +
     (fuelPct > 0.5 ? `<path d="${buildAvionicsArcPath(166, 58, 38, 210, 300 * Math.min(100, Math.max(0, fuelPct)) / 100)}" fill="none" stroke="${fuelCol}" stroke-width="6" stroke-linecap="round" />` : '') +
@@ -683,7 +683,7 @@ export function renderWebAvionicsVisuals(payload) {
   const fuelLbl = fuelCap > 0 ? `${(Number(s.FuelMain) || 0).toFixed(1)}/${fuelCap.toFixed(0)}t` : '---';
   const cargoLbl = cargoCap > 0 ? `${cargoUsed}/${cargoCap}t` : `${cargoUsed}t`;
 
-  const vitalsSig = `${langKey}|${hullPct.toFixed(0)}|${!!s.ShieldsUp}|${fuelPct.toFixed(0)}|${cargoPct.toFixed(0)}|${modeTag}|${fuelLbl}|${cargoLbl}`;
+  const vitalsSig = `${langKey}|${hullPct.toFixed(1)}|${!!s.ShieldsUp}|${fuelPct.toFixed(0)}|${cargoPct.toFixed(0)}|${modeTag}|${fuelLbl}|${cargoLbl}`;
   if (vitalsSig !== state.lastWebVitalsSig) {
     state.lastWebVitalsSig = vitalsSig;
     const svg = buildWebVitalsSvg(hullPct, !!s.ShieldsUp, fuelPct, cargoPct, modeTag, fuelLbl, cargoLbl, fl);

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Models/Operations/UnlockRoadmapModels.cs
+// File:        HUDnopy.Core/Models/Operations/UnlockRoadmapModels.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -30,7 +30,9 @@ public sealed record UnlockRoadmapRow(
     string MissingDisplay,
     string PrereqDisplay)
 {
-    public string CompletionDisplay => string.Create(CultureInfo.InvariantCulture, $"{CompletionPercent:0}%");
+    public string CompletionDisplay => double.IsFinite(CompletionPercent)
+        ? string.Create(CultureInfo.InvariantCulture, $"{CompletionPercent:0}%")
+        : "—";
 }
 
 /// <summary>

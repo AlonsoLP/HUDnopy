@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow/MainWindow.DashboardLayout.cs
+// File:        HUDnopy.Desktop/UI/MainWindow/MainWindow.DashboardLayout.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -287,7 +287,9 @@ public partial class MainWindow
         }
 
         var order = GetNormalizedDesktopOrder();
-        var hidden = (_configService.Current.DashboardHiddenCards ?? []).ToHashSet(StringComparer.Ordinal);
+        HashSet<string> hidden;
+        lock (HUDnopy.Services.ConfigService.StateSyncRoot)
+            hidden = (_configService.Current.DashboardHiddenCards ?? []).ToHashSet(StringComparer.Ordinal);
         var wide = GetConfiguredWideCardsSet();
 
         int row = 0;
@@ -466,13 +468,13 @@ public partial class MainWindow
 
     private void SetDesktopDashboardCardVisible(string cardId, bool visible)
     {
-        var hidden = (_configService.Current.DashboardHiddenCards ?? []).ToHashSet(StringComparer.Ordinal);
-        if (visible)
-            hidden.Remove(cardId);
-        else
-            hidden.Add(cardId);
         lock (HUDnopy.Services.ConfigService.StateSyncRoot)
         {
+            var hidden = (_configService.Current.DashboardHiddenCards ?? []).ToHashSet(StringComparer.Ordinal);
+            if (visible)
+                hidden.Remove(cardId);
+            else
+                hidden.Add(cardId);
             _configService.Current.DashboardHiddenCards = hidden.ToList();
             _configService.Current.DashboardLayoutPreset = "custom";
         }

@@ -1,35 +1,33 @@
 # Architecture, Security Model & Testing
 
+**Contents:** [Data Flow Diagram](#high-level-data-flow) · [Repository Layout](#complete-modular-repository-layout-hudnopycore--hudnopydesktop) · [Concurrency & Shutdown](#concurrency-snapshot-safety--deterministic-shutdown) · [Security & Storage](#security-architecture-summary--storage-isolation) · [79 CI Test Suites](#automated-verification-79-ci-test-suites---filter----junit)
+
 ---
 
 ## High-Level Data Flow
 
-```text
-  Elite Dangerous (Status.json, Journal.*.01/02.log, Cargo/Market/Outfitting/Shipyard/Backpack/ModulesInfo/FCMaterials)
-         │                                     (or FlightRecorderService IsReplay offline playback @ 1x/2x/5x)
-         ▼
-  EliteFileWatcherService  ──► Publishes immutable Volatile ShipState snapshots + live GameEventHub
-         │
-  ├──► Desktop WPF UI (HUDnopy.Desktop: MainWindow + 16 UI/MainWindow partials, 5 IHudView views, 13 Controls, HudOverlayWindow VR QoL)
-  │         └─ BeginUiDispatch + _windowLifetimeCts + CleanupUiResourcesOnShutdown()
-  │
-  ├──► AlertService (81 native rules, 7 categories) ─► AlertSpeechService (Piper TTS / SAPI) + AlertSoundService / Soundboard / Haptics (NAudio 3.3)
-  │
-  ├──► AiCopilotService (>20 zero-LLM categories, 48 [[QUERY]], 46 [[ACTION]], Level 3 Proposals, Cadet Tutor, Specialized Vision, Ship Profiles, VAD/PTT)
-  │
-  ├──► Opt-In Integrations (cAPI, EDDN, EDSM, Inara, Spansh + Factions Dump, EDCD/EliteBGS, Ardent, EDAstro/Canonn, Raven Colonial, Mobile Push, Galpedia, Discord)
-  │         └─ Completely bypassed (zero egress) whenever GameJournalEvent.IsReplay == true
-  │
-  └──► WebServerService (Kestrel HTTPS + Brotli/GZip) ─┬─► Responsive Web MFD & PWA (/ws, 19 ES modules, hudnopy-shell-v2)
-                                                       ├─► Hardware API (/api/hardware/*, /ws/hardware) & OBS Overlay (/obs-overlay)
-                                                       └─► E2EE Wingman Sync (/ws/wing, HKDF-SHA256 + AES-256-GCM)
+```mermaid
+flowchart TD
+  ED["Elite Dangerous (Journals, Status, Cargo, Market, ModulesInfo)"] --> FW["EliteFileWatcherService (Volatile ShipState + GameEventHub)"]
+  REC["FlightRecorderService (IsReplay 1x / 2x / 5x)"] --> FW
+  FW --> WPF["HUDnopy.Desktop (WPF Shell, 5 Views, 13 Controls, VR Overlay)"]
+  FW --> ALT["AlertService (81 rules) + NAudio 3.3 (Piper, Soundboard, Haptics)"]
+  FW --> AI["AiCopilotService (Zero-LLM, 48 QUERY, 46 ACTION, Vision, Cadet)"]
+  FW --> INT["12 Opt-In Integrations (Bypassed during IsReplay)"]
+  FW --> WEB["WebServerService (Kestrel HTTPS + Brotli / GZip)"]
+  WEB --> MFD["Web MFD & PWA (/ws, 19 ES modules, hudnopy-shell-v2)"]
+  WEB --> HW["Hardware API (/ws/hardware) & OBS Overlay (/obs-overlay)"]
+  WEB --> WING["E2EE Wingman Sync (/ws/wing, AES-256-GCM)"]
 ```
 
 ---
 
 ## Complete Modular Repository Layout (`HUDnopy.Core` + `HUDnopy.Desktop`)
 
-HUDnopy enforces a strict **two-project architecture** verified by CI Suite #47: **`HUDnopy.Core`** holds all headless domain models, localization, telemetry, alerts, audio/radio, exploration/operations/tactical/hardware services, integrations, AI copilot, and Kestrel Web Server with **zero WPF, WinForms, or `System.Drawing` references**, while **`HUDnopy.Desktop`** (`HUDnopy.Desktop/HUDnopy.Desktop.csproj`) hosts only the WPF shell and desktop OS adapters (`WpfThemeApplier`, `WpfQrCodeRenderer`, `WindowsScreenCaptureProvider`, `WpfScreenshotImageConverter`). Shared version and assembly metadata live in `Directory.Build.props`.
+HUDnopy enforces a strict **two-project architecture** verified by CI Suite #47: **`HUDnopy.Core`** holds all headless domain models, localization, telemetry, alerts, audio/radio, exploration/operations/tactical/hardware services, integrations, AI copilot, and Kestrel Web Server with **zero WPF, WinForms, or `System.Drawing` references**, while **`HUDnopy.Desktop`** (`HUDnopy.Desktop/HUDnopy.Desktop.csproj`) hosts only the WPF shell and desktop OS adapters (`WpfThemeApplier`, `WpfQrCodeRenderer`, `WindowsScreenCaptureProvider`, `WpfScreenshotImageConverter`, `WpfDiscoveryCardRenderer`). Shared version and assembly metadata live in `Directory.Build.props`.
+
+<details>
+<summary><b>Expand complete repository directory tree</b></summary>
 
 ```text
 HUDnopy/
@@ -54,7 +52,7 @@ HUDnopy/
 │   ├── Catalogs/                        # Static catalogs (ExobiologyVisualGuide, GalacticCodex, LoreRadar, MaterialMetadata, ModuleDisplay, OdysseyMaterial, ShipPadSize, SurfaceSiteTactical)
 │   ├── Infrastructure/                  # ConfigService (DPAPI), StreamerPrivacyService, JournalArchiverService, AppDiagnosticsLogger, CoreJsonContext, Auto-Updater, DeclarativePluginService, ProfileBundleService, SystemHealthMonitorService, QrCodeGenerator, GameHudThemeImportService
 │   ├── Localization/                    # LanguageCatalog (FrozenDictionary + cultures), DictionaryTranslationCatalog & 22 typed *Translations catalogs (`118` detailPopup keys)
-│   ├── Models/                          # Domain models split into Config/, Exploration/, Operations/, Platform/, Tactical/, Telemetry/
+│   ├── Models/                          # Domain models split into AiCopilot/, Config/, Exploration/, Operations/, Platform/, Tactical/, Telemetry/
 │   ├── Resources/Languages/             # 6 JSON packs (en-GB, es-ES, fr-FR, de-DE, ru-RU, pt-BR) — 100% key & placeholder parity
 │   └── Services/
 │       ├── ApplicationServices.cs       # Core composition root managing service startup & deterministic reverse-dependency shutdown
@@ -64,16 +62,18 @@ HUDnopy/
 │       ├── Exploration/                 # Astrophotography, BuckyballTimer, CodexTracker, LoreRadar, SystemMapLayoutBuilder, ExobiologyPredictor, ExplorationAnomalyEngine, BoxelSurvey, RouteFeeder, PlanetaryNavigationAssist, ExpeditionAnalytics, CommanderLogbook, FieldNotes, ScreenshotManager, SurfaceNavigation
 │       ├── HardwareAndInput/            # BindingsService, BindsProfileLauncherService, DeckLayoutService (512 KB JSON import cap), InputSimulatorService, HeadTrackingService, HapticTelemetryService, HardwareTelemetryBridgeService
 │       ├── Integrations/                # FrontierCapiService, SpanshSystemDataService (4 partials), SpanshFactionsDumpService, DiscordIntegrationService, EliteBgsWatchlistService, ArdentMarketService, EdastroCanonnService, GalpediaService, GalnetService, GalaxyStatusService, MobilePushNotificationService, RavenColonialService
-│       ├── Operations/                  # Trade/ (BulkSalesTax, StationQuickFlip, CarrierAnalytics, SmugglingAndRareGoods), FleetAndEngineering/ (StoredModulesOptimizer, ShipIntegrity, PadSizeGuard, ShipAutonomy, SynthesisAdvisor, UnlockRoadmap, EngineeringWishlist, ShoppingPlanner, RebuyAudit, OutfittingComparator, LandingPadLocator, LoadoutExport, PassengerAdvisor), Mining/ (AsteroidRespawn, MiningProspector) + CommsHub, Checklists, SessionLedger
+│       ├── Operations/                  # Trade/ (BulkSalesTax, StationQuickFlip, CarrierAnalytics, SmugglingAndRareGoods), FleetAndEngineering/ (StoredModulesOptimizer, ShipIntegrity, PadSizeGuard, ShipAutonomy, SynthesisAdvisor, UnlockRoadmap, EngineeringWishlist, ShoppingPlanner, RebuyAudit, OutfittingComparator, LandingPadLocator, LoadoutExport), Mining/ (AsteroidRespawn, MiningProspector) + PassengerAdvisor, CommsHub, Checklists, SessionLedger
 │       ├── TacticalAndSurvival/         # WingSyncService (E2EE), PowerplayTactical, NotorietyTracker, SlfCrewTracker, CombatPostMortem, AfkGuardian, CqcTracker, TacticalEncounter, AntiXenoTactical, CanopyBreachProtocol, GroundConflictZone, EmergencyRescue, PipAdvisorEngine
 │       ├── Telemetry/                   # TelemetryStateEngine partials, EliteFileWatcherService partials, UnifiedDataMerger & FlightRecorderService
-│       └── WebServer/                   # WebServerService + Security, Endpoints.{Navigation,Operations,Tactical,Immersion}, Snapshot, WebHttpsCertificate, WebAccessControl, WebUiDocument
+│       └── WebServer/                   # WebServerService + Security, Endpoints.cs, Endpoints.{Navigation,Operations,Tactical,Immersion}, Snapshot, WebHttpsCertificate, WebAccessControl, WebUiDocument
 ├── Web/                                 # index.html (modulepreload + data-action), styles.css, app.js, js/*.js (17 acyclic ES modules), obs-overlay.{html,js}, manifest.json, sw.js (hudnopy-shell-v2), PNG icons & icon.svg
 ├── installer/                           # HUDnopy.iss (Inno Setup 6 per-user installer: AppMutex, MinVersion, [InstallDelete], [UninstallDelete])
-├── docs/                                # 6-language GitHub Pages site + hardened OAuth callback.html + callback.js
+├── docs/                                # 6-language GitHub Pages site (strict style-src 'self' CSP, og-preview.png) & hardened OAuth callback relay
 ├── wiki/                                # 15 domain-structured Markdown docs + _Sidebar.md (synced by wiki-sync.yml)
-└── HUDnopy.Tests/                       # Zero-dependency CI runner (Program.cs) + 13 domain Suites/*.cs files + TestDoubles.cs (79 suites, --filter, JUnit XML)
+└── HUDnopy.Tests/                       # Zero-dependency CI runner (Program.cs) + Suites/ (13 domain suite files + TestDoubles.cs; 79 suites, --filter, JUnit XML)
 ```
+
+</details>
 
 ---
 
@@ -88,7 +88,7 @@ HUDnopy/
 
 ## Security Architecture Summary & Storage Isolation
 
-- **Storage Isolation (`%AppData%\HUDnopy` vs `%LocalAppData%\HUDnopy`):** Roaming data holds portable user settings (`config.json`, `deck_layout.json`, `BindsVault/`, `Commanders/<FID>/`, `Replays/`, `Plugins/`, `Logbook/`, `FieldNotes/`), while Local data holds machine-bound telemetry caches (`Spansh/systems/`, `factions-index.json.gz`, `galpedia_cache.json`, `whisper/`, `piper/`, `logs/`, `web-certificate.dat`, `frontier_capi.dat`).
+- **Storage Isolation (`%LocalAppData%\HUDnopy` / Config Dir vs `%AppData%\HUDnopy`):** The active config directory (typically `%LocalAppData%\HUDnopy\` or portable app folder) stores settings & Control Deck layout (`config.json`), `BindsVault/`, `Commanders/<FID>/`, `Logbook/`, `FieldNotes/`, `Vision/`, `Checklists/`, and `route-feeder.json`, while `%LocalAppData%\HUDnopy\` also holds machine-bound caches (`Spansh/systems/`, `factions-index.json.gz`, `galpedia_cache.json`, `whisper/`, `Piper/`, `logs/`, `web-certificate.dat`, `frontier_capi.dat`). Roaming (`%AppData%\HUDnopy\`) stores `Plugins/`, `Recordings/`, `tactical-encounters.json`, `session-ledger.json`, and `bgs-watchlist-history.json`.
 - **DPAPI Fail-Closed Secrets:** API keys, Discord webhook URLs, Push tokens (`PushNtfyToken`, `PushTelegramBotToken`), Raven Colonial (`rcc-key`), Wing Sync keys (`WingSyncSecretKey`), and Frontier cAPI tokens encrypt via Windows `ProtectedData` (`CurrentUser`); failures fail closed instead of persisting plaintext. Portable `.zip` Profile Bundles strip all secrets cleanly on export (`CWE-1236`-safe CSVs & Zip-Slip-verified imports).
 - **Strict Network, E2EE & SSRF Hardening:** RSA-2048 HTTPS (`EphemeralKeySet` public-cert cache), `HttpOnly; Secure; SameSite=Strict` cookies, per-IP brute-force lockouts & session revocation, `Origin` + `Sec-Fetch-Site` enforcement, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, strict CSP (`script-src 'self'` without `'unsafe-inline'`, zero inline HTML event handlers, ES module allowlist under `/js/{file}`), RFC `q=0` compression compliance, `hudnopy-shell-v2` SW rules (caching public static shell assets only), `HKDF-SHA256` + `AES-256-GCM` Wingman E2EE (`±90 s` timestamp window + AAD binding + 256-nonce replay filter), live public-routable DNS IP validation (`IsPublicRoutableIp`) on plugin webhooks/streams, loopback/RFC1918 containment on UDP hardware bridges, and PE `MZ` + SHA-256 self-updater verification.
 - **Input, Replay & Execution Containment:** Multi-preset `.binds` scope isolation, DTD-prohibited XML readers, validated `Process.Start` HTTPS launches, Set-1 scan code simulation scoped to *Elite Dangerous* windows, zero-egress `IsReplay` firewall across all integrations, and recursive dangerous hands-free macro gating (`DangerousHandsFreeBindings`).
@@ -109,3 +109,7 @@ HUDnopy/
 - **Suite #50 *(Localization, Contracts, Installer & Docs Hardening)*:** Verifies cached `LanguageCatalog.GetCulture`, `DictionaryTranslationCatalog.StripEscapedBraces`, bounded `JournalTranslations.Summary` / `AlertSpeechTranslations` / `SpanshTranslations` / `OperationsTranslations` fallbacks, `App.SingleInstanceMutexName` ↔ `HUDnopy.iss` parity, `SettingsView.xaml` version alignment, Web JS `state.*Translations` key parity, `es-ES` comma-decimal formatting resilience, anti-mojibake, and `docs/` / `README.md` / `wiki/` parity (including zero embedded release notes and valid internal Wiki links).
 - **Suites #51–#68 *(Tactical, Exploration, Operations & Immersion Subsystems)*:** Covers Spansh LRU/search cache + `factions.json.gz` dump & COVAS token optimization (#51), Immersion/Logbook/Ship COVAS Profiles/Timed Macros/Screenshot Manager (#52), Mobile Push/Game HUD XML Sync/OBS Overlay/VR QoL (#53), Orrery/Anomaly+HGE Predictor/Shopping Trip/Boxel/3D Route Projector (#54), Exobiology Guide/Tactical Sites/Raven Colonial (#55), PIP Advisor/Mining Thresholds/Tactical Encounters/Session Ledger (#56), Portable Profile Bundle/Flight Recorder/Declarative Plugins (#57), Bass Shaker Haptics/Stream Deck Hardware API/LED UDP (#58), Powerplay 2.0/Wing Sync E2EE/BGS Post-Tick (#59), Outfitting Build Comparator/Autonomy/Rebuy Auditor (#60), Accessibility Palettes/OpenTrack/Specialized Vision (#61), Emergency Rescue/Canopy Breach/Bartender Safe-Sell/Ground CZ (#62), Aviation Checklists/CGs/Trophy Heatmap (#63), `.binds` Vault/Auto-Updater/Health Monitor (#64), Planetary Glide/Voice Bearing/Route Feeder (#65), Carrier Upkeep Forecaster/Market Arbitrage (#66), Anti-Xeno/Smuggling/Rare Goods (#67), and Multi-CMDR FID Isolation/Field Notes/GalNet Voice/Soundboard/Cheatsheet (#68).
 - **Suites #69–#79 *(Fleet Maintenance, Privacy, PWA, Combat Analytics & Galactic Lore)*:** Covers Streamer Privacy, Bulk Sales Tax & Journal ZIP Archiver (#69), Stored Modules Optimizer, Ship Integrity & Passenger Advisor (#70), Asteroid Respawn Tracker & Astrophotography (#71), Local Chat Translator & Comms Quick-Reply (#72), Synthesis Advisor, Notoriety Timer & SLF Crew Auditor (#73), Real PWA, Cockpit Red Shift & Visual MFD Layout Editor (#74), Combat Post-Mortem, Buckyball Splits/PB & Unlock Roadmap (#75), At-Risk Capital, AFK Guardian & 0% Paint Trophy Guard (#76), Jump Range Sandbox, Station Quick-Flip & Pad Size Guard (#77), Discovery Cards PNG, Cadet Tutor & CQC Tracker (#78), and Galactic Codex Tracker (42 Regions) & Nearby Lore Radar (#79).
+
+---
+
+[← Diagnostics & Troubleshooting](Diagnostics-and-Troubleshooting.md) | [🏠 Wiki Home](Home.md)

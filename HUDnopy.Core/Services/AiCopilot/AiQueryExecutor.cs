@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/AiCopilot/AiQueryExecutor.cs
+// File:        HUDnopy.Core/Services/AiCopilot/AiQueryExecutor.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -262,6 +262,10 @@ internal sealed class AiQueryExecutor
 
         bool isLocationAnchoredEmpty = string.IsNullOrWhiteSpace(param) ||
             param.Trim().Equals("now", StringComparison.OrdinalIgnoreCase);
+        bool isEdsmDistanceImplicitOrigin = upperKind == "EDSM_DISTANCE" &&
+            (!param.Contains('|', StringComparison.Ordinal) || string.IsNullOrWhiteSpace(param.Split('|', 2)[0]));
+        bool isEdsmNearbyImplicitOrigin = upperKind == "EDSM_NEARBY" &&
+            string.IsNullOrWhiteSpace(param.Split(['|', ':'], 2, StringSplitOptions.TrimEntries)[0]);
 
         try
         {
@@ -269,6 +273,8 @@ internal sealed class AiQueryExecutor
             if (hideLocation &&
                 (upperKind is "SPANSH" or "SPANSH_BODIES" or "SPANSH_CARRIERS" or "SPANSH_TRADE" or "SPANSH_MINING" or
                               "DSSA" or "ARDENT" or "CARGO_BEST_SELL" or "BGS" or "SPANSH_SYSTEM" or "FUEL_EMERGENCY" ||
+                 isEdsmDistanceImplicitOrigin ||
+                 isEdsmNearbyImplicitOrigin ||
                  (upperKind is "SYSTEM" or "EDSM_TRAFFIC" or "EDSM_DISTANCE" or "EDSM_DISCOVERY" or "EDSM_STATIONS" or "EDSM_NEARBY" or "GALPEDIA" &&
                   isLocationAnchoredEmpty)))
             {
@@ -290,7 +296,9 @@ internal sealed class AiQueryExecutor
                 "SURFACE" => (false, QuerySurfaceReport(stSnap)),
                 "PASSENGERS" => (false, QueryPassengersReport(stSnap)),
                 "SERVER" => (false, QueryServerAndIntegrationsStatus()),
-                "ALERTS" => (false, QueryActiveAlertsReport()),
+                "ALERTS" => (false, privacyActive
+                    ? StreamerPrivacyService.RedactFreeText(QueryActiveAlertsReport(), rawState, privacy, "desktop")
+                    : QueryActiveAlertsReport()),
                 "LANDING_PAD" => (false, QueryLandingPadReport(stSnap)),
                 "FUEL_EMERGENCY" => (false, await QueryFuelEmergencyAsync(ct).ConfigureAwait(false)),
                 "EXPEDITION" => (hideLocation || hideCredits)
@@ -438,9 +446,10 @@ internal sealed class AiQueryExecutor
     internal string QueryExobioAndCartoValueReport(ShipState? stateOverride = null)
     {
         var s = stateOverride ?? _fileWatcher.State;
+        bool hideLocation = IsPrivacyDesktopActive(out var ps) && ps.HideLocation;
         long totalRisk = s.UnsoldCartographyCredits + s.UnsoldExobiologyCredits;
         string exoActive = s.ExobiologyTracker is { } exo
-            ? $" Muestra activa: {exo.Species} en {exo.BodyName} ({exo.SamplesCollected}/3, {exo.CurrentDistanceMeters:0}/{exo.RequiredDistanceMeters} m)."
+            ? $" Muestra activa: {exo.Species} en {(hideLocation ? StreamerPrivacyService.RedactedTag : exo.BodyName)} ({exo.SamplesCollected}/3, {(double.IsFinite(exo.CurrentDistanceMeters) ? exo.CurrentDistanceMeters : 0):0}/{(double.IsFinite(exo.RequiredDistanceMeters) ? exo.RequiredDistanceMeters : 0):0} m)."
             : "";
         var topBodies = s.ExplorationBodies
             .Where(static b => (b.EstimatedCredits ?? 0) >= 250_000 || b.BiologicalSignalCount > 0)
@@ -996,7 +1005,7 @@ internal sealed class AiQueryExecutor
                 pool = pool.Where(static m => m.Category.Contains("Manufact", StringComparison.OrdinalIgnoreCase) || m.Id.StartsWith("manufactured:", StringComparison.OrdinalIgnoreCase));
             else if (filter is "encoded" or "codificados" or "datos")
                 pool = pool.Where(static m => m.Category.Contains("codific", StringComparison.OrdinalIgnoreCase) || m.Id.StartsWith("encoded:", StringComparison.OrdinalIgnoreCase));
-            else if (filter.Length == 2 && filter[0] == 'g' && int.TryParse(filter[1..], out int gNum))
+            else if (filter.Length == 2 && filter[0] == 'g' && int.TryParse(filter[1..], NumberStyles.None, CultureInfo.InvariantCulture, out int gNum))
                 pool = pool.Where(m => m.Grade == gNum);
 
             var list = pool.ToList();
@@ -1271,7 +1280,14 @@ internal sealed class AiQueryExecutor
 
         if (lower == "combat")
         {
+            bool hideCredits = IsPrivacyDesktopActive(out var ps) && ps.HideCredits;
             var cs = s.CombatSession;
+            if (hideCredits)
+            {
+                var byFacRedacted = cs.ByFaction.OrderByDescending(static f => f.Kills).Take(5)
+                    .Select(static f => $"{f.Faction}: {f.Kills} bajas").ToList();
+                return $"Informe combate sesión: {cs.TotalKills} bajas (recompensas ocultas por privacidad).{(byFacRedacted.Count > 0 ? " Por facción: " + string.Join(" | ", byFacRedacted) : "")}";
+            }
             var byFac = cs.ByFaction.OrderByDescending(static f => f.PendingCredits).Take(5)
                 .Select(static f => $"{f.Faction}: {f.Kills} bajas ({f.PendingCredits:N0} CR)").ToList();
             return $"Informe combate sesión: {cs.TotalKills} bajas, {cs.PendingCredits:N0} CR pendientes de cobro ({cs.CreditsPerHour:N0} CR/h).{(byFac.Count > 0 ? " Por facción: " + string.Join(" | ", byFac) : "")}";
@@ -1290,11 +1306,15 @@ internal sealed class AiQueryExecutor
         {
             if (s.ShipModules.Count == 0)
                 return $"Nave {s.ShipType} ({s.ShipName}), sin datos detallados de módulos todavía.";
-            double totalMw = s.ShipModules.Where(static m => m.On).Sum(static m => m.PowerDrawMw);
+            double totalMw = s.ShipModules
+                .Where(static m => m.On && double.IsFinite(m.PowerDrawMw))
+                .Sum(static m => m.PowerDrawMw);
+            double fuelMain = double.IsFinite(s.FuelMain) ? s.FuelMain : 0;
+            double fuelMax = double.IsFinite(s.FuelMax) ? s.FuelMax : 0;
             var mods = s.ShipModules
                 .Take(16)
-                .Select(static m => $"{m.DisplayName} (P{m.Priority}, {m.HealthPercent:0}%{(string.IsNullOrWhiteSpace(m.Engineering) ? "" : $", {m.Engineering}")})");
-            return $"Nave {s.ShipType} ({s.ShipName}): {s.ShipModules.Count} módulos, consumo activo {totalMw:0.00} MW, bodega {s.CargoUsed}/{s.CargoCapacity} t, combustible {s.FuelMain:0.0}/{s.FuelMax:0.0} t. Módulos: {string.Join(" | ", mods)}";
+                .Select(static m => $"{m.DisplayName} (P{m.Priority}, {(double.IsFinite(m.HealthPercent) ? m.HealthPercent : 0):0}%{(string.IsNullOrWhiteSpace(m.Engineering) ? "" : $", {m.Engineering}")})");
+            return $"Nave {s.ShipType} ({s.ShipName}): {s.ShipModules.Count} módulos, consumo activo {totalMw:0.00} MW, bodega {s.CargoUsed}/{s.CargoCapacity} t, combustible {fuelMain:0.0}/{fuelMax:0.0} t. Módulos: {string.Join(" | ", mods)}";
         }
 
         // Default: session report
@@ -1395,7 +1415,7 @@ internal sealed class AiQueryExecutor
         string lower = (param ?? "all").Trim().ToLowerInvariant();
         IEnumerable<ShipModuleItem> query = s.ShipModules;
         if (lower is "damaged" or "dañados" or "damage")
-            query = query.Where(static m => m.HealthPercent < 99.5).OrderBy(static m => m.HealthPercent);
+            query = query.Where(static m => double.IsFinite(m.HealthPercent) && m.HealthPercent is >= 0 and < 99.5).OrderBy(static m => m.HealthPercent);
         else if (lower is "weapons" or "armas" or "hardpoints")
             query = query.Where(static m => m.Slot.Contains("Hardpoint", StringComparison.OrdinalIgnoreCase));
         else if (lower is "core" or "principales")
@@ -1422,7 +1442,8 @@ internal sealed class AiQueryExecutor
         var lines = list.Select(static m =>
         {
             string eng = string.IsNullOrWhiteSpace(m.Engineering) ? "" : $" [{m.Engineering}]";
-            return $"{m.DisplayName} ({m.HealthPercent:0}% · P{m.Priority}{eng})";
+            double hp = double.IsFinite(m.HealthPercent) ? m.HealthPercent : 0;
+            return $"{m.DisplayName} ({hp:0}% · P{m.Priority}{eng})";
         });
         return $"Módulos instalados ({list.Count}/{s.ShipModules.Count}): {string.Join(" | ", lines)}";
     }

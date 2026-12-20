@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Exploration/BuckyballTimerService.cs
+// File:        HUDnopy.Core/Services/Exploration/BuckyballTimerService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -493,7 +493,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                 {
                     if (_runActive || _dockingTimerActive)
                     {
-                        if (_runActive)
+                        if (_runActive && (!_lastRecordedTimestampUtc.HasValue || ev.Timestamp > _lastRecordedTimestampUtc.Value))
                             _lastRecordedTimestampUtc = ev.Timestamp;
                         _runActive = false;
                         _dockingTimerActive = false;

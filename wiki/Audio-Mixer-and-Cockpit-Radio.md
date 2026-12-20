@@ -1,5 +1,7 @@
 # Audio Mixer & Subspace Cockpit Radio
 
+**Contents:** [4-Channel WASAPI Mixer](#unified-4-channel-wasapi-audio-mixer-settings--voice--audio) · [21 Radio Stations](#21-built-in-curated-stations-1014--1694-mhz--galnet-voice-player) · [DSP Modes & Spectrum](#3-exact-radio-dsp-modes-radiodspsampleprovider) · [Bass Shaker Haptics & Soundboard](#bass-shaker-haptics--cockpit-acoustic-soundboard)
+
 HUDnopy runs a unified **NAudio 3.3 WASAPI** shared-mode audio pipeline (`AudioPlaybackHelper`, `AlertSpeechService`, `AlertSoundService`, `CockpitRadioService`) keeping voice synthesis, sound effects, and internet cockpit radio completely lock-safe and synced across Desktop and Web HUD.
 
 ---
@@ -14,6 +16,9 @@ HUDnopy runs a unified **NAudio 3.3 WASAPI** shared-mode audio pipeline (`AudioP
 | **Cockpit Radio** | `0–100%` + Mute | Dedicated **WASAPI output device** (`AudioRadioOutputDeviceId`) + synchronized bidirectionally between Desktop **Settings → Voice & Audio**, **Activity → Cockpit Radio**, and Web HUD **Activity → Audio Mixer** |
 
 - **Thread-Safe NAudio Hardware Lifecycle & Seqlock Spectrum:** Output devices (`MMDevice` COM handles) are disposed immediately after opening `WasapiOut`, strict per-role device routing respects selected **Voice/Alerts**, **Radio**, and **Haptics** devices cleanly, `VoiceDspSampleProvider` and `RadioDspSampleProvider` publish lock-free **seqlock spectrum snapshots** with IIR denormal flushing (`float.IsFinite`), and opt-in **Subspace Comms DSP (`AiChatterUseCommsDsp`)** routes COVAS event chatter and authority/scan text (`ReceiveText`).
+
+> [!NOTE]
+> **Custom Audio & Browser Mirror:** Place custom alert audio files using any of the 8 NAudio-supported formats (`.wav`, `.mp3`, `.aif`, `.aiff`, `.m4a`, `.aac`, `.wma`, `.flac` — `.ogg` is unsupported). The Web HUD browser mirror plays **HTTPS** stations directly on tablets/phones under the strict `media-src 'self' https:` CSP.
 
 ---
 
@@ -74,7 +79,7 @@ Opt-in sub-bass NAudio 3.3 PCM16 WAV synthesizer (**`22–58 Hz`** at `44.1 kHz`
   - `Touchdown` (`28 → 24 Hz`, `160 ms`): planetary landing & station docking clamps.
   - `HeatPulse` (`52 Hz`, `260 ms`): sustained `HeatDamage` warning thump.
   - `Mechanical`: tactile gear, cargo scoop, and hardpoints deployment feedback.
-- **Zero-Idle Overhead & Offline Testing:** Performs zero audio I/O or cooldown stamping while `EnableHaptics` is disabled, caches unity-gain PCM waves, and supports instant per-pulse auditioning in **Settings → Audio & Voice**.
+- **Zero-Idle Overhead & Offline Testing:** Performs zero audio I/O or cooldown stamping while `EnableHaptics` is disabled, caches unity-gain PCM waves, and supports instant per-pulse auditioning in **Settings → Voice & Audio**.
 
 ### Cockpit Acoustic Soundboard (`TelemetrySoundboardService`)
 Opt-in discrete non-verbal acoustic telemetry cues (`EnableCockpitSoundboard`, `CockpitSoundboardGainPercent` `0–100%`, Web HUD `/api/audio/soundboard/*`) with cue prioritization, initial baseline suppression, and automatic suppression during Flight Recorder replay (`IsReplay`):
@@ -83,3 +88,7 @@ Opt-in discrete non-verbal acoustic telemetry cues (`EnableCockpitSoundboard`, `
 3. `high_value_scan` — Valuable FSS `Scan` or Odyssey `ScanOrganic` bio sample
 4. `fsd_ready` — Frame Shift Drive finishes cooldown cleanly
 5. `docking_granted` — Station assigns a landing pad (`DockingGranted`)
+
+---
+
+[← Alerts System (81 Native Alerts)](Alerts-System.md) | [🏠 Wiki Home](Home.md) | [COVAS AI Copilot & Voice Pipeline →](COVAS-AI-and-Voice.md)

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/ExpeditionAnalyticsService.cs
+// File:        HUDnopy.Core/Services/Exploration/ExpeditionAnalyticsService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -52,7 +52,7 @@ public sealed record ExpeditionStatsSnapshot(
             sb.AppendLine($"- **Period (UTC):** {EarliestUtc.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)} → {LatestUtc.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}");
         sb.AppendLine($"- **Journals Analysed:** {JournalsScanned.ToString("N0", CultureInfo.InvariantCulture)}");
         sb.AppendLine($"- **Hyperspace Jumps:** {TotalJumps.ToString("N0", CultureInfo.InvariantCulture)}");
-        sb.AppendLine($"- **Total Distance Travelled:** {TotalDistanceLy.ToString("N1", CultureInfo.InvariantCulture)} LY");
+        sb.AppendLine($"- **Total Distance Travelled:** {(double.IsFinite(TotalDistanceLy) ? TotalDistanceLy : 0.0).ToString("N1", CultureInfo.InvariantCulture)} LY");
         sb.AppendLine($"- **Unique Star Systems Visited:** {UniqueSystems.ToString("N0", CultureInfo.InvariantCulture)}");
         sb.AppendLine($"- **High-Value Worlds Scanned:** {EarthLikeWorlds.ToString("N0", CultureInfo.InvariantCulture)} ELW · {WaterWorlds.ToString("N0", CultureInfo.InvariantCulture)} Water Worlds · {AmmoniaWorlds.ToString("N0", CultureInfo.InvariantCulture)} Ammonia Worlds");
         sb.AppendLine($"- **Exobiology Species Analysed:** {OrganicsAnalysed.ToString("N0", CultureInfo.InvariantCulture)}");
@@ -159,7 +159,8 @@ public static class ExpeditionAnalyticsService
                         {
                             using var doc = JsonDocument.Parse(line);
                             var root = doc.RootElement;
-                            if (!root.TryGetProperty("event", out var evProp) || evProp.ValueKind != JsonValueKind.String)
+                            if (root.ValueKind != JsonValueKind.Object ||
+                                !root.TryGetProperty("event", out var evProp) || evProp.ValueKind != JsonValueKind.String)
                                 continue;
 
                             if (root.TryGetProperty("timestamp", out var tsProp) &&
@@ -472,7 +473,8 @@ public static class ExpeditionAnalyticsService
                         {
                             using var doc = JsonDocument.Parse(line);
                             var root = doc.RootElement;
-                            if (!root.TryGetProperty("event", out var evProp) || evProp.ValueKind != JsonValueKind.String)
+                            if (root.ValueKind != JsonValueKind.Object ||
+                                !root.TryGetProperty("event", out var evProp) || evProp.ValueKind != JsonValueKind.String)
                                 continue;
 
                             string evt = evProp.GetString() ?? "";
@@ -719,7 +721,8 @@ public static class ExpeditionAnalyticsService
                         {
                             using var doc = JsonDocument.Parse(line);
                             var root = doc.RootElement;
-                            if (!root.TryGetProperty("event", out var evProp) || evProp.ValueKind != JsonValueKind.String)
+                            if (root.ValueKind != JsonValueKind.Object ||
+                                !root.TryGetProperty("event", out var evProp) || evProp.ValueKind != JsonValueKind.String)
                                 continue;
 
                             string evt = evProp.GetString() ?? "";
@@ -1068,7 +1071,8 @@ public static class ExpeditionAnalyticsService
                 break;
 
             int partIdx = entry.FileName.LastIndexOf('.');
-            string sessionStem = partIdx > 3 ? entry.FileName[..entry.FileName.LastIndexOf('.', partIdx - 1)] : entry.FileName;
+            int secondDot = partIdx > 0 ? entry.FileName.LastIndexOf('.', partIdx - 1) : -1;
+            string sessionStem = secondDot > 0 ? entry.FileName[..secondDot] : entry.FileName;
             bool resolved;
             string fileFid;
             if (sessionFidCache.TryGetValue(sessionStem, out string? cachedFid))

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        MainWindow.xaml.cs
+// File:        HUDnopy.Desktop/MainWindow.xaml.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -939,9 +939,72 @@ public partial class MainWindow : Window
                 ViewNavigation.TxtEdsmDiscoveryBadge.Visibility == Visibility.Visible)
             {
                 if (_fileWatcher.State.EdsmDiscoveryIntel is { } edsmIntel)
-                    ApplyEdsmDiscoveryIntel(edsmIntel);
+                    ApplyEdsmDiscoveryIntel(edsmIntel, allowSpeech: false);
                 else if (GetDesktopPrivacyFlags().HideLocation)
                     ViewNavigation.TxtEdsmDiscoveryBadge.Text = StreamerPrivacyService.RedactedTag;
+            }
+            if (GetDesktopPrivacyFlags().HideLocation && ViewNavigation.TxtEdsmSystemIntel is not null)
+            {
+                ViewNavigation.TxtEdsmSystemIntel.Text = "";
+                ViewNavigation.TxtEdsmSystemIntel.Visibility = Visibility.Collapsed;
+            }
+            if (_viewingHistoricalJournal && _lastHistoricalJournalEntries is not null && ViewActivity.GridJournal is not null)
+                RefreshHistoricalJournalPrivacyUi();
+            if (_lastExpeditionStats is not null && ViewActivity.TxtExpeditionSummary is not null)
+                ViewActivity.TxtExpeditionSummary.Text = FormatExpeditionSummary(_lastExpeditionStats);
+            var privacyNow = GetDesktopPrivacyFlags();
+            if (privacyNow.HideLocation)
+            {
+                if (ViewActivity.GridCareerTrophies is not null)
+                    ViewActivity.GridCareerTrophies.ItemsSource = null;
+                ViewActivity.GalaxyHeatmapView?.SetHeatmap(null);
+                if (ViewNavigation.GridSpanshServices is not null)
+                {
+                    ViewNavigation.GridSpanshServices.ItemsSource = null;
+                    ViewNavigation.GridSpanshServices.Visibility = Visibility.Collapsed;
+                }
+                if (ViewNavigation.TxtSpanshServicesStatus is not null)
+                    ViewNavigation.TxtSpanshServicesStatus.Text = StreamerPrivacyService.RedactedTag;
+                if (ViewOperations.GridSpanshMiningRings is not null)
+                {
+                    ViewOperations.GridSpanshMiningRings.ItemsSource = null;
+                    ViewOperations.GridSpanshMiningRings.Visibility = Visibility.Collapsed;
+                }
+                if (ViewOperations.TxtSpanshMiningStatus is not null)
+                    ViewOperations.TxtSpanshMiningStatus.Text = StreamerPrivacyService.RedactedTag;
+                if (ViewOperations.GridColonisationSuppliers is not null)
+                {
+                    ViewOperations.GridColonisationSuppliers.ItemsSource = null;
+                    ViewOperations.GridColonisationSuppliers.Visibility = Visibility.Collapsed;
+                }
+                if (ViewOperations.TxtColonisationSupplierStatus is not null)
+                    ViewOperations.TxtColonisationSupplierStatus.Text = StreamerPrivacyService.RedactedTag;
+                if (ViewInventory.GridShoppingTripStops is not null)
+                {
+                    ViewInventory.GridShoppingTripStops.ItemsSource = null;
+                    ViewInventory.GridShoppingTripStops.Visibility = Visibility.Collapsed;
+                }
+                if (ViewInventory.BtnLoadShoppingTripRoute is not null)
+                    ViewInventory.BtnLoadShoppingTripRoute.Visibility = Visibility.Collapsed;
+                if (ViewInventory.TxtShoppingTripSummary is not null)
+                    ViewInventory.TxtShoppingTripSummary.Text = StreamerPrivacyService.RedactedTag;
+                if (ViewInventory.GridArdentMarket is not null)
+                {
+                    ViewInventory.GridArdentMarket.ItemsSource = null;
+                    ViewInventory.GridArdentMarket.Visibility = Visibility.Collapsed;
+                }
+                if (ViewInventory.TxtArdentMarketStatus is not null)
+                    ViewInventory.TxtArdentMarketStatus.Text = StreamerPrivacyService.RedactedTag;
+            }
+            if (privacyNow.HideLocation || privacyNow.HideCredits)
+            {
+                if (ViewInventory.GridSpanshTrade is not null)
+                {
+                    ViewInventory.GridSpanshTrade.ItemsSource = null;
+                    ViewInventory.GridSpanshTrade.Visibility = Visibility.Collapsed;
+                }
+                if (ViewInventory.TxtSpanshTradeStatus is not null)
+                    ViewInventory.TxtSpanshTradeStatus.Text = StreamerPrivacyService.RedactedTag;
             }
             ApplyRouteFeederToUi(_routeFeeder.Current);
             ApplyCarrierAnalyticsToUi();
@@ -1294,6 +1357,7 @@ public partial class MainWindow : Window
             {
                 try { _services.Dispose(); } catch { }
                 try { _windowLifetimeCts.Dispose(); } catch { }
+                try { _startupSyncGate.Dispose(); } catch { }
             });
             System.Windows.Application.Current?.Shutdown();
         }
@@ -1327,26 +1391,37 @@ public partial class MainWindow : Window
                     cfg.InterfaceLanguage)}");
                 _uiLanguage = "en-GB";
             }
-            cfg.InterfaceLanguage = _uiLanguage;
+            lock (ConfigService.StateSyncRoot)
+                cfg.InterfaceLanguage = _uiLanguage;
 
-            int speechRate = Math.Clamp(cfg.SpeechRate, -5, 5);
-            if (speechRate != cfg.SpeechRate)
+            int speechRate;
+            int rawSpeechRate;
+            lock (ConfigService.StateSyncRoot)
+            {
+                rawSpeechRate = cfg.SpeechRate;
+                speechRate = Math.Clamp(rawSpeechRate, -5, 5);
+            }
+            if (speechRate != rawSpeechRate)
             {
                 var text = SettingsTranslations.ForLanguage(_uiLanguage);
-                string warning = string.Format(text["voiceRateInvalid"], cfg.SpeechRate, speechRate);
+                string warning = string.Format(text["voiceRateInvalid"], rawSpeechRate, speechRate);
                 try
                 {
                     _configService.SetSpeechRate(speechRate);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
                 {
-                    cfg.SpeechRate = speechRate;
+                    lock (ConfigService.StateSyncRoot)
+                        cfg.SpeechRate = speechRate;
                     warning += " " + string.Format(text["voiceRateSaveError"], ex.Message);
                 }
                 SetStatusBarMessage($"⚠ {warning}");
             }
-            cfg.SpeechQueueMode = cfg.SpeechQueueMode is "immediate" or "sequential" ? cfg.SpeechQueueMode : "tactical";
-            cfg.SpeechQueueExpirationSeconds = Math.Clamp(cfg.SpeechQueueExpirationSeconds, 2, 15);
+            lock (ConfigService.StateSyncRoot)
+            {
+                cfg.SpeechQueueMode = cfg.SpeechQueueMode is "immediate" or "sequential" ? cfg.SpeechQueueMode : "tactical";
+                cfg.SpeechQueueExpirationSeconds = Math.Clamp(cfg.SpeechQueueExpirationSeconds, 2, 15);
+            }
 
             RefreshVpnInterfaces(cfg.WebVpnInterfaceId);
             RefreshCommunitySyncStatus();
@@ -1542,7 +1617,7 @@ public partial class MainWindow : Window
             sv.TxtHardwareApiEndpoint.Text = $"https://127.0.0.1:{cfg.WebServerPort}/api/hardware/state  |  /ws/hardware";
             RefreshFlightRecorderUi();
             RefreshDeclarativePluginsUi();
-            RefreshHardwareStatusUi(GetDesktopSanitizedState());
+            RefreshHardwareStatusUi(GetDesktopSanitizedState(), force: true);
             SyncWingSyncSettingsUi(forceOverwriteEditableText: true);
             sv.TxtAboutVersion.Text = $"v{HttpClientHeaderDefaults.ProductVersion}";
             sv.TxtAboutAuthor.Text = $"{HttpClientHeaderDefaults.Authors} ({HttpClientHeaderDefaults.Copyright})";

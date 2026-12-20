@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow/MainWindow.Localization.cs
+// File:        HUDnopy.Desktop/UI/MainWindow/MainWindow.Localization.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -418,7 +418,7 @@ public partial class MainWindow
         UpdateSessionStatsUi(sanitizedOpsState);
         RefreshJournalHistoryList();
         if (_viewingHistoricalJournal && _lastHistoricalJournalEntries is not null && ViewActivity.GridJournal is not null)
-            ViewActivity.GridJournal.ItemsSource = _lastHistoricalJournalEntries.Select(entry => JournalTranslations.Present(entry, _uiLanguage)).ToList();
+            RefreshHistoricalJournalPrivacyUi();
         if (_lastExpeditionStats is not null && ViewActivity.TxtExpeditionSummary is not null)
             ViewActivity.TxtExpeditionSummary.Text = FormatExpeditionSummary(_lastExpeditionStats);
         RefreshGalpediaUi();

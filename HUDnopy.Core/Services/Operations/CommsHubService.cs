@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Operations/CommsHubService.cs
+// File:        HUDnopy.Core/Services/Operations/CommsHubService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -99,10 +99,10 @@ public sealed class CommsHubService : IDisposable
                 foreach (var m in _messages)
                 {
                     string orig = shouldRedactBody
-                        ? StreamerPrivacyService.RedactFreeText(m.OriginalText, effectiveState, privacy)
+                        ? StreamerPrivacyService.RedactFreeText(m.OriginalText, effectiveState, privacy, "obs")
                         : m.OriginalText;
                     string trans = shouldRedactBody && !string.IsNullOrEmpty(m.TranslatedText)
-                        ? StreamerPrivacyService.RedactFreeText(m.TranslatedText, effectiveState, privacy)
+                        ? StreamerPrivacyService.RedactFreeText(m.TranslatedText, effectiveState, privacy, "obs")
                         : m.TranslatedText;
                     msgs.Add(m with
                     {

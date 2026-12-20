@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/HardwareTelemetryBridgeService.cs
+// File:        Services/HardwareAndInput/HardwareTelemetryBridgeService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -44,6 +44,8 @@ public sealed class HardwareTelemetryBridgeService : IDisposable
         _fileWatcher = fileWatcher ?? throw new ArgumentNullException(nameof(fileWatcher));
         _fileWatcher.StateUpdated += OnShipStateUpdated;
     }
+
+    public StreamerPrivacyService? StreamerPrivacy { get; set; }
 
     public long PacketsSent => Volatile.Read(ref _packetsSent);
 
@@ -129,7 +131,10 @@ public sealed class HardwareTelemetryBridgeService : IDisposable
             ip = ip.MapToIPv4();
 
         int port = Math.Clamp(rawPort, 1024, 65535);
-        var dto = HardwareTelemetrySnapshotBuilder.Build(state, themeAccentHex);
+        var effectiveState = StreamerPrivacy is { } sp
+            ? sp.CreateSanitizedSnapshot(state, "web")
+            : state;
+        var dto = HardwareTelemetrySnapshotBuilder.Build(effectiveState, themeAccentHex);
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(dto, HttpClientHeaderDefaults.CamelCaseJsonOptions);
         DateTimeOffset now = DateTimeOffset.UtcNow;
 

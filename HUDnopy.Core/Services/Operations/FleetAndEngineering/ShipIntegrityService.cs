@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Operations/FleetAndEngineering/ShipIntegrityService.cs
+// File:        HUDnopy.Core/Services/Operations/FleetAndEngineering/ShipIntegrityService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -97,7 +97,11 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
             Dictionary<string, ShipIntegrityRecord>? loaded = exists ? ReadFromDisk(targetPath) : null;
             lock (_syncLock)
             {
+                if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                    return;
+
                 _storagePath = targetPath;
+                _lastShipKey = "";
                 _lastSupercruiseActive = false;
                 _lastTickUtc = DateTimeOffset.MinValue;
                 _dirty = false;

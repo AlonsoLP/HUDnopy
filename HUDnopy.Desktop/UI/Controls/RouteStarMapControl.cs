@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/Controls/RouteStarMapControl.cs
+// File:        HUDnopy.Desktop/UI/Controls/RouteStarMapControl.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -466,15 +466,17 @@ public sealed class RouteStarMapControl : Border
             if (pt.Kind == "dssa")
             {
                 const double s = 4.5;
+                var dssaPts = new PointCollection
+                {
+                    new System.Windows.Point(projPx, projPy - s),
+                    new System.Windows.Point(projPx + s, projPy),
+                    new System.Windows.Point(projPx, projPy + s),
+                    new System.Windows.Point(projPx - s, projPy)
+                };
+                dssaPts.Freeze();
                 var diamond = new Polygon
                 {
-                    Points = new PointCollection
-                    {
-                        new System.Windows.Point(projPx, projPy - s),
-                        new System.Windows.Point(projPx + s, projPy),
-                        new System.Windows.Point(projPx, projPy + s),
-                        new System.Windows.Point(projPx - s, projPy)
-                    },
+                    Points = dssaPts,
                     Fill = DssaBrush,
                     ToolTip = pt.Tooltip
                 };

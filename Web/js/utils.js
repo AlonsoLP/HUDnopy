@@ -325,6 +325,27 @@ export async function postWebJson(url, payload, opts = {}) {
   }
 }
 
+export async function fetchWithTimeout(url, options = {}, timeoutMs = 20000) {
+  const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 20000;
+  const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ac ? setTimeout(() => ac.abort(), safeTimeout) : null;
+  const extSignal = options && options.signal ? options.signal : null;
+  const onExtAbort = ac && extSignal ? () => ac.abort() : null;
+  if (ac && extSignal) {
+    if (extSignal.aborted) ac.abort();
+    else extSignal.addEventListener('abort', onExtAbort, { once: true });
+  }
+  try {
+    return await fetch(url, {
+      ...options,
+      signal: ac ? ac.signal : extSignal || undefined
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (extSignal && onExtAbort) extSignal.removeEventListener('abort', onExtAbort);
+  }
+}
+
 
 export function isRedactedValue(value) {
   const s = String(value ?? '').trim();

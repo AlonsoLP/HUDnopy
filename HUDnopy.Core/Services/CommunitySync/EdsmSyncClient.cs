@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/CommunitySync/EdsmSyncClient.cs
+// File:        HUDnopy.Core/Services/CommunitySync/EdsmSyncClient.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -144,7 +144,7 @@ internal sealed class EdsmSyncClient
         bool systemMismatch = false;
         if (payload.TryGetValue("SystemAddress", out object? rawAddr) &&
             rawAddr is long msgAddr &&
-            long.TryParse(state.SystemAddress, out long stateAddr) &&
+            long.TryParse(state.SystemAddress, NumberStyles.Integer, CultureInfo.InvariantCulture, out long stateAddr) &&
             msgAddr != stateAddr)
         {
             systemMismatch = true;
@@ -534,7 +534,7 @@ internal sealed class EdsmSyncClient
                 }
             }
 
-            if (_isDisposed() || !_configService.Current.EnableEdsmSync)
+            if (_isDisposed() || !_configService.Current.EnableEdsmSync || _fileWatcher.IsReplayMode)
                 return null;
 
             var intel = new EdsmSystemIntel(cleanSys, trafficDay, trafficWeek, deathsDay, deathsWeek, remoteComment);
@@ -684,7 +684,7 @@ internal sealed class EdsmSyncClient
                 }
             }
 
-            if (_isDisposed() || !_configService.Current.EnableEdsmSync)
+            if (_isDisposed() || !_configService.Current.EnableEdsmSync || _fileWatcher.IsReplayMode)
                 return null;
 
             var intel = new EdsmSystemDiscoveryIntel

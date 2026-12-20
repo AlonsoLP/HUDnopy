@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow/MainWindow.Operations.cs
+// File:        HUDnopy.Desktop/UI/MainWindow/MainWindow.Operations.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -196,7 +196,13 @@ public partial class MainWindow
         {
             if (s.LastProspectedAsteroid is { } ast)
             {
-                var eval = MiningProspectorEvaluator.Evaluate(ast, _configService.Current);
+                var miningCfg = new AppConfig
+                {
+                    MiningTargetMinerals = targetMinerals,
+                    MiningTargetCores = targetCores,
+                    MiningMinPercent = minPct
+                };
+                var eval = MiningProspectorEvaluator.Evaluate(ast, miningCfg);
                 string badge = eval.VerdictCode switch
                 {
                     "CORE" => $"★ CORE: {eval.MatchedCore}",
@@ -531,6 +537,7 @@ public partial class MainWindow
     private string? _lastMassacreLang;
     private bool _lastMassacreHideCredits;
     private bool _lastCombatHideCredits;
+    private string _lastCombatFactionsMaskedSig = "";
 
     private void UpdateTargetAndCombatUi(ShipState s)
     {
@@ -609,8 +616,11 @@ public partial class MainWindow
                     combat.CreditsPerHour);
             if (hideCredits)
             {
-                if (!_lastCombatHideCredits || GridCombatFactions.Items.Count != combat.ByFaction.Count)
+                string maskedSig = $"{combat.TotalKills}|{combat.ByFaction.Count}|" +
+                    string.Join("|", combat.ByFaction.Select(static f => $"{f.Faction}:{f.Kills}"));
+                if (!_lastCombatHideCredits || !string.Equals(maskedSig, _lastCombatFactionsMaskedSig, StringComparison.Ordinal))
                 {
+                    _lastCombatFactionsMaskedSig = maskedSig;
                     GridCombatFactions.ItemsSource = combat.ByFaction
                         .Select(static f => new CombatFactionItem { Faction = f.Faction, Kills = f.Kills, PendingCredits = 0 })
                         .ToList();
@@ -618,6 +628,7 @@ public partial class MainWindow
             }
             else if (_lastCombatHideCredits || !ReferenceEquals(GridCombatFactions.ItemsSource, combat.ByFaction))
             {
+                _lastCombatFactionsMaskedSig = "";
                 GridCombatFactions.ItemsSource = combat.ByFaction;
             }
             _lastCombatHideCredits = hideCredits;
@@ -747,7 +758,8 @@ public partial class MainWindow
         if (_tacticalEncounters.SetWatchlistTag(pilot, tag, notes))
         {
             RefreshTacticalEncountersUi();
-            SetStatusBarMessage($"🏷 Watchlist updated: {pilot} [{(string.IsNullOrEmpty(tag) ? "cleared" : tag)}]");
+            string shownPilot = GetDesktopPrivacyFlags().HideTargetsAndCmdr ? StreamerPrivacyService.RedactedTag : pilot;
+            SetStatusBarMessage($"🏷 Watchlist updated: {shownPilot} [{(string.IsNullOrEmpty(tag) ? "cleared" : tag)}]");
         }
     }
 
@@ -876,6 +888,7 @@ public partial class MainWindow
     private IReadOnlyList<ColonisationResourceItem>? _lastTradeColSource;
     private int _lastTradeColCount = -1;
     private string? _lastTradeLang;
+    private bool _lastTradeHideCredits;
 
     /// <summary>
     /// Cross-references carried cargo against the current station market, colonisation needs, and Fleet Carrier cargo.
@@ -885,6 +898,7 @@ public partial class MainWindow
         if (ViewInventory.TxtCargoTradeProfitSummary is null)
             return;
 
+        bool hideCredits = GetDesktopPrivacyFlags().HideCredits;
         var marketItems = s.Market?.Items;
         var colResources = s.Colonisation?.Resources;
         int colCount = colResources?.Count ?? 0;
@@ -892,6 +906,7 @@ public partial class MainWindow
             ReferenceEquals(_lastTradeMarketSource, marketItems) &&
             ReferenceEquals(_lastTradeColSource, colResources) &&
             _lastTradeColCount == colCount &&
+            _lastTradeHideCredits == hideCredits &&
             string.Equals(_lastTradeLang, _uiLanguage, StringComparison.Ordinal))
             return;
 
@@ -899,6 +914,7 @@ public partial class MainWindow
         _lastTradeMarketSource = marketItems;
         _lastTradeColSource = colResources;
         _lastTradeColCount = colCount;
+        _lastTradeHideCredits = hideCredits;
         _lastTradeLang = _uiLanguage;
 
         if (s.CargoInventory.Count == 0)
@@ -911,7 +927,7 @@ public partial class MainWindow
         var culture = UiCulture;
         var notes = new List<string>();
 
-        if (s.Market?.Items is { Count: > 0 })
+        if (!hideCredits && s.Market?.Items is { Count: > 0 })
         {
             long totalSell = 0;
             long totalEstProfit = 0;
@@ -1210,6 +1226,11 @@ public partial class MainWindow
                 return;
             }
 
+            if (GetDesktopPrivacyFlags().HideLocation)
+            {
+                SetStatusBarMessage(StreamerPrivacyService.RedactedTag);
+                return;
+            }
             ViewInventory.BtnWishlistFindTrader.IsEnabled = false;
             try
             {
@@ -1251,6 +1272,16 @@ public partial class MainWindow
         await RunUiAsync("Plan Shopping Trip", async () =>
         {
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+            if (GetDesktopPrivacyFlags().HideLocation)
+            {
+                ViewInventory.GridShoppingTripStops.ItemsSource = null;
+                ViewInventory.GridShoppingTripStops.Visibility = Visibility.Collapsed;
+                ViewInventory.BtnLoadShoppingTripRoute.Visibility = Visibility.Collapsed;
+                ViewInventory.TxtShoppingTripSummary.Text = StreamerPrivacyService.RedactedTag;
+                ViewInventory.TxtShoppingTripSummary.Visibility = Visibility.Visible;
+                SetStatusBarMessage(StreamerPrivacyService.RedactedTag);
+                return;
+            }
             List<string> blueprintIds;
             lock (ConfigService.StateSyncRoot)
                 blueprintIds = _configService.Current.EngineeringWishlistBlueprints?.ToList() ?? [];

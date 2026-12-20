@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Telemetry/TelemetryStateEngine.Journal.cs
+// File:        HUDnopy.Core/Services/Telemetry/TelemetryStateEngine.Journal.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -944,6 +944,7 @@ internal sealed partial class TelemetryStateEngine
                         _inSrvJournal = false;
                         _state.CockpitBreached = false;
                         _state.IsFsdSupercharged = false;
+                        _state.LastLoadoutJson = "";
                         _shipModulesBySlot.Clear();
                         _state.ShipModules = new();
                         _state.HasLoadoutTelemetry = false;
@@ -1280,6 +1281,10 @@ internal sealed partial class TelemetryStateEngine
                     ParseStoredModules(root, eventTimestamp);
                     break;
 
+                case "StoredShips":
+                    ParseStoredShips(root, eventTimestamp);
+                    break;
+
                 case "ProspectedAsteroid":
                     ParseProspectedAsteroid(root, ts, eventTimestamp);
                     break;
@@ -1402,6 +1407,20 @@ internal sealed partial class TelemetryStateEngine
                         {
                             if (string.IsNullOrWhiteSpace(target))
                                 return;
+                            if (string.Equals(target, "All", StringComparison.OrdinalIgnoreCase))
+                            {
+                                _state.HullHealth = 100;
+                                _state.HasHullTelemetry = true;
+                                _state.CockpitBreached = false;
+                                _state.FsdHealthPercent = 100;
+                                if (_shipModulesBySlot.Count > 0)
+                                {
+                                    foreach (var mod in _shipModulesBySlot.Values)
+                                        mod.HealthPercent = 100;
+                                    anyModuleChanged = true;
+                                }
+                                return;
+                            }
                             if (string.Equals(target, "Hull", StringComparison.OrdinalIgnoreCase))
                             {
                                 _state.HullHealth = 100;
@@ -1481,8 +1500,12 @@ internal sealed partial class TelemetryStateEngine
                     break;
             }
 
-            if (CarrierJournal.Apply(_state, evt, root, updateCache: !isReplay) && !isHistorical)
-                _state.LastCarrierJournalUtc = eventTimestamp.ToUniversalTime();
+            if (CarrierJournal.Apply(_state, evt, root, updateCache: !isReplay) && !isReplay)
+            {
+                DateTimeOffset eventUtc = eventTimestamp.ToUniversalTime();
+                if (!_state.LastCarrierJournalUtc.HasValue || eventUtc >= _state.LastCarrierJournalUtc.Value)
+                    _state.LastCarrierJournalUtc = eventUtc;
+            }
             if (!isReplay && _configService.Current.CaptureUnhandledEvents && !IsJournalEventHandled(evt, root))
                 _callbacks.RecordUnhandledMessage("Journal", evt, ts, line, occurrenceKey);
 
@@ -2081,6 +2104,77 @@ internal sealed partial class TelemetryStateEngine
             .ThenBy(static m => m.DisplayName, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
         _state.LastStoredModulesJournalUtc = eventTimestamp.ToUniversalTime();
+    }
+
+    private void ParseStoredShips(JsonElement root, DateTimeOffset eventTimestamp)
+    {
+        bool hasShipsHere = root.TryGetProperty("ShipsHere", out var shipsHereProp) &&
+            shipsHereProp.ValueKind == JsonValueKind.Array;
+        bool hasShipsRemote = root.TryGetProperty("ShipsRemote", out var shipsRemoteProp) &&
+            shipsRemoteProp.ValueKind == JsonValueKind.Array;
+        if (!hasShipsHere && !hasShipsRemote)
+            return;
+
+        string rootSystem = GetJournalRawText(root, "StarSystem") ?? _state.CurrentSystem ?? "";
+        string rootStation = GetJournalRawText(root, "StationName") ?? _state.StationName ?? "";
+        var parsed = new List<StoredShipItem>();
+
+        if (hasShipsHere)
+        {
+            foreach (var entry in shipsHereProp.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                string shipType = GetJournalText(entry, "ShipType_Localised", "ShipType") ?? "";
+                if (string.IsNullOrWhiteSpace(shipType))
+                    continue;
+
+                parsed.Add(new StoredShipItem
+                {
+                    Id = TryGetJournalLong(entry, "ShipID", out long sid) ? sid : 0,
+                    ShipType = shipType,
+                    ShipName = GetJournalRawText(entry, "Name") ?? "",
+                    StarSystem = string.IsNullOrWhiteSpace(rootSystem) ? "---" : rootSystem,
+                    StationName = string.IsNullOrWhiteSpace(rootStation) ? "—" : rootStation,
+                    Value = TryGetJournalLong(entry, "Value", out long val) ? Math.Max(0, val) : 0
+                });
+            }
+        }
+
+        if (hasShipsRemote)
+        {
+            foreach (var entry in shipsRemoteProp.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                string shipType = GetJournalText(entry, "ShipType_Localised", "ShipType") ?? "";
+                if (string.IsNullOrWhiteSpace(shipType))
+                    continue;
+
+                bool inTransit = ReadJsonNullableBool(entry, "InTransit") == true;
+                string sys = GetJournalRawText(entry, "StarSystem") ?? "";
+                string sta = GetJournalRawText(entry, "StationName") ?? "";
+
+                parsed.Add(new StoredShipItem
+                {
+                    Id = TryGetJournalLong(entry, "ShipID", out long sid) ? sid : 0,
+                    ShipType = shipType,
+                    ShipName = GetJournalRawText(entry, "Name") ?? "",
+                    StarSystem = string.IsNullOrWhiteSpace(sys) ? (inTransit ? "In Transit" : "---") : sys,
+                    StationName = string.IsNullOrWhiteSpace(sta) ? (inTransit ? "In Transit" : "—") : sta,
+                    Value = TryGetJournalLong(entry, "Value", out long val) ? Math.Max(0, val) : 0
+                });
+            }
+        }
+
+        _state.StoredShips = parsed
+            .OrderBy(static s => s.StarSystem, StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(static s => s.ShipType, StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(static s => s.ShipName, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+        _state.LastStoredShipsJournalUtc = eventTimestamp.ToUniversalTime();
     }
 
     private void SyncShipModulesToState()

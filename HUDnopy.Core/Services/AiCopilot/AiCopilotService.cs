@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/AiCopilotService.cs
+// File:        HUDnopy.Core/Services/AiCopilot/AiCopilotService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -486,7 +486,66 @@ public sealed partial class AiCopilotService : IDisposable
         string msg = $"EDSM tactical warning in {intel.SystemName}: {intel.DeathsDay} ship destructions reported in the last 24 hours ({intel.TrafficDay} visitors). Exercise caution.";
         InvokeSafe(CopilotMessageAdded, "COVAS (EDSM)", RedactForDisplayIfPrivacyActive(msg), nameof(CopilotMessageAdded));
         if (cfg.AiSpeakReplies)
-            _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(msg, cfg.InterfaceLanguage));
+            _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(RedactForTtsBeforeNormalize(msg), cfg.InterfaceLanguage));
+    }
+
+    internal static bool TryClassifyTacticalFssSignal(
+        JsonElement data,
+        IReadOnlyDictionary<string, string> ops,
+        out string category)
+    {
+        category = "";
+        if (data.ValueKind != JsonValueKind.Object)
+            return false;
+
+        if (data.TryGetProperty("IsStation", out var isSt) && isSt.ValueKind == JsonValueKind.True)
+            return false;
+
+        string signalType = GetStr(data, "SignalType") ?? "";
+        if (signalType.Equals("FleetCarrier", StringComparison.OrdinalIgnoreCase) ||
+            signalType.Equals("SquadronCarrier", StringComparison.OrdinalIgnoreCase) ||
+            signalType.Equals("Outpost", StringComparison.OrdinalIgnoreCase) ||
+            signalType.Equals("StationMegaShip", StringComparison.OrdinalIgnoreCase) ||
+            signalType.Equals("NavBeacon", StringComparison.OrdinalIgnoreCase) ||
+            signalType.Equals("ResourceExtraction", StringComparison.OrdinalIgnoreCase) ||
+            signalType.Equals("Installation", StringComparison.OrdinalIgnoreCase) ||
+            signalType.StartsWith("Station", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        string signalRaw = GetStr(data, "SignalName") ?? "";
+        string signalLoc = GetStr(data, "SignalName_Localised") ?? signalRaw;
+        string ussType = GetStr(data, "USSType") ?? "";
+
+        if (ussType.Contains("VeryValuableSalvage", StringComparison.OrdinalIgnoreCase) ||
+            (signalType.Equals("USS", StringComparison.OrdinalIgnoreCase) &&
+             (signalLoc.Contains("High Grade", StringComparison.OrdinalIgnoreCase) ||
+              signalLoc.Contains("Alto grado", StringComparison.OrdinalIgnoreCase))))
+        {
+            category = ops["covasSignalHge"];
+            return true;
+        }
+        if (ussType.Contains("NonHuman", StringComparison.OrdinalIgnoreCase) ||
+            signalRaw.Contains("Thargoid", StringComparison.OrdinalIgnoreCase) ||
+            signalLoc.Contains("Non-Human", StringComparison.OrdinalIgnoreCase) ||
+            signalLoc.Contains("No humana", StringComparison.OrdinalIgnoreCase))
+        {
+            category = ops["covasSignalThargoid"];
+            return true;
+        }
+        if (signalRaw.Contains("Guardian", StringComparison.OrdinalIgnoreCase) ||
+            signalLoc.Contains("Guardian", StringComparison.OrdinalIgnoreCase))
+        {
+            category = ops["covasSignalGuardian"];
+            return true;
+        }
+        if (string.Equals(signalType, "Megaship", StringComparison.OrdinalIgnoreCase))
+        {
+            category = string.Format(ops["covasSignalMegaship"], signalLoc);
+            return true;
+        }
+        return false;
     }
 
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
@@ -676,8 +735,9 @@ public sealed partial class AiCopilotService : IDisposable
                     bool isPlayer = hasDataObject && data.TryGetProperty("IsPlayer", out var ip) && ip.ValueKind == JsonValueKind.True;
                     string interdictor = GetStr(data, "Interdictor") ?? "";
                     if (isPlayer && !string.IsNullOrWhiteSpace(interdictor) &&
-                        StreamerPrivacy?.IsActiveForSurface("desktop") == true &&
-                        StreamerPrivacy.GetSettings().HideTargetsAndCmdr)
+                        StreamerPrivacy?.GetSettingsSnapshot() is { } interdictPs &&
+                        StreamerPrivacyService.ShouldRedact(interdictPs, "desktop") &&
+                        interdictPs.HideTargetsAndCmdr)
                     {
                         interdictor = StreamerPrivacyService.RedactedTag;
                     }
@@ -819,41 +879,20 @@ public sealed partial class AiCopilotService : IDisposable
 
             case "FSSSignalDiscovered" when cfg.AiTacticalValuableSignals:
                 {
-                    string signalRaw = GetStr(data, "SignalName") ?? "";
-                    string signalLoc = GetStr(data, "SignalName_Localised") ?? signalRaw;
-                    string ussType = GetStr(data, "USSType") ?? "";
-                    string? category = null;
-
-                    if (ussType.Contains("VeryValuableSalvage", StringComparison.OrdinalIgnoreCase) ||
-                        signalLoc.Contains("High Grade", StringComparison.OrdinalIgnoreCase) ||
-                        signalLoc.Contains("Alto grado", StringComparison.OrdinalIgnoreCase))
+                    if (TryClassifyTacticalFssSignal(data, ops, out string category))
                     {
-                        category = ops["covasSignalHge"];
-                    }
-                    else if (signalRaw.Contains("Thargoid", StringComparison.OrdinalIgnoreCase) ||
-                             signalLoc.Contains("Non-Human", StringComparison.OrdinalIgnoreCase) ||
-                             signalLoc.Contains("No humana", StringComparison.OrdinalIgnoreCase))
-                    {
-                        category = ops["covasSignalThargoid"];
-                    }
-                    else if (signalRaw.Contains("Guardian", StringComparison.OrdinalIgnoreCase) ||
-                             signalLoc.Contains("Guardian", StringComparison.OrdinalIgnoreCase))
-                    {
-                        category = ops["covasSignalGuardian"];
-                    }
-                    else if (string.Equals(GetStr(data, "SignalType"), "Megaship", StringComparison.OrdinalIgnoreCase))
-                    {
-                        category = string.Format(ops["covasSignalMegaship"], signalLoc);
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(category))
-                    {
-                        string dedupeKey = $"{_fileWatcher.State.CurrentSystem}|{category}";
+                        string rawSys = _fileWatcher.State.CurrentSystem;
+                        string dedupeKey = $"{rawSys}|{category}";
                         bool isNew;
                         lock (_announcedSignalsInSystem)
                             isNew = _announcedSignalsInSystem.Add(dedupeKey);
                         if (isNew)
-                            announcement = string.Format(ops["covasSignalInSystem"], category, _fileWatcher.State.CurrentSystem);
+                        {
+                            bool hideLoc = StreamerPrivacy?.GetSettingsSnapshot() is { } ps &&
+                                StreamerPrivacyService.ShouldRedact(ps, "desktop") && ps.HideLocation;
+                            string dispSys = hideLoc ? StreamerPrivacyService.RedactedTag : rawSys;
+                            announcement = string.Format(ops["covasSignalInSystem"], category, dispSys);
+                        }
                     }
                     break;
                 }
@@ -1487,7 +1526,7 @@ public sealed partial class AiCopilotService : IDisposable
                 RecordDialogueTurn(RedactForDisplayIfPrivacyActive(originalPrompt), safeProse);
 
             if (speakOverride && cfg.AiSpeakReplies && !actionSpoke && !string.IsNullOrWhiteSpace(spokenProse) && !spokeAnySentence)
-                _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(spokenProse, cfg.InterfaceLanguage));
+                _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(RedactForTtsBeforeNormalize(spokenProse), cfg.InterfaceLanguage));
 
             return (true, safeDisplay);
         }
@@ -1846,7 +1885,8 @@ public sealed partial class AiCopilotService : IDisposable
                             _speechService,
                             cfg.InterfaceLanguage,
                             speakEnabled: cfg.AiSpeakReplies,
-                            onTextChunk: chunk => InvokeSafe(CopilotStreamChunk, RedactForDisplayIfPrivacyActive(chunk), nameof(CopilotStreamChunk)));
+                            onTextChunk: chunk => InvokeSafe(CopilotStreamChunk, RedactForDisplayIfPrivacyActive(chunk), nameof(CopilotStreamChunk)),
+                            speechSanitizer: RedactForTtsBeforeNormalize);
                         var queryBase = new List<(string, string)>(recentHistory) { ("user", "[Comando de voz del comandante]") };
                         reply = await _queryExecutor.ResolveQueriesAndFollowUpAsync(
                             cfg,
@@ -1896,7 +1936,7 @@ public sealed partial class AiCopilotService : IDisposable
                 if (isHandsFree && cfg.AiRequireWakeWord && cfg.AiWakeWordFollowUpEnabled)
                     Volatile.Write(ref _wakeWordFollowUpUntilUtcTicks, DateTimeOffset.UtcNow.AddSeconds(followUpSeconds).UtcTicks);
                 if (cfg.AiSpeakReplies && !actionSpoke && !string.IsNullOrWhiteSpace(spokenProse) && !spokeAnySentence)
-                    _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(spokenProse, cfg.InterfaceLanguage));
+                    _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(RedactForTtsBeforeNormalize(spokenProse), cfg.InterfaceLanguage));
                 return (true, "🎤 [Comando de voz]", safeDisplay);
             }
             catch (OperationCanceledException)
@@ -2083,7 +2123,7 @@ public sealed partial class AiCopilotService : IDisposable
             RecordDialogueTurn(RedactForDisplayIfPrivacyActive($"[👁 Pantalla] {prompt}"), safeProse);
 
             if (speakOverride && cfg.AiSpeakReplies && !actionSpoke && !string.IsNullOrWhiteSpace(spokenProse) && !spokeAnySentence)
-                _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(spokenProse, cfg.InterfaceLanguage));
+                _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(RedactForTtsBeforeNormalize(spokenProse), cfg.InterfaceLanguage));
 
             return (true, safeDisplay);
         }

@@ -49,7 +49,7 @@ export function renderCarrierTritium(s) {
 }
 export function renderSpansh(view) {
   if (!view) {
-    console.error('Falta la presentación de Spansh recibida del servidor.');
+    console.error('Missing Spansh presentation received from server.');
     return;
   }
   const unifiedStations = Array.isArray(state.lastPayload && state.lastPayload.unifiedStations) ? state.lastPayload.unifiedStations : null;

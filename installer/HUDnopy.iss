@@ -8,7 +8,7 @@
 ; -----------------------------------------------------------------------------
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.8.0"
+  #define MyAppVersion "0.9.0"
 #endif
 
 #ifndef MyAppTag

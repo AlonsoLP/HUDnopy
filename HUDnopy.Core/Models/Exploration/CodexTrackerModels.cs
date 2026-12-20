@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Models/Exploration/CodexTrackerModels.cs
+// File:        HUDnopy.Core/Models/Exploration/CodexTrackerModels.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -39,9 +39,9 @@ public sealed record CodexRegionProgressRow(
     public string RegionDisplay => IsCurrentRegion ? $"★ {RegionName}" : RegionName;
 
     [JsonIgnore]
-    public string ProgressDisplay => string.Create(
-        CultureInfo.InvariantCulture,
-        $"{DiscoveredCount} ({CompletionPercent:0}%)");
+    public string ProgressDisplay => double.IsFinite(CompletionPercent)
+        ? string.Create(CultureInfo.InvariantCulture, $"{DiscoveredCount} ({CompletionPercent:0}%)")
+        : string.Create(CultureInfo.InvariantCulture, $"{DiscoveredCount} (—)");
 }
 
 /// <summary>

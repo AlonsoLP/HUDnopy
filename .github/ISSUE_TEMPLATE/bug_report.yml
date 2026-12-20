@@ -8,7 +8,7 @@ body:
     attributes:
       label: HUDnopy Version
       description: Which release or commit are you running?
-      placeholder: "e.g. v0.8.0"
+      placeholder: "e.g. v0.9.0"
     validations:
       required: true
   - type: dropdown

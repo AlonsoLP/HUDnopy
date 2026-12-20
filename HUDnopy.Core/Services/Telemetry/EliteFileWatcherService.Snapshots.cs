@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Telemetry/EliteFileWatcherService.Snapshots.cs
+// File:        HUDnopy.Core/Services/Telemetry/EliteFileWatcherService.Snapshots.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -139,6 +139,14 @@ public partial class EliteFileWatcherService
     /// Workaround for the Elite Dangerous Odyssey Shipyard.json bug where PriceList contains 0 or only 1 ship.
     /// Automatically fetches the full station shipyard catalog from EDSM's public API once per docked station.
     /// </summary>
+    private bool IsEdsmShipyardLookupPausedByPrivacy()
+    {
+        var cfg = _configService.Current;
+        return cfg.StreamerPrivacyEnabled &&
+               string.Equals(StreamerPrivacyService.NormalizeScope(cfg.StreamerPrivacyScope), "global", StringComparison.Ordinal) &&
+               cfg.StreamerPrivacyHideLocation;
+    }
+
     private void TryEnsureEdsmShipyardFallback()
     {
         var st = _engine.RawState;
@@ -160,7 +168,7 @@ public partial class EliteFileWatcherService
             return;
         }
 
-        if (!_configService.Current.EnableEdsmSync)
+        if (!_configService.Current.EnableEdsmSync || IsEdsmShipyardLookupPausedByPrivacy())
             return;
 
         string key = $"{system}|{station}";
@@ -175,7 +183,8 @@ public partial class EliteFileWatcherService
             {
                 if (ct.IsCancellationRequested ||
                     Volatile.Read(ref _disposed) != 0 ||
-                    Volatile.Read(ref _isReplayMode) != 0)
+                    Volatile.Read(ref _isReplayMode) != 0 ||
+                    IsEdsmShipyardLookupPausedByPrivacy())
                     return;
 
                 var (snapshot, transientFailure) = await FetchEdsmShipyardInternalAsync(system, station, ct);
@@ -203,7 +212,8 @@ public partial class EliteFileWatcherService
                     if (ct.IsCancellationRequested ||
                         Volatile.Read(ref _disposed) != 0 ||
                         Volatile.Read(ref _isReplayMode) != 0 ||
-                        !_configService.Current.EnableEdsmSync)
+                        !_configService.Current.EnableEdsmSync ||
+                        IsEdsmShipyardLookupPausedByPrivacy())
                     {
                         return;
                     }

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow/MainWindow.Integrations.cs
+// File:        HUDnopy.Desktop/UI/MainWindow/MainWindow.Integrations.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -576,10 +576,12 @@ public partial class MainWindow
         if (_settingsView is not { } sv) return;
         if (_suppressEvents)
             return;
-        _configService.Current.EnableInaraSync = sv.ChkEnableInaraSync.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableInaraSync = sv.ChkEnableInaraSync.IsChecked == true;
         TrySaveConfig("Inara Toggle");
         UpdateCommunitySyncVisibility();
         RefreshCommunitySyncStatus();
+        UpdateFrontierCapiDataUi(GetDesktopSanitizedState());
     }
 
     private void UpdateCommunitySyncVisibility()
@@ -612,10 +614,12 @@ public partial class MainWindow
     private bool SaveEdsmApiKeyFromUi(HUDnopy.UI.Views.SettingsView sv)
     {
         string edsmKey = sv.TxtEdsmApiKey.Text.Trim();
-        if (string.Equals(_configService.Current.EdsmApiKey, edsmKey, StringComparison.Ordinal))
-            return true;
-
-        _configService.Current.EdsmApiKey = edsmKey;
+        lock (ConfigService.StateSyncRoot)
+        {
+            if (string.Equals(_configService.Current.EdsmApiKey, edsmKey, StringComparison.Ordinal))
+                return true;
+            _configService.Current.EdsmApiKey = edsmKey;
+        }
         bool saved = TrySaveConfig("EDSM API Key");
         RefreshCommunitySyncStatus();
         return saved;
@@ -624,10 +628,12 @@ public partial class MainWindow
     private bool SaveInaraApiKeyFromUi(HUDnopy.UI.Views.SettingsView sv)
     {
         string inaraKey = sv.TxtInaraApiKey.Text.Trim();
-        if (string.Equals(_configService.Current.InaraApiKey, inaraKey, StringComparison.Ordinal))
-            return true;
-
-        _configService.Current.InaraApiKey = inaraKey;
+        lock (ConfigService.StateSyncRoot)
+        {
+            if (string.Equals(_configService.Current.InaraApiKey, inaraKey, StringComparison.Ordinal))
+                return true;
+            _configService.Current.InaraApiKey = inaraKey;
+        }
         bool saved = TrySaveConfig("Inara API Key");
         RefreshCommunitySyncStatus();
         return saved;
@@ -951,8 +957,11 @@ public partial class MainWindow
             if (sv.TxtEdsmApiKey is not null && forceOverwriteEditableText) sv.TxtEdsmApiKey.Text = cfg.EdsmApiKey ?? "";
             if (sv.TxtInaraApiKey is not null && forceOverwriteEditableText) sv.TxtInaraApiKey.Text = cfg.InaraApiKey ?? "";
             if (sv.ChkEnableMobilePush is not null) sv.ChkEnableMobilePush.IsChecked = cfg.EnableMobilePush;
+            if (sv.MobilePushOptionsPanel is not null) sv.MobilePushOptionsPanel.Visibility = cfg.EnableMobilePush ? Visibility.Visible : Visibility.Collapsed;
             if (sv.ChkEnableRavenColonial is not null) sv.ChkEnableRavenColonial.IsChecked = cfg.EnableRavenColonial;
+            if (sv.RavenColonialOptionsPanel is not null) sv.RavenColonialOptionsPanel.Visibility = cfg.EnableRavenColonial ? Visibility.Visible : Visibility.Collapsed;
             if (sv.ChkEnableObsOverlay is not null) sv.ChkEnableObsOverlay.IsChecked = cfg.EnableObsOverlay;
+            if (sv.ObsOverlayOptionsPanel is not null) sv.ObsOverlayOptionsPanel.Visibility = cfg.EnableObsOverlay ? Visibility.Visible : Visibility.Collapsed;
             UpdateCommunitySyncVisibility();
             RefreshFrontierCapiUi();
             LoadV3IntegrationsConfigToUi(cfg, forceOverwriteEditableText);
@@ -1161,7 +1170,9 @@ public partial class MainWindow
                 var (ok, profile, msg) = await _communitySync.FetchInaraCommanderProfileAsync();
                 if (_isExplicitExit || Dispatcher.HasShutdownStarted) return;
                 string summary = ok && profile is not null
-                    ? $"✓ {profile.CommanderName} · {profile.SquadronName} ({profile.PreferredAllegiance})"
+                    ? (GetDesktopPrivacyFlags().HideTargetsAndCmdr
+                        ? $"✓ INARA · {StreamerPrivacyService.RedactedTag}"
+                        : $"✓ {profile.CommanderName} · {profile.SquadronName} ({profile.PreferredAllegiance})")
                     : msg;
                 SetStatusBarMessage(summary);
             }
@@ -1193,6 +1204,8 @@ public partial class MainWindow
 
     internal void BtnOpenInaraCommanderProfile_Click(object sender, RoutedEventArgs e)
     {
+        if (GetDesktopPrivacyFlags().HideTargetsAndCmdr)
+            return;
         string rawUrl = _fileWatcher.State.InaraProfile?.InaraUrl ?? "";
         string url = CommunitySyncService.SanitizeInaraProfileUrl(rawUrl, _fileWatcher.State.CommanderName);
         try
@@ -1256,15 +1269,18 @@ public partial class MainWindow
             try
             {
                 string factions = (sv.TxtEliteBgsFactions.Text ?? "").Trim();
-                _configService.Current.EliteBgsWatchedFactions = factions;
-                _lastSyncedEliteBgsFactions = factions;
-                string rawDelta = (sv.TxtEliteBgsDeltaThreshold?.Text ?? "").Trim().Replace(',', '.');
-                if (sv.TxtEliteBgsDeltaThreshold is not null &&
-                    double.TryParse(rawDelta, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double deltaThr) &&
-                    double.IsFinite(deltaThr))
+                lock (ConfigService.StateSyncRoot)
                 {
-                    _configService.Current.EliteBgsInfluenceAlertThreshold = Math.Clamp(deltaThr, 0.1, 25.0);
-                    sv.TxtEliteBgsDeltaThreshold.Text = _configService.Current.EliteBgsInfluenceAlertThreshold.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+                    _configService.Current.EliteBgsWatchedFactions = factions;
+                    _lastSyncedEliteBgsFactions = factions;
+                    string rawDelta = (sv.TxtEliteBgsDeltaThreshold?.Text ?? "").Trim().Replace(',', '.');
+                    if (sv.TxtEliteBgsDeltaThreshold is not null &&
+                        double.TryParse(rawDelta, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double deltaThr) &&
+                        double.IsFinite(deltaThr))
+                    {
+                        _configService.Current.EliteBgsInfluenceAlertThreshold = Math.Clamp(deltaThr, 0.1, 25.0);
+                        sv.TxtEliteBgsDeltaThreshold.Text = _configService.Current.EliteBgsInfluenceAlertThreshold.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+                    }
                 }
                 TrySaveConfig("EliteBGS Watchlist");
                 var (ok, _, msg) = await _eliteBgsWatchlist.RefreshAsync();
@@ -1340,8 +1356,11 @@ public partial class MainWindow
     internal void WingSyncSetting_Click(object sender, RoutedEventArgs e)
     {
         if (_settingsView is not { } sv || _suppressEvents) return;
-        _configService.Current.EnableWingSync = sv.ChkEnableWingSync.IsChecked == true;
-        _configService.Current.WingSyncAllowPrivateSelfSigned = sv.ChkWingAllowPrivateSelfSigned.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.EnableWingSync = sv.ChkEnableWingSync.IsChecked == true;
+            _configService.Current.WingSyncAllowPrivateSelfSigned = sv.ChkWingAllowPrivateSelfSigned.IsChecked == true;
+        }
         TrySaveConfig("Wing Sync Toggle");
         _wingSync.ConfigureFromConfig();
         RefreshWingSyncStatusUi(_wingSync.Current);
@@ -1352,7 +1371,8 @@ public partial class MainWindow
         if (_settingsView is not { } sv || _suppressEvents) return;
         if (sv.CmbWingSyncMode.SelectedValue is string mode)
         {
-            _configService.Current.WingSyncMode = string.Equals(mode, "host", StringComparison.OrdinalIgnoreCase) ? "host" : "client";
+            lock (ConfigService.StateSyncRoot)
+                _configService.Current.WingSyncMode = string.Equals(mode, "host", StringComparison.OrdinalIgnoreCase) ? "host" : "client";
             TrySaveConfig("Wing Sync Mode");
             _wingSync.ConfigureFromConfig();
             RefreshWingSyncStatusUi(_wingSync.Current);
@@ -1365,7 +1385,10 @@ public partial class MainWindow
         string generated = WingSyncService.GenerateSecretKey();
         sv.SecWingSecretKey.Text = generated;
         if (string.IsNullOrWhiteSpace(sv.TxtWingRoomId.Text))
-            sv.TxtWingRoomId.Text = "wing-" + generated[..6].ToLowerInvariant();
+        {
+            byte[] roomBytes = System.Security.Cryptography.RandomNumberGenerator.GetBytes(4);
+            sv.TxtWingRoomId.Text = "wing-" + Convert.ToHexString(roomBytes).ToLowerInvariant()[..6];
+        }
         SetStatusBarMessage("🔑 Generated E2EE Wing Sync secret key.");
     }
 
@@ -1590,8 +1613,12 @@ public partial class MainWindow
     {
         if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
-        _configService.Current.EnableArdentMarketApi = sv.ChkEnableArdentMarketApi.IsChecked == true;
+        bool enabled = sv.ChkEnableArdentMarketApi.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableArdentMarketApi = enabled;
         TrySaveConfig("Ardent Market Toggle");
+        if (ViewInventory.ArdentMarketCard is not null)
+            ViewInventory.ArdentMarketCard.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
         RefreshIntegrationHeaderBadges();
     }
 
@@ -1620,6 +1647,17 @@ public partial class MainWindow
 
     private async Task SearchArdentMarketAsync(int minDemand)
     {
+        if (GetDesktopPrivacyFlags().HideLocation)
+        {
+            if (ViewInventory.TxtArdentMarketStatus is not null)
+                ViewInventory.TxtArdentMarketStatus.Text = StreamerPrivacyService.RedactedTag;
+            if (ViewInventory.GridArdentMarket is not null)
+            {
+                ViewInventory.GridArdentMarket.ItemsSource = null;
+                ViewInventory.GridArdentMarket.Visibility = Visibility.Collapsed;
+            }
+            return;
+        }
         long seq = Interlocked.Increment(ref _ardentMarketSeq);
         string commodity = (ViewInventory.TxtArdentCommodity?.Text ?? "").Trim();
         string mode = (ViewInventory.CmbArdentMode?.SelectedItem as ComboBoxItem)?.Tag as string ?? "sell";
@@ -1642,8 +1680,12 @@ public partial class MainWindow
     {
         if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
-        _configService.Current.EnableEdastroDssa = sv.ChkEnableEdastroDssa.IsChecked == true;
+        bool enabled = sv.ChkEnableEdastroDssa.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableEdastroDssa = enabled;
         TrySaveConfig("EDAstro DSSA Toggle");
+        if (ViewNavigation.BtnFetchNearestDssa is not null)
+            ViewNavigation.BtnFetchNearestDssa.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
         RefreshIntegrationHeaderBadges();
     }
 
@@ -1807,9 +1849,12 @@ public partial class MainWindow
     {
         if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
-        _configService.Current.DiscordWebhookOnElw = sv.ChkDiscordWebhookElw.IsChecked == true;
-        _configService.Current.DiscordWebhookOnCarrierJump = sv.ChkDiscordWebhookCarrier.IsChecked == true;
-        _configService.Current.DiscordWebhookOnBgsAlert = sv.ChkDiscordWebhookBgs.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.DiscordWebhookOnElw = sv.ChkDiscordWebhookElw.IsChecked == true;
+            _configService.Current.DiscordWebhookOnCarrierJump = sv.ChkDiscordWebhookCarrier.IsChecked == true;
+            _configService.Current.DiscordWebhookOnBgsAlert = sv.ChkDiscordWebhookBgs.IsChecked == true;
+        }
         TrySaveConfig("Discord Webhook Events");
     }
 
@@ -1817,7 +1862,8 @@ public partial class MainWindow
     {
         if (_settingsView is not { } sv) return;
         string url = (sv.TxtDiscordWebhookUrl.Text ?? "").Trim();
-        _configService.Current.DiscordWebhookUrl = url;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.DiscordWebhookUrl = url;
         _lastSyncedDiscordWebhook = url;
         if (TrySaveConfig("Discord Webhook URL"))
             SetStatusBarMessage($"✓ {SettingsTranslations.ForLanguage(_uiLanguage)["discordWebhookSaved"]}");
@@ -1846,7 +1892,7 @@ public partial class MainWindow
             }
         });
 
-    private void ApplyEdsmDiscoveryIntel(EdsmSystemDiscoveryIntel intel)
+    private void ApplyEdsmDiscoveryIntel(EdsmSystemDiscoveryIntel intel, bool allowSpeech = true)
     {
         if (ViewNavigation.TxtEdsmDiscoveryBadge is null)
             return;
@@ -1862,17 +1908,19 @@ public partial class MainWindow
             intel.IsKnownInEdsm ? "HudSecondaryBrush" : "HudOkBrush");
         ViewNavigation.TxtEdsmDiscoveryBadge.Visibility = Visibility.Visible;
 
-        if (!intel.IsKnownInEdsm && _configService.Current.EdsmAnnounceFirstDiscovery)
+        if (allowSpeech && !intel.IsKnownInEdsm && _configService.Current.EdsmAnnounceFirstDiscovery)
         {
-            string spokenSys = hideLocation ? StreamerPrivacyService.RedactedTag : intel.SystemName;
+            var sp = _streamerPrivacy.GetSettingsSnapshot();
+            if (StreamerPrivacyService.ShouldRedact(sp, "tts") && sp.HideLocation)
+                return;
             string msg = _uiLanguage switch
             {
-                "es-ES" => $"Sistema virgen no registrado en EDSM: {spokenSys}.",
-                "fr-FR" => $"Système inconnu dans EDSM : {spokenSys}.",
-                "de-DE" => $"Unentdecktes System in EDSM: {spokenSys}.",
-                "pt-BR" => $"Sistema desconhecido no EDSM: {spokenSys}.",
-                "ru-RU" => $"Неоткрытая система в EDSM: {spokenSys}.",
-                _ => $"Undiscovered system in EDSM: {spokenSys}."
+                "es-ES" => $"Sistema virgen no registrado en EDSM: {intel.SystemName}.",
+                "fr-FR" => $"Système inconnu dans EDSM : {intel.SystemName}.",
+                "de-DE" => $"Unentdecktes System in EDSM: {intel.SystemName}.",
+                "pt-BR" => $"Sistema desconhecido no EDSM: {intel.SystemName}.",
+                "ru-RU" => $"Неоткрытая система в EDSM: {intel.SystemName}.",
+                _ => $"Undiscovered system in EDSM: {intel.SystemName}."
             };
             _alertSpeechService.SpeakCustomText(msg);
         }
@@ -2440,12 +2488,15 @@ public partial class MainWindow
     internal void PushTriggerOption_Click(object sender, RoutedEventArgs e)
     {
         if (_settingsView is not { } sv || _suppressEvents || _configService is null) return;
-        var cfg = _configService.Current;
-        cfg.PushOnCarrierJump = sv.ChkPushCarrierJump?.IsChecked == true;
-        cfg.PushOnCarrierLowTritium = sv.ChkPushLowTritium?.IsChecked == true;
-        cfg.PushOnCovasTimer = sv.ChkPushCovasTimer?.IsChecked == true;
-        cfg.PushOnValuableDiscovery = sv.ChkPushDiscovery?.IsChecked == true;
-        cfg.PushOnBgsAlert = sv.ChkPushBgs?.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            cfg.PushOnCarrierJump = sv.ChkPushCarrierJump?.IsChecked == true;
+            cfg.PushOnCarrierLowTritium = sv.ChkPushLowTritium?.IsChecked == true;
+            cfg.PushOnCovasTimer = sv.ChkPushCovasTimer?.IsChecked == true;
+            cfg.PushOnValuableDiscovery = sv.ChkPushDiscovery?.IsChecked == true;
+            cfg.PushOnBgsAlert = sv.ChkPushBgs?.IsChecked == true;
+        }
         TrySaveConfig("Mobile Push Triggers");
     }
 
@@ -2555,8 +2606,11 @@ public partial class MainWindow
             SetStatusBarMessage("⚠ Invalid Raven Colonial Build ID format.");
             return false;
         }
-        _configService.Current.RavenColonialBuildId = buildId;
-        _configService.Current.RavenColonialApiKey = (sv.TxtRavenApiKey?.Text ?? "").Trim();
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.RavenColonialBuildId = buildId;
+            _configService.Current.RavenColonialApiKey = (sv.TxtRavenApiKey?.Text ?? "").Trim();
+        }
         if (!TrySaveConfig("Save Raven Colonial Credentials"))
             return false;
         SetStatusBarMessage("✓ Raven Colonial credentials saved.");

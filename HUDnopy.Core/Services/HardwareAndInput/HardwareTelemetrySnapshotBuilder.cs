@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/HardwareTelemetrySnapshotBuilder.cs
+// File:        Services/HardwareAndInput/HardwareTelemetrySnapshotBuilder.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -103,9 +103,12 @@ public static class HardwareTelemetrySnapshotBuilder
         int fuelPct = double.IsFinite(s.FuelMax) && s.FuelMax > 0 && double.IsFinite(s.FuelMain)
             ? (int)Math.Round(Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100))
             : -1;
-        int hullPct = s.HasHullTelemetry && double.IsFinite(s.HullHealth)
-            ? (int)Math.Round(Math.Clamp(s.HullHealth, 0, 100))
-            : -1;
+        int hullPct = -1;
+        if (s.HasHullTelemetry && double.IsFinite(s.HullHealth))
+        {
+            double clampedHull = Math.Clamp(s.HullHealth, 0, 100);
+            hullPct = clampedHull > 0 && clampedHull < 1 ? 1 : (int)Math.Floor(clampedHull);
+        }
         var led = ResolveLedState(s, themeAccentHex);
 
         return new HardwareTelemetrySnapshot(

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Integrations/FrontierCapiService.cs
+// File:        HUDnopy.Core/Services/Integrations/FrontierCapiService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -1259,6 +1259,8 @@ public sealed class FrontierCapiService : IDisposable
     {
         if (Volatile.Read(ref _disposed) != 0)
             return (false, 0, "Frontier cAPI service disposed.");
+        if (_fileWatcher.IsReplayMode)
+            return (false, 0, "Frontier cAPI /journal paused during Replay Mode.");
         if (!_configService.Current.EnableFrontierCapi || !IsConnected)
             return (false, 0, "Frontier cAPI is disabled or not connected.");
         if (DateTimeOffset.UtcNow.UtcTicks < Interlocked.Read(ref _maintenanceUntilTicks))
@@ -1315,6 +1317,8 @@ public sealed class FrontierCapiService : IDisposable
                     if (attempt < 4)
                     {
                         await Task.Delay(2500, effectiveCt).ConfigureAwait(false);
+                        if (!_configService.Current.EnableFrontierCapi || _fileWatcher.IsReplayMode)
+                            return (false, 0, "Frontier cAPI /journal cancelled.");
                         continue;
                     }
                     return (false, 0, string.Create(CultureInfo.InvariantCulture, $"Frontier /journal ({target:yyyy-MM-dd}): still assembling, try again shortly."));
@@ -1613,7 +1617,13 @@ public sealed class FrontierCapiService : IDisposable
         {
             try
             {
-                if (!File.Exists(_tokenFilePath)) return;
+                var fi = new FileInfo(_tokenFilePath);
+                if (!fi.Exists || fi.Length == 0 || fi.Length > 256 * 1024)
+                {
+                    if (fi.Exists && fi.Length > 256 * 1024)
+                        AppDiagnosticsLogger.Warn("FrontierCapi", $"Skipping oversized cAPI token file ({fi.Length} bytes).");
+                    return;
+                }
                 byte[] encrypted = File.ReadAllBytes(_tokenFilePath);
                 byte[] plain = ProtectedData.Unprotect(encrypted, optionalEntropy: null, DataProtectionScope.CurrentUser);
                 try

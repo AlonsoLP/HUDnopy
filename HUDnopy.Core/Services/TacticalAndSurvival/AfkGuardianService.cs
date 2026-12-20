@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/TacticalAndSurvival/AfkGuardianService.cs
+// File:        HUDnopy.Core/Services/TacticalAndSurvival/AfkGuardianService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -90,7 +90,7 @@ public sealed class AfkGuardianService : IDisposable
                 _triggeredReasons.Clear();
                 try { _pulseTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch (ObjectDisposedException) { }
             }
-            else
+            else if (!_fileWatcher.IsReplayMode)
             {
                 // Baseline current ammo & shield state when arming so idle zero ammo doesn't false-fire immediately
                 CaptureBaselineLocked(_fileWatcher.State);
@@ -397,7 +397,7 @@ public sealed class AfkGuardianService : IDisposable
 
     private void OnPulseTimer()
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode)
             return;
 
         string? msg = null;

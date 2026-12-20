@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow/MainWindow.AiCopilot.cs
+// File:        HUDnopy.Desktop/UI/MainWindow/MainWindow.AiCopilot.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -114,8 +114,11 @@ public partial class MainWindow
     {
         if (_settingsView is not { } sv) return;
         if (_suppressEvents || _configService is null) return;
-        _configService.Current.AiRequireWakeWord = sv.ChkAiRequireWakeWord.IsChecked == true;
-        _configService.Current.AiWakeWord = string.IsNullOrWhiteSpace(sv.TxtAiWakeWord?.Text) ? "COVAS" : sv.TxtAiWakeWord.Text.Trim();
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.AiRequireWakeWord = sv.ChkAiRequireWakeWord.IsChecked == true;
+            _configService.Current.AiWakeWord = string.IsNullOrWhiteSpace(sv.TxtAiWakeWord?.Text) ? "COVAS" : sv.TxtAiWakeWord.Text.Trim();
+        }
         TrySaveConfig("AI Wake Word");
         if (_webServer is not null)
             ObserveBackgroundTask("AI Wake Word Broadcast", _webServer.BroadcastStateAsync());
@@ -190,14 +193,17 @@ public partial class MainWindow
     {
         if (_settingsView is not { } sv) return;
         if (_suppressEvents || _configService is null) return;
-        var cfg = _configService.Current;
-        cfg.AiTacticalHighGravity = sv.ChkAiTacticalHighGravity?.IsChecked == true;
-        cfg.AiTacticalValuableSignals = sv.ChkAiTacticalValuableSignals?.IsChecked == true;
-        cfg.AiTacticalMiningProspector = sv.ChkAiTacticalMiningProspector?.IsChecked == true;
-        cfg.AiTacticalRadioChatter = sv.ChkAiTacticalRadioChatter?.IsChecked == true;
-        cfg.AiApproachBriefing = sv.ChkAiApproachBriefing?.IsChecked == true;
-        cfg.AiChatterUseCommsDsp = sv.ChkAiChatterUseCommsDsp?.IsChecked == true;
-        cfg.AiVoiceMacrosEnabled = sv.ChkAiVoiceMacrosEnabled?.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            cfg.AiTacticalHighGravity = sv.ChkAiTacticalHighGravity?.IsChecked == true;
+            cfg.AiTacticalValuableSignals = sv.ChkAiTacticalValuableSignals?.IsChecked == true;
+            cfg.AiTacticalMiningProspector = sv.ChkAiTacticalMiningProspector?.IsChecked == true;
+            cfg.AiTacticalRadioChatter = sv.ChkAiTacticalRadioChatter?.IsChecked == true;
+            cfg.AiApproachBriefing = sv.ChkAiApproachBriefing?.IsChecked == true;
+            cfg.AiChatterUseCommsDsp = sv.ChkAiChatterUseCommsDsp?.IsChecked == true;
+            cfg.AiVoiceMacrosEnabled = sv.ChkAiVoiceMacrosEnabled?.IsChecked == true;
+        }
         TrySaveConfig("AI Tactical Options");
         RefreshAiSummaryLabels();
     }
@@ -2991,12 +2997,15 @@ public partial class MainWindow
     internal void ScreenshotManagerOption_Changed(object sender, RoutedEventArgs e)
     {
         if (_settingsView is not { } sv || _suppressEvents || _configService is null) return;
-        var cfg = _configService.Current;
-        cfg.EnableScreenshotManager = sv.ChkEnableScreenshotManager?.IsChecked == true;
-        cfg.ScreenshotFormat = sv.CmbScreenshotFormat?.SelectedValue as string ?? "png";
-        cfg.ScreenshotSubfolderBySystem = sv.ChkScreenshotSubfolderBySystem?.IsChecked == true;
-        cfg.ScreenshotDeleteOriginalBmp = sv.ChkScreenshotDeleteOriginalBmp?.IsChecked == true;
-        cfg.ScreenshotSendToDiscord = sv.ChkScreenshotSendToDiscord?.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            cfg.EnableScreenshotManager = sv.ChkEnableScreenshotManager?.IsChecked == true;
+            cfg.ScreenshotFormat = sv.CmbScreenshotFormat?.SelectedValue as string ?? "png";
+            cfg.ScreenshotSubfolderBySystem = sv.ChkScreenshotSubfolderBySystem?.IsChecked == true;
+            cfg.ScreenshotDeleteOriginalBmp = sv.ChkScreenshotDeleteOriginalBmp?.IsChecked == true;
+            cfg.ScreenshotSendToDiscord = sv.ChkScreenshotSendToDiscord?.IsChecked == true;
+        }
         UpdateScreenshotManagerVisibility(sv);
         TrySaveConfig("Screenshot Manager Options");
         if (_webServer is not null)
@@ -3006,12 +3015,15 @@ public partial class MainWindow
     internal void ScreenshotManagerText_LostFocus(object sender, RoutedEventArgs e)
     {
         if (_settingsView is not { } sv || _suppressEvents || _configService is null) return;
-        var cfg = _configService.Current;
-        cfg.ScreenshotSourceFolder = (sv.TxtScreenshotSourceFolder?.Text ?? "").Trim();
-        cfg.ScreenshotOutputFolder = (sv.TxtScreenshotOutputFolder?.Text ?? "").Trim();
-        cfg.ScreenshotFilenameTemplate = string.IsNullOrWhiteSpace(sv.TxtScreenshotTemplate?.Text)
-            ? "{date}_{system}_{body}"
-            : sv.TxtScreenshotTemplate.Text.Trim();
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            cfg.ScreenshotSourceFolder = (sv.TxtScreenshotSourceFolder?.Text ?? "").Trim();
+            cfg.ScreenshotOutputFolder = (sv.TxtScreenshotOutputFolder?.Text ?? "").Trim();
+            cfg.ScreenshotFilenameTemplate = string.IsNullOrWhiteSpace(sv.TxtScreenshotTemplate?.Text)
+                ? "{date}_{system}_{body}"
+                : sv.TxtScreenshotTemplate.Text.Trim();
+        }
         TrySaveConfig("Screenshot Manager Paths");
     }
 
@@ -3070,7 +3082,10 @@ public partial class MainWindow
             async ct =>
             {
                 var (ok, summary, _) = await _specializedVision.ScanMissionBoardAsync(speakSummary: true, ct).ConfigureAwait(false);
-                return (ok, summary);
+                string shown = GetDesktopPrivacyFlags().HideLocation
+                    ? StreamerPrivacyService.RedactedTag
+                    : _streamerPrivacy.RedactFreeText(summary, _fileWatcher.State, "desktop");
+                return (ok, shown);
             }));
     }
 
@@ -3084,13 +3099,21 @@ public partial class MainWindow
             async ct =>
             {
                 var (ok, summary, _) = await _specializedVision.ScanPioneerOrBartenderAsync(speakSummary: true, ct).ConfigureAwait(false);
-                return (ok, summary);
+                string shown = GetDesktopPrivacyFlags().HideLocation
+                    ? StreamerPrivacyService.RedactedTag
+                    : _streamerPrivacy.RedactFreeText(summary, _fileWatcher.State, "desktop");
+                return (ok, shown);
             }));
     }
 
     internal void BtnCopyPioneerFind_Click(object sender, RoutedEventArgs e) =>
         RunUi("Copy Pioneer Find", () =>
         {
+            if (GetDesktopPrivacyFlags().HideLocation)
+            {
+                SetStatusBarMessage(StreamerPrivacyService.RedactedTag);
+                return;
+            }
             var selected = ViewActivity.GridPioneerFinds.SelectedItem as PioneerShopItem
                 ?? _specializedVision.SavedPioneerFinds.FirstOrDefault();
             if (selected is null)

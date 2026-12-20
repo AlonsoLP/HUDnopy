@@ -1,5 +1,10 @@
 # Diagnostics & Troubleshooting
 
+**Contents:** [Diagnostics Console (8 Accordions)](#built-in-diagnostics-settings--diagnostics) · [Crash Handling](#resilient-crash-handling-appxamlcs) · [Common Troubleshooting](#common-troubleshooting)
+
+> [!TIP]
+> When opening a bug report on [GitHub Issues](https://github.com/AlonsoLP/HUDnopy/issues), attach the sanitized **Support ZIP** generated under **Settings → Diagnostics → Support Bundle**. All API keys, OAuth tokens, webhooks, session cookies, and user profile paths are automatically redacted.
+
 ---
 
 ## Built-In Diagnostics (**Settings → Diagnostics**)
@@ -59,7 +64,7 @@ HUDnopy ships an automated, privacy-first diagnostics & extensibility console or
 
 ### E2EE Wingman Sync fails to connect or drops messages
 - Every wingmate must use the exact same shared **Secret Key** (`HKDF-SHA256` + `AES-256-GCM`) and have system clocks synced within **`±90 s`** (replay protection drops stale timestamps and duplicate nonces automatically).
-- Private Relay URLs require `wss://` (or `ws://` strictly for loopback/RFC1918/Tailscale addresses), with optional self-signed TLS SHA-256 pinning configured under **Settings → Integrations**.
+- Private Relay URLs require `wss://` (or `ws://` strictly for loopback/RFC1918/Tailscale addresses), with optional self-signed TLS SHA-256 pinning configured under **Settings → Voice & Audio**.
 
 ### OBS Browser Source returns `404` or transparent background fails
 - Enable **OBS Browser Source Overlay** (`EnableObsOverlay`) under **Settings → Web Server → OBS Browser Source Overlay** — `/obs-overlay` and `/api/obs-state` intentionally fail closed with **`404`** when disabled.
@@ -70,4 +75,8 @@ HUDnopy ships an automated, privacy-first diagnostics & extensibility console or
 
 ### Game HUD XML / EDHM import, `.hudnopy.bak` restore, or Multi-CMDR FID separation
 - Before writing calibrated `GraphicsConfigurationOverride.xml` matrices, HUDnopy always writes a permanent **`.hudnopy.bak`** backup alongside any detected EDHM UI warning so you can restore the exact original file cleanly in 1 click.
-- If switching between two Frontier accounts/Commanders, HUDnopy isolates wishlists, Rare Goods, notes, checklists, logbook, and bookmarks cleanly under per-CMDR `FID` folders (`Commanders/<FID>/`) once `LoadGame` identifies the active Commander.
+- If switching between two Frontier accounts/Commanders, HUDnopy isolates wishlists, Rare Goods, notes, checklists, bookmarks, and all **16 `ICommanderScopedService` stores** under per-CMDR `FID` folders (`Commanders/<FID>/`) once `LoadGame` identifies the active Commander (while `CommanderLogbookService` writes globally to `Logbook/logbook-entries.json`).
+
+---
+
+[← Frontier cAPI & Opt-In Integrations](Frontier-cAPI-and-Integrations.md) | [🏠 Wiki Home](Home.md) | [Architecture, Security & Testing →](Architecture-and-Testing.md)

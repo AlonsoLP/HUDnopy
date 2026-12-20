@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Models/AccessibilityAndVisionModels.cs
+// File:        HUDnopy.Core/Models/Platform/AccessibilityAndVisionModels.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -195,7 +195,7 @@ public sealed record MissionBoardEntry(
     public string CreditsDisplay => RewardCredits > 0 ? $"{RewardCredits:N0} CR" : "—";
 
     [JsonIgnore]
-    public string DistanceDisplay => DistanceLy > 0 ? $"{DistanceLy:0.0} Ly" : "—";
+    public string DistanceDisplay => double.IsFinite(DistanceLy) && DistanceLy > 0 ? $"{DistanceLy:0.0} Ly" : "—";
 
     [JsonIgnore]
     public string MatchBadges

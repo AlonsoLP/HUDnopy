@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/WebServer/WebServerService.Endpoints.Immersion.cs
+// File:        HUDnopy.Core/Services/WebServer/WebServerService.Endpoints.Immersion.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -55,7 +55,11 @@ public partial class WebServerService
                         OperationsTranslations.ForLanguage(_configService.Current.InterfaceLanguage)["aiQuickStatusPrompt"],
                         streamToUi: false)
                 };
-                await WriteJsonAsync(context, new { success = ok, reply });
+                var (aiPrivacy, aiPrivacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
+                string safeReply = aiPrivacyActive
+                    ? StreamerPrivacyService.RedactFreeText(reply, _fileWatcher.State, aiPrivacy, "web")
+                    : reply;
+                await WriteJsonAsync(context, new { success = ok, reply = safeReply });
             });
 
             app.MapPost("/api/galnet/speak", async (HttpContext context) =>
@@ -118,10 +122,14 @@ public partial class WebServerService
                     prompt,
                     streamToUi: false,
                     externalCt: context.RequestAborted);
+                var (visionPrivacy, visionPrivacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
+                string safeReply = visionPrivacyActive
+                    ? StreamerPrivacyService.RedactFreeText(reply, _fileWatcher.State, visionPrivacy, "web")
+                    : reply;
                 await WriteJsonAsync(context, new
                 {
                     success,
-                    reply,
+                    reply = safeReply,
                     provider = _aiCopilot.GetActiveProviderSummary()
                 });
             });
@@ -151,10 +159,14 @@ public partial class WebServerService
                 var proposals = _aiCopilot.GetPendingConfigProposals();
                 if (proposals.Count > 0)
                     _ = BroadcastStateAsync();
+                var (askPrivacy, askPrivacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
+                string safeReply = askPrivacyActive
+                    ? StreamerPrivacyService.RedactFreeText(reply, _fileWatcher.State, askPrivacy, "web")
+                    : reply;
                 await WriteJsonAsync(context, new
                 {
                     success,
-                    reply,
+                    reply = safeReply,
                     proposals,
                     provider = _aiCopilot.GetActiveProviderSummary()
                 });
@@ -652,7 +664,8 @@ public partial class WebServerService
 
             app.MapGet("/api/checklist/state", async (HttpContext context) =>
             {
-                var snap = FlightChecklist?.Current ?? FlightChecklistSnapshot.Empty;
+                var (_, _, _, _, _, hideCreditsChecklist, _) = GetWebPrivacyFlags();
+                var snap = MaskFlightChecklist(FlightChecklist?.Current ?? FlightChecklistSnapshot.Empty, hideCreditsChecklist);
                 await WriteJsonAsync(context, new { success = true, checklist = snap }, camelCase: true);
             });
 
@@ -708,7 +721,8 @@ public partial class WebServerService
                         return;
                 }
 
-                await WriteJsonAsync(context, new { ok, checklist = FlightChecklist.Current }, camelCase: true);
+                var (_, _, _, _, _, hideCreditsChecklist, _) = GetWebPrivacyFlags();
+                await WriteJsonAsync(context, new { ok, checklist = MaskFlightChecklist(FlightChecklist.Current, hideCreditsChecklist) }, camelCase: true);
             });
 
             app.MapGet("/api/commanders", async (HttpContext context) =>

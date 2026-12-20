@@ -31,7 +31,6 @@ internal static partial class Program
     {
         using var tempScope = new TempTestDir("v090_b1");
         string tempDir = tempScope.Path;
-        string cfgPath = Path.Combine(tempDir, "config.json");
         string journalDir = Path.Combine(tempDir, "Journals");
         Directory.CreateDirectory(journalDir);
 
@@ -445,6 +444,67 @@ internal static partial class Program
         archiverSvc.Dispose();
         var afterDisposeRes = await archiverSvc.ArchiveOldJournalsAsync();
         Assert(!afterDisposeRes.Success, "Disposed JournalArchiverService must fail gracefully without ObjectDisposedException.");
+
+        // 4. Block 1 re-audit regressions: ApplicationServices wiring, StreamerPrivacy HideCarrier/HideCredits, Hull floor, Read(Span<byte>)
+        var isolatedCfg = CreateIsolatedConfig(tempDir, "b1_wiring_cfg.json");
+        using (var appServices = new ApplicationServices(isolatedCfg, autoStartBackgroundServices: false))
+        {
+            Assert(appServices.WebServer.CommsHub is not null &&
+                   appServices.DeclarativePlugins.StreamerPrivacy is not null &&
+                   appServices.HardwareBridge.StreamerPrivacy is not null,
+                "ApplicationServices must wire WebServer.CommsHub, DeclarativePlugins.StreamerPrivacy, and HardwareBridge.StreamerPrivacy.");
+        }
+
+        var carrierDockedRaw = new ShipState
+        {
+            CurrentSystem = "Sol",
+            StationName = "H9M-T4Z",
+            AssignedLandingStation = "Shadow Carrier [H9M-T4Z]",
+            DestinationName = "H9M-T4Z",
+            Carrier = new CarrierState { Name = "Shadow Carrier", Callsign = "H9M-T4Z" },
+            CarrierMaterials = [new CarrierMaterialItem { Name = "graphene", Price = 50000, Stock = 10 }],
+            Market = new MarketSnapshot { StationName = "H9M-T4Z", StarSystem = "Sol" },
+            SessionStats = new SessionStatsState { StartCredits = 100_000_000, NetCredits = 5_000_000, CreditsPerHour = 1_000_000 },
+            ActiveMissions = [new MissionItem { Name = "Courier", Reward = 250_000 }],
+            StoredShips = [new StoredShipItem { ShipType = "Cobra", Value = 3_000_000 }],
+            StoredModules = [new StoredModuleItem { Name = "int_fsd", BuyPrice = 5_000_000, TransferCost = 25_000 }],
+            ExplorationBodies = [new ExplorationBodyItem { BodyName = "Sol 3", EstimatedCredits = 1_200_000, EstimatedExobiologyCredits = 19_000_000 }],
+            HasHullTelemetry = true,
+            HullHealth = 39.7
+        };
+        var carrierOnlyPrivacy = new StreamerPrivacySettings(true, "global", HideLocation: false, HideCarrier: true, HideTargetsAndCmdr: false, HideCredits: false, RedactAlertsAndTts: false);
+        var carrierMasked = privacySvc.CreateSanitizedSnapshot(carrierDockedRaw, carrierOnlyPrivacy, "web");
+        Assert(carrierMasked.StationName == StreamerPrivacyService.MaskedCallsign &&
+               carrierMasked.AssignedLandingStation == StreamerPrivacyService.MaskedCallsign &&
+               carrierMasked.DestinationName == StreamerPrivacyService.MaskedCallsign &&
+               carrierMasked.Market.StationName == StreamerPrivacyService.MaskedCallsign &&
+               carrierMasked.CarrierMaterials.Count == 0 &&
+               carrierDockedRaw.StationName == "H9M-T4Z" &&
+               carrierDockedRaw.CarrierMaterials.Count == 1,
+            "HideCarrier must mask carrier station names and clear CarrierMaterials without mutating source state.");
+
+        var creditsOnlyPrivacy = new StreamerPrivacySettings(true, "global", HideLocation: false, HideCarrier: false, HideTargetsAndCmdr: false, HideCredits: true, RedactAlertsAndTts: false);
+        var creditsMasked = privacySvc.CreateSanitizedSnapshot(carrierDockedRaw, creditsOnlyPrivacy, "web");
+        Assert(creditsMasked.SessionStats.StartCredits is null &&
+               creditsMasked.ActiveMissions[0].Reward is null &&
+               creditsMasked.StoredShips[0].Value == 0 &&
+               creditsMasked.StoredModules[0].BuyPrice == 0 &&
+               creditsMasked.StoredModules[0].TransferCost == 0 &&
+               creditsMasked.ExplorationBodies[0].EstimatedCredits is null &&
+               creditsMasked.ExplorationBodies[0].EstimatedExobiologyCredits is null &&
+               carrierDockedRaw.SessionStats.StartCredits == 100_000_000 &&
+               carrierDockedRaw.ActiveMissions[0].Reward == 250_000 &&
+               carrierDockedRaw.StoredShips[0].Value == 3_000_000,
+            "HideCredits must clear all credit/reward/estimate fields without mutating source state.");
+
+        var hwSnap397 = HardwareTelemetrySnapshotBuilder.Build(carrierDockedRaw, "#FF7100");
+        var hwSnap04 = HardwareTelemetrySnapshotBuilder.Build(new ShipState { HasHullTelemetry = true, HullHealth = 0.4 }, "#FF7100");
+        Assert(hwSnap397.HullPct == 39 && hwSnap04.HullPct == 1,
+            $"HardwareTelemetrySnapshotBuilder must floor hull (39.7->39, 0.4->1); got {hwSnap397.HullPct}, {hwSnap04.HullPct}.");
+
+        string archiverSrc = ReadRepoTextCached("HUDnopy.Core", "Infrastructure", "JournalArchiverService.cs");
+        Assert(archiverSrc.Contains("public override int Read(Span<byte> buffer)", StringComparison.Ordinal),
+            "JournalArchiverService.BoundedReadStream must implement Read(Span<byte>).");
     }
 
     private static async Task TestV090Block2StoredModulesIntegrityAndPassengersAsync()

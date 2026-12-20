@@ -12,6 +12,8 @@ import { copyWebQuickText, escapeHtml, formatNumber, formatText, isRedactedValue
 import { appendWebAiChatBubble, renderWebCovasProposalPopup, setWebAiControlsBusy } from './covas.js';
 import { refreshWebGalaxyStatus, searchWebArdentMarket } from './operations.js';
 
+let _routeIntelAbort = null;
+
 function getVisibleDashboardCardIds() {
   const nodes = [...document.querySelectorAll('#tab-dashboard .dashboard-overview > .dashboard-tappable[data-dash-card]')];
   const visible = nodes
@@ -311,8 +313,18 @@ export function openWebRowDetailFromTr(tr) {
       state.currentWebRowDetailText = `${category}: ${title}\n` + fallback.map(f => `${f.label}: ${f.value}`).join('\n');
       state.currentWebRowDetailCovasPrompt = buildWebCovasDetailPrompt(covasKind, category, title, fallback);
     };
-    fetch(`/api/route/system-intel?system=${encodeURIComponent(routeSystemNameToEnrich)}`)
-      .then(async r => r.ok ? safeReadJson(r) : null)
+    if (_routeIntelAbort) {
+      try { _routeIntelAbort.abort(); } catch { }
+      _routeIntelAbort = null;
+    }
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    _routeIntelAbort = ac;
+    const timer = ac ? setTimeout(() => ac.abort(), 15000) : null;
+    fetch(`/api/route/system-intel?system=${encodeURIComponent(routeSystemNameToEnrich)}`, ac ? { signal: ac.signal } : undefined)
+      .then(async r => {
+        if (r.status === 401) { location.replace('/login'); return null; }
+        return r.ok ? safeReadJson(r) : null;
+      })
       .then(data => {
         if (!data || !data.success) {
           applyRouteFallback();
@@ -334,7 +346,11 @@ export function openWebRowDetailFromTr(tr) {
         state.currentWebRowDetailText = `${category}: ${title}\n` + merged.map(f => `${f.label}: ${f.value}`).join('\n');
         state.currentWebRowDetailCovasPrompt = buildWebCovasDetailPrompt(covasKind, category, title, merged);
       })
-      .catch(() => { applyRouteFallback(); });
+      .catch(() => { applyRouteFallback(); })
+      .finally(() => {
+        if (timer) clearTimeout(timer);
+        if (_routeIntelAbort === ac) _routeIntelAbort = null;
+      });
   }
 }
 
@@ -486,6 +502,10 @@ function renderWebRowDetailContextActions(actions) {
 export function openWebStandaloneDetail(category, title, fields, actions) {
   state.rowDetailCovasSeq++;
   state.routeIntelSeq++;
+  if (_routeIntelAbort) {
+    try { _routeIntelAbort.abort(); } catch { }
+    _routeIntelAbort = null;
+  }
   state.currentWebRowDetailTr = null;
   state.currentWebRowDetailTbodyId = '';
   state.currentWebRowDetailRowIndex = -1;
@@ -566,7 +586,8 @@ export function openWebHeaderModuleDetail(module) {
         .sort((a, b) => a.HealthPercent - b.HealthPercent).slice(0, 6)
         .map(m => `${m.DisplayName}: ${Math.round(m.HealthPercent)}%`);
       title = `${s.ShipName || ''} (${s.ShipType || ''})`.trim() || title;
-      fields.push({ label: dp.hull || 'Hull', value: `${Math.round(Number(s.HullHealth) || 0)}%` });
+      const hullVal = Number(s.HullHealth) || 0;
+      fields.push({ label: dp.hull || 'Hull', value: `${hullVal.toFixed(1).replace(/\.0$/, '')}%` });
       fields.push({ label: dp.shields || 'Shields', value: s.ShieldsUp ? (dp.shieldsUp || 'Up') : (dp.shieldsDown || 'Down') });
       fields.push({ label: dp.hardpoints || 'Hardpoints', value: s.HardpointsDeployed ? (dp.yes || 'Yes') : (dp.no || 'No') });
       fields.push({ label: dp.silentRunning || 'Silent running', value: s.SilentRunning ? (dp.yes || 'Yes') : (dp.no || 'No') });
@@ -717,7 +738,8 @@ function openWebDashboardCardDetail(index) {
       category = (fl.resources || 'SHIP VITALS').toUpperCase();
       title = `${s.ShipName || '---'} (${s.ShipType || '---'})`;
       const fuelPct = s.FuelMax > 0 ? ((s.FuelMain / s.FuelMax) * 100) : 0;
-      fields.push({ label: dp.hull || 'Hull', value: `${Math.round(Number(s.HullHealth) || 0)}%` });
+      const hullVal = Number(s.HullHealth) || 0;
+      fields.push({ label: dp.hull || 'Hull', value: `${hullVal.toFixed(1).replace(/\.0$/, '')}%` });
       fields.push({ label: dp.shields || 'Shields', value: s.ShieldsUp ? (dp.shieldsUp || 'Active') : (dp.shieldsDown || 'Down') });
       fields.push({ label: dp.mainTank || 'Main tank', value: `${Number(s.FuelMain || 0).toFixed(2)} / ${Number(s.FuelMax || 0).toFixed(2)} t (${fuelPct.toFixed(1)}%)` });
       fields.push({ label: dp.reservoir || 'Reservoir', value: `${Number(s.FuelReservoir || 0).toFixed(2)} t` });
@@ -835,6 +857,10 @@ export function closeWebRowDetail() {
   state.currentWebRowDetailRowIndex = -1;
   state.rowDetailCovasSeq++;
   state.routeIntelSeq++;
+  if (_routeIntelAbort) {
+    try { _routeIntelAbort.abort(); } catch { }
+    _routeIntelAbort = null;
+  }
   try {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel();
   } catch { }
@@ -880,6 +906,10 @@ export function copyWebRowDetail() {
 export function initDetailPopupListeners() {
 
 window.addEventListener('pagehide', () => {
+  if (_routeIntelAbort) {
+    try { _routeIntelAbort.abort(); } catch { }
+    _routeIntelAbort = null;
+  }
   try {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel();
   } catch { }

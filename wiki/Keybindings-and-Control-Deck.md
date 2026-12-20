@@ -1,5 +1,7 @@
 # Keybindings, Macros & Control Deck
 
+**Contents:** [`.binds` Parsing & Scan Codes](#binds-profile-parsing--hardware-input-bindingsservice--inputsimulatorservice) · [Control Deck Editor](#touch-first-control-deck-editor-settings--deck) · [Macros & Safety Gate](#macros-built-in-presets--dangerous-binding-guard) · [`.binds` Vault, Hardware API & OpenTrack](#binds-vault-hardware-api-led-udp-bridge--opentrack)
+
 HUDnopy converts your real *Elite Dangerous* control bindings into a live, synchronized **Control Deck** across Desktop WPF and the HTTPS Web HUD.
 
 ---
@@ -68,6 +70,9 @@ Configured via **4 exclusive persisted accordions** (all controls `MinHeight >= 
 | *"preparar aterrizaje"* / *"landing prep"* / *"tren de aterrizaje"* | `SetSpeedZero, DELAY:150, LandingGearToggle, DELAY:150, ShipSpotLightToggle` |
 | *"secuencia de despegue"* / *"despegue rapido"* / *"takeoff sequence"* / *"launch sequence"* | `Macro:TakeoffSequence` |
 
+> [!WARNING]
+> **Recursive Hands-Free Safety Block:** The 5 bindings below (plus `WISHLIST_CLEAR` and `DISCORD_SCREENSHOT`) are blocked during unattended Hands-Free voice turns, even when wrapped inside `Seq:`, `*N` repeats, or custom macros.
+
 ### 5 `DangerousHandsFreeBindings` (Blocked Recursively When Triggered Hands-Free)
 1. `EjectAllCargo`
 2. `EjectAllCargo_Buggy`
@@ -95,3 +100,7 @@ Configured via **4 exclusive persisted accordions** (all controls `MinHeight >= 
 ### OpenTrack 6-DoF Head Tracking (`HeadTrackingService`)
 - Listens on configurable loopback UDP (`127.0.0.1:4242` default) for 48-byte IEEE 754 **OpenTrack 6-DoF** packets with configurable yaw/pitch thresholds (`HeadTrackingYawThresholdDeg` `8–70°`, default `22°`; `HeadTrackingPitchThresholdDeg` `8–60°`, default `18°`), `4°` exit hysteresis, and an active `SignalTimeout` timer.
 - Automatically dims the desktop Mini-Overlay cleanly (`ApplyHeadTrackingDim`) and collapses secondary lines when looking away toward cockpit side panels, with `GuiFocus != 0` fallback (`OverlayDimOnGuiFocus`).
+
+---
+
+[← COVAS AI Copilot & Voice Pipeline](COVAS-AI-and-Voice.md) | [🏠 Wiki Home](Home.md) | [Web HUD, PWA & Network Security →](Web-HUD-and-Security.md)

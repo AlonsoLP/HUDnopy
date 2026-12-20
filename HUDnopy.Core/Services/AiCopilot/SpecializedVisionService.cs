@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/SpecializedVisionService.cs
+// File:        HUDnopy.Core/Services/AiCopilot/SpecializedVisionService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -179,7 +179,7 @@ public sealed class SpecializedVisionService : ICommanderScopedService
         if (!aiEnabled)
             return (false, "COVAS AI is disabled in Settings.", null);
 
-        var state = _fileWatcher.State;
+        var state = GetEffectiveState(out _, out _);
 
         var missingWishlist = EngineeringWishlistService
             .Evaluate(wishlistSnapshot, state)
@@ -223,7 +223,7 @@ public sealed class SpecializedVisionService : ICommanderScopedService
         InvokeStateChangedSafe();
 
         if (speakSummary && speakReplies && _alertSpeech is not null && !string.IsNullOrWhiteSpace(parsed.Summary))
-            SpeakVisionSummaryIfAllowed(parsed.Summary, state, interfaceLanguage);
+            SpeakVisionSummaryIfAllowed(parsed.Summary, interfaceLanguage);
 
         return (true, parsed.Summary, parsed);
     }
@@ -248,7 +248,7 @@ public sealed class SpecializedVisionService : ICommanderScopedService
         if (!aiEnabled)
             return (false, "COVAS AI is disabled in Settings.", null);
 
-        var state = _fileWatcher.State;
+        var state = GetEffectiveState(out bool hideLocation, out _);
 
         string systemPrompt =
             "You are an Elite Dangerous Odyssey Pioneer Supplies / Bartender optical parser. Respond ONLY with valid JSON (no markdown) with schema:\n" +
@@ -266,16 +266,34 @@ public sealed class SpecializedVisionService : ICommanderScopedService
             return (false, string.IsNullOrWhiteSpace(rawReply) ? "Pioneer / Bartender scan failed." : rawReply, null);
 
         var parsed = ParsePioneerResponse(rawReply, state);
-        RecordPioneerScanResult(parsed);
+        RecordPioneerScanResult(parsed, persistFinds: !_fileWatcher.IsReplayMode && !hideLocation);
         InvokeStateChangedSafe();
 
         if (speakSummary && speakReplies && _alertSpeech is not null && !string.IsNullOrWhiteSpace(parsed.Summary))
-            SpeakVisionSummaryIfAllowed(parsed.Summary, state, interfaceLanguage);
+            SpeakVisionSummaryIfAllowed(parsed.Summary, interfaceLanguage);
 
         return (true, parsed.Summary, parsed);
     }
 
-    private void SpeakVisionSummaryIfAllowed(string summary, ShipState state, string interfaceLanguage)
+    private ShipState GetEffectiveState(out bool hideLocation, out bool hideCredits)
+    {
+        var raw = _fileWatcher.State;
+        if (StreamerPrivacy is { } sp)
+        {
+            var ps = sp.GetSettingsSnapshot();
+            if (StreamerPrivacyService.ShouldRedact(ps, "desktop"))
+            {
+                hideLocation = ps.HideLocation;
+                hideCredits = ps.HideCredits;
+                return sp.CreateSanitizedSnapshot(raw, ps, "desktop");
+            }
+        }
+        hideLocation = false;
+        hideCredits = false;
+        return raw;
+    }
+
+    private void SpeakVisionSummaryIfAllowed(string summary, string interfaceLanguage)
     {
         if (_alertSpeech is null)
             return;
@@ -285,7 +303,7 @@ public sealed class SpecializedVisionService : ICommanderScopedService
         {
             if (privacy.HideLocation || privacy.HideCredits)
                 return;
-            string redacted = StreamerPrivacyService.RedactFreeText(summary, state, privacy, "tts");
+            string redacted = StreamerPrivacyService.RedactFreeText(summary, _fileWatcher.State, privacy, "tts");
             string normRedacted = AiTextUtilities.NormalizeTextForSpeech(redacted, interfaceLanguage);
             if (!string.IsNullOrWhiteSpace(normRedacted))
                 _alertSpeech.SpeakCustomText(normRedacted);
@@ -323,6 +341,13 @@ public sealed class SpecializedVisionService : ICommanderScopedService
     {
         if (string.IsNullOrWhiteSpace(itemId))
             return Task.FromResult((false, "Missing item identifier."));
+
+        if (StreamerPrivacy?.GetSettingsSnapshot() is { } ps &&
+            StreamerPrivacyService.ShouldRedact(ps, "desktop") &&
+            (ps.HideLocation || ps.HideCredits))
+        {
+            return Task.FromResult((false, "Discord share blocked while Streamer Privacy is active."));
+        }
 
         if (_discord is null)
             return Task.FromResult((false, "Discord service unavailable."));
@@ -574,12 +599,12 @@ public sealed class SpecializedVisionService : ICommanderScopedService
             now);
     }
 
-    private void RecordPioneerScanResult(PioneerShopScanResult parsed)
+    private void RecordPioneerScanResult(PioneerShopScanResult parsed, bool persistFinds = true)
     {
         IReadOnlyList<PioneerShopItem>? toPersist = null;
         lock (_sync)
         {
-            if (parsed.Items.Count > 0)
+            if (persistFinds && parsed.Items.Count > 0)
             {
                 var merged = new List<PioneerShopItem>(_savedPioneerFinds);
                 foreach (var item in parsed.Items)
@@ -614,6 +639,13 @@ public sealed class SpecializedVisionService : ICommanderScopedService
         {
             if (!File.Exists(findsPath))
                 return Array.Empty<PioneerShopItem>();
+
+            const long maxFindsFileBytes = 2L * 1024 * 1024;
+            if (new FileInfo(findsPath).Length > maxFindsFileBytes)
+            {
+                AppDiagnosticsLogger.Warn("SpecializedVision", "pioneer-finds.json exceeded 2 MiB safety limit; skipping load.");
+                return Array.Empty<PioneerShopItem>();
+            }
 
             string json = File.ReadAllText(findsPath, Encoding.UTF8);
             var parsed = JsonSerializer.Deserialize<List<PioneerShopItem?>>(json, HttpClientHeaderDefaults.CaseInsensitiveJsonOptions);

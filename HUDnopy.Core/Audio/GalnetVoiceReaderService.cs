@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/GalnetVoiceReaderService.cs
+// File:        HUDnopy.Core/Audio/GalnetVoiceReaderService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -242,11 +242,13 @@ public sealed class GalnetVoiceReaderService : IDisposable
             return;
 
         var articles = _galnet.Articles;
+        bool stopActiveSpeech = false;
         GalnetPlayerSnapshot snap;
         lock (_sync)
         {
             if (articles.Count == 0)
             {
+                stopActiveSpeech = _isPlaying;
                 _currentIndex = 0;
                 _isPlaying = false;
                 _isPaused = false;
@@ -258,6 +260,8 @@ public sealed class GalnetVoiceReaderService : IDisposable
             snap = BuildSnapshotLocked(articles);
             Volatile.Write(ref _currentSnapshot, snap);
         }
+        if (stopActiveSpeech)
+            _alertSpeech?.StopSpeaking();
         PublishSnapshot(snap);
     }
 

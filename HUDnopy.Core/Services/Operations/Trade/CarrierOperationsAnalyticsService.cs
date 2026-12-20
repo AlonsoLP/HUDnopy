@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Operations/Trade/CarrierOperationsAnalyticsService.cs
+// File:        HUDnopy.Core/Services/Operations/Trade/CarrierOperationsAnalyticsService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -98,9 +98,11 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
         };
     }
 
-    public CarrierMarketMonitorSnapshot GetMarketMonitor(bool hideLocation, bool hideCredits)
+    public CarrierMarketMonitorSnapshot GetMarketMonitor(bool hideLocation, bool hideCredits, bool hideCarrier = false)
     {
         var snap = _marketMonitor;
+        if (hideCarrier)
+            return CarrierMarketMonitorSnapshot.Empty;
         if (!snap.HasOrders || (!hideLocation && !hideCredits))
             return snap;
         var masked = new List<CarrierOrderMonitorItem>(snap.Orders.Count);
@@ -428,7 +430,7 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
         bool cancel = ev.Data.TryGetProperty("CancelTrade", out var ctEl) && ctEl.ValueKind == JsonValueKind.True;
         int? purchaseOrder = JsonElementExtensions.GetInt(ev.Data, "PurchaseOrder");
         int? saleOrder = JsonElementExtensions.GetInt(ev.Data, "SaleOrder");
-        long price = JsonElementExtensions.GetLong(ev.Data, "Price") ?? 0;
+        long price = Math.Max(0, JsonElementExtensions.GetLong(ev.Data, "Price") ?? 0);
 
         string? orderType = purchaseOrder.HasValue ? "Buy" : (saleOrder.HasValue ? "Sell" : null);
         int qty = purchaseOrder ?? saleOrder ?? 0;
@@ -478,7 +480,9 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
             lowStockThreshold = _configService.Current.CarrierLowStockThresholdTons;
             privacy = StreamerPrivacyService.CaptureSettings(_configService.Current);
         }
-        bool redactRunwayAlert = StreamerPrivacyService.ShouldRedact(privacy, "alert") && (privacy.HideCarrier || privacy.HideCredits);
+        bool redactAlert = StreamerPrivacyService.ShouldRedact(privacy, "alert");
+        bool redactRunwayAlert = redactAlert && (privacy.HideCarrier || privacy.HideCredits);
+        bool redactCarrierAlert = redactAlert && privacy.HideCarrier;
 
         int servicesCount = state.CarrierServices?.Count ?? -1;
         int cApiCount = state.CarrierMarketOrders?.Count ?? -1;
@@ -652,9 +656,14 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
                         ? (t.CarrierPrice - refPrice)
                         : (refPrice - t.CarrierPrice);
                 }
-                long? profitEst = unitSpread.HasValue && t.RemainingQuantity > 0
-                    ? unitSpread.Value * t.RemainingQuantity
-                    : null;
+                long? profitEst = null;
+                if (unitSpread.HasValue && t.RemainingQuantity > 0)
+                {
+                    decimal prod = (decimal)unitSpread.Value * t.RemainingQuantity;
+                    profitEst = prod >= long.MaxValue
+                        ? long.MaxValue
+                        : (prod <= long.MinValue ? long.MinValue : (long)prod);
+                }
 
                 string alertState = "ok";
                 string badge = "Active";
@@ -666,9 +675,12 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
                     if (!t.FilledAlertSent)
                     {
                         t.FilledAlertSent = true;
+                        string filledMsg = redactCarrierAlert
+                            ? "A Fleet Carrier market order is 100% filled."
+                            : string.Create(CultureInfo.InvariantCulture, $"{t.OrderType} order for {t.Commodity} is 100% filled ({t.InitialQuantity:N0} t).");
                         pendingAlerts.Add((
                             "Carrier Order Filled",
-                            string.Create(CultureInfo.InvariantCulture, $"{t.OrderType} order for {t.Commodity} is 100% filled ({t.InitialQuantity:N0} t)."),
+                            filledMsg,
                             false));
                     }
                 }
@@ -682,9 +694,12 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
                     if (!t.LowStockAlertSent)
                     {
                         t.LowStockAlertSent = true;
+                        string lowStockMsg = redactCarrierAlert
+                            ? "A Fleet Carrier sell order is running low on stock."
+                            : string.Create(CultureInfo.InvariantCulture, $"Selling stock for {t.Commodity} is down to {t.RemainingQuantity:N0} t.");
                         pendingAlerts.Add((
                             "Carrier Low Stock",
-                            string.Create(CultureInfo.InvariantCulture, $"Selling stock for {t.Commodity} is down to {t.RemainingQuantity:N0} t."),
+                            lowStockMsg,
                             false));
                     }
                 }

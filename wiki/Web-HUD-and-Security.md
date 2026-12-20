@@ -1,20 +1,53 @@
 # Web HUD, PWA & Network Security
 
+**Contents:** [Transport Architecture](#web-mfd--transport-security-flow) · [Tablet PWA Pairing](#quick-pairing-tablets--phones-ios--android-pwa) · [Web Parity & Layout Editor](#web-hud-parity--tablet-pwa-polish-web) · [Access Modes](#access-modes--web-server-management-settings--web-server) · [TLS & Hardening](#https-certificates--defense-in-depth-transport-hardening) · [REST & WS Endpoints](#rest--websocket-endpoints-overview)
+
 HUDnopy embeds a modular **ASP.NET Core Kestrel HTTPS + WebSocket** server (`HUDnopy.Core/Services/WebServer/WebServerService.cs` + partials) delivering a touch-first, installable PWA MFD (**19** acyclic ES modules + **OBS Browser Source Overlay**) to tablets, phones, and secondary monitors with **Desktop ↔ Web feature parity**.
+
+## Web MFD & Transport Security Flow
+
+```mermaid
+flowchart LR
+  TAB["Tablet / Phone PWA"] --> K["Kestrel HTTPS (RSA-2048)"]
+  OBS["OBS Browser Source"] --> K
+  SD["Stream Deck / Hardware"] --> K
+  WING["Wingman Peer (E2EE)"] --> K
+  K --> GATE["PIN Lockout + IP Blocklist + CSP"]
+  GATE --> WS["/ws (Live Telemetry MFD)"]
+  GATE --> API["/api/* (REST Commands)"]
+  GATE --> OVR["/obs-overlay (Read-Only Loopback)"]
+  GATE --> HW["/ws/hardware + 144x144 SVG Icons"]
+  GATE --> WG["/ws/wing (AES-256-GCM Relay)"]
+```
+
+## Quick Pairing: Tablets & Phones (iOS & Android PWA)
+
+1. In Desktop **Settings → Web Server → Network & Access**, pick **`code`** (LAN) or **`vpn`** (Tailscale/ZeroTier/WireGuard).
+2. Under **HTTPS Certificate & Security**, click **Export Public `.cer`** (`HUDnopy-WebHUD.cer`) and install it on your device:
+   - **Android:** *Settings → Security → Encryption & credentials → Install a certificate → CA certificate*.
+   - **iOS / iPadOS:** Install the downloaded profile, then enable *Settings → General → About → Certificate Trust Settings → Full Trust*.
+3. Open **Connection & QR**, scan the QR code on your tablet/phone, and enter the 8-digit CSPRNG PIN once.
+4. Tap **Install App** (`#btnWebInstallPwa`) or **Add to Home Screen** to launch the full-screen `hudnopy-shell-v2` PWA.
+
+| Access Mode | Interface Bound | Authentication | Recommended Use |
+| --- | --- | --- | --- |
+| **`local`** | `127.0.0.1` (loopback only) | None (host-only) | Second monitor on the same PC |
+| **`code`** | Active LAN interfaces | 8-digit CSPRNG PIN + 5-try IP lockout | Home Wi-Fi tablets & phones |
+| **`vpn`** | Selected VPN NIC | 8-digit CSPRNG PIN + IP blocklist | Tailscale / ZeroTier / WireGuard |
 
 ---
 
 ## Web HUD Parity & Tablet PWA Polish (`Web/`)
 
 Every operational cockpit view (everything outside Desktop-only **Settings**) updates live over WebSocket (`/ws`):
-- **14 Compact Header Modules & Tappable KPI Cards:** Includes `44×44` circular gauges (`hullShield`, `fuel`, `cargo`), vertical 3-column `SYS | ENG | WEP` pips, galactic `utcClock`, all 7 tappable Dashboard KPI cards, 45-pad diagram, Interactive **2D Orbital / Concentric Orrery System Map**, **3D Route Projector**, **2D Galaxy Heatmap**, **2D Exobiology Sample Radar + Vector Genus Guide**, **Surface Tactical Site Schematics**, Spansh plotters (`2 MB / 1,000 rows` CSV display limit + `#webSpanshAutoCopy` + Route Feeder), **Universal Touch Detail Inspector** with horizontal touch swipe & inline `🤖 Ask COVAS`, WhatsApp-style COVAS chat bubbles + savings badge + active profile badge, floating Level 3 confirmation popup (`#webCovasProposalPopup`), dismissible top alert banner (`#activeAlertBanner`), **Process & Network Health Footer Strip** (`#webProcessHealthStrip`), **5 dynamic accessibility color palettes** (`[data-a11y-mode="high-contrast"]` + CSS variable synchronization), Cockpit Radio FFT + HTTPS browser mirror, and Control Deck with 6-context Auto-Context & double-tap protection (including 2-tap safety confirmation on destructive session/combat/mining resets).
+- **14 Compact Header Modules & Tappable KPI Cards:** Includes `44×44` circular gauges (`hullShield`, `fuel`, `cargo`), vertical 3-column `SYS | ENG | WEP` pips, galactic `utcClock`, all 7 tappable Dashboard KPI cards (within the 10 layout-editable Web Dashboard cards), 45-pad diagram, Interactive **2D Orbital / Concentric Orrery System Map**, **3D Route Projector**, **2D Galaxy Heatmap**, **2D Exobiology Sample Radar + Vector Genus Guide**, **Surface Tactical Site Schematics**, Spansh plotters (`2 MB / 1,000 rows` CSV display limit + `#webSpanshAutoCopy` + Route Feeder), **Universal Touch Detail Inspector** with horizontal touch swipe & inline `🤖 Ask COVAS`, WhatsApp-style COVAS chat bubbles + savings badge + active profile badge, floating Level 3 confirmation popup (`#webCovasProposalPopup`), dismissible top alert banner (`#activeAlertBanner`), **Process & Network Health Footer Strip** (`#webProcessHealthStrip`), **5 dynamic accessibility color palettes** (`[data-a11y-mode="high-contrast"]` + CSS variable synchronization), Cockpit Radio FFT + HTTPS browser mirror, and Control Deck with 6-context Auto-Context & double-tap protection (including 2-tap safety confirmation on destructive session/combat/mining resets).
 - **Tablet & Mobile Ergonomics:**
   - **Fullscreen (`⛶`) & Smart Screen Wake Lock (`☀`):** Entering fullscreen auto-acquires `navigator.wakeLock` (and cleanly releases it upon exiting fullscreen), while manual Wake Lock (`☀`) stays pinned across transitions and visibility changes.
   - **Differentiated Haptic Feedback (`navigator.vibrate`):** Configurable persisted Deck switch (`#webHapticsToggle`) producing distinct pulses for `tap`, `confirm`, and `warn`.
   - **Notch & Touch Safe Geometry:** `viewport-fit=cover` with `env(safe-area-inset-*)` padding and strict `min-height: 38px` across all buttons, dropdowns, inputs, checkboxes, and manual reconnect badges.
 - **Visual Panel Layout Editor (`Web/js/layout-editor.js`):** Pointer-Events drag-and-drop card reordering, step arrows, width toggle, hide/restore tray, multi-tablet presets (`default`, `flight`, `exobio`, `combat`, `?preset=` URL param), per-device `localStorage` persistence, and 1-click **`Copy PC`** import from Desktop (`desktopDashboardLayout`).
 - **Cockpit Red Shift & Streamer Privacy:** Toggle low-glare dark-crimson night mode (`body.night-red-shift`, `POST /api/ui/night-mode`) and 1-click privacy redaction (`#btnWebStreamerPrivacy`, `POST /api/privacy/streamer-mode`) directly from the Web MFD header.
-- **Installable PWA & Service Worker (`Web/sw.js` — `hudnopy-shell-v2`):** Ships `Web/manifest.json` and 180/192/512 PNG icons (`apple-touch-icon.png`, `icon-192.png`, `icon-512.png`) with `beforeinstallprompt` install button (`#btnWebInstallPwa`). Caches public static shell assets strictly on same-origin `GET` requests while bypassing `/api/`, `/ws`, `/login`, redirects, and `Cache-Control: no-store` responses, returning a clean `503 Offline` response on network miss.
+- **Installable PWA & Service Worker (`Web/sw.js` — `hudnopy-shell-v2`):** Ships `Web/manifest.json` and 180/192/512 PNG icons (`apple-touch-icon.png`, `icon-192.png`, `icon-512.png`) with `beforeinstallprompt` install button (`#btnWebInstallPwa`). Caches only the **4 public icon assets** (`/icon.svg`, `/icon-192.png`, `/icon-512.png`, `/apple-touch-icon.png`) while passing through authenticated HTML/CSS/JS, `/api/`, `/ws`, and `/login` (returning an empty `503` only on cached-icon miss).
 
 ---
 
@@ -28,7 +61,7 @@ Controlled by a live status badge (`ACTIVE` / `STOPPED` / `ERROR`), quick toolba
 | **2. Network & Access (`ExpWebNetwork`)** | Access Mode (`local` loopback only, `code` all LAN interfaces + 8-digit PIN, or `vpn` bound to a selected Tailscale/ZeroTier/WireGuard NIC) + Port (`1024–65535`) with explicit **Apply Port**. |
 | **3. HTTPS Certificate & Security (`ExpWebSecurity`)** | Displays SHA-256 fingerprint; 1-click **Trust / Revoke Windows Root Certificate** (`CurrentUser\Root`, purging orphaned leaf certs); **Export Public `.cer`** (`HUDnopy-WebHUD.cer`) for iOS/iPadOS/Android PWA trust. |
 | **4. Connected Devices & IP Blocklist (`ExpWebClients`)** | Live `(N)` connected devices table (IP, OS/browser parsed from `User-Agent`, connection time, per-client **Disconnect** & **Block IP** buttons) + expandable **Blocked IPs** panel with **Unblock** / **Unblock all**. |
-| **5. OBS Browser Source Overlay (`ExpWebObsOverlay`)** | Opt-in toggle for read-only loopback streamer routes (`/obs-overlay`, `/obs-overlay.js`, `/api/obs-state`) cleanly bypassing LAN PIN auth while blocking all command/mutating routes. |
+| **5. OBS Browser Source Overlay & Streamer Privacy (`ExpWebObsOverlay`)** | Opt-in toggle for read-only loopback streamer routes (`/obs-overlay`, `/obs-overlay.js`, `/api/obs-state`) cleanly bypassing LAN PIN auth while blocking all command/mutating routes, **6 localized widget toggles** (`obsWidgetShip`..`obsWidgetRadio`), plus **Streamer Privacy** scope (`global` / `obs-only`) and 5 granular redaction toggles. |
 
 ### Forced Disconnect & Session IP Blocklist
 - **Disconnect (`1008 PolicyViolation`):** Acquires `SendLock`, sends WebSocket close `1008`, revokes that session token in `WebAccessControl`, and switches the client badge to clickable **`DISCONNECTED ↻`** (suppressing automatic reconnect loops).
@@ -55,6 +88,15 @@ Controlled by a live status badge (`ACTIVE` / `STOPPED` / `ERROR`), quick toolba
 
 ## REST & WebSocket Endpoints Overview
 
+<details>
+<summary><b>Expand complete REST &amp; WebSocket endpoint reference</b></summary>
+
 - **Core Cockpit, Privacy, Audio & Alerts:** `/api/state`, `/api/command/{actionId}`, `/api/privacy/streamer-mode`, `/api/ui/night-mode`, `/api/radio`, `/api/audio/mixer`, `/api/audio/soundboard/*`, `/api/alerts/dismiss`, `/api/theme`, `/api/deck/auto-context`, `/api/client-error`, `/api/comms/*`, `/ws`
-- **COVAS, Vision, Immersion & System:** `/api/ai/ask`, `/api/ai/quick`, `/api/ai/vision`, `/api/ai/config-proposal/*`, `/api/cadet-tutor/control`, `/api/vision/*`, `/api/screenshots/discovery-card*`, `/api/accessibility/head-tracking`, `/api/galnet/*`, `/api/galpedia/*`, `/api/galaxy-status/refresh`, `/api/macro/cancel`, `/api/voice-macros`, `/api/logbook/*`, `/api/field-notes/*`, `/api/commanders/*`, `/api/journals/archive/*`, `/api/recorder/*`, `/api/plugins*`, `/api/binds/*`, `/api/system/health*`
+- **COVAS, Vision, Immersion & System:** `/api/ai/ask`, `/api/ai/quick`, `/api/ai/vision`, `/api/ai/config-proposal/*`, `/api/cadet-tutor/control`, `/api/vision/*`, `/api/screenshots/discovery-card*`, `/api/accessibility/head-tracking`, `/api/galnet/*`, `/api/galpedia/*`, `/api/galaxy-status/refresh`, `/api/macro/cancel`, `/api/voice-macros`, `/api/logbook/*`, `/api/field-notes/*`, `/api/commanders/*`, `POST /api/journals/archive/run`, `POST /api/journals/archive/restore`, `/api/recorder/*`, `/api/plugins*`, `/api/binds/*`, `/api/system/health*`
 - **Navigation, Tactical, Operations & Hardware:** `/api/spansh/*` (`factions`, `route`, `item`, `trade`, `mining`, `colonisation`, etc.), `/api/surface/*`, `/api/exploration/boxel*`, `/api/exploration/codex-scan`, `/api/exploration/lore-visited`, `/api/buckyball/*`, `/api/route-feeder/*`, `/api/route/system-intel`, `/api/carrier/*`, `/api/outfitting/*`, `/api/ship/autonomy`, `/api/ship/rebuy`, `/api/ship/integrity/*`, `/api/trade/*`, `/api/materials/*`, `/api/wishlist/*`, `/api/colonisation/raven-sync`, `/api/pips/preset`, `/api/mining/filter`, `/api/mining/respawns`, `/api/tactical/*`, `/api/notoriety/adjust`, `/api/slf-crew/audit`, `/api/combat/post-mortem/clear`, `/api/afk-guardian/control`, `/api/cqc/*`, `/api/emergency/*`, `/api/gcz/*`, `/api/powerplay/tactical`, `/api/wing/status`, `/api/checklist/*`, `/api/community-goals`, `/api/career/trophies`, `/api/hardware/*`, `/ws/hardware`, `/ws/wing`, `/obs-overlay`, `/api/obs-state`
+
+</details>
+
+---
+
+[← Keybindings, Macros & Control Deck](Keybindings-and-Control-Deck.md) | [🏠 Wiki Home](Home.md) | [Frontier cAPI & Opt-In Integrations →](Frontier-cAPI-and-Integrations.md)

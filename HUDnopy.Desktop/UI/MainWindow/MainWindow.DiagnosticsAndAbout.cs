@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow/MainWindow.DiagnosticsAndAbout.cs
+// File:        HUDnopy.Desktop/UI/MainWindow/MainWindow.DiagnosticsAndAbout.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -1135,7 +1135,10 @@ public partial class MainWindow
                 var res = await _journalArchiver.ArchiveOldJournalsAsync(ct: _windowLifetimeCts.Token);
                 if (_isExplicitExit || Dispatcher.HasShutdownStarted)
                     return;
-                RefreshJournalArchiverPreviewUi();
+                var updatedPreview = await Task.Run(() => _journalArchiver.PreviewArchive(), _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                RefreshJournalArchiverPreviewUi(updatedPreview);
                 RefreshJournalHistoryList();
                 SetStatusBarMessage(res.Success ? $"✓ {res.Message}" : $"⚠ {res.Message}");
             }
@@ -1163,7 +1166,10 @@ public partial class MainWindow
                 var res = await _journalArchiver.RestoreArchiveMonthAsync(selected.FileName, ct: _windowLifetimeCts.Token);
                 if (_isExplicitExit || Dispatcher.HasShutdownStarted)
                     return;
-                RefreshJournalArchiverPreviewUi();
+                var updatedPreview = await Task.Run(() => _journalArchiver.PreviewArchive(), _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                RefreshJournalArchiverPreviewUi(updatedPreview);
                 RefreshJournalHistoryList();
                 SetStatusBarMessage(res.Success ? $"✓ {res.Message}" : $"⚠ {res.Message}");
             }

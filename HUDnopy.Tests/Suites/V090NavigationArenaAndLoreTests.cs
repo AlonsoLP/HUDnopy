@@ -38,12 +38,12 @@ internal static partial class Program
         cfg.Current.AiSpeakReplies = false;
 
         var stubAi = new StubAiProviderClient();
-        await using var webScope = await TestWebServerScope.StartAsync(
+        using var stack = new TestCoreStack(
             cfg,
-            accessMode: "local",
+            autoStartWatcher: false,
             providerClient: stubAi);
 
-        webScope.Stack.Watcher.ApplyCapiEnrichment(s =>
+        stack.Watcher.ApplyCapiEnrichment(s =>
         {
             s.ShipType = "Anaconda";
             s.ShipTypeInternal = "anaconda";
@@ -80,7 +80,7 @@ internal static partial class Program
             ];
         });
 
-        ShipState state = webScope.Stack.Watcher.State;
+        ShipState state = stack.Watcher.State;
 
         // 1. E.1 Jump Range Sandbox
         var tel = ShipAutonomyService.BuildJumpSandboxTelemetry(state);
@@ -111,19 +111,19 @@ internal static partial class Program
                !qfPrivacy.Summary.Contains("Jameson Memorial", StringComparison.Ordinal),
             $"StationQuickFlip privacy redaction failed: station='{qfPrivacy.StationName}', summary='{qfPrivacy.Summary}'");
 
-        webScope.Stack.Config.Current.StreamerPrivacyEnabled = true;
-        webScope.Stack.Config.Current.StreamerPrivacyScope = "global";
-        webScope.Stack.Config.Current.StreamerPrivacyHideLocation = true;
+        stack.Config.Current.StreamerPrivacyEnabled = true;
+        stack.Config.Current.StreamerPrivacyScope = "global";
+        stack.Config.Current.StreamerPrivacyHideLocation = true;
         try
         {
-            var webPrivacySvc = new StreamerPrivacyService(webScope.Stack.Config);
+            var webPrivacySvc = new StreamerPrivacyService(stack.Config);
             var maskedState = webPrivacySvc.CreateSanitizedSnapshot(state, "web");
             Assert(maskedState.Market.StationName == StreamerPrivacyService.RedactedTag,
                 $"StreamerPrivacyService.CreateSanitizedSnapshot must redact Market.StationName, got '{maskedState.Market.StationName}'.");
         }
         finally
         {
-            webScope.Stack.Config.Current.StreamerPrivacyEnabled = false;
+            stack.Config.Current.StreamerPrivacyEnabled = false;
         }
 
         // 3. E.3 Pad Size Guard (including SCO catalog checks, CraterOutpost=L, Imperial Cutter=L, bounded stackalloc, Spansh Outpost station lookup, and privacy redaction)
@@ -167,9 +167,9 @@ internal static partial class Program
             $"PadSizeGuard must flag Spansh-resolved Outpost 'Hutton Orbital' and honor privacy redaction, got count={padSpansh.ConflictCount}, summary='{padSpansh.Summary}'.");
 
         // 4. Zero-LLM COVAS queries
-        var (okSb, repSb) = await webScope.Stack.Ai.AskAsync("jump sandbox", speakOverride: false);
-        var (okQf, repQf) = await webScope.Stack.Ai.AskAsync("quick flip", speakOverride: false);
-        var (okPad, repPad) = await webScope.Stack.Ai.AskAsync("pad size", speakOverride: false);
+        var (okSb, repSb) = await stack.Ai.AskAsync("jump sandbox", speakOverride: false);
+        var (okQf, repQf) = await stack.Ai.AskAsync("quick flip", speakOverride: false);
+        var (okPad, repPad) = await stack.Ai.AskAsync("pad size", speakOverride: false);
         Assert(okSb && repSb.Contains("Jump Sandbox:", StringComparison.Ordinal) &&
                okQf && repQf.Contains("2,200,000 CR", StringComparison.Ordinal) &&
                okPad && repPad.Contains("incompatible", StringComparison.OrdinalIgnoreCase) &&

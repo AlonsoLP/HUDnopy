@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/TelemetrySoundboardService.cs
+// File:        HUDnopy.Core/Audio/TelemetrySoundboardService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -115,13 +115,26 @@ public sealed class TelemetrySoundboardService : IDisposable
         lock (_sync)
         {
             bool inReplay = _watcher.IsReplayMode;
-            bool inShipWithFuel = state.HasStatusTelemetry && state.InMainShip && state.FuelMax > 0;
+            bool inShipWithFuel = state.HasStatusTelemetry && state.InMainShip &&
+                state.HasFuelTelemetry && state.HasFuelCapacity &&
+                double.IsFinite(state.FuelMain) && double.IsFinite(state.FuelMax) && state.FuelMax > 0;
             bool fuelFull = inShipWithFuel && (state.FuelMain / state.FuelMax) >= 0.99;
-            bool hullLow = state.HasStatusTelemetry && state.HasHullTelemetry && state.HullHealth > 0 && state.HullHealth <= 30.0;
+            bool hullLow = state.HasStatusTelemetry && state.HasHullTelemetry &&
+                double.IsFinite(state.HullHealth) && state.HullHealth > 0 && state.HullHealth <= 30.0;
             bool cooldown = state.HasStatusTelemetry && state.InMainShip && state.FsdCooldown;
 
             if (!state.HasStatusTelemetry)
                 return;
+
+            if (inReplay)
+            {
+                _hasBaselineState = true;
+                _lastReplayMode = true;
+                _wasFuelFull = fuelFull;
+                _hullCriticalArmed = !hullLow;
+                _prevFsdCooldown = cooldown;
+                return;
+            }
 
             if (!_hasBaselineState || inReplay != _lastReplayMode)
             {
@@ -141,7 +154,7 @@ public sealed class TelemetrySoundboardService : IDisposable
                     cueToTrigger = "hull_critical_30";
                 }
             }
-            else if (state.HasHullTelemetry && state.HullHealth > 35.0)
+            else if (state.HasHullTelemetry && double.IsFinite(state.HullHealth) && state.HullHealth > 35.0)
             {
                 _hullCriticalArmed = true;
             }
@@ -174,8 +187,7 @@ public sealed class TelemetrySoundboardService : IDisposable
         if (!ReadConfigSnapshot().Enabled)
             return;
 
-        bool isLiveOrReplay = !gameEvent.IsHistorical || gameEvent.IsReplay;
-        if (!isLiveOrReplay)
+        if (gameEvent.IsHistorical || gameEvent.IsReplay)
             return;
 
         string? cue = null;

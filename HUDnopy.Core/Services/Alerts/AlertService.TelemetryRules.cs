@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Alerts/AlertService.TelemetryRules.cs
+// File:        HUDnopy.Core/Services/Alerts/AlertService.TelemetryRules.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -176,7 +176,7 @@ public sealed partial class AlertService
             AlertSeverity.Critical,
             OverheatingLoc);
         int hullCriticalThreshold = thresholds.HullCriticalPercent;
-        if (current.InMainShip && current.HasHullTelemetry && current.HullHealth < hullCriticalThreshold)
+        if (current.InMainShip && current.HasHullTelemetry && double.IsFinite(current.HullHealth) && current.HullHealth < hullCriticalThreshold)
         {
             double hullRounded = Math.Round(current.HullHealth, 1);
             if (_lastHullPctRounded != hullRounded || _lastHullThresholdUsed != hullCriticalThreshold || !IsConditionPresent("hull-critical"))
@@ -604,7 +604,7 @@ public sealed partial class AlertService
     {
         double highGravLimit = thresholds.HighGravityG;
         bool highGravity = state.InMainShip && !state.Docked && !state.Landed && !state.InSRV && !state.OnFoot &&
-            state.ApproachBodyGravityG is double gVal && gVal >= highGravLimit &&
+            state.ApproachBodyGravityG is double gVal && double.IsFinite(gVal) && gVal >= highGravLimit &&
             (state.GlideMode || !string.IsNullOrWhiteSpace(state.ApproachBodyName));
         if (highGravity && state.ApproachBodyGravityG is double gravG)
         {
@@ -631,7 +631,7 @@ public sealed partial class AlertService
         _wasHighGravityActive = highGravity;
 
         int fsdThreshold = thresholds.FsdHealthPercent;
-        bool fsdWear = state.FsdHealthPercent is double fsdCheck && fsdCheck < fsdThreshold;
+        bool fsdWear = state.FsdHealthPercent is double fsdCheck && double.IsFinite(fsdCheck) && fsdCheck < fsdThreshold;
         if (fsdWear && !_wasFsdWearActive && state.FsdHealthPercent is double fsd)
         {
             NotifyActivity(
@@ -648,7 +648,9 @@ public sealed partial class AlertService
 
         foreach (var module in state.ShipModules)
         {
-            if (!module.IsVital || module.Slot.Equals("FrameShiftDrive", StringComparison.OrdinalIgnoreCase))
+            if (!module.IsVital ||
+                module.Slot.Equals("FrameShiftDrive", StringComparison.OrdinalIgnoreCase) ||
+                !double.IsFinite(module.HealthPercent))
                 continue;
             int level = module.HealthPercent < 50 ? 2 : (module.HealthPercent < 80 ? 1 : 0);
             if (level > 0)

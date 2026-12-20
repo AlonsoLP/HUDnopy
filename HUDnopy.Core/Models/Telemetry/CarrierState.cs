@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Models/CarrierState.cs
+// File:        HUDnopy.Core/Models/Telemetry/CarrierState.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -353,11 +353,23 @@ internal static class CarrierJournal
             (data.TryGetProperty("Finance", out finance) && finance.ValueKind == JsonValueKind.Object);
         if (hasFinance && type is "CarrierStats" or "CarrierFinance" or "CarrierBankTransfer")
         {
-            carrier.Balance = Long(finance, "CarrierBalance") ?? carrier.Balance;
+            long? incomingBalance = Long(finance, "CarrierBalance");
+            long? incomingAvailable = Long(finance, "AvailableBalance");
+            double? incomingReservePercent = Number(finance, "ReservePercent");
+            carrier.Balance = incomingBalance ?? carrier.Balance;
             carrier.Reserve = Long(finance, "ReserveBalance") ?? carrier.Reserve;
-            carrier.Available = Long(finance, "AvailableBalance") ?? carrier.Available;
-            carrier.ReservePercent = Number(finance, "ReservePercent") ?? carrier.ReservePercent;
+            carrier.Available = incomingAvailable ?? carrier.Available;
+            carrier.ReservePercent = incomingReservePercent ?? carrier.ReservePercent;
             carrier.TaxRate = Number(finance, "TaxRate") ?? carrier.TaxRate;
+
+            if (incomingBalance.HasValue && !incomingAvailable.HasValue && carrier.Balance.HasValue && carrier.Reserve.HasValue)
+            {
+                carrier.Available = Math.Max(0, carrier.Balance.Value - carrier.Reserve.Value);
+            }
+            if (incomingBalance.HasValue && !incomingReservePercent.HasValue && carrier.Balance is > 0 && carrier.Reserve is >= 0)
+            {
+                carrier.ReservePercent = Math.Round(100.0 * carrier.Reserve.Value / carrier.Balance.Value, 1);
+            }
         }
 
         if (string.IsNullOrWhiteSpace(carrier.System) &&

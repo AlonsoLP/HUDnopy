@@ -2341,9 +2341,10 @@ internal static partial class Program
             Assert(EliteBgsWatchlistService.ParseFactionResponse(arrDoc.RootElement).Count == 0,
                 "EliteBgsWatchlistService.ParseFactionResponse must reject non-object JSON cleanly.");
         }
-        await File.WriteAllTextAsync(Path.Combine(scope.Path, "bgs-watchlist-history.json"),
+        string bgsHistoryPath = Path.Combine(scope.Path, "bgs-watchlist-history.json");
+        await File.WriteAllTextAsync(bgsHistoryPath,
             """[null,{"FactionName":"TestFac","SystemName":"Sol","Influence":50.0,"ActiveStates":"","PendingStates":""}]""");
-        using (var bgsSvc = new EliteBgsWatchlistService(cfg, watcher))
+        using (var bgsSvc = new EliteBgsWatchlistService(cfg, watcher, historyFilePath: bgsHistoryPath))
         {
             Assert(bgsSvc is not null, "EliteBgsWatchlistService must survive [null] entries in persisted baselines.");
         }
@@ -2620,5 +2621,61 @@ internal static partial class Program
                !b6FactionsCs.Contains("_reusableCts.TryReset()", StringComparison.Ordinal) &&
                b6FactionsCs.Contains("public override int Read(Span<byte> buffer)", StringComparison.Ordinal),
             "Spansh services must exclude Drake-Class carriers, re-check opt-in in polling, exit Loading on Replay, and avoid TryReset() in BoundedTimeoutStream.");
+
+        // 6. Block 6 Pass-3 hardening contracts (Replay guards, monotonic Discord cooldown, SquadronCarrier filter)
+        int b6EbgsProcessIdx = b6EbgsCs.IndexOf("ProcessBaselinesAndDeltas(", StringComparison.Ordinal);
+        int b6EbgsReplayIdx = b6EbgsCs.IndexOf("var ordered = OrderWatchItems(results, latestWatchlist);", StringComparison.Ordinal);
+        Assert(b6EbgsReplayIdx > 0 && b6EbgsProcessIdx > b6EbgsReplayIdx &&
+               b6EbgsCs.IndexOf("if (_fileWatcher.IsReplayMode)", b6EbgsReplayIdx, StringComparison.Ordinal) is int ebgsCheckIdx &&
+               ebgsCheckIdx > b6EbgsReplayIdx && ebgsCheckIdx < b6EbgsProcessIdx &&
+               b6EbgsCs.Contains("EnableEliteBgsWatchlist && !_fileWatcher.IsReplayMode", StringComparison.Ordinal),
+            "EliteBgsWatchlistService must check IsReplayMode before ProcessBaselinesAndDeltas and in finally.");
+
+        string b6EdsmCs = ReadRepoTextCached("HUDnopy.Core", "Services", "CommunitySync", "EdsmSyncClient.cs");
+        string b6DiscordCs = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "DiscordIntegrationService.cs");
+        string b6EdastroCs = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "EdastroCanonnService.cs");
+        Assert(b6CapiCs.Contains("Frontier cAPI /journal paused during Replay Mode.", StringComparison.Ordinal) &&
+               b6CapiCs.Contains("Frontier cAPI /journal cancelled.", StringComparison.Ordinal) &&
+               b6EdsmCs.Contains("!_configService.Current.EnableEdsmSync || _fileWatcher.IsReplayMode", StringComparison.Ordinal) &&
+               b6DiscordCs.Contains("CommunitySyncHelpers.ExtendCooldownUntil(ref _webhookCooldownUntilTicks", StringComparison.Ordinal) &&
+               !b6DiscordCs.Contains("Interlocked.Exchange(ref _webhookCooldownUntilTicks", StringComparison.Ordinal) &&
+               b6EdastroCs.Contains("SquadronCarrier", StringComparison.Ordinal),
+            "Block 6 Pass-3 guards missing in FrontierCapiService, EdsmSyncClient, DiscordIntegrationService, or EdastroCanonnService.");
+
+        // 7. Block 6 Pass-4 regressions (Canonn Streamer Privacy pause, cAPI token file bound, invariant SystemAddress parsing)
+        int b6CanonnHits = 0;
+        using (var b6CanonnHttp = new MockHttpScope(_ =>
+        {
+            Interlocked.Increment(ref b6CanonnHits);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }))
+        {
+            var b6CanonnHub = new GameEventHub();
+            cfg.Current.EnableCanonnUpload = true;
+            cfg.Current.StreamerPrivacyEnabled = true;
+            cfg.Current.StreamerPrivacyScope = "global";
+            cfg.Current.StreamerPrivacyHideLocation = true;
+            watcher.ApplyCapiEnrichment(s =>
+            {
+                s.CommanderName = "TestCmdr";
+                s.CurrentSystem = "PrivateCanonnSys";
+                s.SystemAddress = "123456789";
+                s.StarPos = [10, 20, 30];
+            });
+            using var b6CanonnSvc = new EdastroCanonnService(cfg, watcher, b6CanonnHub);
+            using var b6BioDoc = JsonDocument.Parse("""{"event":"ScanOrganic","ScanType":"Analyse","Species":"Stratum Tectonicas"}""");
+            b6CanonnHub.Publish(new GameJournalEvent("ScanOrganic", DateTimeOffset.UtcNow, b6BioDoc.RootElement.Clone(), IsHistorical: false));
+            await Task.Delay(120);
+            Assert(Volatile.Read(ref b6CanonnHits) == 0,
+                $"EdastroCanonnService must pause live uploads when global Streamer Privacy HideLocation is active (hits={b6CanonnHits}).");
+            cfg.Current.EnableCanonnUpload = false;
+            cfg.Current.StreamerPrivacyEnabled = false;
+        }
+
+        string b6EddnCs = ReadRepoTextCached("HUDnopy.Core", "Services", "CommunitySync", "EddnSyncClient.cs");
+        Assert(b6CapiCs.Contains("fi.Length > 256 * 1024", StringComparison.Ordinal) &&
+               !b6EddnCs.Contains("long.TryParse(state.SystemAddress, out ", StringComparison.Ordinal) &&
+               !b6EdsmCs.Contains("long.TryParse(state.SystemAddress, out ", StringComparison.Ordinal),
+            "Block 6 Pass-4 guards missing in FrontierCapiService, EddnSyncClient, or EdsmSyncClient.");
     }
 }

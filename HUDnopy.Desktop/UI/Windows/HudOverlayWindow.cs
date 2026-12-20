@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/Windows/HudOverlayWindow.cs
+// File:        HUDnopy.Desktop/UI/Windows/HudOverlayWindow.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -325,9 +325,12 @@ public sealed partial class HudOverlayWindow : Window
         int fuelPct = double.IsFinite(s.FuelMain) && double.IsFinite(s.FuelMax) && s.FuelMax > 0
             ? (int)Math.Round(Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100))
             : -1;
-        int hullPct = s.HasHullTelemetry && double.IsFinite(s.HullHealth)
-            ? (int)Math.Round(Math.Clamp(s.HullHealth, 0, 100))
-            : -1;
+        int hullPct = -1;
+        if (s.HasHullTelemetry && double.IsFinite(s.HullHealth))
+        {
+            double clampedHull = Math.Clamp(s.HullHealth, 0, 100);
+            hullPct = clampedHull > 0 && clampedHull < 1 ? 1 : (int)Math.Floor(clampedHull);
+        }
         double safePipsSys = double.IsFinite(s.PipsSys) ? s.PipsSys : 0;
         double safePipsEng = double.IsFinite(s.PipsEng) ? s.PipsEng : 0;
         double safePipsWep = double.IsFinite(s.PipsWep) ? s.PipsWep : 0;

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Telemetry/EliteFileWatcherService.cs
+// File:        HUDnopy.Core/Services/Telemetry/EliteFileWatcherService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -435,7 +435,7 @@ public partial class EliteFileWatcherService : IDisposable
                 {
                     _hasAttemptedIdleCarrierRestore = true;
                     _carrierHistoryRestoredFolder = folder;
-                    RestoreCarrierHistoryFromRecentJournals(folder, "");
+                    RestoreCarrierHistoryFromRecentJournals(folder, "", activeConfigFid);
                 }
 
                 if (_lastJournalPosition != prevJournalPos || !string.Equals(_currentJournalFile, prevJournalFile, StringComparison.OrdinalIgnoreCase))
@@ -838,12 +838,12 @@ public partial class EliteFileWatcherService : IDisposable
 
     public void ApplyExternalColonisationSnapshot(ColonisationSnapshot incoming)
     {
-        if (Volatile.Read(ref _disposed) != 0 || incoming is null) return;
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _isReplayMode) != 0 || incoming is null) return;
 
         var batch = new PendingDispatchBatch();
         lock (_refreshLock)
         {
-            if (Volatile.Read(ref _disposed) != 0) return;
+            if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _isReplayMode) != 0) return;
             _engine.ApplyExternalColonisationSnapshot(incoming);
             PreparePublishLocked(batch);
         }
@@ -852,12 +852,12 @@ public partial class EliteFileWatcherService : IDisposable
 
     public void ApplyCapiEnrichment(Action<ShipState> mutator)
     {
-        if (Volatile.Read(ref _disposed) != 0) return;
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _isReplayMode) != 0) return;
 
         var batch = new PendingDispatchBatch();
         lock (_refreshLock)
         {
-            if (Volatile.Read(ref _disposed) != 0) return;
+            if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _isReplayMode) != 0) return;
             _engine.ApplyExternalEnrichment(mutator);
             PreparePublishLocked(batch);
         }
@@ -928,12 +928,12 @@ public partial class EliteFileWatcherService : IDisposable
     /// </summary>
     public void MergeCommunityGoals(IReadOnlyList<CommunityGoalItem> incoming, bool isAuthoritative)
     {
-        if (Volatile.Read(ref _disposed) != 0) return;
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _isReplayMode) != 0) return;
 
         var batch = new PendingDispatchBatch();
         lock (_refreshLock)
         {
-            if (Volatile.Read(ref _disposed) != 0) return;
+            if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _isReplayMode) != 0) return;
             _engine.MergeCommunityGoals(incoming, isAuthoritative);
             PreparePublishLocked(batch);
         }
@@ -1294,8 +1294,13 @@ public partial class EliteFileWatcherService : IDisposable
         try { _pollTimer.Dispose(); } catch { }
         lock (_refreshLock)
         {
-            try { _watcher?.Dispose(); } catch { }
-            _watcher = null;
+            if (_watcher is not null)
+            {
+                _watcher.Changed -= OnFileChanged;
+                _watcher.Created -= OnFileChanged;
+                try { _watcher.Dispose(); } catch { }
+                _watcher = null;
+            }
         }
         try { _pollCts.Dispose(); } catch { }
     }

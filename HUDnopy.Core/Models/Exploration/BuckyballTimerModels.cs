@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Models/Exploration/BuckyballTimerModels.cs
+// File:        HUDnopy.Core/Models/Exploration/BuckyballTimerModels.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -27,7 +27,9 @@ public sealed record BuckyballJumpSplit(
     double ElapsedSeconds)
 {
     [JsonIgnore]
-    public string SplitDisplay => string.Create(CultureInfo.InvariantCulture, $"{SplitSeconds:0.0} s");
+    public string SplitDisplay => double.IsFinite(SplitSeconds)
+        ? string.Create(CultureInfo.InvariantCulture, $"{SplitSeconds:0.0} s")
+        : "—";
 
     [JsonIgnore]
     public string ElapsedDisplay
@@ -56,7 +58,9 @@ public sealed record DockingPersonalBest(
     DateTimeOffset AchievedUtc)
 {
     [JsonIgnore]
-    public string BestTimeDisplay => string.Create(CultureInfo.InvariantCulture, $"{BestDockingSeconds:0.0} s");
+    public string BestTimeDisplay => double.IsFinite(BestDockingSeconds)
+        ? string.Create(CultureInfo.InvariantCulture, $"{BestDockingSeconds:0.0} s")
+        : "—";
 
     [JsonIgnore]
     public string ScopeDisplay => $"{ShipType} · {StationType}";

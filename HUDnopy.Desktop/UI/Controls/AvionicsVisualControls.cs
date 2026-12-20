@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/Controls/AvionicsVisualControls.cs
+// File:        HUDnopy.Desktop/UI/Controls/AvionicsVisualControls.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -200,7 +200,8 @@ public sealed class ShipVitalsGaugeControl : Canvas
         };
         Children.Add(silPath);
 
-        AddCenteredLabel(cx1, 46, $"{hullPct:0}%", 13, FontWeights.Black, AvionicsBrushHelper.AlphaBrush(text, 255), withHalo: true);
+        int hullDisplay = hullPct > 0 && hullPct < 1 ? 1 : (int)Math.Floor(hullPct);
+        AddCenteredLabel(cx1, 46, $"{hullDisplay}%", 13, FontWeights.Black, AvionicsBrushHelper.AlphaBrush(text, 255), withHalo: true);
         if (shieldsUp)
             AddCenteredLabel(cx1, 95, shdOn, 8.5, FontWeights.Bold, shieldBrush);
 
@@ -517,9 +518,12 @@ public sealed class HeaderMiniGaugeControl : Canvas
             });
         }
 
+        string pctLabel = string.Equals(module.GaugeKind, "hullShield", StringComparison.Ordinal)
+            ? $"{(pct > 0 && pct < 1 ? 1 : (int)Math.Floor(pct))}%"
+            : $"{pct:0}%";
         var pctText = new TextBlock
         {
-            Text = $"{pct:0}%",
+            Text = pctLabel,
             FontSize = 9.5,
             FontWeight = FontWeights.Black,
             Foreground = AvionicsBrushHelper.AlphaBrush(text, 255),
@@ -629,6 +633,16 @@ public sealed class SurfaceHsiCompassControl : Canvas
 {
     private string _lastSig = "";
 
+    private static readonly PointCollection FrozenLubberPoints = CreateFrozenLubberPoints();
+
+    private static PointCollection CreateFrozenLubberPoints()
+    {
+        const double cx = 74, cy = 74, r = 62;
+        var pts = new PointCollection { new(cx, cy - r - 3), new(cx - 5, cy - r + 5), new(cx + 5, cy - r + 5) };
+        pts.Freeze();
+        return pts;
+    }
+
     public SurfaceHsiCompassControl()
     {
         Width = 148;
@@ -708,11 +722,9 @@ public sealed class SurfaceHsiCompassControl : Canvas
         }
 
         // Fixed top lubber triangle (ship nose)
-        var lubberPts = new PointCollection { new(cx, cy - r - 3), new(cx - 5, cy - r + 5), new(cx + 5, cy - r + 5) };
-        lubberPts.Freeze();
         Children.Add(new Polygon
         {
-            Points = lubberPts,
+            Points = FrozenLubberPoints,
             Fill = AvionicsBrushHelper.AlphaBrush(secondary, 255)
         });
 

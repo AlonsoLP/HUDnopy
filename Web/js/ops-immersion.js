@@ -259,8 +259,11 @@ export async function shareWebPioneerDiscord(el) {
 
 export async function clearWebPioneerFinds() {
   try {
-    await postWebJson('/api/vision/pioneer-clear', {});
-    renderWebVisionCards(state.lastPayload?.missionBoardScan || null, { lastScan: null, items: [] });
+    const res = await postWebJson('/api/vision/pioneer-clear', {});
+    if (res?.ok) {
+      if (state.lastPayload) state.lastPayload.pioneerFinds = { lastScan: null, items: [] };
+      renderWebVisionCards(state.lastPayload?.missionBoardScan || null, { lastScan: null, items: [] });
+    }
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
   }
@@ -480,10 +483,12 @@ export function refreshWebMaterialCheatsheet(debounceMs = 0) {
     }
     const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
     _cheatsheetAbort = ac;
+    const timer = ac ? setTimeout(() => ac.abort(), 15000) : null;
     try {
       const q = encodeURIComponent((document.getElementById('webCheatsheetSearch')?.value || '').trim());
       const cat = encodeURIComponent(document.getElementById('webCheatsheetCategory')?.value || 'all');
       const resp = await fetch(`/api/materials/cheatsheet?q=${q}&category=${cat}`, ac ? { signal: ac.signal } : undefined);
+      if (resp.status === 401) { location.replace('/login'); return; }
       const data = await safeReadJson(resp);
       if (!resp.ok || !data || seq !== _cheatsheetSeq) return;
       const items = Array.isArray(data?.items) ? data.items : [];
@@ -511,6 +516,10 @@ export function refreshWebMaterialCheatsheet(debounceMs = 0) {
         body.appendChild(tr);
       }
     } catch { }
+    finally {
+      if (timer) clearTimeout(timer);
+      if (_cheatsheetAbort === ac) _cheatsheetAbort = null;
+    }
   };
   if (debounceMs > 0) {
     _cheatsheetTimer = setTimeout(runFetch, debounceMs);
@@ -528,7 +537,10 @@ export async function toggleWebStreamerPrivacy() {
   const res = await postWebJson('/api/privacy/streamer-mode', { toggle: true });
   if (res && res.ok) {
     const btn = document.getElementById('btnWebStreamerPrivacy');
-    if (btn) btn.classList.toggle('privacy-active', !!res.enabled);
+    if (btn) {
+      btn.classList.toggle('privacy-active', !!res.enabled);
+      btn.setAttribute('aria-pressed', res.enabled ? 'true' : 'false');
+    }
     const onMsg = (state.operationsTranslations && state.operationsTranslations.streamerPrivacyOnToast) || 'Streamer Privacy: ON';
     const offMsg = (state.operationsTranslations && state.operationsTranslations.streamerPrivacyOffToast) || 'Streamer Privacy: OFF';
     showToast(res.enabled ? `${onMsg} (${res.scope || 'global'})` : offMsg);

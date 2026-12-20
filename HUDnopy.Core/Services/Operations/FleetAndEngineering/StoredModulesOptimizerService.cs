@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Operations/FleetAndEngineering/StoredModulesOptimizerService.cs
+// File:        HUDnopy.Core/Services/Operations/FleetAndEngineering/StoredModulesOptimizerService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)

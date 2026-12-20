@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/AiCopilot/AiPromptBuilder.cs
+// File:        HUDnopy.Core/Services/AiCopilot/AiPromptBuilder.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -406,7 +406,11 @@ internal sealed class AiPromptBuilder
             ["ship"] = $"{s.ShipType} ({s.ShipName}/{s.ShipIdent})",
             ["hull"] = double.IsFinite(s.HullHealth) ? Math.Round(s.HullHealth, 1) : 0.0,
             ["shld"] = s.ShieldsUp ? "ON" : "OFF",
-            ["fuel"] = string.Format(CultureInfo.InvariantCulture, "{0:0.0}/{1:0.0}t", s.FuelMain, s.FuelMax),
+            ["fuel"] = string.Format(
+                CultureInfo.InvariantCulture,
+                "{0:0.0}/{1:0.0}t",
+                double.IsFinite(s.FuelMain) ? s.FuelMain : 0.0,
+                double.IsFinite(s.FuelMax) ? s.FuelMax : 0.0),
             ["cargo"] = $"{s.CargoUsed}/{s.CargoCapacity}t",
             ["sys"] = s.CurrentSystem
         };
@@ -431,14 +435,16 @@ internal sealed class AiPromptBuilder
         if (s.AssignedLandingPad is int padNum && padNum > 0)
             root["pad"] = LandingPadLocatorService.Resolve(padNum, s.AssignedLandingStationType).FormatGuidance(cfg.InterfaceLanguage);
 
-        var damaged = s.ShipModules.Where(static m => m.HealthPercent is >= 0 and < 85).OrderBy(static m => m.HealthPercent).Take(4)
+        var damaged = s.ShipModules.Where(static m => double.IsFinite(m.HealthPercent) && m.HealthPercent is >= 0 and < 85).OrderBy(static m => m.HealthPercent).Take(4)
             .Select(static m => $"{m.DisplayName}:{m.HealthPercent:0}%").ToList();
         if (damaged.Count > 0) root["dmg"] = damaged;
 
         if (s.ExobiologyTracker is { } exo)
         {
             string exoBody = hideLocation ? StreamerPrivacyService.RedactedTag : exo.BodyName;
-            root["exo"] = $"{exo.Species}@{exoBody} ({exo.SamplesCollected}/3, {exo.CurrentDistanceMeters:0}/{exo.RequiredDistanceMeters}m)";
+            double curDist = double.IsFinite(exo.CurrentDistanceMeters) ? exo.CurrentDistanceMeters : 0.0;
+            double reqDist = double.IsFinite(exo.RequiredDistanceMeters) ? exo.RequiredDistanceMeters : 0.0;
+            root["exo"] = $"{exo.Species}@{exoBody} ({exo.SamplesCollected}/3, {curDist:0}/{reqDist:0}m)";
         }
 
         if (s.CurrentTarget is { } t && (!string.IsNullOrWhiteSpace(t.Ship) || !string.IsNullOrWhiteSpace(t.PilotName)))
@@ -499,7 +505,7 @@ internal sealed class AiPromptBuilder
                     ? $"{s.CombatSession.TotalKills} kills"
                     : $"{s.CombatSession.TotalKills} kills, {s.CombatSession.PendingCredits:N0}CR";
             if (s.MiningSession.TotalRefinedTons > 0)
-                root["mining"] = $"{s.MiningSession.TotalRefinedTons}t ({s.MiningSession.TonsPerHour:0.0}t/h)";
+                root["mining"] = $"{s.MiningSession.TotalRefinedTons}t ({(double.IsFinite(s.MiningSession.TonsPerHour) ? s.MiningSession.TonsPerHour : 0.0):0.0}t/h)";
             if (s.Colonisation.Resources.Count > 0)
             {
                 long rem = s.Colonisation.Resources.Sum(static r => Math.Max(0, r.RequiredAmount - r.ProvidedAmount));
@@ -587,7 +593,8 @@ internal sealed class AiPromptBuilder
 
         if (wantSession)
         {
-            root["session"] = $"net:{s.SessionStats.NetCredits.ToString("+#,0;-#,0;0", CultureInfo.InvariantCulture)}CR, sys:{s.SessionStats.SystemsVisited}({s.SessionStats.TotalDistanceLy.ToString("0.0", CultureInfo.InvariantCulture)}LY), scans:{s.SessionStats.BodiesScanned}, exo:{s.SessionStats.OrganicsAnalysed}";
+            double totalDistLy = double.IsFinite(s.SessionStats.TotalDistanceLy) ? s.SessionStats.TotalDistanceLy : 0.0;
+            root["session"] = $"net:{s.SessionStats.NetCredits.ToString("+#,0;-#,0;0", CultureInfo.InvariantCulture)}CR, sys:{s.SessionStats.SystemsVisited}({totalDistLy.ToString("0.0", CultureInfo.InvariantCulture)}LY), scans:{s.SessionStats.BodiesScanned}, exo:{s.SessionStats.OrganicsAnalysed}";
         }
 
         return JsonSerializer.Serialize(root, CompactTelemetryJsonOptions);

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/PlanetaryNavigationAssistService.cs
+// File:        HUDnopy.Core/Services/Exploration/PlanetaryNavigationAssistService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -150,6 +150,7 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
             glideAudioEnabled = _configService.Current.EnableGlideHelperAudio;
         }
 
+        bool isReplay = _fileWatcher.IsReplayMode;
         DateTimeOffset now = _utcNow();
         PlanetaryNavigationSnapshot prevSnapshot = _current;
         PlanetaryNavigationSnapshot published;
@@ -207,7 +208,7 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
                         reqAngleDeg = Math.Round(Math.Clamp(req, 0.0, 89.0), 1);
                 }
 
-                if (voiceEnabled && !state.Landed && !state.Docked)
+                if (!isReplay && voiceEnabled && !state.Landed && !state.Docked)
                     voiceMessage = TryBuildVoiceCalloutLocked(sol, distDisplay, now);
             }
 
@@ -226,7 +227,7 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
                     reqAngleDeg)
                 : ("idle", "off", "No surface telemetry");
 
-            if (glideAudioEnabled && hasSurface && !state.Docked)
+            if (!isReplay && glideAudioEnabled && hasSurface && !state.Docked)
                 toneCue = TrySelectGlideToneLocked(glideStatus, state.GlideMode, now);
             else
                 _wasGliding = state.GlideMode;

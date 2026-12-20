@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/AiCopilot/AiCopilotService.Actions.cs
+// File:        HUDnopy.Core/Services/AiCopilot/AiCopilotService.Actions.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -176,8 +176,10 @@ public sealed partial class AiCopilotService
         bool actionSpoke = false;
 
         var privacySnap = StreamerPrivacy?.GetSettingsSnapshot();
-        bool hideLocDesktop = privacySnap is { } ps1 && StreamerPrivacyService.ShouldRedact(ps1, "desktop") && ps1.HideLocation;
         bool privacyGlobalActive = privacySnap is { } ps2 && StreamerPrivacyService.ShouldRedact(ps2, "desktop");
+        bool hideLocDesktop = privacyGlobalActive && privacySnap!.Value.HideLocation;
+        bool hideCarrierDesktop = privacyGlobalActive && privacySnap!.Value.HideCarrier;
+        bool hideCreditsDesktop = privacyGlobalActive && privacySnap!.Value.HideCredits;
         int matchCount = Math.Min(matches.Count, 8);
         for (int matchIdx = 0; matchIdx < matchCount; matchIdx++)
         {
@@ -579,6 +581,11 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "DISCORD_EXPEDITION":
+                    if (hideLocDesktop || hideCreditsDesktop)
+                    {
+                        actionLogs.Add("🛡 Modo Streamer Privacy activo: reporte de expedición a Discord bloqueado.");
+                        break;
+                    }
                     if (_discord is not null)
                     {
                         bool discordOn;
@@ -646,6 +653,11 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "DISCORD_CARRIER":
+                    if (hideCarrierDesktop || hideLocDesktop || hideCreditsDesktop)
+                    {
+                        actionLogs.Add("🛡 Modo Streamer Privacy activo: estado de portanaves a Discord bloqueado.");
+                        break;
+                    }
                     if (_discord is not null)
                     {
                         var st = GetEffectiveStateForCopilot();
@@ -709,7 +721,7 @@ public sealed partial class AiCopilotService
                 case "HUD_MODE":
                     if (!string.IsNullOrWhiteSpace(param))
                     {
-                        UiNavigationRequested?.Invoke(param.Trim().ToLowerInvariant());
+                        InvokeSafe(UiNavigationRequested, param.Trim().ToLowerInvariant(), nameof(UiNavigationRequested));
                         actionLogs.Add($"🖥 Modo HUD: {param.Trim()}");
                     }
                     break;
@@ -745,7 +757,13 @@ public sealed partial class AiCopilotService
                     {
                         string[] iParts = param.Split('|', 2, StringSplitOptions.TrimEntries);
                         string iKind = iParts.Length >= 1 ? iParts[0] : "system";
-                        string iTarget = iParts.Length == 2 && !string.IsNullOrWhiteSpace(iParts[1])
+                        bool hasExplicitTarget = iParts.Length == 2 && !string.IsNullOrWhiteSpace(iParts[1]);
+                        if (!hasExplicitTarget && hideLocDesktop)
+                        {
+                            actionLogs.Add("🛡 Modo Streamer Privacy activo: apertura de Inara del sistema actual bloqueada.");
+                            break;
+                        }
+                        string iTarget = hasExplicitTarget
                             ? iParts[1]
                             : _fileWatcher.State.CurrentSystem;
                         if (!string.IsNullOrWhiteSpace(iTarget))
@@ -1099,8 +1117,8 @@ public sealed partial class AiCopilotService
 
         if (speakOverride && cfg.AiSpeakReplies)
         {
-            _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(spoken, cfg.InterfaceLanguage));
-            Volatile.Write(ref _lastSpokenReply, spoken);
+            _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(RedactForTtsBeforeNormalize(spoken), cfg.InterfaceLanguage));
+            Volatile.Write(ref _lastSpokenReply, RedactForDisplayIfPrivacyActive(spoken));
         }
 
         string reply = logs.Count > 0 ? $"{spoken}\n\n{string.Join("\n", logs)}" : spoken;

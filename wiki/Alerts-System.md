@@ -1,5 +1,7 @@
 # Alerts System (**81 Native Alerts**)
 
+**Contents:** [Channels & Visual Styles](#alert-channels-exclusive-visual-styles--thresholds) · [Role Presets & Thresholds](#7-quick-role-presets-mainwindowsettingsandalertscs) · [Anomaly & HGE Predictor](#anomaly--hge-predictor-expanomalypredictor) · [Complete 81-Alert Catalog](#complete-catalog-of-all-81-native-alerts-7-categories)
+
 HUDnopy evaluates **81 stateful and event-driven telemetry rules** (`HUDnopy.Core/Services/Alerts/AlertService.cs`) organized into **7 exclusive collapsible category accordions** under **Settings → Alerts**, complete with live `(active/total)` counts, keyword search (`✕` clear), role presets, and per-alert channel routing.
 
 ---
@@ -16,6 +18,9 @@ Every alert defaults to `VisualEnabled = true`, `SoundEnabled = false`, `VoiceEn
   - Click the **`👁 Visual`** label on any enabled alert row to choose between **`Popup`** (floating corner toast with configurable **`3–30 s`** clamp in `AppConfig`, default `10 s`; **67** alerts default to `popup`) and **`Banner`** (persistent top bar visible until resolved or dismissed; **14** alerts default to `banner`), plus **`▶` preview** testing the exact selected style.
   - Because `VisualStyle` is exclusive per alert, the same event never triggers both a toast popup and a top banner simultaneously.
   - Both Desktop (`AlertStatusBanner`) and Web HUD (`#activeAlertBanner`) support a 1-tap **`×` Dismiss button** (`AlertService.DismissActiveAlert`), suppressing that active condition (`_dismissedConditions`) until the underlying telemetry condition resolves (e.g., refueling above threshold, leaving combat, restoring shields).
+
+> [!TIP]
+> **No Duplicate Visual Noise:** Because **`Popup`** and **`Banner`** are mutually exclusive per alert, the same event never shows both a corner toast and a top banner. Tap **`×`** on any persistent condition banner to suppress it until the condition clears in-game.
 
 ### 7 Quick Role Presets (`MainWindow.SettingsAndAlerts.cs`)
 1. `critical` — **🛡 Critical Only** *(Survival & emergency threats only)*
@@ -164,3 +169,7 @@ In addition to general navigation alerts, **Settings → Alerts → Anomaly & HG
 | `outfitting-match` | `Popup` | Docked station outfitting stocks modules matching an active comparator build target |
 | `rebuy-risk` | `Popup` | Active ship rebuy cost threatens or exceeds current commander credits (`RebuyAuditService`) |
 | `bulk-sales-tax` | `Popup` | Docked cargo exceeds `25%` (warning) or `50%` (critical) of station demand, triggering Elite Dangerous Bulk Sales Tax (`BulkSalesTaxEvaluator`) |
+
+---
+
+[← Spansh, GalNet & Galpedia](Spansh-GalNet-and-Galpedia.md) | [🏠 Wiki Home](Home.md) | [Audio Mixer & Cockpit Radio →](Audio-Mixer-and-Cockpit-Radio.md)

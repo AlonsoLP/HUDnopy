@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Models/PowerplayAndWingModels.cs
+// File:        HUDnopy.Core/Models/Tactical/PowerplayAndWingModels.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -87,7 +87,8 @@ public sealed record WingExobioSighting(
     DateTimeOffset TimestampUtc)
 {
     public string CoordinatesDisplay =>
-        Latitude.HasValue && Longitude.HasValue
+        Latitude.HasValue && Longitude.HasValue &&
+        double.IsFinite(Latitude.Value) && double.IsFinite(Longitude.Value)
             ? $"{Latitude.Value.ToString("0.00", CultureInfo.InvariantCulture)}°, {Longitude.Value.ToString("0.00", CultureInfo.InvariantCulture)}°"
             : "—";
 }
@@ -112,7 +113,9 @@ public sealed record WingMemberTelemetry(
     bool IsLocal)
 {
     public string VitalsDisplay =>
-        $"S:{ShieldPercent.ToString("0", CultureInfo.InvariantCulture)}% H:{HullPercent.ToString("0", CultureInfo.InvariantCulture)}% F:{FuelPercent.ToString("0", CultureInfo.InvariantCulture)}%";
+        $"S:{(double.IsFinite(ShieldPercent) ? ShieldPercent.ToString("0", CultureInfo.InvariantCulture) : "—")}% " +
+        $"H:{(double.IsFinite(HullPercent) ? HullPercent.ToString("0", CultureInfo.InvariantCulture) : "—")}% " +
+        $"F:{(double.IsFinite(FuelPercent) ? FuelPercent.ToString("0", CultureInfo.InvariantCulture) : "—")}%";
 
     public string DisplayLocation => string.IsNullOrWhiteSpace(BodyName)
         ? (string.IsNullOrWhiteSpace(StarSystem) ? "—" : StarSystem)

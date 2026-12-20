@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/TacticalAndSurvival/CombatPostMortemService.cs
+// File:        HUDnopy.Core/Services/TacticalAndSurvival/CombatPostMortemService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -342,6 +342,15 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
                 }
                 case "HullDamage":
                 {
+                    bool isFighter = ev.Data.ValueKind == JsonValueKind.Object &&
+                                     ev.Data.TryGetProperty("Fighter", out var fProp) &&
+                                     fProp.ValueKind == JsonValueKind.True;
+                    bool playerPilot = ev.Data.ValueKind != JsonValueKind.Object ||
+                                       !ev.Data.TryGetProperty("PlayerPilot", out var ppProp) ||
+                                       ppProp.ValueKind != JsonValueKind.False;
+                    if (isFighter || !playerPilot)
+                        break;
+
                     double healthPct = ev.Data.ValueKind == JsonValueKind.Object &&
                                        ev.Data.TryGetProperty("Health", out var hp) &&
                                        hp.ValueKind == JsonValueKind.Number &&
@@ -668,20 +677,54 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
         if (string.IsNullOrWhiteSpace(token))
             return input;
         string clean = token.Trim();
-        if (clean is "—" or "---" or "Unknown" or "Unknown Hostile" ||
+        if (clean.Length < 3 ||
+            clean is "---" or "Unknown" or "Unknown Hostile" ||
             string.Equals(clean, StreamerPrivacyService.RedactedTag, StringComparison.Ordinal))
         {
             return input;
         }
-        if (clean.Length <= 4)
+        if (clean.Length > 4)
         {
-            return System.Text.RegularExpressions.Regex.Replace(
-                input,
-                $@"\b{System.Text.RegularExpressions.Regex.Escape(clean)}\b",
-                StreamerPrivacyService.RedactedTag,
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+            return input.Contains(clean, StringComparison.OrdinalIgnoreCase)
+                ? input.Replace(clean, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase)
+                : input;
         }
-        return input.Replace(clean, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+
+        int searchStart = 0;
+        int idx = input.IndexOf(clean, searchStart, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0)
+            return input;
+
+        System.Text.StringBuilder? sb = null;
+        int copiedUntil = 0;
+        while (idx >= 0)
+        {
+            bool startOk = idx == 0 || !char.IsLetterOrDigit(input[idx - 1]);
+            int afterIdx = idx + clean.Length;
+            bool endOk = afterIdx >= input.Length || !char.IsLetterOrDigit(input[afterIdx]);
+            if (startOk && endOk)
+            {
+                sb ??= new System.Text.StringBuilder(input.Length + 16);
+                sb.Append(input, copiedUntil, idx - copiedUntil);
+                sb.Append(StreamerPrivacyService.RedactedTag);
+                copiedUntil = afterIdx;
+                searchStart = afterIdx;
+            }
+            else
+            {
+                searchStart = idx + 1;
+            }
+
+            if (searchStart >= input.Length)
+                break;
+            idx = input.IndexOf(clean, searchStart, StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (sb is null)
+            return input;
+
+        sb.Append(input, copiedUntil, input.Length - copiedUntil);
+        return sb.ToString();
     }
 
     private void LoadFromDisk()

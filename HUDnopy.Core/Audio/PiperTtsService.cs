@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/PiperTtsService.cs
+// File:        HUDnopy.Core/Audio/PiperTtsService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -14,7 +14,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -230,7 +229,7 @@ public sealed class PiperTtsService : IDisposable
         IProgress<string>? progress = null,
         CancellationToken ct = default)
     {
-        if (_disposed)
+        if (IsDisposed)
             return (false, "Piper TTS service is disposed.");
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
@@ -243,7 +242,7 @@ public sealed class PiperTtsService : IDisposable
             lockAcquired = true;
             return await EnsureEngineInstalledLockedAsync(progress, opCt).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (_disposed && !ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsDisposed && !ct.IsCancellationRequested)
         {
             return (false, "Piper TTS service is disposed.");
         }
@@ -316,7 +315,7 @@ public sealed class PiperTtsService : IDisposable
         IProgress<string>? progress = null,
         CancellationToken ct = default)
     {
-        if (_disposed)
+        if (IsDisposed)
             return (false, "Piper TTS service is disposed.");
 
         var voice = ResolveVoice(voiceId, interfaceLanguage);
@@ -340,7 +339,7 @@ public sealed class PiperTtsService : IDisposable
 
             return await DownloadVoiceCoreAsync(voice, progress, opCt).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (_disposed && !ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsDisposed && !ct.IsCancellationRequested)
         {
             return (false, "Piper TTS service is disposed.");
         }
@@ -355,7 +354,7 @@ public sealed class PiperTtsService : IDisposable
         IProgress<string>? progress = null,
         CancellationToken ct = default)
     {
-        if (_disposed)
+        if (IsDisposed)
             return (false, "Piper TTS service is disposed.");
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
@@ -397,7 +396,7 @@ public sealed class PiperTtsService : IDisposable
 
             return (downloaded > 0, $"Descargadas {downloaded}/{primaryVoices.Count}. Errores: {string.Join(" | ", errors)}");
         }
-        catch (OperationCanceledException) when (_disposed && !ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsDisposed && !ct.IsCancellationRequested)
         {
             return (false, "Piper TTS service is disposed.");
         }
@@ -615,7 +614,7 @@ public sealed class PiperTtsService : IDisposable
         int speechRate,
         CancellationToken ct)
     {
-        if (_disposed || string.IsNullOrWhiteSpace(text))
+        if (IsDisposed || string.IsNullOrWhiteSpace(text))
             return null;
 
         string? exe = FindPiperExecutable();
@@ -653,22 +652,24 @@ public sealed class PiperTtsService : IDisposable
             lockAcquired = true;
 
             LastError = "";
-            if (_disposed)
+            if (IsDisposed)
                 return null;
 
             // Fast path: persistent warm piper.exe daemon with ONNX model kept in RAM (~100-150 ms per sentence)
             byte[]? daemonBytes = await TrySynthesizeWithDaemonAsync(exe, exeDir, modelPath, espeakDir, lengthScale, cleanLine, daemonWav, synthCt).ConfigureAwait(false);
+            if (daemonBytes is { Length: > 44 })
+                return daemonBytes;
             if (daemonBytes is not null)
-                return daemonBytes.Length > 44 ? daemonBytes : null;
+                StopDaemonProc();
 
-            if (_disposed)
+            if (IsDisposed)
                 return null;
 
             // Safe fallback: one-shot piper.exe invocation with a fresh temp path so handle tear-down cannot collide
             oneShotWav = Path.Combine(Path.GetTempPath(), $"hudnopy_piper_{Guid.NewGuid():N}.wav");
             return await TrySynthesizeOneShotAsync(exe, exeDir, modelPath, espeakDir, lengthScale, cleanLine, oneShotWav, synthCt).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (_disposed && !ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsDisposed && !ct.IsCancellationRequested)
         {
             return null;
         }
@@ -676,7 +677,7 @@ public sealed class PiperTtsService : IDisposable
         {
             if (lockAcquired)
             {
-                if (_disposed)
+                if (IsDisposed)
                     StopDaemonProc();
                 try { _synthLock.Release(); } catch (ObjectDisposedException) { }
             }
@@ -700,7 +701,7 @@ public sealed class PiperTtsService : IDisposable
 
         try
         {
-            if (_disposed)
+            if (IsDisposed)
                 return null;
 
             Process? procToUse;
@@ -722,7 +723,7 @@ public sealed class PiperTtsService : IDisposable
 
                 lock (_daemonProcLock)
                 {
-                    if (_disposed)
+                    if (IsDisposed)
                     {
                         try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
                         try { proc.Dispose(); } catch { }
@@ -952,13 +953,13 @@ public sealed class PiperTtsService : IDisposable
         try { dead.Dispose(); } catch { }
     }
 
-    private volatile bool _disposed;
+    private int _disposed;
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
-        _disposed = true;
         try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { }
         bool locked = false;
         try { locked = _synthLock.Wait(500); } catch (ObjectDisposedException) { }

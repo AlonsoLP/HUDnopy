@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/AiCopilot/HttpAiProviderClient.cs
+// File:        HUDnopy.Core/Services/AiCopilot/HttpAiProviderClient.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -36,6 +36,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
     private static readonly TimeSpan BodyReadTimeout = TimeSpan.FromSeconds(45);
     private readonly HttpClient _httpClient;
     private readonly bool _ownsHttpClient;
+    private int _disposed;
 
     private sealed class BoundedReadStream(Stream inner, long maxBytes) : Stream
     {
@@ -60,6 +61,21 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             int n = inner.Read(buffer, offset, count);
             AccountBytes(n);
             return n;
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            int n = inner.Read(buffer);
+            AccountBytes(n);
+            return n;
+        }
+
+        public override int ReadByte()
+        {
+            int b = inner.ReadByte();
+            if (b >= 0)
+                AccountBytes(1);
+            return b;
         }
 
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
@@ -553,15 +569,18 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             {
                 "silencio", "stop", "silence", "repite", "repeat"
             };
-            string wake = (cfg?.AiWakeWord ?? "COVAS").Trim();
-            if (!string.IsNullOrWhiteSpace(wake))
-                phrases.Add(wake);
+            string wake = "COVAS";
             List<VoiceMacroDefinition>? macroSnapshot = null;
             if (cfg is not null)
             {
                 lock (ConfigService.StateSyncRoot)
+                {
+                    wake = (cfg.AiWakeWord ?? "COVAS").Trim();
                     macroSnapshot = cfg.AiVoiceMacros?.ToList();
+                }
             }
+            if (!string.IsNullOrWhiteSpace(wake))
+                phrases.Add(wake);
             if (macroSnapshot is { Count: > 0 })
             {
                 foreach (var macro in macroSnapshot)
@@ -1168,6 +1187,8 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
         if (_ownsHttpClient)
             _httpClient.Dispose();
     }

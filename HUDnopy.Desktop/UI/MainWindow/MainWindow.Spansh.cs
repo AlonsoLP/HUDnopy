@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow/MainWindow.Spansh.cs
+// File:        HUDnopy.Desktop/UI/MainWindow/MainWindow.Spansh.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -81,6 +81,13 @@ public partial class MainWindow
             long seq = Interlocked.Increment(ref _spanshServicesSeq);
             var ct = ResetSpanshQueryToken(ref _spanshServicesCts);
             var flight = FlightTranslations.ForLanguage(_uiLanguage);
+            if (GetDesktopPrivacyFlags().HideLocation)
+            {
+                ViewNavigation.GridSpanshServices.ItemsSource = null;
+                ViewNavigation.GridSpanshServices.Visibility = Visibility.Collapsed;
+                ViewNavigation.TxtSpanshServicesStatus.Text = StreamerPrivacyService.RedactedTag;
+                return;
+            }
             ViewNavigation.TxtSpanshServicesStatus.Text = flight["spanshServicesSearching"];
             var state = _fileWatcher.State;
             try
@@ -180,6 +187,13 @@ public partial class MainWindow
             bool isShip = (ViewNavigation.CmbSpanshItemType.SelectedItem as ComboBoxItem)?.Tag as string == "ship";
             bool lyr = ViewNavigation.ChkSpanshLyrDiscount.IsChecked == true;
             var flight = FlightTranslations.ForLanguage(_uiLanguage);
+            if (GetDesktopPrivacyFlags().HideLocation)
+            {
+                ViewNavigation.GridSpanshServices.ItemsSource = null;
+                ViewNavigation.GridSpanshServices.Visibility = Visibility.Collapsed;
+                ViewNavigation.TxtSpanshServicesStatus.Text = StreamerPrivacyService.RedactedTag;
+                return;
+            }
             ViewNavigation.TxtSpanshServicesStatus.Text = flight["spanshServicesSearching"];
 
             var state = _fileWatcher.State;
@@ -442,6 +456,14 @@ public partial class MainWindow
             var ct = ResetSpanshQueryToken(ref _spanshTradeCts);
             var state = _fileWatcher.State;
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+            var tradePrivacy = GetDesktopPrivacyFlags();
+            if (tradePrivacy.HideLocation || tradePrivacy.HideCredits)
+            {
+                ViewInventory.GridSpanshTrade.ItemsSource = null;
+                ViewInventory.GridSpanshTrade.Visibility = Visibility.Collapsed;
+                ViewInventory.TxtSpanshTradeStatus.Text = StreamerPrivacyService.RedactedTag;
+                return;
+            }
             ViewInventory.TxtSpanshTradeStatus.Text = ops["spanshTradeSearching"];
 
             try
@@ -490,6 +512,13 @@ public partial class MainWindow
             var ct = ResetSpanshQueryToken(ref _miningRingsCts);
             string mineral = (ViewOperations.CmbSpanshMiningMineral.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Platinum";
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+            if (GetDesktopPrivacyFlags().HideLocation)
+            {
+                ViewOperations.GridSpanshMiningRings.ItemsSource = null;
+                ViewOperations.GridSpanshMiningRings.Visibility = Visibility.Collapsed;
+                ViewOperations.TxtSpanshMiningStatus.Text = StreamerPrivacyService.RedactedTag;
+                return;
+            }
             ViewOperations.TxtSpanshMiningStatus.Text = ops["spanshMiningSearching"];
 
             var state = _fileWatcher.State;
@@ -535,6 +564,14 @@ public partial class MainWindow
             var selected = ViewOperations.GridColonisationResources.SelectedItem as ColonisationResourceItem
                 ?? state.Colonisation.Resources.FirstOrDefault(static r => r.RequiredAmount > r.ProvidedAmount);
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+            if (GetDesktopPrivacyFlags().HideLocation)
+            {
+                ViewOperations.GridColonisationSuppliers.ItemsSource = null;
+                ViewOperations.GridColonisationSuppliers.Visibility = Visibility.Collapsed;
+                ViewOperations.TxtColonisationSupplierStatus.Text = StreamerPrivacyService.RedactedTag;
+                ViewOperations.TxtColonisationSupplierStatus.Visibility = Visibility.Visible;
+                return;
+            }
 
             if (selected is null)
             {

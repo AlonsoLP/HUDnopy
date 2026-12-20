@@ -701,7 +701,7 @@ internal static partial class Program
                    MaterialMetadataCatalog.TryGetGrade("elements", "selenium", out int selGrade) && selGrade == 4,
                 "Model catalog, soft-hyphen, WantedEnemy, FormattedBind, and frozen MaterialMetadataCatalog invariants must hold.");
 
-            // 7h. Bloque 1 regressions: Repair Items+Canopy, SRV cargo protection, NewShipID swap, Allegiance fallback,
+            // 7h. Block 1 regressions: Repair Items+Canopy, SRV cargo protection, NewShipID swap, Allegiance fallback,
             //     Missions Expires clamp, CarrierStats all-inactive Crew + updateCache, NavRoute guard, CSV CWE-1236, HeaderTelemetry(onlyEnabled)
             engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:00:00Z","event":"CockpitBreached"}""", flushBatch: true);
             engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:00:01Z","event":"HullDamage","Health":0.55}""", flushBatch: true);
@@ -973,6 +973,161 @@ internal static partial class Program
             Assert(RareGoodsCatalog.TryGetDisplayName("lavianbrandy", null, out string rareKey, out string rareName) &&
                    rareKey == "lavianbrandy" && rareName == "Lavian Brandy",
                 "RareGoodsCatalog FrozenDictionary lookup must resolve canonical rare goods.");
+
+            // Block 2 pass-3 regressions
+            {
+                using var b2Scope = new TempTestDir("b2-engine-regs");
+                var b2Cfg = CreateIsolatedConfig(b2Scope.Path);
+                var b2Engine = new TelemetryStateEngine(b2Cfg);
+                var storedShipsTs = new DateTimeOffset(2026, 12, 20, 18, 0, 0, TimeSpan.Zero);
+                b2Engine.ApplyJournalLine("""{"timestamp":"2026-12-20T18:00:00Z","event":"Location","StarSystem":"Shinrarta Dezhra","StationName":"Jameson Memorial","SystemAddress":3932277478106}""");
+                b2Engine.ApplyJournalLine("""{"timestamp":"2026-12-20T18:00:05Z","event":"Loadout","Ship":"anaconda","ShipID":10,"HullHealth":0.42,"Modules":[{"Slot":"FrameShiftDrive","Item":"int_hyperdrive_size6_class5","On":true,"Priority":0,"Health":0.55}]}""");
+                b2Engine.ApplyJournalLine("""{"timestamp":"2026-12-20T18:00:10Z","event":"StoredShips","StationName":"Jameson Memorial","StarSystem":"Shinrarta Dezhra","ShipsHere":[{"ShipID":1,"ShipType":"cobramkiii","Name":"Runner","Value":500000}],"ShipsRemote":[{"ShipID":2,"ShipType":"asp","Name":"Explorer","StarSystem":"Sol","Value":9000000},{"ShipID":3,"ShipType":"krait_mkii","Name":"TransitShip","InTransit":true,"Value":40000000}]}""");
+                var b2Snap = b2Engine.CreateSnapshot();
+                Assert(b2Snap.StoredShips.Count == 3 &&
+                       b2Snap.LastStoredShipsJournalUtc.HasValue &&
+                       b2Snap.LastStoredShipsJournalUtc.Value >= storedShipsTs &&
+                       b2Snap.StoredShips.Any(static s => s.ShipName == "Runner" && s.StarSystem == "Shinrarta Dezhra" && s.StationName == "Jameson Memorial") &&
+                       b2Snap.StoredShips.Any(static s => s.ShipName == "TransitShip" && s.StarSystem == "In Transit"),
+                    "StoredShips Journal event must populate ShipsHere/ShipsRemote and LastStoredShipsJournalUtc.");
+
+                b2Engine.ApplyJournalLine("""{"timestamp":"2026-12-20T18:00:12Z","event":"CockpitBreached"}""");
+                b2Engine.ApplyJournalLine("""{"timestamp":"2026-12-20T18:00:15Z","event":"Repair","Item":"All","Cost":1200}""");
+                var repairedSnap = b2Engine.CreateSnapshot();
+                Assert(repairedSnap.HullHealth == 100 &&
+                       repairedSnap.FsdHealthPercent == 100 &&
+                       !repairedSnap.CockpitBreached &&
+                       repairedSnap.ShipModules.All(static m => m.HealthPercent == 100),
+                    "Repair event with Item='All' must restore hull, FSD, canopy, and installed module health to 100%.");
+
+                // ShipyardSwap must clear stale LastLoadoutJson
+                b2Engine.ApplyJournalLine("""{"timestamp":"2026-12-20T18:00:18Z","event":"ShipyardSwap","ShipType":"cobramkiii","ShipID":1}""");
+                Assert(string.IsNullOrEmpty(b2Engine.CreateSnapshot().LastLoadoutJson),
+                    "ShipyardSwap must clear stale LastLoadoutJson.");
+
+                // Historical CarrierStats must record LastCarrierJournalUtc monotonically; replay must not
+                var histEngine = new TelemetryStateEngine(b2Cfg);
+                histEngine.ApplyJournalLine("""{"timestamp":"2026-12-20T19:00:00Z","event":"CarrierStats","CarrierID":12345,"Callsign":"TST-01","Name":"TEST","Finance":{"CarrierBalance":100000000,"ReserveBalance":25000000,"AvailableBalance":75000000,"ReservePercent":25.0}}""", isHistorical: true);
+                Assert(histEngine.CreateSnapshot().LastCarrierJournalUtc == new DateTimeOffset(2026, 12, 20, 19, 0, 0, TimeSpan.Zero),
+                    "Historical CarrierStats must initialize LastCarrierJournalUtc from event timestamp.");
+                histEngine.ApplyJournalLine("""{"timestamp":"2026-12-20T19:05:00Z","event":"CarrierBankTransfer","CarrierID":12345,"CarrierBalance":120000000}""", isHistorical: false, isReplay: false);
+                var carrierAfterTransfer = histEngine.CreateSnapshot().Carrier;
+                Assert(carrierAfterTransfer is not null &&
+                       carrierAfterTransfer.Balance == 120_000_000 &&
+                       carrierAfterTransfer.Available == 95_000_000 &&
+                       carrierAfterTransfer.ReservePercent == Math.Round(100.0 * 25_000_000 / 120_000_000, 1),
+                    "CarrierBankTransfer must recalculate Available and ReservePercent when omitted.");
+                histEngine.ApplyJournalLine("""{"timestamp":"2026-12-20T20:00:00Z","event":"CarrierFinance","CarrierID":12345,"CarrierBalance":999}""", isHistorical: false, isReplay: true);
+                Assert(histEngine.CreateSnapshot().LastCarrierJournalUtc == new DateTimeOffset(2026, 12, 20, 19, 5, 0, TimeSpan.Zero),
+                    "Replay CarrierFinance must not advance LastCarrierJournalUtc.");
+
+                // SquadronCarrier must not be recorded as a permanent body station
+                b2Engine.ApplyJournalLine("""{"timestamp":"2026-12-20T18:01:00Z","event":"Scan","StarSystem":"Shinrarta Dezhra","SystemAddress":3932277478106,"BodyID":1,"BodyName":"Shinrarta Dezhra A 1","PlanetClass":"High metal content body"}""");
+                b2Engine.ApplyJournalLine("""{"timestamp":"2026-12-20T18:01:05Z","event":"Docked","StarSystem":"Shinrarta Dezhra","SystemAddress":3932277478106,"Body":"Shinrarta Dezhra A 1","BodyID":1,"StationName":"SQC-99","StationType":"SquadronCarrier"}""");
+                b2Engine.FlushPendingJournalBatch();
+                Assert(b2Engine.CreateSnapshot().ExplorationBodies.All(static b => !b.Stations.Contains("SQC-99")),
+                    "SquadronCarrier must be excluded from permanent celestial body stations.");
+
+                // Central IsReplayMode guards on EliteFileWatcherService enrichment entry points
+                using var rDir = new TempTestDir("b2-replay-guards");
+                var rCfg = CreateIsolatedConfig(rDir.Path);
+                rCfg.Current.JournalFolderPath = rDir.Path;
+                var rHub = new GameEventHub();
+                using var rInput = new InputSimulatorService(new BindingsService(rCfg), rCfg);
+                using (var rWatcher = new EliteFileWatcherService(rCfg, rInput, rHub, autoStart: false))
+                {
+                    rWatcher.ApplyCapiEnrichment(s => { s.CurrentSystem = "BaseSys"; s.SystemAddress = "100"; });
+                    rWatcher.SetReplayMode(true);
+                    rWatcher.ApplyCapiEnrichment(s => s.CurrentSystem = "MutatedSys");
+                    rWatcher.ApplyExternalColonisationSnapshot(new ColonisationSnapshot { ProjectName = "BlockedProj" });
+                    rWatcher.MergeCommunityGoals([new CommunityGoalItem { Id = 77, Title = "BlockedCG" }], isAuthoritative: true);
+                    rWatcher.SyncEdsmSystemBodies("BaseSys", "100", [new SpanshBodySummary("BaseSys 1", "Planet", 10, true, BodyId: 1)]);
+                    rWatcher.SyncSpanshSystemBodies(new SpanshSystemSnapshot { Name = "BaseSys", Id64 = 100, Bodies = [new SpanshBodySummary("BaseSys 2", "Planet", 20, true, BodyId: 2)] });
+                    rWatcher.SetReplayMode(false);
+                    var rSnap = rWatcher.State;
+                    Assert(rSnap.CurrentSystem == "BaseSys" &&
+                           rSnap.Colonisation.ProjectName != "BlockedProj" &&
+                           rSnap.CommunityGoals.All(static g => g.Id != 77) &&
+                           rSnap.ExplorationBodies.Count == 0,
+                        "EliteFileWatcherService external enrichment entry points must ignore mutations while IsReplayMode is active.");
+                }
+
+                // Idle multi-CMDR carrier restore must respect ActiveCommanderFid and not loop or import another CMDR's carrier
+                using var mcDir = new TempTestDir("b2-multicmdr-carrier");
+                File.WriteAllText(Path.Combine(mcDir.Path, "Journal.2026-12-20T100000.01.log"),
+                    """
+                    {"timestamp":"2026-12-20T10:00:00Z","event":"Fileheader","part":1,"language":"English/UK","Odyssey":true,"gameversion":"4.1.0","build":"r1"}
+                    {"timestamp":"2026-12-20T10:00:01Z","event":"Commander","FID":"F1111111","Name":"Alpha"}
+                    {"timestamp":"2026-12-20T10:00:02Z","event":"CarrierStats","CarrierID":999,"Callsign":"ALP-01","Name":"ALPHA CARRIER"}
+                    """);
+                var mcCfg = CreateIsolatedConfig(mcDir.Path);
+                mcCfg.Current.JournalFolderPath = mcDir.Path;
+                mcCfg.Current.ActiveCommanderFid = "F2222222";
+                CarrierJournal.Reset();
+                using var mcInput = new InputSimulatorService(new BindingsService(mcCfg), mcCfg);
+                using (var mcWatcher = new EliteFileWatcherService(mcCfg, mcInput, new GameEventHub(), autoStart: false))
+                {
+                    mcWatcher.RefreshState(forcePublish: true);
+                    Assert(mcWatcher.State.Carrier is null,
+                        "Idle carrier history restore must not import another commander's carrier when ActiveCommanderFid is set.");
+                }
+
+                // Global Streamer Privacy guard in EDSM shipyard fallback
+                string watcherSnapSrc = File.ReadAllText(Path.Combine(FindRepoRoot(), "HUDnopy.Core", "Services", "Telemetry", "EliteFileWatcherService.Snapshots.cs"));
+                Assert(watcherSnapSrc.Contains("IsEdsmShipyardLookupPausedByPrivacy()", StringComparison.Ordinal) &&
+                       watcherSnapSrc.Contains("StreamerPrivacyService.NormalizeScope", StringComparison.Ordinal),
+                    "TryEnsureEdsmShipyardFallback must gate EDSM HTTP requests behind global Streamer Privacy.");
+
+                // Non-finite Display formatters across Block 2 models
+                var nanBody = new ExplorationBodyItem
+                {
+                    AgeMillionsOfYears = double.NaN,
+                    RotationPeriodSeconds = double.PositiveInfinity,
+                    OrbitalPeriodSeconds = double.NaN,
+                    DistanceFromArrivalLs = double.NegativeInfinity,
+                    SemiMajorAxisMeters = double.NaN,
+                    Materials = [new ExplorationMaterialItem { Name = "Iron", Percent = double.NaN }],
+                    AtmosphereComposition = [new ExplorationMaterialItem { Name = "Nitrogen", Percent = double.PositiveInfinity }]
+                };
+                Assert(nanBody.OrbitalDetailsDisplay == "—" &&
+                       nanBody.MaterialsDisplay == "Iron" &&
+                       nanBody.AtmosphereCompositionDisplay == "Nitrogen",
+                    "ExplorationBodyItem display formatters must ignore non-finite values.");
+
+                var nanCol = new ColonisationSnapshot { ConstructionProgress = double.NaN };
+                var nanMod = new ShipModuleItem { HealthPercent = double.NaN, PowerDrawMw = double.PositiveInfinity };
+                var nanFac = new SystemFactionItem { InfluencePercent = double.NaN, MyReputation = double.NegativeInfinity };
+                var nanAst = new ProspectedAsteroidState { Materials = [new ProspectedMaterialItem { Name = "Platinum", Proportion = double.NaN }] };
+                var nanWing = new WingMemberTelemetry("CMDR", "Ship", "Sol", "", double.NaN, double.PositiveInfinity, 50, false, false, false, "",
+                    new WingExobioSighting("Stratum", "Sol 1", double.NaN, 1.0, DateTimeOffset.UtcNow), DateTimeOffset.UtcNow, true);
+                var nanMission = new MissionBoardEntry("F", "", "T", "CR", "", 100, double.NaN, false, false, false, false, "");
+                Assert(nanCol.ProgressDisplay == "---" &&
+                       nanMod.HealthDisplay == "—" && nanMod.PowerDisplay == "—" &&
+                       nanFac.InfluenceDisplay == "—" && nanFac.ReputationDisplay == "—" &&
+                       nanAst.SummaryDisplay == "Platinum" &&
+                       nanWing.VitalsDisplay == "S:—% H:—% F:50%" &&
+                       nanWing.LastExobio!.CoordinatesDisplay == "—" &&
+                       nanMission.DistanceDisplay == "—",
+                    "Block 2 model Display formatters must sanitize NaN/Infinity values.");
+
+                var b2NanSplit = new BuckyballJumpSplit(1, DateTimeOffset.UtcNow, "Sol", "G", double.NaN, 12.0);
+                var b2NanPb = new DockingPersonalBest("Cobra", "Coriolis", "Station", "Sol", double.PositiveInfinity, DateTimeOffset.UtcNow);
+                var b2NanTax = new BulkSalesTaxItem("gold", "Gold", 10, 20, double.NaN, 50000, 45000, "warn", 40);
+                var b2NanFlip = new StationQuickFlipItem("gold", "Gold", 40000, 50000, 100, 10000, double.NegativeInfinity, 100000, 10, 40);
+                var b2NanUnlock = new UnlockRoadmapRow("id", "eng", "Name", "Bubble", "0%", double.NaN, false, false, "", "", "");
+                var b2NanCodex = new CodexRegionProgressRow("Inner Orion Spur", 3, 10, double.NaN, "", true);
+                var b2NanTimeline = new CombatTimelineEntry(DateTimeOffset.UtcNow, "Hull", "Hit", null, double.PositiveInfinity);
+                var b2NanReport = new CombatPostMortemReport(DateTimeOffset.UtcNow, "Died", "Sol", "Ship", "Cobra", "NPC", double.NaN, [], 0, 0, 0, 0, 0, []);
+                Assert(b2NanSplit.SplitDisplay == "—" &&
+                       b2NanPb.BestTimeDisplay == "—" &&
+                       b2NanTax.DemandPercentDisplay == "—" &&
+                       b2NanFlip.DiscountDisplay == "—" &&
+                       b2NanUnlock.CompletionDisplay == "—" &&
+                       b2NanCodex.ProgressDisplay == "3 (—)" &&
+                       b2NanTimeline.ValueDisplay == "—" &&
+                       b2NanReport.ShieldSurvivalDisplay == "—",
+                    "string.Create Display formatters in Block 2 models must sanitize NaN/Infinity values.");
+            }
         }
     }
 

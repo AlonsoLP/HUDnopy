@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        UI/MainWindow/MainWindow.TacticalAndUtilities.cs
+// File:        HUDnopy.Desktop/UI/MainWindow/MainWindow.TacticalAndUtilities.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -37,7 +37,8 @@ public partial class MainWindow
     internal void BtnCopyFuelRats_Click(object sender, RoutedEventArgs e) =>
         RunUi("Copy Fuel Rats Report", () =>
         {
-            var snap = EmergencyRescueService.BuildSnapshot(_fileWatcher.State, _canopyBreach.Current);
+            var hideLoc = GetDesktopPrivacyFlags().HideLocation;
+            var snap = EmergencyRescueService.BuildSnapshot(GetDesktopSanitizedState(), _canopyBreach.GetSnapshot(hideLoc));
             if (TrySetClipboardText(snap.FuelRatsText))
                 SetStatusBarMessage("🐀 Fuel Rats report copied to clipboard.");
         });
@@ -45,7 +46,8 @@ public partial class MainWindow
     internal void BtnCopyHullSeals_Click(object sender, RoutedEventArgs e) =>
         RunUi("Copy Hull Seals Report", () =>
         {
-            var snap = EmergencyRescueService.BuildSnapshot(_fileWatcher.State, _canopyBreach.Current);
+            var hideLoc = GetDesktopPrivacyFlags().HideLocation;
+            var snap = EmergencyRescueService.BuildSnapshot(GetDesktopSanitizedState(), _canopyBreach.GetSnapshot(hideLoc));
             if (TrySetClipboardText(snap.HullSealsText))
                 SetStatusBarMessage("🦭 Hull Seals report copied to clipboard.");
         });
@@ -480,7 +482,10 @@ public partial class MainWindow
                 var snap = await Task.Run(() => _commanderProfiles.ScanJournalFolder(), _windowLifetimeCts.Token);
                 if (_isExplicitExit || Dispatcher.HasShutdownStarted)
                     return;
-                SetStatusBarMessage($"✓ {snap.SummaryText}");
+                var p = GetDesktopPrivacyFlags();
+                SetStatusBarMessage(p.HideTargetsAndCmdr || p.HideLocation
+                    ? $"✓ {StreamerPrivacyService.RedactedTag}"
+                    : $"✓ {snap.SummaryText}");
             }
             catch (OperationCanceledException)
             {
@@ -504,7 +509,11 @@ public partial class MainWindow
                 !string.Equals(fid, _commanderProfiles.ActiveFid, StringComparison.OrdinalIgnoreCase))
             {
                 var (ok, msg) = _commanderProfiles.SwitchCommander(fid);
-                SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+                var p = GetDesktopPrivacyFlags();
+                string displayMsg = ok && (p.HideTargetsAndCmdr || p.HideLocation)
+                    ? StreamerPrivacyService.RedactedTag
+                    : msg;
+                SetStatusBarMessage(ok ? $"✓ {displayMsg}" : $"⚠ {displayMsg}");
             }
         });
 
@@ -532,7 +541,7 @@ public partial class MainWindow
         RunUi("Add Field Note", () =>
         {
             string text = ViewActivity.TxtNewFieldNote?.Text ?? "";
-            var (ok, _, msg) = _fieldNotes.AddNote(text);
+            var (ok, _, msg) = _fieldNotes.AddNote(text, hideSensitiveLocation: GetDesktopPrivacyFlags().HideLocation);
             if (ok && ViewActivity.TxtNewFieldNote is not null)
                 ViewActivity.TxtNewFieldNote.Text = "";
             SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");

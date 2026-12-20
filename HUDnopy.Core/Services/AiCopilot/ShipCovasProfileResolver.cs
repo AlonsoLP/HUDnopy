@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/ShipCovasProfileResolver.cs
+// File:        HUDnopy.Core/Services/AiCopilot/ShipCovasProfileResolver.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -82,9 +82,9 @@ public static class ShipCovasProfileResolver
             if (slot.Contains("hardpoint", StringComparison.OrdinalIgnoreCase) &&
                 !slot.Contains("tiny", StringComparison.OrdinalIgnoreCase) &&
                 !item.Contains("mining", StringComparison.OrdinalIgnoreCase) &&
-                !item.Contains("abrasion", StringComparison.Ordinal) &&
-                !item.Contains("subsurface", StringComparison.Ordinal) &&
-                !item.Contains("seismic", StringComparison.Ordinal))
+                !item.Contains("abrasion", StringComparison.OrdinalIgnoreCase) &&
+                !item.Contains("subsurface", StringComparison.OrdinalIgnoreCase) &&
+                !item.Contains("seismic", StringComparison.OrdinalIgnoreCase))
                 weapons++;
 
             if (item.Contains("hullreinforcement", StringComparison.Ordinal) ||

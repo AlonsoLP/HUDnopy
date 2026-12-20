@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Alerts/AlertService.JournalRules.cs
+// File:        HUDnopy.Core/Services/Alerts/AlertService.JournalRules.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -856,7 +856,7 @@ public sealed partial class AlertService
              message.Contains("unhappy", StringComparison.OrdinalIgnoreCase) ||
              message.Contains("hull", StringComparison.OrdinalIgnoreCase)))
         {
-            string shortMsg = message.Length > 120 ? message[..117] + "..." : message;
+            string shortMsg = message.Length > 120 ? TruncateSafely(message, 117, "...") : message;
             NotifyActivity(
                 "passenger-alert",
                 "Aviso de pasajero VIP",

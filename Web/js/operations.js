@@ -8,7 +8,7 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { copyWebQuickText, formatCount, formatText, navigateToTabSection, parseCsvRow, postWebJson, renderTableRows, runWebTableQuery, safeCsvCell, safeHttpsUrl, safeReadJson, showToast } from './utils.js';
+import { copyWebQuickText, fetchWithTimeout, formatCount, formatText, isRedactedValue, navigateToTabSection, parseCsvRow, postWebJson, renderTableRows, runWebTableQuery, safeCsvCell, safeHttpsUrl, safeReadJson, showToast } from './utils.js';
 import { confirmTwoTapReset } from './ops-tactical.js';
 
 const _opsInFlight = new Set();
@@ -40,11 +40,12 @@ export async function lookupWebGalpedia() {
     sumEl.textContent = formatText(fl.galpediaLoading || 'Searching Galpedia for {0}...', station || '...');
   }
   try {
-    const resp = await fetch('/api/galpedia/lookup', {
+    const resp = await fetchWithTimeout('/api/galpedia/lookup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ station })
-    });
+    }, 20000);
+    if (resp.status === 401) { location.replace('/login'); return; }
     const data = await safeReadJson(resp);
     if (mySeq !== state.galpediaLookupSeq) return;
     if (resp.ok && data && data.entry && state.lastPayload) {
@@ -79,7 +80,8 @@ export function renderWebGalpedia(payload, forceManual = false) {
   const curStation = (payload && payload.state && payload.state.StationName) || '';
   if (inaraLink) {
     const targetStation = (entry && entry.StationName) || curStation;
-    const rawInara = (entry && entry.InaraUrl) || (targetStation ? `https://inara.cz/elite/station/?search=${encodeURIComponent(targetStation)}` : 'https://inara.cz/elite/stations/');
+    const hasPublicStation = !isRedactedValue(targetStation);
+    const rawInara = (entry && entry.InaraUrl) || (hasPublicStation ? `https://inara.cz/elite/station/?search=${encodeURIComponent(targetStation)}` : 'https://inara.cz/elite/stations/');
     inaraLink.href = safeHttpsUrl(rawInara) || '#';
   }
   if (g && g.isLoading) {
@@ -204,7 +206,8 @@ export async function fetchWebEdsmIntel() {
   el.hidden = false;
   el.textContent = 'EDSM...';
   try {
-    const resp = await fetch('/api/edsm/intel');
+    const resp = await fetchWithTimeout('/api/edsm/intel', {}, 20000);
+    if (resp.status === 401) { location.replace('/login'); return; }
     const data = await safeReadJson(resp);
     if (!resp.ok || !data) {
       el.textContent = (data && data.message) || `EDSM HTTP ${resp.status}`;
@@ -314,11 +317,11 @@ export async function toggleSelectedWebMaterialWishlist() {
   if (btn) btn.disabled = true;
   const target = Number(document.getElementById('webWishlistTarget')?.value || 50) || 50;
   try {
-    const resp = await fetch('/api/materials/wishlist/toggle', {
+    const resp = await fetchWithTimeout('/api/materials/wishlist/toggle', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ materialId, target })
-    });
+    }, 15000);
     if (resp.status === 401) { location.replace('/login'); return; }
     if (!resp.ok) showToast(`⚠ HTTP ${resp.status}`);
   } catch (err) {
@@ -331,11 +334,11 @@ export async function toggleSelectedWebMaterialWishlist() {
 
 export async function toggleWebAutoContextDeck(enabled) {
   try {
-    const resp = await fetch('/api/deck/auto-context', {
+    const resp = await fetchWithTimeout('/api/deck/auto-context', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ enabled: Boolean(enabled) })
-    });
+    }, 15000);
     if (resp.status === 401) { location.replace('/login'); return; }
     if (!resp.ok) showToast(`⚠ HTTP ${resp.status}`);
   } catch (err) {
@@ -451,7 +454,7 @@ export async function routeFeederWebAction(action, extra = {}) {
 export async function resetWebSessionStats() {
   if (!confirmTwoTapReset('session', state.dashboardTranslations?.sessionResetConfirm)) return;
   try {
-    const resp = await fetch('/api/session/reset', { method: 'POST' });
+    const resp = await fetchWithTimeout('/api/session/reset', { method: 'POST' }, 15000);
     if (resp.status === 401) { location.replace('/login'); return; }
     if (!resp.ok) { showToast(`⚠ HTTP ${resp.status}`); return; }
     showToast(state.dashboardTranslations?.sessionReset || 'Session reset');
@@ -465,7 +468,8 @@ export async function refreshWebJournalFiles() {
   if (!sel) return;
   const prev = sel.value || '';
   try {
-    const resp = await fetch('/api/journal/files');
+    const resp = await fetchWithTimeout('/api/journal/files', {}, 15000);
+    if (resp.status === 401) { location.replace('/login'); return; }
     const data = await safeReadJson(resp);
     if (!resp.ok || !data) return;
     if (document.activeElement === sel) return;
@@ -494,7 +498,8 @@ export async function onWebJournalHistoryChange() {
   const mySeq = ++state.webJournalHistorySeq;
   try {
     const url = file ? `/api/journal/events?file=${encodeURIComponent(file)}` : '/api/journal/events';
-    const resp = await fetch(url);
+    const resp = await fetchWithTimeout(url, {}, 20000);
+    if (resp.status === 401) { location.replace('/login'); return; }
     const data = await safeReadJson(resp);
     if (mySeq !== state.webJournalHistorySeq || Boolean(file) !== state.webViewingHistoricalJournal) return;
     if (resp.ok && data && data.success && Array.isArray(data.events)) {
@@ -561,7 +566,8 @@ export async function analyzeWebExpedition() {
   el.hidden = false;
   el.textContent = state.inputTranslations?.webAnalyzingJournals || 'Analyzing journals...';
   try {
-    const resp = await fetch('/api/expedition/analyze', { method: 'POST' });
+    const resp = await fetchWithTimeout('/api/expedition/analyze', { method: 'POST' }, 30000);
+    if (resp.status === 401) { location.replace('/login'); return; }
     const data = await safeReadJson(resp);
     if (!resp.ok || !data) {
       el.textContent = `⚠ ${(data && data.message) || ('HTTP ' + resp.status)}`;
@@ -733,7 +739,8 @@ export async function refreshWebEliteBgs() {
   if (btn) btn.disabled = true;
   if (status) { status.hidden = false; status.textContent = 'EliteBGS...'; }
   try {
-    const resp = await fetch('/api/bgs/refresh', { method: 'POST' });
+    const resp = await fetchWithTimeout('/api/bgs/refresh', { method: 'POST' }, 20000);
+    if (resp.status === 401) { location.replace('/login'); return; }
     const data = await safeReadJson(resp);
     if (status) {
       status.hidden = false;

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/CommunitySync/EddnSyncClient.cs
+// File:        HUDnopy.Core/Services/CommunitySync/EddnSyncClient.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -10,6 +10,7 @@
 using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -108,7 +109,7 @@ internal sealed class EddnSyncClient
         bool systemMismatch = false;
         if (message.TryGetValue("SystemAddress", out object? rawAddr) &&
             rawAddr is long msgAddr &&
-            long.TryParse(state.SystemAddress, out long stateAddr) &&
+            long.TryParse(state.SystemAddress, NumberStyles.Integer, CultureInfo.InvariantCulture, out long stateAddr) &&
             msgAddr != stateAddr)
         {
             systemMismatch = true;
@@ -162,7 +163,7 @@ internal sealed class EddnSyncClient
         if (!systemMismatch &&
             !string.Equals(schemaRef, EddnDockingGrantedSchema, StringComparison.OrdinalIgnoreCase) &&
             !message.ContainsKey("SystemAddress") &&
-            long.TryParse(state.SystemAddress, out long sysAddr))
+            long.TryParse(state.SystemAddress, NumberStyles.Integer, CultureInfo.InvariantCulture, out long sysAddr))
         {
             message["SystemAddress"] = sysAddr;
         }

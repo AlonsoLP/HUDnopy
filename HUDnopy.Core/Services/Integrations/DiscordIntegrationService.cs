@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/Integrations/DiscordIntegrationService.cs
+// File:        HUDnopy.Core/Services/Integrations/DiscordIntegrationService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -490,7 +490,7 @@ public sealed partial class DiscordIntegrationService : IDisposable
             {
                 TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2))
                     ?? TimeSpan.FromSeconds(5);
-                Interlocked.Exchange(ref _webhookCooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+                CommunitySyncHelpers.ExtendCooldownUntil(ref _webhookCooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
             }
 
             if (!resp.IsSuccessStatusCode)

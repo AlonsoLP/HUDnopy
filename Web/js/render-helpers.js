@@ -183,9 +183,12 @@ function buildHeaderMiniGaugeSvg(module) {
       (pct > 0.5 ? `<path d="${buildAvionicsArcPath(22, 22, 17.5, 210, 300 * pct / 100)}" fill="none" stroke="${cargoCol}" stroke-width="3.2" stroke-linecap="round" />` : '') +
       `<path d="${cargoIconD}" fill="${cargoCol}" fill-opacity="0.18" stroke="var(--hud-text)" stroke-opacity="0.26" stroke-width="0.65" />`;
   }
+  const displayPct = module.GaugeKind === 'hullShield'
+    ? (pct > 0 && pct < 1 ? 1 : Math.floor(pct))
+    : Math.round(pct);
   return `<svg viewBox="0 0 44 44" width="44" height="44" aria-hidden="true" style="display:block;">` +
     inner +
-    `<text x="22" y="25.5" text-anchor="middle" fill="var(--hud-text)" ${pctHalo} font-family="Consolas,monospace" font-size="9.5" font-weight="900">${Math.round(pct)}%</text>` +
+    `<text x="22" y="25.5" text-anchor="middle" fill="var(--hud-text)" ${pctHalo} font-family="Consolas,monospace" font-size="9.5" font-weight="900">${displayPct}%</text>` +
     `</svg>`;
 }
 

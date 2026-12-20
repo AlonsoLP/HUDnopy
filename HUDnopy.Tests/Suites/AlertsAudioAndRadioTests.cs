@@ -572,7 +572,7 @@ internal static partial class Program
             speech.StopSpeaking();
             Assert(!speech.IsSpeaking, "Speech stop must cleanly stop speaking state without deadlock.");
 
-            // Bloque 2 Hardening regressions: radio SSRF IPv4-mapped/ULA/0.0.0.0, Piper traversal, Whisper SanitizeTranscript, and AlertService state/banner contracts
+            // Block 2 Hardening regressions: radio SSRF IPv4-mapped/ULA/0.0.0.0, Piper traversal, Whisper SanitizeTranscript, and AlertService state/banner contracts
             Assert(!CockpitRadioService.IsValidStreamUrl("https://[::ffff:127.0.0.1]/stream.mp3") &&
                    !CockpitRadioService.IsValidStreamUrl("https://[fc00::1]/stream.mp3") &&
                    !CockpitRadioService.IsValidStreamUrl("http://0.0.0.0/stream.mp3"),
@@ -819,6 +819,103 @@ internal static partial class Program
             }
             Assert(hullCues.Count == 1,
                 $"hull_critical_30 must not re-arm on frames with HasHullTelemetry=false (fired {hullCues.Count} times).");
+
+            // 5. Block 3 pass-3 regressions
+            // 5a. Multi-frame replay suppression + IsReplay Journal suppression + non-finite hull/fuel guards
+            var replayCues = new List<string>();
+            using (var sbReplay = new TelemetrySoundboardService(cfg, watcher, hub, null))
+            {
+                sbReplay.CuePlayed += cue => replayCues.Add(cue);
+                watcher.SetReplayMode(true);
+                try
+                {
+                    watcher.InjectReplayFrame("Status", """{"timestamp":"2026-12-20T12:00:00Z","event":"Status","Flags":16777216,"Flags2":0,"Fuel":{"FuelMain":32.0,"FuelReservoir":0.5}}""");
+                    watcher.InjectReplayFrame("Journal", """{"timestamp":"2026-12-20T12:00:01Z","event":"HullDamage","Health":0.20,"PlayerPilot":true}""");
+                    watcher.InjectReplayFrame("Journal", """{"timestamp":"2026-12-20T12:00:02Z","event":"DockingGranted","StationName":"Jameson Memorial"}""");
+                    using var repScanDoc = JsonDocument.Parse("""{"event":"Scan","PlanetClass":"Earthlike body"}""");
+                    hub.Publish(new GameJournalEvent("Scan", DateTimeOffset.UtcNow, repScanDoc.RootElement.Clone(), IsHistorical: false, IsReplay: true));
+                }
+                finally
+                {
+                    watcher.SetReplayMode(false);
+                }
+
+                watcher.ApplyCapiEnrichment(s => { s.HasStatusTelemetry = true; s.RawFlags = (uint)EliteStatusFlags.InMainShip; s.HasHullTelemetry = true; s.HullHealth = double.NaN; s.HasFuelTelemetry = false; s.HasFuelCapacity = true; s.FuelMain = 32; s.FuelMax = 32; });
+            }
+            Assert(replayCues.Count == 0,
+                $"TelemetrySoundboardService must suppress cues across all replay frames, IsReplay journal events, and NaN/unconfirmed fuel frames (got [{string.Join(", ", replayCues)}]).");
+
+            // 5b. Passenger NPC ReceiveText truncation must not split UTF-16 surrogate pairs
+            watcher.ApplyCapiEnrichment(s =>
+            {
+                s.ActiveMissions = [new MissionItem { Id = "pax-1", Name = "VIP Tour", PassengerMission = true }];
+                s.PassengerManifest = [new PassengerItem { MissionId = "pax-1", Type = "VIP" }];
+            });
+            string paxEmojiMsg = new string('P', 116) + "🚀" + " unhappy passenger";
+            using (var paxDoc = JsonDocument.Parse(JsonSerializer.Serialize(new { @event = "ReceiveText", Channel = "npc", From = "$Passenger_Name;", Message = paxEmojiMsg })))
+                hub.Publish(new GameJournalEvent("ReceiveText", DateTimeOffset.UtcNow, paxDoc.RootElement.Clone(), IsHistorical: false));
+            var paxAlert = alerts.Alerts.FirstOrDefault(a => a.AlertId == "passenger-alert");
+            Assert(paxAlert is not null && !paxAlert.Message.Any(char.IsSurrogate),
+                $"Passenger NPC ReceiveText truncation must not leave unpaired UTF-16 surrogates (got '{paxAlert?.Message}').");
+
+            // 5c. Non-finite AlertService telemetry and notifications must not emit NaN/Infinity
+            watcher.ApplyCapiEnrichment(s =>
+            {
+                s.HasStatusTelemetry = true;
+                s.RawFlags = (uint)EliteStatusFlags.InMainShip;
+                s.HasHullTelemetry = true;
+                s.HullHealth = double.NaN;
+                s.ApproachBodyName = "Sol 1";
+                s.ApproachBodyGravityG = double.PositiveInfinity;
+                s.FsdHealthPercent = double.NaN;
+                s.ShipModules = [new ShipModuleItem { Slot = "PowerPlant", DisplayName = "PP", HealthPercent = double.NaN }];
+            });
+            alerts.NotifyBgsWatchlistChange(new BgsWatchChangeEvent("TestFac", "Sol", "influence", 10, double.NaN, double.PositiveInfinity, "None", "Boom", "", "", DateTimeOffset.UtcNow));
+            alerts.NotifyRebuyRisk(new RebuyAuditSnapshot(1000, 5000, double.NaN, 2, 0, "critical", "", DateTimeOffset.UtcNow));
+            var latestBgs = alerts.Alerts.FirstOrDefault(a => a.AlertId == "bgs-watchlist-change");
+            var latestRebuy = alerts.Alerts.FirstOrDefault(a => a.AlertId == "rebuy-risk");
+            Assert(latestBgs is not null && !latestBgs.Message.Contains("NaN", StringComparison.OrdinalIgnoreCase) && !latestBgs.Message.Contains("Infinity", StringComparison.OrdinalIgnoreCase) &&
+                   latestRebuy is not null && !latestRebuy.Message.Contains("NaN", StringComparison.OrdinalIgnoreCase) &&
+                   !alerts.ActiveAlerts.Any(a => a.AlertId is "hull-critical" or "high-gravity"),
+                "AlertService must sanitize non-finite values in telemetry rules and BGS/Rebuy notifications.");
+
+            // 5d. CockpitRadioService SetSleepTimerMinutes after Dispose must not notify & delegates IsForbiddenIpAddress
+            int postDisposeRadioEvents = 0;
+            using (var radio = new CockpitRadioService(cfg))
+            {
+                radio.StatusChanged += _ => postDisposeRadioEvents++;
+                radio.Dispose();
+                radio.SetSleepTimerMinutes(10);
+            }
+            Assert(postDisposeRadioEvents == 0 &&
+                   !CockpitRadioService.IsValidStreamUrl("http://127.0.0.1:8080/stream.mp3") &&
+                   !CockpitRadioService.IsValidStreamUrl("http://192.168.1.10/stream.mp3") &&
+                   !CockpitRadioService.IsValidStreamUrl("http://[fc00::1]/stream.mp3"),
+                "CockpitRadioService must not emit StatusChanged after Dispose and must block forbidden IPs.");
+
+            // 5e. GalnetVoiceReaderService clearing articles must call StopSpeaking / exit Playing
+            using (var b3Galnet = new GalnetService())
+            using (var b3Piper = new PiperTtsService())
+            using (var b3Speech = new AlertSpeechService(alerts, cfg, b3Piper))
+            using (var b3Reader = new GalnetVoiceReaderService(b3Galnet, b3Speech))
+            {
+                bool prevMuted = cfg.Current.AudioVoiceMuted;
+                cfg.Current.AudioVoiceMuted = false;
+                try
+                {
+                    b3Galnet.SetArticlesForTest([new GalnetArticle("g1", "20 DEC 3312", "Title", "Body text.")]);
+                    b3Reader.Play(0);
+                    Assert(b3Reader.CurrentSnapshot.IsPlaying,
+                        "GalnetVoiceReaderService.Play(0) must enter Playing state when voice is unmuted.");
+                    b3Galnet.SetArticlesForTest(Array.Empty<GalnetArticle>());
+                    Assert(!b3Reader.CurrentSnapshot.IsPlaying && !b3Reader.CurrentSnapshot.IsPaused,
+                        "GalnetVoiceReaderService must stop playback when article list is cleared.");
+                }
+                finally
+                {
+                    cfg.Current.AudioVoiceMuted = prevMuted;
+                }
+            }
         }
     }
 }

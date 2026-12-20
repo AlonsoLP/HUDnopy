@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/TacticalAndSurvival/GroundConflictZoneService.cs
+// File:        HUDnopy.Core/Services/TacticalAndSurvival/GroundConflictZoneService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -233,6 +233,17 @@ public sealed class GroundConflictZoneService : IDisposable
         PublishSnapshot(DateTimeOffset.UtcNow);
     }
 
+    private static long SafeCreditsPerHour(long totalCredits, double elapsedHours)
+    {
+        if (!double.IsFinite(elapsedHours) || elapsedHours <= 0.0)
+            return 0;
+        double rate = totalCredits / elapsedHours;
+        if (!double.IsFinite(rate))
+            return 0;
+        double clamped = Math.Clamp(rate, -4_000_000_000_000_000d, 4_000_000_000_000_000d);
+        return (long)Math.Round(clamped);
+    }
+
     private void PublishSnapshot(DateTimeOffset utcNow)
     {
         GroundConflictZoneSnapshot snap;
@@ -241,7 +252,7 @@ public sealed class GroundConflictZoneService : IDisposable
             double elapsedHours = _sessionStartedUtc.HasValue
                 ? Math.Max(1.0 / 60.0, (utcNow - _sessionStartedUtc.Value).TotalHours)
                 : 1.0;
-            long crPerHour = _sessionBonds > 0 ? (long)Math.Round(_sessionBonds / elapsedHours) : 0;
+            long crPerHour = _sessionBonds > 0 ? SafeCreditsPerHour(_sessionBonds, elapsedHours) : 0;
 
             string status = _active
                 ? (_relogReminder
