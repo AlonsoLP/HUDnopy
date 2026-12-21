@@ -151,12 +151,8 @@ public sealed class HeadTrackingService : IDisposable
                 _udpClient = null;
                 _listenerTask = null;
                 _boundPort = 0;
-
-                if (!wantUdp)
-                {
-                    _latestSample = null;
-                    _wasLookingAway = false;
-                }
+                _latestSample = null;
+                _wasLookingAway = false;
             }
         }
 
@@ -240,6 +236,8 @@ public sealed class HeadTrackingService : IDisposable
                 {
                     lock (_sync)
                     {
+                        if (ct.IsCancellationRequested || !ReferenceEquals(_udpClient, udp))
+                            break;
                         _latestSample = sample;
                     }
                     ReevaluateState(sample.ReceivedAtUtc);

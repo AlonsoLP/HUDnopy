@@ -16,6 +16,8 @@ using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using HUDnopy.Storage.Repositories;
+using Microsoft.Data.Sqlite;
 
 namespace HUDnopy.Services;
 
@@ -72,18 +74,72 @@ public static class ProfileBundleService
                 fileCount++;
 
                 var includedCompanions = new List<string>();
-                foreach (string companion in CompanionFiles)
+                string historyDbPath = Path.Combine(dataRoot, CommanderHistoryDatabase.DatabaseFileName);
+                CommanderHistoryDatabase? historyDb = null;
+                try
                 {
-                    string src = Path.Combine(dataRoot, companion);
-                    if (!File.Exists(src))
-                        continue;
-                    var info = new FileInfo(src);
-                    if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length > MaxSingleFileBytes)
-                        continue;
+                    var historyDbInfo = new FileInfo(historyDbPath);
+                    if (historyDbInfo.Exists &&
+                        (historyDbInfo.Attributes & FileAttributes.ReparsePoint) == 0 &&
+                        historyDbInfo.Length <= MaxSingleFileBytes)
+                    {
+                        historyDb = new CommanderHistoryDatabase(historyDbPath, readOnly: true);
+                    }
+                }
+                catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    AppDiagnosticsLogger.Warn("ProfileBundle", $"Skipping unreadable SQLite history DB during export: {ex.Message}");
+                }
 
-                    WriteUtf8Entry(archive, companion, File.ReadAllText(src, Encoding.UTF8));
-                    includedCompanions.Add(companion);
-                    fileCount++;
+                using (historyDb)
+                {
+                    foreach (string companion in CompanionFiles)
+                    {
+                        string src = Path.Combine(dataRoot, companion);
+                        if (File.Exists(src))
+                        {
+                            var info = new FileInfo(src);
+                            if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length > MaxSingleFileBytes)
+                                continue;
+
+                            WriteUtf8Entry(archive, companion, File.ReadAllText(src, Encoding.UTF8));
+                            includedCompanions.Add(companion);
+                            fileCount++;
+                            continue;
+                        }
+
+                        if (historyDb is null)
+                            continue;
+
+                        string? exportedJson = null;
+                        try
+                        {
+                            if (string.Equals(companion, TacticalEncounterService.LegacyFileName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                var encounters = new TacticalEncounterRepository(historyDb).LoadAll(TacticalEncounterService.MaxEntries);
+                                if (encounters.Count > 0)
+                                    exportedJson = JsonSerializer.Serialize(encounters, HttpClientHeaderDefaults.IndentedJsonOptions);
+                            }
+                            else if (string.Equals(companion, SessionLedgerService.LegacyFileName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                var sessions = new SessionLedgerRepository(historyDb).LoadHistory();
+                                if (sessions.Count > 0)
+                                    exportedJson = JsonSerializer.Serialize(sessions, HttpClientHeaderDefaults.IndentedJsonOptions);
+                            }
+                        }
+                        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or JsonException)
+                        {
+                            AppDiagnosticsLogger.Warn("ProfileBundle", $"Skipping companion '{companion}' during export: {ex.Message}");
+                            continue;
+                        }
+
+                        if (exportedJson is not null && Encoding.UTF8.GetByteCount(exportedJson) <= MaxSingleFileBytes)
+                        {
+                            WriteUtf8Entry(archive, companion, exportedJson);
+                            includedCompanions.Add(companion);
+                            fileCount++;
+                        }
+                    }
                 }
 
                 string logbookFile = Path.Combine(logbookDir, "logbook-entries.json");
@@ -134,7 +190,7 @@ public static class ProfileBundleService
             File.Move(tempZip, destinationZipPath, overwrite: true);
             return (true, $"Exported portable profile bundle ({fileCount} files, secrets stripped).", fileCount);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or JsonException or SqliteException)
         {
             return (false, $"Bundle export failed: {ex.Message}", 0);
         }

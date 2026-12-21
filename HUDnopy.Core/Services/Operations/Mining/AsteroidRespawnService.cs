@@ -31,6 +31,7 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
     public const int MaxEntries = 200;
     public const string FileName = "asteroid-respawns.json";
     private const long MaxFileBytes = 2L * 1024 * 1024;
+    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
@@ -80,16 +81,22 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
         lock (_syncLock)
             currentPath = _storagePath;
 
-        if (string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(currentPath, targetPath, PathComparison))
             return;
 
         string? jsonToAdopt = null;
         lock (_ioLock)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
             bool exists = File.Exists(targetPath);
             List<AsteroidRespawnEntry>? loaded = exists ? ReadFromDisk(targetPath) : null;
             lock (_syncLock)
             {
+                if (string.Equals(_storagePath, targetPath, PathComparison))
+                    return;
+
                 _storagePath = targetPath;
                 _currentDropRefinedCount = 0;
                 _currentDropHadCoreCrack = false;
@@ -503,7 +510,7 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
         {
             lock (_syncLock)
             {
-                if (!string.Equals(_storagePath, path, StringComparison.OrdinalIgnoreCase) || version != _saveVersion)
+                if (!string.Equals(_storagePath, path, PathComparison) || version != _saveVersion)
                     return;
             }
             try

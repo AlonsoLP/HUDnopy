@@ -128,10 +128,9 @@ public sealed partial class DeclarativePluginService : IDisposable
         _pluginsDir = string.IsNullOrWhiteSpace(pluginsDir)
             ? HttpClientHeaderDefaults.GetRoamingDataPath("Plugins")
             : pluginsDir;
-        HttpMessageHandler? ssrfHandler = HttpClientHeaderDefaults.TestHttpHandlerFactory is null
-            ? CreateSsrfSafeWebhookHandler()
-            : null;
-        _webhookClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(8), handler: ssrfHandler, allowAutoRedirect: false);
+        _webhookClient = HttpClientHeaderDefaults.TestHttpHandlerFactory is null
+            ? HttpClientHeaderDefaults.CreatePublicOnlyHttpClient(TimeSpan.FromSeconds(8), allowAutoRedirect: false)
+            : HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(8), handler: null, allowAutoRedirect: false);
 
         ReloadPlugins();
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
@@ -377,35 +376,6 @@ public sealed partial class DeclarativePluginService : IDisposable
 
     internal static bool IsPublicRoutableIp(IPAddress ip) =>
         ip is not null && !HttpClientHeaderDefaults.IsForbiddenIpAddress(ip);
-
-    private static SocketsHttpHandler CreateSsrfSafeWebhookHandler() => new()
-    {
-        AllowAutoRedirect = false,
-        AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Brotli,
-        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-        ConnectCallback = async (ctx, ct) =>
-        {
-            string host = ctx.DnsEndPoint.Host;
-            IPAddress[] addresses = IPAddress.TryParse(host.Trim('[', ']'), out var literalIp)
-                ? [literalIp]
-                : await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
-
-            if (addresses.Length == 0 || !addresses.All(IsPublicRoutableIp))
-                throw new HttpRequestException($"Blocked plugin webhook connection to non-public host '{host}'.");
-
-            var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
-            try
-            {
-                await socket.ConnectAsync(addresses, ctx.DnsEndPoint.Port, ct).ConfigureAwait(false);
-                return new NetworkStream(socket, ownsSocket: true);
-            }
-            catch
-            {
-                socket.Dispose();
-                throw;
-            }
-        }
-    };
 
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {

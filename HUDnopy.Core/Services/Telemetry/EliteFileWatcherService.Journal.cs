@@ -66,7 +66,7 @@ public partial class EliteFileWatcherService
                     {
                         try
                         {
-                            using var prevFs = new FileStream(_currentJournalFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                            using var prevFs = new FileStream(_currentJournalFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                             if (prevFs.Length > _lastJournalPosition)
                             {
                                 prevFs.Seek(_lastJournalPosition, SeekOrigin.Begin);
@@ -117,7 +117,7 @@ public partial class EliteFileWatcherService
                     var priorParts = FindPriorContinuationParts(folder, sessionPrefix, latestPart);
                     foreach (var partInfo in priorParts)
                     {
-                        using var partFs = new FileStream(partInfo.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                        using var partFs = new FileStream(partInfo.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                         string partName = partInfo.Name;
                         foreach (var (partLine, partEnd) in ReadCompleteJournalLines(partFs))
                             _engine.ApplyJournalLine(partLine, $"Journal:{partName}:{partEnd}", isHistorical: true);
@@ -125,7 +125,7 @@ public partial class EliteFileWatcherService
                 }
             }
 
-            using var fs = new FileStream(latest, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var fs = new FileStream(latest, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             if (fs.Length < _lastJournalPosition) _lastJournalPosition = 0;
             fs.Seek(_lastJournalPosition, SeekOrigin.Begin);
 

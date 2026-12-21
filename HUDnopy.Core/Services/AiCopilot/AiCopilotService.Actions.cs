@@ -559,6 +559,11 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "DISCORD":
+                    if (privacyGlobalActive)
+                    {
+                        actionLogs.Add("🛡 Modo Streamer Privacy activo: publicación a Discord bloqueada.");
+                        break;
+                    }
                     if (_discord is not null && !string.IsNullOrWhiteSpace(param))
                     {
                         var (dOk, dMsg) = await _discord.SendWebhookAsync("🛰 COVAS Report", param, ct: ct).ConfigureAwait(false);
@@ -567,6 +572,11 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "DISCORD_SUMMARY":
+                    if (hideLocDesktop || hideCreditsDesktop)
+                    {
+                        actionLogs.Add("🛡 Modo Streamer Privacy activo: resumen a Discord bloqueado.");
+                        break;
+                    }
                     if (_discord is not null)
                     {
                         var st = GetEffectiveStateForCopilot();
@@ -931,6 +941,11 @@ public sealed partial class AiCopilotService
                         else if (radioArg.Equals("play", StringComparison.OrdinalIgnoreCase) ||
                                  radioArg.Equals("on", StringComparison.OrdinalIgnoreCase))
                         {
+                            if (!OperatingSystem.IsWindows())
+                            {
+                                actionLogs.Add("⚠ Cockpit radio playback is currently supported on Windows only.");
+                                break;
+                            }
                             _ = CockpitRadio.PlayAsync().ContinueWith(
                                 t => AppDiagnosticsLogger.ExternalFailure("AI Copilot Radio", "Failed starting cockpit radio playback.", t.Exception!.GetBaseException()),
                                 CancellationToken.None,
@@ -940,6 +955,11 @@ public sealed partial class AiCopilotService
                         }
                         else
                         {
+                            if (!OperatingSystem.IsWindows())
+                            {
+                                actionLogs.Add("⚠ Cockpit radio playback is currently supported on Windows only.");
+                                break;
+                            }
                             var match = CockpitRadio.GetAllStations().FirstOrDefault(st =>
                                 st.Id.Equals(radioArg, StringComparison.OrdinalIgnoreCase) ||
                                 st.Name.Contains(radioArg, StringComparison.OrdinalIgnoreCase));

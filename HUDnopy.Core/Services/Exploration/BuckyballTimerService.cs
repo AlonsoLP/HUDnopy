@@ -18,6 +18,7 @@ using System.Text.Json;
 using System.Threading;
 using HUDnopy.Localization;
 using HUDnopy.Models;
+using HUDnopy.Storage.Repositories;
 
 namespace HUDnopy.Services;
 
@@ -42,6 +43,8 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
     private readonly List<BuckyballJumpSplit> _splits = new();
     private readonly List<DockingPersonalBest> _personalBests = new();
 
+    private CommanderHistoryDatabase? _historyDb;
+    private CommanderHistoryRepository? _repository;
     private string _storagePath;
     private bool _runActive;
     private int _nextJumpIndex;
@@ -88,28 +91,40 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
         lock (_syncLock)
             currentPath = _storagePath;
 
-        if (string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
+        StringComparison pathCmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (string.Equals(currentPath, targetPath, pathCmp))
             return;
 
-        string? jsonToAdopt = null;
         lock (_ioLock)
         {
-            bool targetExists = File.Exists(targetPath);
-            List<DockingPersonalBest>? loaded = targetExists ? ReadFromDiskLocked(targetPath) : null;
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            var (newDb, newRepo, loaded, targetHasData) = OpenAndLoadRepository(targetPath);
+            CommanderHistoryDatabase? oldDb = _historyDb;
+            _historyDb = newDb;
+            _repository = newRepo;
+            List<DockingPersonalBest>? pbsToAdopt = null;
+
             lock (_syncLock)
             {
-                if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(_storagePath, targetPath, pathCmp))
+                {
+                    _historyDb = oldDb;
+                    _repository = oldDb is not null ? new CommanderHistoryRepository(oldDb) : null;
+                    newDb.Dispose();
                     return;
+                }
 
                 _storagePath = targetPath;
-                if (loaded is not null)
+                if (targetHasData)
                 {
                     _personalBests.Clear();
                     _personalBests.AddRange(SanitizePersonalBests(loaded));
                 }
                 else if (isInitialAdoption && _personalBests.Count > 0)
                 {
-                    jsonToAdopt = JsonSerializer.Serialize(_personalBests, JsonOptions);
+                    pbsToAdopt = _personalBests.ToList();
                 }
                 else
                 {
@@ -119,11 +134,13 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                 ResetRunStateLocked();
             }
 
-            if (jsonToAdopt is not null)
+            if (pbsToAdopt is not null)
             {
-                try { JournalEventHelpers.AtomicWriteUtf8File(targetPath, jsonToAdopt); }
+                try { newRepo.ReplaceAllBuckyballPbs(pbsToAdopt); }
                 catch (Exception ex) { AppDiagnosticsLogger.Warn("BuckyballTimer", $"Failed adopting records: {ex.Message}"); }
             }
+
+            oldDb?.Dispose();
         }
 
         PublishChanged();
@@ -417,8 +434,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                 string shipType = string.IsNullOrWhiteSpace(state.ShipType) ? "Unknown Ship" : state.ShipType.Trim();
                 bool persistPb = false;
 
-                string? pathToWrite = null;
-                string? jsonToWrite = null;
+                List<DockingPersonalBest>? pbsToWrite = null;
                 lock (_ioLock)
                 {
                     lock (_syncLock)
@@ -476,14 +492,11 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                         updated = true;
 
                         if (persistPb)
-                        {
-                            pathToWrite = _storagePath;
-                            jsonToWrite = JsonSerializer.Serialize(_personalBests, JsonOptions);
-                        }
+                            pbsToWrite = _personalBests.ToList();
                     }
 
-                    if (pathToWrite is not null && jsonToWrite is not null)
-                        WriteToDiskLocked(pathToWrite, jsonToWrite);
+                    if (pbsToWrite is not null)
+                        WritePersonalBestsLocked(pbsToWrite);
                 }
                 break;
             }
@@ -573,14 +586,54 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
             string path;
             lock (_syncLock)
                 path = _storagePath;
-            var loaded = ReadFromDiskLocked(path);
-            if (loaded is null)
+            var (db, repo, loaded, _) = OpenAndLoadRepository(path);
+            _historyDb?.Dispose();
+            _historyDb = db;
+            _repository = repo;
+            if (loaded.Count == 0)
                 return;
             lock (_syncLock)
             {
                 _personalBests.Clear();
                 _personalBests.AddRange(SanitizePersonalBests(loaded));
             }
+        }
+    }
+
+    private static (CommanderHistoryDatabase Db, CommanderHistoryRepository Repo, List<DockingPersonalBest> Records, bool HasData) OpenAndLoadRepository(string legacyJsonPath)
+    {
+        string dbPath = CommanderHistoryDatabase.ResolveDatabasePath(legacyJsonPath, FileName);
+        var db = new CommanderHistoryDatabase(dbPath);
+        var repo = new CommanderHistoryRepository(db);
+        bool migratedFromLegacy = false;
+
+        if (File.Exists(legacyJsonPath))
+        {
+            var legacy = ReadFromDiskLocked(legacyJsonPath);
+            if (legacy is not null && !repo.HasAnyBuckyballPbs())
+            {
+                try
+                {
+                    repo.ReplaceAllBuckyballPbs(SanitizePersonalBests(legacy), recordLegacyMigrationFromFile: Path.GetFileName(legacyJsonPath));
+                    CommanderHistoryDatabase.BackupMigratedJsonFile(legacyJsonPath);
+                    migratedFromLegacy = true;
+                }
+                catch (Exception ex)
+                {
+                    AppDiagnosticsLogger.Warn("BuckyballTimer", $"Failed migrating legacy records to SQLite: {ex.Message}");
+                }
+            }
+        }
+
+        try
+        {
+            var loaded = repo.LoadBuckyballPbs();
+            return (db, repo, loaded, loaded.Count > 0 || migratedFromLegacy);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("BuckyballTimer", $"Failed loading records from SQLite: {ex.Message}");
+            return (db, repo, new List<DockingPersonalBest>(), migratedFromLegacy);
         }
     }
 
@@ -606,15 +659,29 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
         }
     }
 
-    private static void WriteToDiskLocked(string path, string json)
+    private void WritePersonalBestsLocked(List<DockingPersonalBest> pbs)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
         try
         {
-            JournalEventHelpers.AtomicWriteUtf8File(path, json);
+            var repo = _repository;
+            if (repo is null)
+            {
+                string targetPath;
+                lock (_syncLock)
+                    targetPath = _storagePath;
+                string dbPath = CommanderHistoryDatabase.ResolveDatabasePath(targetPath, FileName);
+                _historyDb = new CommanderHistoryDatabase(dbPath);
+                _repository = new CommanderHistoryRepository(_historyDb);
+                repo = _repository;
+            }
+            repo.ReplaceAllBuckyballPbs(pbs);
         }
         catch (Exception ex)
         {
-            AppDiagnosticsLogger.Warn("BuckyballTimer", $"Failed saving '{path}': {ex.Message}");
+            AppDiagnosticsLogger.Warn("BuckyballTimer", $"Failed saving records to SQLite: {ex.Message}");
         }
     }
 
@@ -632,5 +699,11 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
+        lock (_ioLock)
+        {
+            _historyDb?.Dispose();
+            _historyDb = null;
+            _repository = null;
+        }
     }
 }

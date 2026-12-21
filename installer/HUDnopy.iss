@@ -8,7 +8,7 @@
 ; -----------------------------------------------------------------------------
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.9.0"
+  #define MyAppVersion "1.0.0"
 #endif
 
 #ifndef MyAppTag
@@ -72,12 +72,12 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 
 [CustomMessages]
-english.RemoveUserDataPrompt=Do you also want to remove personal HUDnopy configuration, pairing TLS certificates, logs, cAPI tokens, and downloaded Piper/Whisper data?
-spanish.RemoveUserDataPrompt=¿Deseas eliminar también la configuración personal de HUDnopy, certificados TLS emparejados, registros, tokens de Frontier cAPI y los datos descargados de Piper/Whisper?
-french.RemoveUserDataPrompt=Voulez-vous également supprimer la configuration personnelle HUDnopy, les certificats TLS appairés, les journaux, les jetons cAPI et les données Piper/Whisper téléchargées ?
-german.RemoveUserDataPrompt=Möchten Sie auch die persönliche HUDnopy-Konfiguration, gekoppelte TLS-Zertifikate, Protokolle, cAPI-Token und heruntergeladene Piper/Whisper-Daten entfernen?
-russian.RemoveUserDataPrompt=Удалить также личную конфигурацию HUDnopy, сопряжённые TLS-сертификаты, журналы, токены Frontier cAPI и загруженные данные Piper/Whisper?
-brazilianportuguese.RemoveUserDataPrompt=Você também deseja remover a configuração pessoal do HUDnopy, certificados TLS pareados, logs, tokens da cAPI e os dados baixados do Piper/Whisper?
+english.RemoveUserDataPrompt=Do you also want to remove personal HUDnopy configuration, local SQLite databases, pairing TLS certificates, logs, cAPI tokens, and downloaded Piper/Whisper data?
+spanish.RemoveUserDataPrompt=¿Deseas eliminar también la configuración personal de HUDnopy, las bases de datos SQLite locales, certificados TLS emparejados, registros, tokens de Frontier cAPI y los datos descargados de Piper/Whisper?
+french.RemoveUserDataPrompt=Voulez-vous également supprimer la configuration personnelle HUDnopy, les bases de données SQLite locales, les certificats TLS appairés, les journaux, les jetons cAPI et les données Piper/Whisper téléchargées ?
+german.RemoveUserDataPrompt=Möchten Sie auch die persönliche HUDnopy-Konfiguration, lokale SQLite-Datenbanken, gekoppelte TLS-Zertifikate, Protokolle, cAPI-Token und heruntergeladene Piper/Whisper-Daten entfernen?
+russian.RemoveUserDataPrompt=Удалить также личную конфигурацию HUDnopy, локальные базы данных SQLite, сопряжённые TLS-сертификаты, журналы, токены Frontier cAPI и загруженные данные Piper/Whisper?
+brazilianportuguese.RemoveUserDataPrompt=Você também deseja remover a configuração pessoal do HUDnopy, bancos de dados SQLite locais, certificados TLS pareados, logs, tokens da cAPI e os dados baixados do Piper/Whisper?
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked

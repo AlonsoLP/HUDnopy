@@ -344,6 +344,22 @@ internal static partial class Program
             Assert(postResp.StatusCode == HttpStatusCode.ServiceUnavailable && post503Attempts == 1,
                 $"Expected POST not to retry on 503 (1 attempt), got {post503Attempts} attempts.");
         }
+
+        // Block 6: CommunitySync clients must sanitize exception messages before returning/reporting them
+        using (var secretErrScope = new MockHttpScope(_ => throw new HttpRequestException("Connection failed api_key=SUPERSECRET999")))
+        {
+            var cfgSec = CreateIsolatedConfig(tempDir, "cfg-b6-sec.json");
+            cfgSec.Current.EnableEdsmSync = true;
+            var bindingsSec = new BindingsService(cfgSec);
+            using var inputSimSec = new InputSimulatorService(bindingsSec, cfgSec);
+            var hubSec = new GameEventHub();
+            using var watcherSec = new EliteFileWatcherService(cfgSec, inputSimSec, hubSec, autoStart: false);
+            using var commSec = new CommunitySyncService(cfgSec, watcherSec, hubSec);
+            string errSummary = await commSec.QueryEdsmSystemSummaryAsync("Sol");
+            Assert(!errSummary.Contains("SUPERSECRET999", StringComparison.Ordinal) &&
+                   errSummary.Contains("[REMOVED]", StringComparison.Ordinal),
+                $"Block 6: EDSM error summary must redact secrets from exception messages (got '{errSummary}').");
+        }
     }
 
     private static async Task TestEddnSanitizationAndDeduplicationAsync()
@@ -1761,9 +1777,10 @@ internal static partial class Program
 
             var cacheStats = spansh.GetCacheStats();
             Assert(cacheStats.SystemCount == 2 && cacheStats.TotalBytes > 0 &&
-                   File.Exists(Path.Combine(spanshCacheDir, "systems", "10477373803.json.gz")) &&
-                   File.Exists(Path.Combine(spanshCacheDir, "systems", "999999.json.gz")),
-                $"Expected 2 GZip-cached system files on disk, got count={cacheStats.SystemCount}, bytes={cacheStats.TotalBytes}.");
+                   File.Exists(Path.Combine(spanshCacheDir, HUDnopy.Storage.Caches.SpanshSqliteCacheStore.DatabaseFileName)) &&
+                   !File.Exists(Path.Combine(spanshCacheDir, "systems", "10477373803.json.gz")) &&
+                   !File.Exists(Path.Combine(spanshCacheDir, "systems", "999999.json.gz")),
+                $"Expected 2 SQLite-cached system entries in spansh-cache.db with zero scattered .json.gz files, got count={cacheStats.SystemCount}, bytes={cacheStats.TotalBytes}.");
 
             var routeSummary = await spansh.LookupRouteSystemSpanshAsync("Achenar");
             Assert(routeSummary is { SystemName: "Achenar", Allegiance: "Empire" } && Volatile.Read(ref searchRouteSysCalls) == 0,

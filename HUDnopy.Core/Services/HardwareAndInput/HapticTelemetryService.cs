@@ -125,7 +125,7 @@ public sealed class HapticTelemetryService : IDisposable
 
     public bool TriggerTestPulse(HapticEffectKind kind = HapticEffectKind.Impact)
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        if (Volatile.Read(ref _disposed) != 0 || !OperatingSystem.IsWindows())
             return false;
         double gain;
         string? deviceId;
@@ -274,7 +274,7 @@ public sealed class HapticTelemetryService : IDisposable
 
     private void PlayPulseAsync(HapticEffectKind kind, double gain, string? deviceId)
     {
-        if (Volatile.Read(ref _disposed) != 0 || _disposeToken.IsCancellationRequested)
+        if (Volatile.Read(ref _disposed) != 0 || _disposeToken.IsCancellationRequested || !OperatingSystem.IsWindows())
             return;
 
         if (Interlocked.Increment(ref _activePulses) > MaxConcurrentPulses)

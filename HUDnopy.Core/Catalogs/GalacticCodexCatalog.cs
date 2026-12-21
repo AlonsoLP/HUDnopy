@@ -93,9 +93,9 @@ public static class GalacticCodexCatalog
         {
             int idx = trimmed.IndexOf("RegionName_", StringComparison.OrdinalIgnoreCase) + "RegionName_".Length;
             int end = idx;
-            while (end < trimmed.Length && char.IsDigit(trimmed[end]))
+            while (end < trimmed.Length && char.IsAsciiDigit(trimmed[end]))
                 end++;
-            if (end > idx && int.TryParse(trimmed[idx..end], out int regNum) && regNum >= 1 && regNum <= All42Regions.Length)
+            if (end > idx && int.TryParse(trimmed.AsSpan(idx, end - idx), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int regNum) && regNum >= 1 && regNum <= All42Regions.Length)
                 return All42Regions[regNum - 1];
         }
 

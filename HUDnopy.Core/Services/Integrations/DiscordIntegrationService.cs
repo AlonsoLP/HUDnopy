@@ -134,6 +134,9 @@ public sealed partial class DiscordIntegrationService : IDisposable
 
     private async Task RunPresenceLoopAsync()
     {
+        if (!OperatingSystem.IsWindows())
+            return;
+
         try
         {
             await Task.Delay(2000, _lifetimeToken).ConfigureAwait(false);
@@ -780,7 +783,7 @@ public sealed partial class DiscordIntegrationService : IDisposable
 
     private async Task<bool> EnsureIpcConnectedAsync(CancellationToken ct)
     {
-        if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableDiscord)
+        if (!OperatingSystem.IsWindows() || Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableDiscord)
             return false;
 
         if (_ipcPipe is { IsConnected: true } && _ipcHandshaked)

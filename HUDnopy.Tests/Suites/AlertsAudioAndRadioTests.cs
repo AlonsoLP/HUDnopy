@@ -17,6 +17,7 @@ using System.Threading.Tasks;
 using HUDnopy.Localization;
 using HUDnopy.Models;
 using HUDnopy.Services;
+using NAudio.Wave;
 
 namespace HUDnopy.Tests;
 
@@ -915,6 +916,92 @@ internal static partial class Program
                 {
                     cfg.Current.AudioVoiceMuted = prevMuted;
                 }
+            }
+
+            // 5f. Block 3 audit regressions: Whisper default data path, wrapped DSP phase, GalNet multi-chunk transitions, canopy banner reset
+            using (var defaultWhisper = new WhisperSttService())
+            {
+                string expectedRoot = Path.GetFullPath(HttpClientHeaderDefaults.GetLocalDataPath("whisper"));
+                string actualModelPath = Path.GetFullPath(defaultWhisper.GetModelPath("tiny"));
+                Assert(actualModelPath.StartsWith(expectedRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase),
+                    $"WhisperSttService default model path must reside under '{expectedRoot}', got '{actualModelPath}'.");
+            }
+
+            {
+                var silence = new NAudio.Wave.SilenceProvider(NAudio.Wave.WaveFormat.CreateIeeeFloatWaveFormat(44100, 2)).ToSampleProvider();
+                var dsp = new CockpitRadioService.RadioDspSampleProvider(silence, "hifi", 1.0f, initialSquelchMs: 0);
+                dsp.TriggerStaticBurst(600);
+                float[] dspBuf = new float[2048];
+                bool allFinite = true;
+                for (int iter = 0; iter < 30; iter++)
+                {
+                    dsp.Read(dspBuf);
+                    for (int s = 0; s < dspBuf.Length; s++)
+                    {
+                        if (!float.IsFinite(dspBuf[s]))
+                        {
+                            allFinite = false;
+                            break;
+                        }
+                    }
+                    if (!allFinite)
+                        break;
+                }
+                Assert(allFinite, "RadioDspSampleProvider static burst must stay strictly finite across repeated buffers.");
+            }
+
+            using (var chunkGalnet = new GalnetService())
+            using (var chunkReader = new GalnetVoiceReaderService(chunkGalnet, null))
+            {
+                string longBody = string.Join(" ", Enumerable.Repeat("Long supercruise broadcast sentence for chunked playback testing.", 20));
+                chunkGalnet.SetArticlesForTest([new GalnetArticle("g2", "21 DEC 3312", "Long Bulletin", longBody)]);
+                chunkReader.Play(0);
+                Assert(chunkReader.CurrentSnapshot.IsPlaying, "Multi-chunk GalnetVoiceReaderService.Play(0) must enter Playing.");
+                chunkReader.TogglePause();
+                Assert(chunkReader.CurrentSnapshot.IsPaused && !chunkReader.CurrentSnapshot.IsPlaying,
+                    "Multi-chunk GalnetVoiceReaderService.TogglePause() must enter Paused.");
+                chunkReader.TogglePause();
+                Assert(chunkReader.CurrentSnapshot.IsPlaying && !chunkReader.CurrentSnapshot.IsPaused,
+                    "Multi-chunk GalnetVoiceReaderService.TogglePause() resume must return to Playing.");
+                chunkReader.Stop();
+                Assert(!chunkReader.CurrentSnapshot.IsPlaying && !chunkReader.CurrentSnapshot.IsPaused,
+                    "Multi-chunk GalnetVoiceReaderService.Stop() must leave reader idle.");
+            }
+
+            {
+                alerts.NotifyCanopyBreachProtocol(new CanopyBreachSnapshot(
+                    Active: true,
+                    LifeSupportGrade: "D",
+                    MaxOxygenSeconds: 450,
+                    RemainingSeconds: 420,
+                    RemainingDisplay: "7:00",
+                    SynthesisChargesAvailable: 2,
+                    IronCount: 4,
+                    NickelCount: 2,
+                    RepairSearchAttempted: true,
+                    NearestRepairSystem: "Sol",
+                    NearestRepairStation: "Abraham Lincoln",
+                    NearestRepairDistanceLy: 0.0,
+                    WithinSingleJump: true,
+                    GuidanceText: "Breach test"));
+                using (var loadDoc = JsonDocument.Parse("""{"event":"LoadGame","Commander":"Test"}"""))
+                    hub.Publish(new GameJournalEvent("LoadGame", DateTimeOffset.UtcNow, loadDoc.RootElement.Clone(), IsHistorical: false));
+                watcher.ApplyCapiEnrichment(s =>
+                {
+                    s.HasStatusTelemetry = true;
+                    s.RawFlags = (uint)EliteStatusFlags.InMainShip;
+                    s.RawFlags2 = (uint)EliteStatusFlags2.None;
+                });
+                watcher.InjectReplayFrame("Status", """{"timestamp":"2026-12-21T12:00:00Z","event":"Status","Flags":16777216,"Flags2":0}""");
+                watcher.ApplyCapiEnrichment(s =>
+                {
+                    s.HasStatusTelemetry = true;
+                    s.CockpitBreached = true;
+                    s.RawFlags = (uint)EliteStatusFlags.InMainShip;
+                });
+                // Clear canopy-breach check via LoadGame reset: if _canopyProtocolBannerActive had stayed true, re-trigger would be skipped
+                Assert(alerts.ActiveAlerts.Any(a => a.AlertId == "cockpit-breach"),
+                    "AlertService must re-trigger 'cockpit-breach' after LoadGame resets canopy protocol banner state.");
             }
         }
     }

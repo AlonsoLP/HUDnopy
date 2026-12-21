@@ -4,7 +4,7 @@
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
-// Description: Atomic JSON LRU encounter history for targeted CMDRs and NPCs,
+// Description: SQLite-backed encounter history for targeted CMDRs and NPCs,
 //              tracking interdictions, kills, and local user Watchlist tags.
 // -----------------------------------------------------------------------------
 
@@ -17,17 +17,21 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using HUDnopy.Models;
+using HUDnopy.Storage.Repositories;
 
 namespace HUDnopy.Services;
 
 /// <summary>
-/// Persists a bounded LRU history of encountered CMDRs and NPCs (zero native SQLite dependencies)
+/// Persists a bounded LRU history of encountered CMDRs and NPCs in SQLite WAL storage
+/// (<c>hudnopy-history.db</c>) with automatic non-destructive migration from legacy JSON,
 /// and tracks interdictions, kills, and manual Watchlist annotations.
 /// </summary>
 public sealed class TacticalEncounterService : ICommanderScopedService, IDisposable
 {
+    public const string LegacyFileName = "tactical-encounters.json";
     public const int MaxEntries = 5000;
     private const long MaxFileBytes = 2L * 1024 * 1024;
+    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private readonly GameEventHub _gameEvents;
@@ -37,6 +41,8 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
     private readonly Dictionary<string, TacticalEncounterRecord> _records = new(StringComparer.OrdinalIgnoreCase);
     private readonly Timer _saveTimer;
 
+    private CommanderHistoryDatabase? _historyDb;
+    private TacticalEncounterRepository? _repository;
     private string _storagePath;
     private string _activeTargetPilotKey = "";
     private string _lastLockedPilotKey = "";
@@ -55,7 +61,7 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
         _gameEvents = gameEvents ?? throw new ArgumentNullException(nameof(gameEvents));
         _fileWatcher = fileWatcher ?? throw new ArgumentNullException(nameof(fileWatcher));
         _storagePath = string.IsNullOrWhiteSpace(storageFilePath)
-            ? HttpClientHeaderDefaults.GetRoamingDataPath("tactical-encounters.json")
+            ? HttpClientHeaderDefaults.GetRoamingDataPath(LegacyFileName)
             : storageFilePath;
         _saveTimer = new Timer(_ => FlushPendingSave(), null, Timeout.Infinite, Timeout.Infinite);
 
@@ -71,26 +77,37 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
         if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(commanderDirectory))
             return;
 
-        string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), "tactical-encounters.json");
+        string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), LegacyFileName);
         string? currentPath;
         lock (_syncLock)
             currentPath = _storagePath;
 
-        if (string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(currentPath, targetPath, PathComparison))
             return;
 
         lock (_ioLock)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
             try { _saveTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch (ObjectDisposedException) { }
             FlushPendingSaveLocked();
 
-            bool exists = File.Exists(targetPath);
-            List<TacticalEncounterRecord>? loaded = exists ? ReadFromDiskFile(targetPath) : null;
-            string? jsonToAdopt = null;
+            var (newDb, newRepo, loaded, targetHasData) = OpenAndLoadRepository(targetPath, preferLegacyFile: false);
+            CommanderHistoryDatabase? oldDb = _historyDb;
+            _historyDb = newDb;
+            _repository = newRepo;
+
+            List<TacticalEncounterRecord>? recordsToAdopt = null;
             lock (_syncLock)
             {
-                if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(_storagePath, targetPath, PathComparison))
+                {
+                    _historyDb = oldDb;
+                    _repository = oldDb is not null ? new TacticalEncounterRepository(oldDb) : null;
+                    newDb.Dispose();
                     return;
+                }
 
                 _storagePath = targetPath;
                 _activeTargetPilotKey = "";
@@ -99,39 +116,40 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
                 _cachedRecentTop20 = null;
                 _dirty = false;
 
-                if (loaded is not null)
+                if (targetHasData)
                 {
                     AddSanitizedRecordsLocked(loaded);
                 }
-                else if (isInitialAdoption && !exists && _records.Count > 0)
+                else if (isInitialAdoption && _records.Count > 0)
                 {
-                    var snapshot = _records.Values.OrderByDescending(static r => r.LastSeenUtc).Select(static r => r.Snapshot()).ToList();
-                    jsonToAdopt = JsonSerializer.Serialize(snapshot, JsonOptions);
+                    recordsToAdopt = _records.Values.OrderByDescending(static r => r.LastSeenUtc).Select(static r => r.Snapshot()).ToList();
                 }
-                else if (!isInitialAdoption && !exists)
+                else if (!isInitialAdoption)
                 {
                     _records.Clear();
                 }
             }
 
-            if (jsonToAdopt is not null)
+            if (recordsToAdopt is not null)
             {
                 try
                 {
-                    JournalEventHelpers.AtomicWriteUtf8File(targetPath, jsonToAdopt);
+                    newRepo.ReplaceAll(recordsToAdopt);
                 }
                 catch (Exception ex)
                 {
                     AppDiagnosticsLogger.Warn("TacticalEncounters", $"Failed adopting encounter store for CMDR profile: {ex.Message}");
                 }
             }
+
+            oldDb?.Dispose();
         }
 
         PublishEncountersChanged();
     }
 
     /// <summary>
-    /// Reloads the tactical encounter store and watchlist from disk (e.g. after importing a profile bundle).
+    /// Reloads the tactical encounter store and watchlist from SQLite (or migrates a freshly imported JSON file).
     /// </summary>
     public void ReloadFromDisk()
     {
@@ -140,17 +158,20 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
 
         lock (_ioLock)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
             string targetPath;
             lock (_syncLock)
                 targetPath = _storagePath;
 
-            var loaded = ReadFromDiskFile(targetPath);
+            var loaded = EnsureRepositoryAndLoadLocked(targetPath, preferLegacyFile: true, out _);
             lock (_syncLock)
             {
                 _dirty = false;
                 _cachedRecentTop20 = null;
                 _records.Clear();
-                if (loaded is not null)
+                if (loaded.Count > 0)
                     AddSanitizedRecordsLocked(loaded);
             }
         }
@@ -526,12 +547,108 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
 
     private void LoadFromDisk()
     {
-        var list = ReadFromDiskFile(_storagePath);
-        if (list is null)
-            return;
+        lock (_ioLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
 
-        lock (_syncLock)
-            AddSanitizedRecordsLocked(list);
+            string targetPath;
+            lock (_syncLock)
+                targetPath = _storagePath;
+
+            var loaded = EnsureRepositoryAndLoadLocked(targetPath, preferLegacyFile: false, out _);
+            if (loaded.Count == 0)
+                return;
+
+            lock (_syncLock)
+                AddSanitizedRecordsLocked(loaded);
+        }
+    }
+
+    private List<TacticalEncounterRecord> EnsureRepositoryAndLoadLocked(string legacyJsonPath, bool preferLegacyFile, out bool hasData)
+    {
+        string dbPath = CommanderHistoryDatabase.ResolveDatabasePath(legacyJsonPath, LegacyFileName);
+        if (_historyDb is null || !string.Equals(_historyDb.DbPath, dbPath, PathComparison))
+        {
+            var oldDb = _historyDb;
+            var (newDb, newRepo, loaded, targetHasData) = OpenAndLoadRepository(legacyJsonPath, preferLegacyFile);
+            _historyDb = newDb;
+            _repository = newRepo;
+            oldDb?.Dispose();
+            hasData = targetHasData;
+            return loaded;
+        }
+
+        return MigrateAndLoadFromRepository(_repository!, legacyJsonPath, preferLegacyFile, out hasData);
+    }
+
+    private static (CommanderHistoryDatabase Db, TacticalEncounterRepository Repo, List<TacticalEncounterRecord> Records, bool HasData) OpenAndLoadRepository(
+        string legacyJsonPath,
+        bool preferLegacyFile)
+    {
+        string dbPath = CommanderHistoryDatabase.ResolveDatabasePath(legacyJsonPath, LegacyFileName);
+        var db = new CommanderHistoryDatabase(dbPath);
+        var repo = new TacticalEncounterRepository(db);
+        var records = MigrateAndLoadFromRepository(repo, legacyJsonPath, preferLegacyFile, out bool hasData);
+        return (db, repo, records, hasData);
+    }
+
+    private static List<TacticalEncounterRecord> MigrateAndLoadFromRepository(
+        TacticalEncounterRepository repo,
+        string legacyJsonPath,
+        bool preferLegacyFile,
+        out bool hasData)
+    {
+        bool migratedFromLegacy = false;
+        if (File.Exists(legacyJsonPath))
+        {
+            var legacyRecords = ReadFromDiskFile(legacyJsonPath);
+            if (legacyRecords is not null && (preferLegacyFile || !repo.HasAnyRows()))
+            {
+                var sanitized = legacyRecords
+                    .Where(static r => r is not null && !string.IsNullOrWhiteSpace(r.PilotName))
+                    .Take(MaxEntries)
+                    .Select(static r => new TacticalEncounterRecord
+                    {
+                        PilotName = r.PilotName.Trim(),
+                        IsCommander = r.IsCommander,
+                        LastShip = r.LastShip ?? "",
+                        LastFaction = r.LastFaction ?? "",
+                        LastSystem = r.LastSystem ?? "",
+                        TimesSeen = Math.Max(0, r.TimesSeen),
+                        InterdictionsByPilot = Math.Max(0, r.InterdictionsByPilot),
+                        KillsOfPilot = Math.Max(0, r.KillsOfPilot),
+                        WatchlistTag = NormalizeWatchlistTag(r.WatchlistTag),
+                        WatchlistNotes = r.WatchlistNotes ?? "",
+                        FirstSeenUtc = r.FirstSeenUtc,
+                        LastSeenUtc = r.LastSeenUtc
+                    })
+                    .ToList();
+                try
+                {
+                    repo.ReplaceAll(sanitized, recordLegacyMigrationFromFile: Path.GetFileName(legacyJsonPath));
+                    CommanderHistoryDatabase.BackupMigratedJsonFile(legacyJsonPath);
+                    migratedFromLegacy = true;
+                }
+                catch (Exception ex)
+                {
+                    AppDiagnosticsLogger.Warn("TacticalEncounters", $"Failed migrating legacy encounter store to SQLite: {ex.Message}");
+                }
+            }
+        }
+
+        try
+        {
+            var loaded = repo.LoadAll(MaxEntries);
+            hasData = loaded.Count > 0 || migratedFromLegacy;
+            return loaded;
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("TacticalEncounters", $"Failed loading encounter store from SQLite: {ex.Message}");
+            hasData = migratedFromLegacy;
+            return new List<TacticalEncounterRecord>();
+        }
     }
 
     private static List<TacticalEncounterRecord>? ReadFromDiskFile(string path)
@@ -567,15 +684,16 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
             FlushPendingSaveLocked();
     }
 
-    private void FlushPendingSaveLocked()
+    private void FlushPendingSaveLocked(bool allowDuringDispose = false)
     {
-        string targetPath;
+        if (!allowDuringDispose && Volatile.Read(ref _disposed) != 0)
+            return;
+
         List<TacticalEncounterRecord>? snapshot;
         lock (_syncLock)
         {
             if (!_dirty)
                 return;
-            targetPath = _storagePath;
             snapshot = _records.Values
                 .OrderByDescending(static r => r.LastSeenUtc)
                 .Select(static r => r.Snapshot())
@@ -585,8 +703,18 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
 
         try
         {
-            string json = JsonSerializer.Serialize(snapshot, JsonOptions);
-            JournalEventHelpers.AtomicWriteUtf8File(targetPath, json);
+            var repo = _repository;
+            if (repo is null)
+            {
+                string targetPath;
+                lock (_syncLock)
+                    targetPath = _storagePath;
+                string dbPath = CommanderHistoryDatabase.ResolveDatabasePath(targetPath, LegacyFileName);
+                _historyDb = new CommanderHistoryDatabase(dbPath);
+                _repository = new TacticalEncounterRepository(_historyDb);
+                repo = _repository;
+            }
+            repo.ReplaceAll(snapshot);
         }
         catch (Exception ex)
         {
@@ -634,6 +762,12 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
 
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
         try { _saveTimer.Dispose(); } catch { }
-        FlushPendingSave();
+        lock (_ioLock)
+        {
+            FlushPendingSaveLocked(allowDuringDispose: true);
+            _historyDb?.Dispose();
+            _historyDb = null;
+            _repository = null;
+        }
     }
 }

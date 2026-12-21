@@ -15,6 +15,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Abstractions;
 using HUDnopy.Models;
 using HUDnopy.Localization;
 
@@ -44,6 +45,7 @@ public partial class InputSimulatorService : IDisposable
 
     public Func<bool> IsGameDetected { get; set; } = static () => false;
     public bool IsMacroRunning => Volatile.Read(ref _macroRunningFlag) != 0;
+    internal IInputInjector? InputInjectorOverride { get; set; }
     internal Func<string, string, CancellationToken, Task<(bool Ok, string Status)>>? CommsChatDispatcherOverride { get; set; }
     public event Action<string, string>? CommandExecuted;
     public event Action<bool>? MacroRunningChanged;
@@ -207,6 +209,46 @@ public partial class InputSimulatorService : IDisposable
             lockAcquired = true;
             if (Volatile.Read(ref _disposed) != 0)
                 return (false, "Input simulator disposed.");
+
+            if (InputInjectorOverride is not null || !OperatingSystem.IsWindows())
+            {
+                IInputInjector injector = InputInjectorOverride ?? PlatformServices.InputInjector;
+                if (!injector.IsSupported)
+                    return (false, "Input injection is not supported on this platform/session.");
+
+                string openSpec = "Key_Enter";
+                var commsBind = _bindingsService.Bindings.FirstOrDefault(b =>
+                    string.Equals(b.ActionId, "QuickCommsPanel", StringComparison.OrdinalIgnoreCase));
+                if (commsBind is not null)
+                {
+                    bool primaryIsKbd = string.Equals(commsBind.PrimaryDevice, "Keyboard", StringComparison.OrdinalIgnoreCase) &&
+                                        !string.IsNullOrWhiteSpace(commsBind.PrimaryKey);
+                    bool secondaryIsKbd = string.Equals(commsBind.SecondaryDevice, "Keyboard", StringComparison.OrdinalIgnoreCase) &&
+                                          !string.IsNullOrWhiteSpace(commsBind.SecondaryKey);
+                    if (primaryIsKbd && TryResolveKeyboardCombo(commsBind.PrimaryDevice, commsBind.PrimaryKey, commsBind.PrimaryModifiers, out _, out _, out _))
+                    {
+                        openSpec = FormatRawKeySpec(commsBind.PrimaryKey, commsBind.PrimaryModifiers);
+                    }
+                    else if (secondaryIsKbd && TryResolveKeyboardCombo(commsBind.SecondaryDevice, commsBind.SecondaryKey, commsBind.SecondaryModifiers, out _, out _, out _))
+                    {
+                        openSpec = FormatRawKeySpec(commsBind.SecondaryKey, commsBind.SecondaryModifiers);
+                    }
+                }
+
+                if (!await injector.SendKeyComboAsync(openSpec, 35, effectiveCt).ConfigureAwait(false))
+                    return (false, string.Format(text["inputRejected"], "injector"));
+
+                await Task.Delay(90, effectiveCt).ConfigureAwait(false);
+                if (!await injector.SendUnicodeTextAsync(payload, effectiveCt).ConfigureAwait(false))
+                    return (false, string.Format(text["inputRejected"], "injector"));
+
+                await Task.Delay(60, effectiveCt).ConfigureAwait(false);
+                if (!await injector.SendKeyComboAsync("Key_Enter", 35, effectiveCt).ConfigureAwait(false))
+                    return (false, string.Format(text["inputRejected"], "injector"));
+
+                RaiseCommandExecuted("CommsQuickReply", payload);
+                return (true, payload);
+            }
 
             var (focused, focusMsg) = await FocusEliteDangerousWindowAsync(text, effectiveCt).ConfigureAwait(false);
             if (!focused)
@@ -373,11 +415,17 @@ public partial class InputSimulatorService : IDisposable
 
         string? failedToken = null;
         string sentComboLabel = presentation.FormattedBind;
+        string selectedMainKey = "";
+        List<string>? selectedModifiers = null;
         bool resolved = primaryIsKeyboard && TryResolveKeyboardCombo(
             binding.PrimaryDevice, binding.PrimaryKey, binding.PrimaryModifiers,
             out mainKey, out modKeys, out failedToken);
         if (resolved)
+        {
             sentComboLabel = FormatComboLabel(binding.PrimaryKey, binding.PrimaryModifiers);
+            selectedMainKey = binding.PrimaryKey;
+            selectedModifiers = binding.PrimaryModifiers;
+        }
 
         if (!resolved && secondaryIsKeyboard)
         {
@@ -386,7 +434,11 @@ public partial class InputSimulatorService : IDisposable
                 out mainKey, out modKeys, out string? secondaryFailed);
             failedToken ??= secondaryFailed;
             if (resolved)
+            {
                 sentComboLabel = FormatComboLabel(binding.SecondaryKey, binding.SecondaryModifiers);
+                selectedMainKey = binding.SecondaryKey;
+                selectedModifiers = binding.SecondaryModifiers;
+            }
         }
 
         if (!resolved)
@@ -394,6 +446,21 @@ public partial class InputSimulatorService : IDisposable
             if (failedToken is not null)
                 return (false, string.Format(text["unknownKey"], failedToken));
             return (false, string.Format(text["noKey"], presentation.DisplayName));
+        }
+
+        if (InputInjectorOverride is not null || !OperatingSystem.IsWindows())
+        {
+            IInputInjector injector = InputInjectorOverride ?? PlatformServices.InputInjector;
+            if (!injector.IsSupported)
+                return (false, "Input injection is not supported on this platform/session.");
+
+            string rawSpec = FormatRawKeySpec(selectedMainKey, selectedModifiers);
+            bool injected = await injector.SendKeyComboAsync(rawSpec, 55, ct).ConfigureAwait(false);
+            if (!injected)
+                return (false, string.Format(text["inputRejected"], "injector"));
+
+            RaiseCommandExecuted(binding.ActionId, binding.DisplayName);
+            return (true, string.Format(text["sent"], presentation.DisplayName, sentComboLabel));
         }
 
         bool focusGameWindow;
@@ -472,9 +539,42 @@ public partial class InputSimulatorService : IDisposable
     {
         static string Clean(string token) =>
             token.StartsWith("Key_", StringComparison.OrdinalIgnoreCase) ? token[4..] : token;
+        string trimmedMain = mainKey.Trim();
         if (modifiers is null || modifiers.Count == 0)
-            return Clean(mainKey);
-        return string.Join(" + ", modifiers.Where(static m => !string.IsNullOrWhiteSpace(m)).Select(Clean).Append(Clean(mainKey)));
+            return Clean(trimmedMain);
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { trimmedMain };
+        var parts = new List<string>(modifiers.Count + 1);
+        foreach (string rawMod in modifiers)
+        {
+            if (string.IsNullOrWhiteSpace(rawMod))
+                continue;
+            string mod = rawMod.Trim();
+            if (seen.Add(mod))
+                parts.Add(Clean(mod));
+        }
+        parts.Add(Clean(trimmedMain));
+        return string.Join(" + ", parts);
+    }
+
+    private static string FormatRawKeySpec(string mainKey, List<string>? modifiers)
+    {
+        string trimmedMain = mainKey.Trim();
+        if (modifiers is null || modifiers.Count == 0)
+            return trimmedMain;
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { trimmedMain };
+        var parts = new List<string>(modifiers.Count + 1);
+        foreach (string rawMod in modifiers)
+        {
+            if (string.IsNullOrWhiteSpace(rawMod))
+                continue;
+            string mod = rawMod.Trim();
+            if (seen.Add(mod))
+                parts.Add(mod);
+        }
+        parts.Add(trimmedMain);
+        return string.Join("+", parts);
     }
 
     private async Task<(bool Success, string Message)> ExecuteMacroAsync(
@@ -883,6 +983,9 @@ public partial class InputSimulatorService : IDisposable
                     }
                 }
             }
+
+            if (processMatch != 0)
+                break;
         }
 
         Volatile.Write(ref _cachedWindowHandle, processMatch);
@@ -1073,7 +1176,7 @@ public partial class InputSimulatorService : IDisposable
             case "f23": spec = new KeySpec(0x86, 0x6E, false); return true;
             case "f24": spec = new KeySpec(0x87, 0x76, false); return true;
             default:
-                if (clean.Length == 1)
+                if (clean.Length == 1 && OperatingSystem.IsWindows())
                 {
                     IntPtr hkl = GetKeyboardLayout(0);
                     short vkAndShift = VkKeyScanEx((ushort)clean[0], hkl);

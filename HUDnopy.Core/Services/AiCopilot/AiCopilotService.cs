@@ -575,6 +575,7 @@ public sealed partial class AiCopilotService : IDisposable
                 var snapState = _fileWatcher.State;
                 var privacySnap = StreamerPrivacy?.GetSettingsSnapshot();
                 bool hideLocDesktop = privacySnap is { } ps1 && StreamerPrivacyService.ShouldRedact(ps1, "desktop") && ps1.HideLocation;
+                bool hideCarrierDesktop = privacySnap is { } ps3 && StreamerPrivacyService.ShouldRedact(ps3, "desktop") && ps3.HideCarrier;
                 bool hideLocTts = privacySnap is { } ps2 && StreamerPrivacyService.ShouldRedact(ps2, "tts") && ps2.HideLocation;
                 var ops = OperationsTranslations.ForLanguage(cfg.InterfaceLanguage);
                 var notes = new List<string>();
@@ -586,7 +587,7 @@ public sealed partial class AiCopilotService : IDisposable
                     if (!string.IsNullOrWhiteSpace(sysNote))
                         notes.Add(string.Format(ops["covasArrivalNote"], sysNote));
                 }
-                if (snapState.Carrier is { } fc && string.Equals(fc.System, sys, StringComparison.OrdinalIgnoreCase))
+                if (!hideCarrierDesktop && snapState.Carrier is { } fc && string.Equals(fc.System, sys, StringComparison.OrdinalIgnoreCase))
                     notes.Add(string.Format(ops["covasArrivalCarrier"], fc.Name));
                 if (gameEvent.Data.TryGetProperty("SystemSecurity_Localised", out var secP) && secP.ValueKind == JsonValueKind.String)
                 {
@@ -1653,9 +1654,23 @@ public sealed partial class AiCopilotService : IDisposable
             ("user", $"Compose a Commander's Logbook entry from these verified milestones:\n{milestonesContext}")
         };
 
+        RequestScope reqScope;
         try
         {
-            await _askLock.WaitAsync(ct).ConfigureAwait(false);
+            reqScope = CreateRequestScope(cancelPrevious: false);
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, "", "Cancelled.");
+        }
+
+        using var scopeGuard = reqScope;
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, reqScope.Token);
+        var effectiveCt = linkedCts.Token;
+
+        try
+        {
+            await _askLock.WaitAsync(effectiveCt).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -1666,7 +1681,7 @@ public sealed partial class AiCopilotService : IDisposable
         {
             RecordLlmTurn();
             var nullSpeaker = new SentenceStreamSpeaker(_speechService, cfg.InterfaceLanguage, speakEnabled: false, onTextChunk: null);
-            var (ok, rawReply) = await _providerClient.SendTextRequestAsync(cfg, systemPrompt, messages, thinkingBudget: 0, nullSpeaker, ct).ConfigureAwait(false);
+            var (ok, rawReply) = await _providerClient.SendTextRequestAsync(cfg, systemPrompt, messages, thinkingBudget: 0, nullSpeaker, effectiveCt).ConfigureAwait(false);
             if (!ok || string.IsNullOrWhiteSpace(rawReply))
                 return (false, "", string.IsNullOrWhiteSpace(rawReply) ? "Empty AI response." : rawReply);
 

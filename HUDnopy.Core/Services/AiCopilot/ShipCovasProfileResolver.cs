@@ -87,11 +87,11 @@ public static class ShipCovasProfileResolver
                 !item.Contains("seismic", StringComparison.OrdinalIgnoreCase))
                 weapons++;
 
-            if (item.Contains("hullreinforcement", StringComparison.Ordinal) ||
-                item.Contains("modulereinforcement", StringComparison.Ordinal) ||
-                item.Contains("shieldcellbank", StringComparison.Ordinal) ||
-                item.Contains("fsdinterdictor", StringComparison.Ordinal) ||
-                item.Contains("guardianhullreinforcement", StringComparison.Ordinal))
+            if (item.Contains("hullreinforcement", StringComparison.OrdinalIgnoreCase) ||
+                item.Contains("modulereinforcement", StringComparison.OrdinalIgnoreCase) ||
+                item.Contains("shieldcellbank", StringComparison.OrdinalIgnoreCase) ||
+                item.Contains("fsdinterdictor", StringComparison.OrdinalIgnoreCase) ||
+                item.Contains("guardianhullreinforcement", StringComparison.OrdinalIgnoreCase))
                 combatInternals++;
         }
 

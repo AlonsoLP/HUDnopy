@@ -30,6 +30,7 @@ public static partial class ModuleDisplayCatalog
     private static partial Regex ArmourRegex();
 
     private static readonly ConcurrentDictionary<(string RawItem, string Lang), string> FormatCache = new();
+    private static int _formatCacheCount;
 
     private static readonly (string Key, string En, string Es, string Fr, string De, string Ru, string Pt)[] Catalog =
     [
@@ -141,8 +142,11 @@ public static partial class ModuleDisplayCatalog
             return cached;
 
         string computed = FormatCore(trimmed, lang);
-        if (FormatCache.Count >= 1024)
+        if (System.Threading.Interlocked.Increment(ref _formatCacheCount) >= 1024)
+        {
             FormatCache.Clear();
+            System.Threading.Interlocked.Exchange(ref _formatCacheCount, 0);
+        }
         FormatCache.TryAdd(cacheKey, computed);
         return computed;
     }
@@ -172,7 +176,7 @@ public static partial class ModuleDisplayCatalog
 
         string rating = "";
         var classMatch = ClassRegex().Match(lower);
-        if (classMatch.Success && int.TryParse(classMatch.Groups[1].Value, out int cls))
+        if (classMatch.Success && int.TryParse(classMatch.Groups[1].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int cls))
         {
             rating = cls switch
             {

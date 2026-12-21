@@ -103,7 +103,7 @@ public sealed partial class WhisperSttService : IDisposable
     public WhisperSttService(string? customRootDir = null)
     {
         _rootDir = string.IsNullOrWhiteSpace(customRootDir)
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HUDnopy", "whisper")
+            ? HttpClientHeaderDefaults.GetLocalDataPath("whisper")
             : customRootDir;
         _http = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromMinutes(5), allowAutoRedirect: false);
         _localHttp = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false }, disposeHandler: true)
@@ -298,6 +298,9 @@ public sealed partial class WhisperSttService : IDisposable
 
             if (!IsEngineInstalled())
             {
+                if (!OperatingSystem.IsWindows())
+                    return (false, "Automatic Whisper.cpp binary download is currently supported on Windows only.");
+
                 progress?.Report("Resolving latest Whisper.cpp Windows x64 release...");
                 IReadOnlyList<(string Url, string? Sha256)> candidates = await ResolveWhisperZipUrlsAsync(opCt).ConfigureAwait(false);
                 progress?.Report("Downloading Whisper.cpp portable engine...");

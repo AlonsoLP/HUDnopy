@@ -1615,6 +1615,10 @@ public partial class MainWindow : Window
             sv.TxtHardwareUdpHost.Text = cfg.HardwareUdpHost ?? "127.0.0.1";
             sv.TxtHardwareUdpPort.Text = cfg.HardwareUdpPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
             sv.TxtHardwareApiEndpoint.Text = $"https://127.0.0.1:{cfg.WebServerPort}/api/hardware/state  |  /ws/hardware";
+            sv.ChkEnableMcpServer.IsChecked = cfg.EnableMcpServer;
+            sv.ChkEnableMcpWriteTools.IsChecked = cfg.EnableMcpWriteTools;
+            sv.ChkEnableMcpWriteTools.IsEnabled = cfg.EnableMcpServer;
+            sv.TxtMcpEndpoint.Text = $"https://127.0.0.1:{cfg.WebServerPort}/mcp";
             RefreshFlightRecorderUi();
             RefreshDeclarativePluginsUi();
             RefreshHardwareStatusUi(GetDesktopSanitizedState(), force: true);

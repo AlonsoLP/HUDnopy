@@ -1,5 +1,8 @@
 <Solution>
   <Project Path="HUDnopy.Core/HUDnopy.Core.csproj" />
+  <Project Path="HUDnopy.Platform.Windows/HUDnopy.Platform.Windows.csproj" />
+  <Project Path="HUDnopy.Platform.Linux/HUDnopy.Platform.Linux.csproj" />
+  <Project Path="HUDnopy.Headless/HUDnopy.Headless.csproj" />
   <Project Path="HUDnopy.Desktop/HUDnopy.Desktop.csproj" />
   <Project Path="HUDnopy.Tests/HUDnopy.Tests.csproj" />
 </Solution>

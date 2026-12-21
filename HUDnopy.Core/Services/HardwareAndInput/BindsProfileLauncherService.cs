@@ -577,12 +577,12 @@ public sealed class BindsProfileLauncherService : IDisposable
             var psi = new ProcessStartInfo
             {
                 FileName = target.Target,
-                UseShellExecute = true
+                UseShellExecute = target.IsUri || OperatingSystem.IsWindows()
             };
             if (!target.IsUri)
                 psi.WorkingDirectory = Path.GetDirectoryName(target.Target) ?? "";
 
-            Process.Start(psi);
+            using var _ = Process.Start(psi);
             string msg = $"Launched Elite Dangerous ({target.Mode}).";
             var snap = RefreshSnapshotLockedWithStatus(msg);
             if (snap is not null)
@@ -605,22 +605,25 @@ public sealed class BindsProfileLauncherService : IDisposable
                 return customCheck;
         }
 
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        string programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
-
-        string[] candidates =
+        if (OperatingSystem.IsWindows())
         {
-            Path.Combine(localAppData, "Frontier_Developments", "Products", "elite-dangerous-odyssey-64", "EDLaunch.exe"),
-            Path.Combine(localAppData, "Frontier_Developments", "EDLaunch.exe"),
-            Path.Combine(programFilesX86, "Frontier", "EDLaunch", "EDLaunch.exe"),
-            Path.Combine(programFiles, "Frontier", "EDLaunch", "EDLaunch.exe")
-        };
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
 
-        foreach (string candidate in candidates)
-        {
-            if (File.Exists(candidate))
-                return new GameLaunchTargetResult(true, "frontier", Path.GetFullPath(candidate), false, "");
+            string[] candidates =
+            [
+                !string.IsNullOrWhiteSpace(localAppData) ? Path.Combine(localAppData, "Frontier_Developments", "Products", "elite-dangerous-odyssey-64", "EDLaunch.exe") : "",
+                !string.IsNullOrWhiteSpace(localAppData) ? Path.Combine(localAppData, "Frontier_Developments", "EDLaunch.exe") : "",
+                !string.IsNullOrWhiteSpace(programFilesX86) ? Path.Combine(programFilesX86, "Frontier", "EDLaunch", "EDLaunch.exe") : "",
+                !string.IsNullOrWhiteSpace(programFiles) ? Path.Combine(programFiles, "Frontier", "EDLaunch", "EDLaunch.exe") : ""
+            ];
+
+            foreach (string candidate in candidates)
+            {
+                if (!string.IsNullOrEmpty(candidate) && File.Exists(candidate))
+                    return new GameLaunchTargetResult(true, "frontier", Path.GetFullPath(candidate), false, "");
+            }
         }
 
         return new GameLaunchTargetResult(
@@ -653,7 +656,7 @@ public sealed class BindsProfileLauncherService : IDisposable
         if (full.StartsWith(@"\\", StringComparison.Ordinal) || clean.StartsWith("//", StringComparison.Ordinal))
             return new GameLaunchTargetResult(false, mode, "", false, "Custom launcher must be a local absolute .exe path.");
 
-        if (!string.Equals(Path.GetExtension(full), ".exe", StringComparison.OrdinalIgnoreCase))
+        if (OperatingSystem.IsWindows() && !string.Equals(Path.GetExtension(full), ".exe", StringComparison.OrdinalIgnoreCase))
             return new GameLaunchTargetResult(false, mode, "", false, "Custom launcher must point to an .exe executable.");
 
         if (!File.Exists(full))
@@ -672,13 +675,15 @@ public sealed class BindsProfileLauncherService : IDisposable
         }
 
         string fullFolder = Path.GetFullPath(clean);
-        if (_watcher is not null && string.Equals(_watchedFolder, fullFolder, StringComparison.OrdinalIgnoreCase))
+        var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (_watcher is not null && string.Equals(_watchedFolder, fullFolder, pathComparison))
             return;
 
         DisposeWatcherLocked();
+        FileSystemWatcher? watcher = null;
         try
         {
-            var watcher = new FileSystemWatcher(fullFolder)
+            watcher = new FileSystemWatcher(fullFolder)
             {
                 IncludeSubdirectories = false,
                 NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size
@@ -694,6 +699,10 @@ public sealed class BindsProfileLauncherService : IDisposable
         }
         catch (Exception ex)
         {
+            if (!ReferenceEquals(_watcher, watcher))
+            {
+                try { watcher?.Dispose(); } catch { }
+            }
             AppDiagnosticsLogger.Warn("BindsVault", $"Could not watch '{fullFolder}': {ex.Message}");
             DisposeWatcherLocked();
         }

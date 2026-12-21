@@ -21,6 +21,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Abstractions;
 using HUDnopy.Models;
 using static HUDnopy.Services.JsonElementExtensions;
 
@@ -348,8 +349,9 @@ public sealed class FrontierCapiService : IDisposable
                     if (Volatile.Read(ref _disposed) != 0 || Interlocked.Read(ref _authEpoch) != authEpochAtStart)
                         return (false, "Sesión desconectada durante la autenticación.");
 
+                    string encLabel = OperatingSystem.IsWindows() ? "DPAPI" : "AES-256-GCM";
                     string authStatus = persistedToDisk
-                        ? "Conectado con Frontier cAPI (tokens cifrados con DPAPI)."
+                        ? $"Conectado con Frontier cAPI (tokens cifrados con {encLabel})."
                         : "Conectado con Frontier cAPI (aviso: no se pudieron guardar los tokens en disco; solo activos en esta sesión).";
                     UpdateStatus(authStatus);
                 }
@@ -1591,8 +1593,24 @@ public sealed class FrontierCapiService : IDisposable
             byte[] plain = JsonSerializer.SerializeToUtf8Bytes(tokens);
             try
             {
-                byte[] encrypted = ProtectedData.Protect(plain, optionalEntropy: null, DataProtectionScope.CurrentUser);
-                File.WriteAllBytes(tempPath, encrypted);
+                byte[] encrypted = PlatformServices.SecretProtector.Protect(plain);
+                if (OperatingSystem.IsWindows())
+                {
+                    File.WriteAllBytes(tempPath, encrypted);
+                }
+                else
+                {
+                    var fsOptions = new FileStreamOptions
+                    {
+                        Mode = FileMode.CreateNew,
+                        Access = FileAccess.Write,
+                        Share = FileShare.None,
+                        UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+                    };
+                    using var fs = new FileStream(tempPath, fsOptions);
+                    fs.Write(encrypted);
+                    fs.Flush(flushToDisk: true);
+                }
                 if (Volatile.Read(ref _disposed) != 0 || Interlocked.Read(ref _authEpoch) != expectedEpoch)
                     return false;
                 File.Move(tempPath, _tokenFilePath, overwrite: true);
@@ -1625,7 +1643,7 @@ public sealed class FrontierCapiService : IDisposable
                     return;
                 }
                 byte[] encrypted = File.ReadAllBytes(_tokenFilePath);
-                byte[] plain = ProtectedData.Unprotect(encrypted, optionalEntropy: null, DataProtectionScope.CurrentUser);
+                byte[] plain = PlatformServices.SecretProtector.Unprotect(encrypted);
                 try
                 {
                     _tokens = JsonSerializer.Deserialize<CapiTokenStore>(plain);

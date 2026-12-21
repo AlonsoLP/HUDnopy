@@ -78,7 +78,8 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
         string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), FileName);
         string currentPath;
         lock (_syncLock) currentPath = _storagePath;
-        if (string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
+        StringComparison pathCmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (string.Equals(currentPath, targetPath, pathCmp))
             return;
 
         string? jsonToAdopt = null;
@@ -88,7 +89,7 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
             var loaded = targetExists ? ReadFromDiskLocked(targetPath) : null;
             lock (_syncLock)
             {
-                if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(_storagePath, targetPath, pathCmp))
                     return;
 
                 _storagePath = targetPath;

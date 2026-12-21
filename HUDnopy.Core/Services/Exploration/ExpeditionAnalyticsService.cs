@@ -20,6 +20,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using HUDnopy.Models;
+using HUDnopy.Storage.Indexing;
 
 namespace HUDnopy.Services;
 
@@ -70,10 +71,72 @@ public sealed record ExpeditionStatsSnapshot(
 public static class ExpeditionAnalyticsService
 {
     private const int MaxCachedFiles = 512;
+    private static readonly StringComparer PathComparer =
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+    private static readonly StringComparison PathComparison =
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
     private sealed record CachedFileStatsEntry(long Length, long LastWriteUtcTicks, FileStats Stats);
-    private static readonly ConcurrentDictionary<string, CachedFileStatsEntry> FileStatsCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, CachedFileStatsEntry> FileStatsCache = new(PathComparer);
     private static int _fileStatsTrimming;
     private static int _trophyTrimming;
+    private static readonly Lock DefaultIndexStoreLock = new();
+    private static JournalIndexStore? _defaultIndexStore;
+    private static string? _defaultIndexStorePath;
+
+    /// <summary>Gets telemetry stats from the most recent incremental journal indexing run.</summary>
+    internal static JournalIndexRunStats? LastIndexRunStats { get; private set; }
+
+    /// <summary>Clears in-memory file and trophy caches (for tests verifying SQLite persistence).</summary>
+    internal static void ClearInMemoryCachesForTests()
+    {
+        FileStatsCache.Clear();
+        TrophyFileCache.Clear();
+        LastIndexRunStats = null;
+    }
+
+    /// <summary>Disposes the default SQLite index store and releases pooled file locks.</summary>
+    internal static void DisposeDefaultIndexStore()
+    {
+        lock (DefaultIndexStoreLock)
+        {
+            _defaultIndexStore?.Dispose();
+            _defaultIndexStore = null;
+            _defaultIndexStorePath = null;
+        }
+    }
+
+    /// <summary>Disposes the default SQLite index store so test temp directories can be removed cleanly.</summary>
+    internal static void DisposeDefaultIndexStoreForTests() => DisposeDefaultIndexStore();
+
+    private static JournalIndexStore? ResolveIndexStore(JournalIndexStore? overrideStore)
+    {
+        if (overrideStore is not null)
+            return overrideStore;
+
+        string targetPath = Path.Combine(HttpClientHeaderDefaults.GetLocalDataPath("Storage"), JournalIndexStore.DatabaseFileName);
+        lock (DefaultIndexStoreLock)
+        {
+            if (_defaultIndexStore is not null &&
+                !_defaultIndexStore.IsDisposed &&
+                string.Equals(_defaultIndexStorePath, targetPath, PathComparison))
+            {
+                return _defaultIndexStore;
+            }
+            try
+            {
+                var old = _defaultIndexStore;
+                _defaultIndexStore = new JournalIndexStore(targetPath);
+                _defaultIndexStorePath = targetPath;
+                old?.Dispose();
+                return _defaultIndexStore;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                AppDiagnosticsLogger.Warn("ExpeditionAnalytics", $"SQLite journal index unavailable, falling back to RAM cache: {ex.Message}");
+                return null;
+            }
+        }
+    }
 
     // SIMD-accelerated pre-filter to skip ~85% of irrelevant Journal lines without allocating a JsonDocument
     private static readonly SearchValues<string> TrackedEventMarkers = SearchValues.Create(
@@ -89,13 +152,15 @@ public static class ExpeditionAnalyticsService
         StringComparison.Ordinal);
 
     /// <summary>
-    /// Parses up to <paramref name="maxFiles"/> recent Journal.*.log files in <paramref name="journalFolder"/>.
+    /// Parses up to <paramref name="maxFiles"/> recent Journal.*.log files in <paramref name="journalFolder"/>,
+    /// reusing cached rows from <see cref="JournalIndexStore"/> for unchanged files across restarts.
     /// </summary>
     public static Task<ExpeditionStatsSnapshot> AnalyzeFolderAsync(
         string journalFolder,
         int maxFiles = 100,
         CancellationToken ct = default,
-        string? commanderFidFilter = null)
+        string? commanderFidFilter = null,
+        JournalIndexStore? indexStore = null)
     {
         return Task.Run(() =>
         {
@@ -119,8 +184,20 @@ public static class ExpeditionAnalyticsService
                 return new ExpeditionStatsSnapshot(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, null, null);
             }
 
+            JournalIndexStore? store = ResolveIndexStore(indexStore);
+            var sourceKeys = files.Select(GetSourceKey).ToList();
+            Dictionary<string, IndexedJournalFileRecord> sqliteRows = [];
+            if (store is not null && sourceKeys.Count > 0)
+            {
+                try { sqliteRows = store.TryGetEntries(sourceKeys); }
+                catch (Exception ex) { AppDiagnosticsLogger.Warn("ExpeditionAnalytics", $"SQLite journal index read failed: {ex.Message}"); }
+            }
+
             var partials = new ConcurrentBag<FileStats>();
+            var toUpsert = new ConcurrentBag<IndexedJournalFileRecord>();
             int scannedFiles = 0;
+            int cacheHits = 0;
+            int reindexedFiles = 0;
             var parallelOptions = new ParallelOptions
             {
                 MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8),
@@ -130,7 +207,7 @@ public static class ExpeditionAnalyticsService
             Parallel.ForEach(files, parallelOptions, entry =>
             {
                 ct.ThrowIfCancellationRequested();
-                string fullPath = entry.IsArchived ? $"{entry.ArchiveZipPath}|{entry.ArchiveEntryName}" : (entry.DiskPath ?? entry.FileName);
+                string fullPath = GetSourceKey(entry);
                 long len = entry.Length;
                 long mtimeTicks = entry.LastWriteUtc.UtcTicks;
 
@@ -140,6 +217,33 @@ public static class ExpeditionAnalyticsService
                 {
                     partials.Add(cached.Stats);
                     Interlocked.Increment(ref scannedFiles);
+                    Interlocked.Increment(ref cacheHits);
+                    return;
+                }
+
+                if (sqliteRows.TryGetValue(fullPath, out var sqlRow) &&
+                    sqlRow.HasExpeditionData &&
+                    sqlRow.FileLength == len &&
+                    sqlRow.LastWriteUtcTicks == mtimeTicks)
+                {
+                    var hydrated = new FileStats
+                    {
+                        Jumps = sqlRow.Jumps,
+                        TotalLy = sqlRow.TotalLy,
+                        Missions = sqlRow.MissionsCompleted,
+                        Earnings = sqlRow.BountiesAndSales,
+                        Organics = sqlRow.OrganicsCount,
+                        Earliest = sqlRow.EarliestUtcTicks.HasValue ? new DateTimeOffset(sqlRow.EarliestUtcTicks.Value, TimeSpan.Zero) : null,
+                        Latest = sqlRow.LatestUtcTicks.HasValue ? new DateTimeOffset(sqlRow.LatestUtcTicks.Value, TimeSpan.Zero) : null
+                    };
+                    hydrated.Systems.UnionWith(JournalIndexStore.DeserializeStringSet(sqlRow.UniqueSystemsJson));
+                    hydrated.ElwBodies.UnionWith(JournalIndexStore.DeserializeStringSet(sqlRow.ElwBodiesJson));
+                    hydrated.WwBodies.UnionWith(JournalIndexStore.DeserializeStringSet(sqlRow.WwBodiesJson));
+                    hydrated.AwBodies.UnionWith(JournalIndexStore.DeserializeStringSet(sqlRow.AwBodiesJson));
+                    FileStatsCache[fullPath] = new CachedFileStatsEntry(len, mtimeTicks, hydrated);
+                    partials.Add(hydrated);
+                    Interlocked.Increment(ref scannedFiles);
+                    Interlocked.Increment(ref cacheHits);
                     return;
                 }
 
@@ -312,8 +416,54 @@ public static class ExpeditionAnalyticsService
                 {
                     partials.Add(local);
                     Interlocked.Increment(ref scannedFiles);
+                    Interlocked.Increment(ref reindexedFiles);
+                    if (store is not null)
+                    {
+                        sqliteRows.TryGetValue(fullPath, out var prevRow);
+                        bool keepTrophy = prevRow is { HasTrophyData: true } && prevRow.FileLength == len && prevRow.LastWriteUtcTicks == mtimeTicks;
+                        toUpsert.Add(new IndexedJournalFileRecord(
+                            SourceKey: fullPath,
+                            FileName: entry.FileName,
+                            CommanderFid: commanderFidFilter ?? prevRow?.CommanderFid ?? "",
+                            FileLength: len,
+                            LastWriteUtcTicks: mtimeTicks,
+                            EarliestUtcTicks: local.Earliest?.UtcTicks,
+                            LatestUtcTicks: local.Latest?.UtcTicks,
+                            Jumps: local.Jumps,
+                            TotalLy: local.TotalLy,
+                            MissionsCompleted: local.Missions,
+                            BountiesAndSales: local.Earnings,
+                            OrganicsCount: local.Organics,
+                            ElwBodiesJson: JournalIndexStore.SerializeStringSet(local.ElwBodies),
+                            WwBodiesJson: JournalIndexStore.SerializeStringSet(local.WwBodies),
+                            AwBodiesJson: JournalIndexStore.SerializeStringSet(local.AwBodies),
+                            UniqueSystemsJson: JournalIndexStore.SerializeStringSet(local.Systems),
+                            MaxJumpLy: keepTrophy ? prevRow!.MaxJumpLy : 0.0,
+                            MaxJumpSystem: keepTrophy ? prevRow!.MaxJumpSystem : "",
+                            MaxGravityG: keepTrophy ? prevRow!.MaxGravityG : 0.0,
+                            MaxGravityBody: keepTrophy ? prevRow!.MaxGravityBody : "",
+                            MaxSinglePayout: keepTrophy ? prevRow!.MaxSinglePayout : 0L,
+                            MaxPayoutLabel: keepTrophy ? prevRow!.MaxPayoutLabel : "",
+                            FarthestSolLy: keepTrophy ? prevRow!.FarthestSolLy : 0.0,
+                            FarthestSolSystem: keepTrophy ? prevRow!.FarthestSolSystem : "",
+                            SystemVisitsJson: keepTrophy ? prevRow!.SystemVisitsJson : "{}",
+                            HeatmapCellsJson: keepTrophy ? prevRow!.HeatmapCellsJson : "{}",
+                            HasTrophyData: keepTrophy,
+                            HasExpeditionData: true));
+                    }
                 }
             });
+
+            if (store is not null && !toUpsert.IsEmpty)
+            {
+                try { store.UpsertEntries(toUpsert.ToList()); }
+                catch (Exception ex) { AppDiagnosticsLogger.Warn("ExpeditionAnalytics", $"SQLite journal index write failed: {ex.Message}"); }
+            }
+            LastIndexRunStats = new JournalIndexRunStats(
+                files.Count,
+                cacheHits,
+                reindexedFiles,
+                store?.GetStats().DbBytes ?? 0);
 
             int jumps = 0;
             double totalLy = 0;
@@ -618,6 +768,42 @@ public static class ExpeditionAnalyticsService
         }, ct);
     }
 
+    private static string GetSourceKey(JournalSourceEntry entry) =>
+        entry.IsArchived ? $"{entry.ArchiveZipPath}|{entry.ArchiveEntryName}" : (entry.DiskPath ?? entry.FileName);
+
+    private static TrophyFileData HydrateTrophyFileData(IndexedJournalFileRecord row)
+    {
+        var data = new TrophyFileData
+        {
+            FarthestLy = row.FarthestSolLy,
+            FarthestSystem = row.FarthestSolSystem,
+            LongestJumpLy = row.MaxJumpLy,
+            LongestJumpSystem = row.MaxJumpSystem,
+            BestPayout = row.MaxSinglePayout,
+            BestPayoutSource = row.MaxPayoutLabel
+        };
+        var visits = JournalIndexStore.DeserializeIntMap(row.SystemVisitsJson, StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in visits)
+            data.SystemVisits[kv.Key] = kv.Value;
+
+        var heat = JournalIndexStore.DeserializeIntMap(row.HeatmapCellsJson, StringComparer.Ordinal);
+        foreach (var kv in heat)
+        {
+            int comma = kv.Key.IndexOf(',');
+            if (comma > 0 &&
+                int.TryParse(kv.Key.AsSpan(0, comma), NumberStyles.Integer, CultureInfo.InvariantCulture, out int gx) &&
+                int.TryParse(kv.Key.AsSpan(comma + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int gz))
+            {
+                data.Heatmap[(gx, gz)] = kv.Value;
+            }
+        }
+
+        if (row.MaxGravityG > 0 && !string.IsNullOrWhiteSpace(row.MaxGravityBody))
+            data.Touchdowns.Add((row.MaxGravityBody, row.MaxGravityG, null));
+        data.CoordSystems.UnionWith(JournalIndexStore.DeserializeStringSet(row.UniqueSystemsJson));
+        return data;
+    }
+
     private sealed class TrophyFileData
     {
         public HashSet<string> CoordSystems = new(StringComparer.OrdinalIgnoreCase);
@@ -637,7 +823,7 @@ public static class ExpeditionAnalyticsService
     }
 
     private sealed record CachedTrophyEntry(long Length, long LastWriteUtcTicks, TrophyFileData Data);
-    private static readonly ConcurrentDictionary<string, CachedTrophyEntry> TrophyFileCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, CachedTrophyEntry> TrophyFileCache = new(PathComparer);
 
     private static readonly SearchValues<string> TrophyMarkers = SearchValues.Create(
         [
@@ -649,13 +835,14 @@ public static class ExpeditionAnalyticsService
 
     /// <summary>
     /// Scans historical Journal files to compute personal Trophy Room records and a compact
-    /// 1,000 × 1,000 Ly 2D Milky Way heatmap grid.
+    /// 1,000 × 1,000 Ly 2D Milky Way heatmap grid, reusing cached rows from <see cref="JournalIndexStore"/>.
     /// </summary>
     public static Task<CareerTrophyAndHeatmapSnapshot> AnalyzeTrophiesAndHeatmapAsync(
         string journalFolder,
         int maxFiles = 300,
         CancellationToken ct = default,
-        string? commanderFidFilter = null)
+        string? commanderFidFilter = null,
+        JournalIndexStore? indexStore = null)
     {
         return Task.Run(() =>
         {
@@ -682,8 +869,20 @@ public static class ExpeditionAnalyticsService
             if (files.Count == 0)
                 return CareerTrophyAndHeatmapSnapshot.Empty;
 
+            JournalIndexStore? store = ResolveIndexStore(indexStore);
+            var sourceKeys = files.Select(GetSourceKey).ToList();
+            Dictionary<string, IndexedJournalFileRecord> sqliteRows = [];
+            if (store is not null && sourceKeys.Count > 0)
+            {
+                try { sqliteRows = store.TryGetEntries(sourceKeys); }
+                catch (Exception ex) { AppDiagnosticsLogger.Warn("ExpeditionAnalytics", $"SQLite trophy index read failed: {ex.Message}"); }
+            }
+
             var partials = new ConcurrentBag<TrophyFileData>();
+            var reindexedForStore = new ConcurrentBag<(JournalSourceEntry Entry, string FullPath, long Length, long MtimeTicks, TrophyFileData Local)>();
             int scannedFiles = 0;
+            int cacheHits = 0;
+            int reindexedFiles = 0;
             var parallelOptions = new ParallelOptions
             {
                 MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8),
@@ -693,7 +892,7 @@ public static class ExpeditionAnalyticsService
             Parallel.ForEach(files, parallelOptions, entry =>
             {
                 ct.ThrowIfCancellationRequested();
-                string fullPath = entry.IsArchived ? $"{entry.ArchiveZipPath}|{entry.ArchiveEntryName}" : (entry.DiskPath ?? entry.FileName);
+                string fullPath = GetSourceKey(entry);
                 long len = entry.Length;
                 long mtimeTicks = entry.LastWriteUtc.UtcTicks;
 
@@ -703,6 +902,20 @@ public static class ExpeditionAnalyticsService
                 {
                     partials.Add(cached.Data);
                     Interlocked.Increment(ref scannedFiles);
+                    Interlocked.Increment(ref cacheHits);
+                    return;
+                }
+
+                if (sqliteRows.TryGetValue(fullPath, out var sqlRow) &&
+                    sqlRow.HasTrophyData &&
+                    sqlRow.FileLength == len &&
+                    sqlRow.LastWriteUtcTicks == mtimeTicks)
+                {
+                    var hydrated = HydrateTrophyFileData(sqlRow);
+                    TrophyFileCache[fullPath] = new CachedTrophyEntry(len, mtimeTicks, hydrated);
+                    partials.Add(hydrated);
+                    Interlocked.Increment(ref scannedFiles);
+                    Interlocked.Increment(ref cacheHits);
                     return;
                 }
 
@@ -867,6 +1080,11 @@ public static class ExpeditionAnalyticsService
                         TrophyFileCache[fullPath] = new CachedTrophyEntry(len, mtimeTicks, local);
                         partials.Add(local);
                         Interlocked.Increment(ref scannedFiles);
+                        Interlocked.Increment(ref reindexedFiles);
+                        if (store is not null)
+                        {
+                            reindexedForStore.Add((entry, fullPath, len, mtimeTicks, local));
+                        }
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -924,6 +1142,75 @@ public static class ExpeditionAnalyticsService
                     longestJumpTs = p.LongestJumpTs;
                 }
             }
+
+            if (store is not null && !reindexedForStore.IsEmpty)
+            {
+                var toUpsert = new List<IndexedJournalFileRecord>(reindexedForStore.Count);
+                foreach (var item in reindexedForStore)
+                {
+                    var local = item.Local;
+                    double maxTdG = 0;
+                    string maxTdBody = "";
+                    foreach (var td in local.Touchdowns)
+                    {
+                        double g = td.GravityFallbackG
+                            ?? (local.ScanGravitiesG.TryGetValue(td.Body, out double lsg)
+                                ? lsg
+                                : (globalScanGravities.TryGetValue(td.Body, out double gsg) ? gsg : 0));
+                        if (g > maxTdG)
+                        {
+                            maxTdG = g;
+                            maxTdBody = td.Body;
+                        }
+                    }
+
+                    var heatJsonMap = new Dictionary<string, int>(local.Heatmap.Count, StringComparer.Ordinal);
+                    foreach (var kv in local.Heatmap)
+                        heatJsonMap[$"{kv.Key.X.ToString(CultureInfo.InvariantCulture)},{kv.Key.Z.ToString(CultureInfo.InvariantCulture)}"] = kv.Value;
+
+                    sqliteRows.TryGetValue(item.FullPath, out var prevRow);
+                    bool keepExp = prevRow is { HasExpeditionData: true } &&
+                                   prevRow.FileLength == item.Length &&
+                                   prevRow.LastWriteUtcTicks == item.MtimeTicks;
+                    toUpsert.Add(new IndexedJournalFileRecord(
+                        SourceKey: item.FullPath,
+                        FileName: item.Entry.FileName,
+                        CommanderFid: commanderFidFilter ?? prevRow?.CommanderFid ?? "",
+                        FileLength: item.Length,
+                        LastWriteUtcTicks: item.MtimeTicks,
+                        EarliestUtcTicks: keepExp ? prevRow!.EarliestUtcTicks : null,
+                        LatestUtcTicks: keepExp ? prevRow!.LatestUtcTicks : null,
+                        Jumps: keepExp ? prevRow!.Jumps : 0,
+                        TotalLy: keepExp ? prevRow!.TotalLy : 0.0,
+                        MissionsCompleted: keepExp ? prevRow!.MissionsCompleted : 0,
+                        BountiesAndSales: keepExp ? prevRow!.BountiesAndSales : 0L,
+                        OrganicsCount: keepExp ? prevRow!.OrganicsCount : 0,
+                        ElwBodiesJson: keepExp ? prevRow!.ElwBodiesJson : "[]",
+                        WwBodiesJson: keepExp ? prevRow!.WwBodiesJson : "[]",
+                        AwBodiesJson: keepExp ? prevRow!.AwBodiesJson : "[]",
+                        UniqueSystemsJson: keepExp ? prevRow!.UniqueSystemsJson : JournalIndexStore.SerializeStringSet(local.CoordSystems),
+                        MaxJumpLy: local.LongestJumpLy,
+                        MaxJumpSystem: local.LongestJumpSystem,
+                        MaxGravityG: maxTdG,
+                        MaxGravityBody: maxTdBody,
+                        MaxSinglePayout: local.BestPayout,
+                        MaxPayoutLabel: local.BestPayoutSource,
+                        FarthestSolLy: local.FarthestLy,
+                        FarthestSolSystem: local.FarthestSystem,
+                        SystemVisitsJson: JournalIndexStore.SerializeIntMap(local.SystemVisits),
+                        HeatmapCellsJson: JournalIndexStore.SerializeIntMap(heatJsonMap),
+                        HasTrophyData: true,
+                        HasExpeditionData: keepExp));
+                }
+
+                try { store.UpsertEntries(toUpsert); }
+                catch (Exception ex) { AppDiagnosticsLogger.Warn("ExpeditionAnalytics", $"SQLite trophy index write failed: {ex.Message}"); }
+            }
+            LastIndexRunStats = new JournalIndexRunStats(
+                files.Count,
+                cacheHits,
+                reindexedFiles,
+                store?.GetStats().DbBytes ?? 0);
 
             double maxLandedG = 0;
             string maxLandedBody = "";

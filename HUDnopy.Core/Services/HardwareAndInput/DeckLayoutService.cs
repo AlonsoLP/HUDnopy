@@ -552,6 +552,9 @@ public static class DeckLayoutService
                 return false;
             }
 
+            if (!sanitizedTabs.Any(static t => t.IsVisible))
+                sanitizedTabs[0].IsVisible = true;
+
             tabs = sanitizedTabs;
             return true;
         }

@@ -713,8 +713,8 @@ public partial class WebServerService
             aiWakeWordFollowUpSeconds = Math.Clamp(cfg.AiWakeWordFollowUpSeconds, 5, 60),
             pendingAiProposals = _aiCopilot.GetPendingConfigProposals(),
             presetName = _bindingsService.UsingDefaultBindings ? lang.DefaultProfileLabel : _bindingsService.ActivePresetName,
-            alerts = _alertService.Alerts,
-            activeAlerts = _alertService.ActiveAlerts,
+            alerts = MaskAlertsForWeb(_alertService.Alerts, rawState, privacySettings, privacyActiveWeb),
+            activeAlerts = MaskAlertsForWeb(_alertService.ActiveAlerts, rawState, privacySettings, privacyActiveWeb),
             alertToastDurationSeconds = Math.Clamp(cfg.AlertToastDurationSeconds, 3, 15),
             bannerAlertIds = SnapshotBannerAlertIds(cfg.AlertPreferences, deckRev),
             galaxyStatus = _galaxyStatus.Current,
@@ -1677,6 +1677,28 @@ public partial class WebServerService
         {
             Summary = privacy.RedactFreeText(snap.Summary, rawState, "web")
         };
+    }
+
+    private static IReadOnlyList<AlertNotification> MaskAlertsForWeb(
+        IReadOnlyList<AlertNotification> alerts,
+        ShipState rawState,
+        StreamerPrivacySettings settings,
+        bool privacyActive)
+    {
+        if (!privacyActive || alerts.Count == 0)
+            return alerts;
+
+        var masked = new AlertNotification[alerts.Count];
+        for (int i = 0; i < alerts.Count; i++)
+        {
+            var a = alerts[i];
+            masked[i] = a with
+            {
+                Title = StreamerPrivacyService.RedactFreeText(a.Title, rawState, settings, "web"),
+                Message = StreamerPrivacyService.RedactFreeText(a.Message, rawState, settings, "web")
+            };
+        }
+        return masked;
     }
 
     private static FlightChecklistSnapshot MaskFlightChecklist(FlightChecklistSnapshot snap, bool hideCredits)

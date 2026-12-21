@@ -811,8 +811,8 @@ public partial class WebServerService
                     }
                     text = JsonElementExtensions.GetStr(doc.RootElement, "text") ?? "";
                 }
-                var (ok, note, msg) = FieldNotes.AddNote(text);
                 var (_, _, hideLocFn, _, hideTargetsFn, _, _) = GetWebPrivacyFlags();
+                var (ok, note, msg) = FieldNotes.AddNote(text, hideSensitiveLocation: hideLocFn);
                 bool hideFn = hideLocFn || hideTargetsFn;
                 await WriteJsonAsync(context, new
                 {

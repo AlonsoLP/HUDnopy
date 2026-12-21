@@ -10,6 +10,7 @@
 using System;
 using System.IO;
 using System.Text.Json.Serialization;
+using HUDnopy.Abstractions;
 
 namespace HUDnopy.Models;
 
@@ -198,6 +199,9 @@ public class AppConfig
     public int HapticGainPercent { get => field; set => field = Math.Clamp(value, 0, 100); } = 75;
     public bool EnableHardwareApi { get; set; }
     public bool EnableHardwareUdp { get; set; }
+    // Local Model Context Protocol (MCP) Server — strictly opt-in, loopback only, read-only by default
+    public bool EnableMcpServer { get; set; }
+    public bool EnableMcpWriteTools { get; set; }
     public string HardwareUdpHost { get; set; } = "127.0.0.1";
     public int HardwareUdpPort { get => field; set => field = Math.Clamp(value, 1024, 65535); } = 4242;
     public List<string> RadioFavoriteIds { get; set; } = new()
@@ -294,23 +298,14 @@ public class AppConfig
     public Dictionary<string, AlertChannelPreferences> AlertPreferences { get; set; } =
         AlertDefinitions.CreateDefaultPreferences();
 
-    public static string GetDefaultJournalPath()
-    {
-        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        return Path.Combine(userProfile, "Saved Games", "Frontier Developments", "Elite Dangerous");
-    }
+    public static string GetDefaultJournalPath() =>
+        PlatformServices.ElitePathResolver.GetDefaultJournalPath();
 
-    public static string GetDefaultBindingsPath()
-    {
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Path.Combine(localAppData, "Frontier Developments", "Elite Dangerous", "Options", "Bindings");
-    }
+    public static string GetDefaultBindingsPath() =>
+        PlatformServices.ElitePathResolver.GetDefaultBindingsPath();
 
-    public static string GetDefaultScreenshotsPath()
-    {
-        string pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
-        return Path.Combine(pictures, "Frontier Developments", "Elite Dangerous");
-    }
+    public static string GetDefaultScreenshotsPath() =>
+        PlatformServices.ElitePathResolver.GetDefaultScreenshotsPath();
 }
 
 public class HudThemePreset

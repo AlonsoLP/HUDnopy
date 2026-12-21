@@ -517,6 +517,7 @@ public sealed class ApplicationServices : IDisposable
         SafeDispose(SlfCrewTracker);
         SafeDispose(BuckyballTimer);
         SafeDispose(CombatPostMortem);
+        SafeDispose(FieldNotes);
         SafeDispose(AfkGuardian);
         SafeDispose(LoreRadar);
         SafeDispose(CodexTracker);
@@ -533,8 +534,9 @@ public sealed class ApplicationServices : IDisposable
         SafeDispose(PowerplayTactical);
         SafeDispose(TacticalEncounters);
         SafeDispose(ShipState);
+        ExpeditionAnalyticsService.DisposeDefaultIndexStore();
         SafeDispose(Alerts);
-        SafeDispose(InputSimulator as IDisposable);
+        SafeDispose(InputSimulator);
         SafeDispose(AlertSounds);
         SafeDispose(AlertSpeech);
         SafeDispose(CockpitRadio);

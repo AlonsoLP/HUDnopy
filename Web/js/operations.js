@@ -368,11 +368,7 @@ export function importWebSpanshCsv(input) {
       if (rawCsv.length > 1.4 * 1024 * 1024) {
         showToast('⚠ CSV too large for route feeder import (max 1.4 MB)');
       } else {
-        void postWebJson('/api/route-feeder/import', { text: rawCsv, sourceName: file.name || 'CSV Route' }).then(res => {
-          if (res && (res.ok === false || res.success === false) && res.message) {
-            showToast(`⚠ ${res.message}`);
-          }
-        });
+        void postWebJson('/api/route-feeder/import', { text: rawCsv, sourceName: file.name || 'CSV Route' });
       }
     }
     if (!tbody || lines.length < 2) {
@@ -387,6 +383,7 @@ export function importWebSpanshCsv(input) {
       if (!cols[0]) continue;
       rows.push({ index: i, systemName: cols[0], distanceDisplay: cols[1] ? `${cols[1]} LY` : '—', details: cols.slice(2).filter(Boolean).join(' · ') });
     }
+    state.renderSigs.delete('webSpanshRouteTableBody');
     renderTableRows('webSpanshRouteTableBody', rows, [
       w => String(w.index),
       w => w.systemName,

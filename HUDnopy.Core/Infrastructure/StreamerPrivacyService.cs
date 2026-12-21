@@ -293,6 +293,61 @@ public sealed class StreamerPrivacyService
                 }
                 masked.PassengerManifest = hiddenPax;
             }
+
+            if (source.ExobiologyTracker is not null)
+            {
+                var exo = source.ExobiologyTracker.Snapshot();
+                if (!string.IsNullOrWhiteSpace(exo.BodyName))
+                    exo.BodyName = RedactedTag;
+                exo.LastSampleLatitude = null;
+                exo.LastSampleLongitude = null;
+                exo.SamplePoints = new List<ExoSamplePoint>();
+                masked.ExobiologyTracker = exo;
+            }
+
+            if (source.RecentSurfaceEvents.Count > 0)
+                masked.RecentSurfaceEvents = new List<SurfaceEventItem>();
+
+            if (source.ArdentMarketOffers.Count > 0)
+                masked.ArdentMarketOffers = new List<ArdentMarketOfferItem>();
+
+            if (!string.IsNullOrWhiteSpace(source.Colonisation.ProjectName) ||
+                !string.IsNullOrWhiteSpace(source.Colonisation.RavenBuildId) ||
+                source.Colonisation.MarketId.HasValue)
+            {
+                var col = source.Colonisation.Snapshot();
+                col.MarketId = null;
+                col.RavenBuildId = "";
+                if (!string.IsNullOrWhiteSpace(col.ProjectName))
+                    col.ProjectName = RedactedTag;
+                masked.Colonisation = col;
+            }
+
+            if (source.MassacreStacks.Count > 0)
+            {
+                var stacks = new List<MassacreStackItem>(source.MassacreStacks.Count);
+                foreach (var st in source.MassacreStacks)
+                {
+                    var copy = st.Snapshot();
+                    if (!string.IsNullOrWhiteSpace(copy.IssuingFaction))
+                        copy.IssuingFaction = RedactedTag;
+                    if (!string.IsNullOrWhiteSpace(copy.TargetFaction))
+                        copy.TargetFaction = RedactedTag;
+                    stacks.Add(copy);
+                }
+                masked.MassacreStacks = stacks;
+            }
+
+            if (source.CombatSession.ByFaction.Count > 0)
+            {
+                var combat = source.CombatSession.Snapshot();
+                foreach (var f in combat.ByFaction)
+                {
+                    if (!string.IsNullOrWhiteSpace(f.Faction))
+                        f.Faction = RedactedTag;
+                }
+                masked.CombatSession = combat;
+            }
         }
 
         if ((hideLocation || hideCarrier) && source.StoredModules.Count > 0)
@@ -422,11 +477,14 @@ public sealed class StreamerPrivacyService
             }
         }
 
-        if (hideCarrier && source.Carrier is not null)
+        if ((hideCarrier || hideLocation) && source.Carrier is not null)
         {
             var carrier = source.Carrier.Snapshot();
-            carrier.Name = RedactedTag;
-            carrier.Callsign = MaskedCallsign;
+            if (hideCarrier)
+            {
+                carrier.Name = RedactedTag;
+                carrier.Callsign = MaskedCallsign;
+            }
             if (!string.IsNullOrWhiteSpace(carrier.System))
                 carrier.System = RedactedTag;
             if (!string.IsNullOrWhiteSpace(carrier.Body))
@@ -453,6 +511,8 @@ public sealed class StreamerPrivacyService
                     target.PilotName = RedactedTag;
                 if (!string.IsNullOrWhiteSpace(target.Faction))
                     target.Faction = RedactedTag;
+                target.WatchlistTag = "";
+                target.WatchlistNotes = "";
                 masked.CurrentTarget = target;
             }
         }
@@ -527,16 +587,53 @@ public sealed class StreamerPrivacyService
                 carrier.WeeklyUpkeep = 0;
                 masked.Carrier = carrier;
             }
+
+            if (masked.CombatSession.PendingCredits != 0 ||
+                masked.CombatSession.CreditsPerHour != 0 ||
+                masked.CombatSession.ByFaction.Count > 0)
+            {
+                var combat = ReferenceEquals(masked.CombatSession, source.CombatSession)
+                    ? source.CombatSession.Snapshot()
+                    : masked.CombatSession;
+                combat.PendingCredits = 0;
+                combat.CreditsPerHour = 0;
+                foreach (var f in combat.ByFaction)
+                    f.PendingCredits = 0;
+                masked.CombatSession = combat;
+            }
+
+            if (masked.MassacreStacks.Count > 0)
+            {
+                var stacks = ReferenceEquals(masked.MassacreStacks, source.MassacreStacks)
+                    ? source.MassacreStacks.ConvertAll(static s => s.Snapshot())
+                    : masked.MassacreStacks;
+                foreach (var st in stacks)
+                    st.TotalReward = 0;
+                masked.MassacreStacks = stacks;
+            }
+
+            if (masked.CurrentTarget is not null && masked.CurrentTarget.Bounty != 0)
+            {
+                var target = ReferenceEquals(masked.CurrentTarget, source.CurrentTarget)
+                    ? source.CurrentTarget.Snapshot()
+                    : masked.CurrentTarget;
+                target.Bounty = 0;
+                masked.CurrentTarget = target;
+            }
         }
 
         if (source.RecentEvents.Count > 0)
         {
+            var prebuiltTokens = BuildRedactionTokens(source, settings);
+            string replacement = string.Equals(surface, "tts", StringComparison.OrdinalIgnoreCase)
+                ? "redacted"
+                : RedactedTag;
             var hiddenEvents = new List<JournalEntryItem>(source.RecentEvents.Count);
             foreach (var ev in source.RecentEvents)
             {
                 var evCopy = ev.Snapshot();
                 if (!string.IsNullOrWhiteSpace(evCopy.Summary))
-                    evCopy.Summary = RedactFreeText(evCopy.Summary, source, settings, surface);
+                    evCopy.Summary = ApplyRedactionTokens(evCopy.Summary, prebuiltTokens, replacement);
 
                 if (evCopy.SummaryArguments is { Length: > 0 } rawArgs)
                 {
@@ -544,7 +641,7 @@ public sealed class StreamerPrivacyService
                     for (int i = 0; i < rawArgs.Length; i++)
                     {
                         argsCopy[i] = rawArgs[i] is string strArg
-                            ? RedactFreeText(strArg, source, settings, surface)
+                            ? ApplyRedactionTokens(strArg, prebuiltTokens, replacement)
                             : rawArgs[i];
                     }
                     evCopy.SummaryArguments = argsCopy;
@@ -586,6 +683,16 @@ public sealed class StreamerPrivacyService
         string replacement = string.Equals(surface, "tts", StringComparison.OrdinalIgnoreCase)
             ? "redacted"
             : RedactedTag;
+
+        var tokens = BuildRedactionTokens(rawState, settings);
+        return ApplyRedactionTokens(text, tokens, replacement);
+    }
+
+    private static List<string> BuildRedactionTokens(ShipState rawState, StreamerPrivacySettings settings)
+    {
+        bool hideLocation = settings.HideLocation;
+        bool hideCarrier = settings.HideCarrier;
+        bool hideTargetsAndCmdr = settings.HideTargetsAndCmdr;
 
         var tokens = new List<string>(16);
         static void AddToken(List<string> list, string? raw)
@@ -638,14 +745,19 @@ public sealed class StreamerPrivacyService
             AddPersonToken(tokens, rawState.CurrentTarget?.PilotName);
         }
 
+        if (tokens.Count > 1)
+            tokens.Sort(static (a, b) => b.Length.CompareTo(a.Length));
+        return tokens;
+    }
+
+    private static string ApplyRedactionTokens(string text, List<string> tokens, string replacement)
+    {
         if (tokens.Count == 0)
             return text;
 
-        tokens.Sort(static (a, b) => b.Length.CompareTo(a.Length));
         string output = text;
         foreach (string token in tokens)
             output = ReplaceSensitiveToken(output, token, replacement);
-
         return output;
     }
 

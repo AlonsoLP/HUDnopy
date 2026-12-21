@@ -8,7 +8,7 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { copyWebQuickText, formatCount, postWebJson, renderTableRows, safeReadJson, showToast } from './utils.js';
+import { copyWebQuickText, fetchWithTimeout, formatCount, postWebJson, renderTableRows, safeReadJson, showToast } from './utils.js';
 import { renderWebGalaxyHeatmap } from './avionics-maps.js';
 
 import { confirmTwoTapReset } from './ops-tactical.js';
@@ -110,7 +110,7 @@ export async function runWebTimedMacroSteps(steps) {
     ? `Seq:${steps}`
     : steps;
   try {
-    const res = await fetch(`/api/command/${encodeURIComponent(cmd)}`, { method: 'POST', credentials: 'same-origin' });
+    const res = await fetchWithTimeout(`/api/command/${encodeURIComponent(cmd)}`, { method: 'POST', credentials: 'same-origin' }, 15000);
     const data = await safeReadJson(res);
     if (!data) {
       if (!res.ok) showToast(`⚠ HTTP ${res.status}`);

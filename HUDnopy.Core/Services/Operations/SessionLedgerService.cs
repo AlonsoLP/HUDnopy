@@ -17,17 +17,20 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using HUDnopy.Models;
+using HUDnopy.Storage.Repositories;
 
 namespace HUDnopy.Services;
 
 /// <summary>
 /// Aggregates real-time earnings/costs and CR/h across combat, exobiology, exploration,
-/// mining, trade, missions, and colonisation, with persistent historical comparison.
+/// mining, trade, missions, and colonisation, with persistent SQLite WAL session history.
 /// </summary>
 public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
 {
+    public const string LegacyFileName = "session-ledger.json";
     public const int MaxHistorySessions = 30;
     private const long MaxFileBytes = 2L * 1024 * 1024;
+    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     private static readonly string[] ActivityOrder =
     [
@@ -42,6 +45,8 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private readonly GameEventHub _gameEvents;
+    private CommanderHistoryDatabase? _historyDb;
+    private SessionLedgerRepository? _repository;
     private string _storagePath;
     private readonly Lock _syncLock = new();
     private readonly Lock _ioSync = new();
@@ -65,7 +70,7 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
     {
         _gameEvents = gameEvents ?? throw new ArgumentNullException(nameof(gameEvents));
         _storagePath = string.IsNullOrWhiteSpace(storageFilePath)
-            ? HttpClientHeaderDefaults.GetRoamingDataPath("session-ledger.json")
+            ? HttpClientHeaderDefaults.GetRoamingDataPath(LegacyFileName)
             : storageFilePath;
 
         ResetCountersLocked();
@@ -81,57 +86,69 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
         if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(commanderDirectory))
             return;
 
-        string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), "session-ledger.json");
+        string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), LegacyFileName);
 
         lock (_syncLock)
         {
-            if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(_storagePath, targetPath, PathComparison))
                 return;
         }
 
         lock (_ioSync)
         {
-            bool exists = File.Exists(targetPath);
-            List<SessionLedgerHistoryEntry>? loaded = exists ? ReadHistoryFromDisk(targetPath) : null;
-            string? jsonToSave = null;
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            var (newDb, newRepo, loaded, targetHasData) = OpenAndLoadRepository(targetPath, preferLegacyFile: false);
+            CommanderHistoryDatabase? oldDb = _historyDb;
+            _historyDb = newDb;
+            _repository = newRepo;
+            List<SessionLedgerHistoryEntry>? entriesToAdopt = null;
 
             lock (_syncLock)
             {
-                if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(_storagePath, targetPath, PathComparison))
+                {
+                    _historyDb = oldDb;
+                    _repository = oldDb is not null ? new SessionLedgerRepository(oldDb) : null;
+                    newDb.Dispose();
                     return;
+                }
 
                 _storagePath = targetPath;
                 _saveVersion++;
 
-                if (loaded is not null)
+                if (targetHasData)
                 {
                     _history.Clear();
                     _history.AddRange(loaded);
                     ResetCountersLocked();
                 }
-                else if (isInitialAdoption && !exists && _history.Count > 0)
+                else if (isInitialAdoption && _history.Count > 0)
                 {
-                    jsonToSave = SerializeHistoryLocked();
+                    entriesToAdopt = _history.Select(static h => h.Snapshot()).ToList();
                 }
-                else if (!isInitialAdoption && !exists)
+                else if (!isInitialAdoption)
                 {
                     _history.Clear();
                     ResetCountersLocked();
                 }
             }
 
-            if (jsonToSave is not null)
+            if (entriesToAdopt is not null)
             {
-                try { JournalEventHelpers.AtomicWriteUtf8File(targetPath, jsonToSave); }
+                try { newRepo.ReplaceAll(entriesToAdopt); }
                 catch (Exception ex) { AppDiagnosticsLogger.Warn("SessionLedger", $"Failed saving ledger history: {ex.Message}"); }
             }
+
+            oldDb?.Dispose();
         }
 
         PublishLedgerUpdated();
     }
 
     /// <summary>
-    /// Reloads session ledger history from disk (e.g. after importing a profile bundle).
+    /// Reloads session ledger history from SQLite (or migrates a freshly imported JSON file).
     /// </summary>
     public void ReloadFromDisk()
     {
@@ -140,14 +157,17 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
 
         lock (_ioSync)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
             string path;
             lock (_syncLock)
                 path = _storagePath;
-            var loaded = ReadHistoryFromDisk(path);
+            var loaded = EnsureRepositoryAndLoadLocked(path, preferLegacyFile: true, out _);
             lock (_syncLock)
             {
                 _history.Clear();
-                if (loaded is not null)
+                if (loaded.Count > 0)
                     _history.AddRange(loaded);
                 ResetCountersLocked();
             }
@@ -230,7 +250,7 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
             return false;
 
         bool archived = false;
-        string? jsonToSave = null;
+        SessionLedgerHistoryEntry? archivedEntry = null;
         string savePath;
         long version = 0;
 
@@ -253,7 +273,7 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
                     .Select(static kv => kv.Key)
                     .FirstOrDefault() ?? "general");
 
-                _history.Add(new SessionLedgerHistoryEntry
+                archivedEntry = new SessionLedgerHistoryEntry
                 {
                     StartedAtUtc = _startedAtUtc ?? endUtc,
                     EndedAtUtc = endUtc,
@@ -262,20 +282,20 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
                     CreditsPerHour = crPerHour,
                     RareMaterialsCollected = _rareMaterialsCollected,
                     TopActivity = CultureInfo.InvariantCulture.TextInfo.ToTitleCase(topActivity)
-                });
-                while (_history.Count > MaxHistorySessions)
+                };
+                _history.Add(archivedEntry);
+                while (_history.Count > SessionLedgerRepository.MaxPersistedSessions)
                     _history.RemoveAt(0);
 
                 version = ++_saveVersion;
-                jsonToSave = SerializeHistoryLocked();
                 archived = true;
             }
 
             ResetCountersLocked();
         }
 
-        if (jsonToSave is not null)
-            SaveHistoryJson(savePath, version, jsonToSave);
+        if (archivedEntry is not null)
+            PersistArchivedEntry(savePath, version, archivedEntry);
 
         PublishLedgerUpdated();
         return archived;
@@ -672,17 +692,87 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
     {
         lock (_ioSync)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
             string path;
             lock (_syncLock)
                 path = _storagePath;
-            var loaded = ReadHistoryFromDisk(path);
-            if (loaded is null)
+            var loaded = EnsureRepositoryAndLoadLocked(path, preferLegacyFile: false, out _);
+            if (loaded.Count == 0)
                 return;
             lock (_syncLock)
             {
                 _history.Clear();
                 _history.AddRange(loaded);
             }
+        }
+    }
+
+    private List<SessionLedgerHistoryEntry> EnsureRepositoryAndLoadLocked(string legacyJsonPath, bool preferLegacyFile, out bool hasData)
+    {
+        string dbPath = CommanderHistoryDatabase.ResolveDatabasePath(legacyJsonPath, LegacyFileName);
+        if (_historyDb is null || !string.Equals(_historyDb.DbPath, dbPath, PathComparison))
+        {
+            var oldDb = _historyDb;
+            var (newDb, newRepo, loaded, targetHasData) = OpenAndLoadRepository(legacyJsonPath, preferLegacyFile);
+            _historyDb = newDb;
+            _repository = newRepo;
+            oldDb?.Dispose();
+            hasData = targetHasData;
+            return loaded;
+        }
+
+        return MigrateAndLoadFromRepository(_repository!, legacyJsonPath, preferLegacyFile, out hasData);
+    }
+
+    private static (CommanderHistoryDatabase Db, SessionLedgerRepository Repo, List<SessionLedgerHistoryEntry> Entries, bool HasData) OpenAndLoadRepository(
+        string legacyJsonPath,
+        bool preferLegacyFile)
+    {
+        string dbPath = CommanderHistoryDatabase.ResolveDatabasePath(legacyJsonPath, LegacyFileName);
+        var db = new CommanderHistoryDatabase(dbPath);
+        var repo = new SessionLedgerRepository(db);
+        var entries = MigrateAndLoadFromRepository(repo, legacyJsonPath, preferLegacyFile, out bool hasData);
+        return (db, repo, entries, hasData);
+    }
+
+    private static List<SessionLedgerHistoryEntry> MigrateAndLoadFromRepository(
+        SessionLedgerRepository repo,
+        string legacyJsonPath,
+        bool preferLegacyFile,
+        out bool hasData)
+    {
+        bool migratedFromLegacy = false;
+        if (File.Exists(legacyJsonPath))
+        {
+            var legacy = ReadHistoryFromDisk(legacyJsonPath);
+            if (legacy is not null && (preferLegacyFile || !repo.HasAnyRows()))
+            {
+                try
+                {
+                    repo.ReplaceAll(legacy, recordLegacyMigrationFromFile: Path.GetFileName(legacyJsonPath));
+                    CommanderHistoryDatabase.BackupMigratedJsonFile(legacyJsonPath);
+                    migratedFromLegacy = true;
+                }
+                catch (Exception ex)
+                {
+                    AppDiagnosticsLogger.Warn("SessionLedger", $"Failed migrating legacy ledger history to SQLite: {ex.Message}");
+                }
+            }
+        }
+
+        try
+        {
+            var loaded = repo.LoadHistory();
+            hasData = loaded.Count > 0 || migratedFromLegacy;
+            return loaded;
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("SessionLedger", $"Failed loading ledger history from SQLite: {ex.Message}");
+            hasData = migratedFromLegacy;
+            return new List<SessionLedgerHistoryEntry>();
         }
     }
 
@@ -702,7 +792,7 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
                 return null;
 
             var sanitized = new List<SessionLedgerHistoryEntry>();
-            foreach (var entry in list.Where(static e => e is not null).TakeLast(MaxHistorySessions))
+            foreach (var entry in list.Where(static e => e is not null).TakeLast(SessionLedgerRepository.MaxPersistedSessions))
             {
                 double dur = double.IsFinite(entry.DurationMinutes) ? Math.Max(0.0, entry.DurationMinutes) : 0.0;
                 sanitized.Add(new SessionLedgerHistoryEntry
@@ -725,21 +815,29 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
         }
     }
 
-    private string SerializeHistoryLocked() =>
-        JsonSerializer.Serialize(_history.TakeLast(MaxHistorySessions).ToList(), JsonOptions);
-
-    private void SaveHistoryJson(string path, long version, string json)
+    private void PersistArchivedEntry(string path, long version, SessionLedgerHistoryEntry entry)
     {
         try
         {
             lock (_ioSync)
             {
+                if (Volatile.Read(ref _disposed) != 0)
+                    return;
+
                 lock (_syncLock)
                 {
-                    if (!string.Equals(_storagePath, path, StringComparison.OrdinalIgnoreCase) || version != _saveVersion)
+                    if (!string.Equals(_storagePath, path, PathComparison) || version != _saveVersion)
                         return;
                 }
-                JournalEventHelpers.AtomicWriteUtf8File(path, json);
+                var repo = _repository;
+                if (repo is null)
+                {
+                    string dbPath = CommanderHistoryDatabase.ResolveDatabasePath(path, LegacyFileName);
+                    _historyDb = new CommanderHistoryDatabase(dbPath);
+                    _repository = new SessionLedgerRepository(_historyDb);
+                    repo = _repository;
+                }
+                repo.AppendSession(entry);
             }
         }
         catch (Exception ex)
@@ -765,5 +863,11 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
             return;
 
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
+        lock (_ioSync)
+        {
+            _historyDb?.Dispose();
+            _historyDb = null;
+            _repository = null;
+        }
     }
 }

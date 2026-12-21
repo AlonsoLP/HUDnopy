@@ -340,15 +340,6 @@ internal static class HttpClientHeaderDefaults
         }
     }
 
-    /// <summary>
-    /// Reads an HTTP response body up to <paramref name="maxBytes"/> bytes to prevent decompression bombs or OOM.
-    /// </summary>
-    public static async Task<byte[]> ReadBoundedBytesAsync(HttpContent content, int maxBytes, CancellationToken ct)
-    {
-        using var ms = await ReadBoundedStreamAsync(content, maxBytes, ct).ConfigureAwait(false);
-        return ms.ToArray();
-    }
-
     private static async Task<MemoryStream> ReadBoundedStreamAsync(HttpContent content, int maxBytes, CancellationToken ct)
     {
         int initialCapacity = 0;

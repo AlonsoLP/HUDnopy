@@ -114,7 +114,8 @@ public sealed class SpecializedVisionService : ICommanderScopedService
             string currentPath;
             lock (_sync)
                 currentPath = _findsFilePath;
-            if (string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
+            var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (string.Equals(currentPath, targetPath, pathComparison))
                 return;
 
             IReadOnlyList<PioneerShopItem>? adoptItems = null;

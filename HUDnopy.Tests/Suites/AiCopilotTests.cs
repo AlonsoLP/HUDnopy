@@ -972,7 +972,7 @@ internal static partial class Program
                 $"European thousands must normalize cleanly while preserving comma decimals, got '{euroEs}'.");
 
             // 13. Field notes >8 words with wake word, TOGGLE_INTEGRATION invalid bool, replay event skip, and allowActions:false proposal block
-            var fieldNotesSvc = new FieldNotesService(cfg, fx.Watcher, Path.Combine(dir, "field-notes"));
+            using var fieldNotesSvc = new FieldNotesService(cfg, fx.Watcher, Path.Combine(dir, "field-notes"));
             fx.Ai.FieldNotes = fieldNotesSvc;
             cfg.Current.AiWakeWord = "COVAS";
             int callsBeforeNote = stub.TextCalls.Count;
@@ -1151,7 +1151,7 @@ internal static partial class Program
             Directory.CreateDirectory(b4NotesTempDir);
             try
             {
-                var b4NotesSvc = new FieldNotesService(cfg, fx.Watcher, Path.Combine(b4NotesTempDir, "field-notes.json"));
+                using var b4NotesSvc = new FieldNotesService(cfg, fx.Watcher, Path.Combine(b4NotesTempDir, "field-notes.json"));
                 fx.Ai.FieldNotes = b4NotesSvc;
                 int b4LlmBeforeNote = stub.TextCalls.Count;
                 string b4LongNoteCmd = "guardar nota: " + new string('X', 160) + " end";
@@ -1519,6 +1519,85 @@ internal static partial class Program
                 {
                     fx.Ai.UiNavigationRequested -= b4Pass2ThrowNav;
                 }
+
+                // Block 4 v1.0.0 audit regressions:
+                // 1) Mixed-case combat internal modules must classify ship role as 'combat'
+                var combatState = new ShipState
+                {
+                    ShipType = "Anaconda",
+                    ShipModules =
+                    [
+                        new ShipModuleItem { Item = "Int_HullReinforcement_Size5_Class2", Slot = "Slot01_Size5" },
+                        new ShipModuleItem { Item = "Int_ShieldCellBank_Size6_Class5", Slot = "Slot02_Size6" }
+                    ]
+                };
+                Assert(ShipCovasProfileResolver.DetectRole(combatState) == "combat",
+                    $"DetectRole must classify mixed-case combat internals as 'combat', got '{ShipCovasProfileResolver.DetectRole(combatState)}'.");
+
+                // 2) Web HUD LAN URLs must be redacted in QueryWebHudStatus and BuildPreInjectedAnalytics under Streamer Privacy
+                fx.Ai.WebHudStatusProvider = () => "Web HUD active on port 8443. URLs: https://192.168.1.42:8443.";
+                try
+                {
+                    var b4WebHudExec = new AiQueryExecutor(
+                        cfg, fx.Watcher, b4Pass2Spansh, b4Pass2Comm, b4Pass2Gal, stub,
+                        eliteBgsWatchlist: null, ardentMarket: null, edastroCanonn: null, discord: null,
+                        frontierCapi: null, alertService: null,
+                        getGalpedia: () => null, getCockpitRadio: () => null,
+                        getWebHudStatus: () => "Web HUD active on port 8443. URLs: https://192.168.1.42:8443.",
+                        onCopySystem: _ => { }, getStreamerPrivacy: () => b4Pass2Privacy);
+                    string webHudStatus = b4WebHudExec.QueryWebHudStatus();
+                    string webHudInjected = fx.Ai.BuildPreInjectedAnalytics(fx.Watcher.State, "web hud url");
+                    Assert(!webHudStatus.Contains("192.168.1.42", StringComparison.Ordinal) &&
+                           !webHudInjected.Contains("192.168.1.42", StringComparison.Ordinal),
+                        $"Web HUD LAN URL leaked under Streamer Privacy: status='{webHudStatus}', injected='{webHudInjected}'.");
+                }
+                finally
+                {
+                    fx.Ai.WebHudStatusProvider = null;
+                }
+
+                // 3) Zero-LLM 'save note:' must respect HideLocation and omit system/coordinates
+                string notesTempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_b4_notes_{Guid.NewGuid():N}");
+                Directory.CreateDirectory(notesTempDir);
+                try
+                {
+                    fx.Watcher.ApplyCapiEnrichment(s =>
+                    {
+                        s.HasStatusTelemetry = true;
+                        s.RawFlags = (uint)EliteStatusFlags.HasLatLong;
+                        s.Latitude = 12.3456;
+                        s.Longitude = -78.9012;
+                    });
+                    using var tempNotes = new FieldNotesService(cfg, fx.Watcher, notesTempDir);
+                    fx.Ai.FieldNotes = tempNotes;
+                    var (b4NoteOk, b4NoteReply) = await fx.Ai.AskAsync("save note: secret canyon", speakOverride: false, streamToUi: false);
+                    Assert(b4NoteOk &&
+                           !b4NoteReply.Contains("12.3456", StringComparison.Ordinal) &&
+                           !b4NoteReply.Contains("-78.9012", StringComparison.Ordinal) &&
+                           !b4NoteReply.Contains("SecretSystem42", StringComparison.OrdinalIgnoreCase),
+                        $"Zero-LLM 'save note:' leaked location/coords under HideLocation: '{b4NoteReply}'.");
+                }
+                finally
+                {
+                    fx.Ai.FieldNotes = null;
+                    try { Directory.Delete(notesTempDir, recursive: true); } catch { }
+                }
+
+                // 4) DISCORD and DISCORD_SUMMARY embedded actions must be blocked under Streamer Privacy
+                stub.OnText = (_, _, _, _, _) => (true, "Done [[ACTION:DISCORD|secret]] [[ACTION:DISCORD_SUMMARY|session]]");
+                var (discOk, discReply) = await fx.Ai.AskAsync("post discord", speakOverride: false, streamToUi: false);
+                Assert(discOk &&
+                       discReply.Contains("Streamer Privacy", StringComparison.OrdinalIgnoreCase) &&
+                       discReply.IndexOf("Streamer Privacy", StringComparison.OrdinalIgnoreCase) !=
+                       discReply.LastIndexOf("Streamer Privacy", StringComparison.OrdinalIgnoreCase),
+                    $"Both DISCORD and DISCORD_SUMMARY must be blocked under Streamer Privacy: '{discReply}'.");
+
+                // 5) GenerateLogbookNarrativeAsync must honor cancellation cleanly
+                using var cancelledCts = new System.Threading.CancellationTokenSource();
+                cancelledCts.Cancel();
+                var (b4LbOk, _, b4LbErr) = await fx.Ai.GenerateLogbookNarrativeAsync("Jumped to Sol.", "en-GB", cancelledCts.Token);
+                Assert(!b4LbOk && !string.IsNullOrWhiteSpace(b4LbErr),
+                    $"GenerateLogbookNarrativeAsync must fail cleanly when cancelled (ok={b4LbOk}, err='{b4LbErr}').");
             }
             finally
             {

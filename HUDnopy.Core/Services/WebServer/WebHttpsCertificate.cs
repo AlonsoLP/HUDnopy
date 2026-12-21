@@ -12,6 +12,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using HUDnopy.Abstractions;
 using System.Threading;
 
 namespace HUDnopy.Services;
@@ -82,16 +83,6 @@ internal static class WebHttpsCertificate
             DisposeCachedCertificateLocked();
     }
 
-    private static void DisposeCertificates(X509Certificate2Collection? collection)
-    {
-        if (collection is null)
-            return;
-        foreach (var cert in collection)
-        {
-            try { cert.Dispose(); } catch { }
-        }
-    }
-
     private static string ResolveCertificatePath(bool forWrite = false)
     {
         if (!forWrite && _resolvedCertificatePath is { } cached)
@@ -159,7 +150,7 @@ internal static class WebHttpsCertificate
                 var info = new FileInfo(path);
                 if (info.Length <= 0 || info.Length > MaxCertFileBytes)
                     return null;
-                byte[] plaintext = ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
+                byte[] plaintext = PlatformServices.SecretProtector.Unprotect(File.ReadAllBytes(path));
                 try
                 {
                     var stored = JsonSerializer.Deserialize<StoredCertificate>(plaintext);
@@ -215,7 +206,7 @@ internal static class WebHttpsCertificate
                     var info = new FileInfo(path);
                     if (info.Length <= 0 || info.Length > MaxCertFileBytes)
                         throw new InvalidDataException("Saved HTTPS certificate exceeds allowed size.");
-                    byte[] plaintext = ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
+                    byte[] plaintext = PlatformServices.SecretProtector.Unprotect(File.ReadAllBytes(path));
                     try
                     {
                         var stored = JsonSerializer.Deserialize<StoredCertificate>(plaintext)
@@ -277,11 +268,26 @@ internal static class WebHttpsCertificate
                 byte[] serialized = JsonSerializer.SerializeToUtf8Bytes(new StoredCertificate(Convert.ToBase64String(exported), required));
                 try
                 {
-                    byte[] protectedBytes = ProtectedData.Protect(serialized, null, DataProtectionScope.CurrentUser);
+                    byte[] protectedBytes = PlatformServices.SecretProtector.Protect(serialized);
                     string tempPath = $"{writePath}.{Guid.NewGuid():N}.tmp";
                     try
                     {
-                        File.WriteAllBytes(tempPath, protectedBytes);
+                        if (!OperatingSystem.IsWindows())
+                        {
+                            using var fs = new FileStream(tempPath, new FileStreamOptions
+                            {
+                                Mode = FileMode.CreateNew,
+                                Access = FileAccess.Write,
+                                Share = FileShare.None,
+                                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+                            });
+                            fs.Write(protectedBytes);
+                            fs.Flush(flushToDisk: true);
+                        }
+                        else
+                        {
+                            File.WriteAllBytes(tempPath, protectedBytes);
+                        }
                         File.Move(tempPath, writePath, overwrite: true);
                     }
                     catch
@@ -309,101 +315,18 @@ internal static class WebHttpsCertificate
     {
         if (certificate is null)
             return false;
-        try
-        {
-            using var store = new X509Store(StoreName.Root, StoreLocation.CurrentUser);
-            store.Open(OpenFlags.ReadOnly);
-            var all = store.Certificates;
-            var matches = all.Find(X509FindType.FindByThumbprint, certificate.Thumbprint, validOnly: false);
-            try
-            {
-                return matches.Count > 0;
-            }
-            finally
-            {
-                DisposeCertificates(matches);
-                DisposeCertificates(all);
-            }
-        }
-        catch
-        {
-            return false;
-        }
+        return PlatformServices.CertificateTrustStore.IsRootTrusted(certificate.Thumbprint);
     }
 
     public static bool TrustInCurrentUserRoot(X509Certificate2 certificate, out string message)
     {
-        try
-        {
-            // Export public certificate ONLY (no private key) and install into CurrentUser\Root
-            byte[] publicBytes = certificate.Export(X509ContentType.Cert);
-            using var publicCert = X509CertificateLoader.LoadCertificate(publicBytes);
-            using var store = new X509Store(StoreName.Root, StoreLocation.CurrentUser);
-            store.Open(OpenFlags.ReadWrite);
-            var all = store.Certificates;
-            var matches = all.Find(X509FindType.FindByThumbprint, publicCert.Thumbprint, validOnly: false);
-            try
-            {
-                if (matches.Count == 0)
-                    store.Add(publicCert);
-            }
-            finally
-            {
-                DisposeCertificates(matches);
-                DisposeCertificates(all);
-            }
-            message = "HTTPS certificate trusted in Windows (restart browser/PWA once to clear cached warning).";
-            return true;
-        }
-        catch (CryptographicException)
-        {
-            message = "Certificate trust cancelled by user.";
-            return false;
-        }
-        catch (Exception ex)
-        {
-            AppDiagnosticsLogger.Warn("WebHttpsCertificate", $"Failed to trust cert: {ex.Message}");
-            message = $"Could not trust certificate: {ex.Message}";
-            return false;
-        }
+        // Export public certificate ONLY (no private key) and install via active platform trust store
+        byte[] publicBytes = certificate.Export(X509ContentType.Cert);
+        return PlatformServices.CertificateTrustStore.TryInstallRootCertificate(publicBytes, out message);
     }
 
     public static bool UntrustFromCurrentUserRoot(X509Certificate2 certificate, out string message)
     {
-        try
-        {
-            using var store = new X509Store(StoreName.Root, StoreLocation.CurrentUser);
-            store.Open(OpenFlags.ReadWrite);
-            var all = store.Certificates;
-            try
-            {
-                foreach (var match in all)
-                {
-                    bool thumbMatch = string.Equals(match.Thumbprint, certificate.Thumbprint, StringComparison.OrdinalIgnoreCase);
-                    bool legacyHudnopyLeaf = string.Equals(match.Subject, "CN=HUDnopy", StringComparison.OrdinalIgnoreCase) &&
-                                             string.Equals(match.Issuer, "CN=HUDnopy", StringComparison.OrdinalIgnoreCase) &&
-                                             match.Extensions.OfType<X509BasicConstraintsExtension>().Any(static bc => !bc.CertificateAuthority);
-                    if (thumbMatch || legacyHudnopyLeaf)
-                        store.Remove(match);
-                }
-            }
-            finally
-            {
-                DisposeCertificates(all);
-            }
-            message = "HTTPS certificate removed from Windows CurrentUser Root store.";
-            return true;
-        }
-        catch (CryptographicException)
-        {
-            message = "Certificate removal cancelled by user.";
-            return false;
-        }
-        catch (Exception ex)
-        {
-            AppDiagnosticsLogger.Warn("WebHttpsCertificate", $"Failed to remove cert: {ex.Message}");
-            message = $"Could not remove certificate: {ex.Message}";
-            return false;
-        }
+        return PlatformServices.CertificateTrustStore.TryRemoveRootCertificate(certificate.Thumbprint, out message);
     }
 }

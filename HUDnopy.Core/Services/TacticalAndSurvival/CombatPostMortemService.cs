@@ -17,6 +17,7 @@ using System.Text.Json;
 using System.Threading;
 using HUDnopy.Localization;
 using HUDnopy.Models;
+using HUDnopy.Storage.Repositories;
 
 namespace HUDnopy.Services;
 
@@ -33,6 +34,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
     public const double RollingWindowSeconds = 120.0;
     public const double DegradedModuleThresholdPercent = 85.0;
     private const long MaxFileBytes = 2L * 1024 * 1024;
+    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
@@ -47,6 +49,8 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
     private readonly List<string> _degradedModulesOrder = new();
     private readonly HashSet<string> _degradedModulesSet = new(StringComparer.OrdinalIgnoreCase);
 
+    private CommanderHistoryDatabase? _historyDb;
+    private CommanderHistoryRepository? _repository;
     private string _storagePath;
     private DateTimeOffset? _combatStartUtc;
     private DateTimeOffset? _shieldsDownUtc;
@@ -94,31 +98,42 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
         string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), FileName);
         lock (_syncLock)
         {
-            if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(_storagePath, targetPath, PathComparison))
                 return;
         }
 
         lock (_ioLock)
         {
-            bool exists = File.Exists(targetPath);
-            List<CombatPostMortemReport>? loaded = exists ? ReadFromDiskLocked(targetPath) : null;
-            string? jsonToAdopt = null;
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            var (newDb, newRepo, loaded, targetHasData) = OpenAndLoadRepository(targetPath);
+            CommanderHistoryDatabase? oldDb = _historyDb;
+            _historyDb = newDb;
+            _repository = newRepo;
+            List<CombatPostMortemReport>? reportsToAdopt = null;
+
             lock (_syncLock)
             {
-                if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(_storagePath, targetPath, PathComparison))
+                {
+                    _historyDb = oldDb;
+                    _repository = oldDb is not null ? new CommanderHistoryRepository(oldDb) : null;
+                    newDb.Dispose();
                     return;
+                }
 
                 _storagePath = targetPath;
-                if (loaded is not null)
+                if (targetHasData)
                 {
                     _reports.Clear();
                     _reports.AddRange(loaded);
                 }
-                else if (isInitialAdoption && !exists && _reports.Count > 0)
+                else if (isInitialAdoption && _reports.Count > 0)
                 {
-                    jsonToAdopt = JsonSerializer.Serialize(_reports, JsonOptions);
+                    reportsToAdopt = _reports.ToList();
                 }
-                else if (!isInitialAdoption && !exists)
+                else if (!isInitialAdoption)
                 {
                     _reports.Clear();
                 }
@@ -127,11 +142,13 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
                 ResetLastKnownLocked();
             }
 
-            if (jsonToAdopt is not null)
+            if (reportsToAdopt is not null)
             {
-                try { JournalEventHelpers.AtomicWriteUtf8File(targetPath, jsonToAdopt); }
+                try { newRepo.ReplaceAllCombatPostMortems(reportsToAdopt); }
                 catch (Exception ex) { AppDiagnosticsLogger.Warn("CombatPostMortem", $"Failed adopting history: {ex.Message}"); }
             }
+
+            oldDb?.Dispose();
         }
 
         PublishChanged();
@@ -143,22 +160,29 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
         if (Volatile.Read(ref _disposed) != 0)
             return GetSnapshot();
 
+        bool disposed = false;
         lock (_ioLock)
         {
-            string path;
-            string json;
-            lock (_syncLock)
+            if (Volatile.Read(ref _disposed) != 0)
             {
-                _reports.Clear();
-                ResetTransientIncidentLocked();
-                path = _storagePath;
-                json = JsonSerializer.Serialize(_reports, JsonOptions);
+                disposed = true;
             }
-            WriteToDiskLocked(path, json);
+            else
+            {
+                List<CombatPostMortemReport> empty;
+                lock (_syncLock)
+                {
+                    _reports.Clear();
+                    ResetTransientIncidentLocked();
+                    empty = new List<CombatPostMortemReport>();
+                }
+                WriteReportsLocked(empty);
+            }
         }
 
         var snap = GetSnapshot();
-        PublishChanged();
+        if (!disposed)
+            PublishChanged();
         return snap;
     }
 
@@ -262,8 +286,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
         lock (_ioLock)
         {
             CombatPostMortemReport? createdOrUpdated = null;
-            string? pathToSave = null;
-            string? jsonToSave = null;
+            List<CombatPostMortemReport>? reportsToSave = null;
 
             switch (ev.EventType)
             {
@@ -318,8 +341,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
                             AppendEntryLocked(new CombatTimelineEntry(evUtc, "ShieldState", "Shields offline!", _lastAttacker, 0.0));
                             createdOrUpdated = BuildReportLocked(evUtc, "Shield Collapse", state, killerOverride: null, includeCargoAndRiskLoss: false);
                             InsertReportLocked(createdOrUpdated);
-                            pathToSave = _storagePath;
-                            jsonToSave = JsonSerializer.Serialize(_reports, JsonOptions);
+                            reportsToSave = _reports.ToList();
                             shouldSave = true;
                             shouldNotify = true;
                         }
@@ -416,8 +438,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
                         _lastKnownCartographyCredits = 0;
                         _lastKnownExobiologyCredits = 0;
                         _lastKnownBountiesCredits = 0;
-                        pathToSave = _storagePath;
-                        jsonToSave = JsonSerializer.Serialize(_reports, JsonOptions);
+                        reportsToSave = _reports.ToList();
                         shouldSave = true;
                         shouldNotify = true;
                     }
@@ -445,8 +466,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
                                 RebuyCostCredits = rebuyPaid,
                                 EstimatedLossCredits = totalLoss
                             };
-                            pathToSave = _storagePath;
-                            jsonToSave = JsonSerializer.Serialize(_reports, JsonOptions);
+                            reportsToSave = _reports.ToList();
                             shouldSave = true;
                             shouldNotify = true;
                         }
@@ -457,8 +477,8 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
                     return;
             }
 
-            if (shouldSave && pathToSave is not null && jsonToSave is not null)
-                WriteToDiskLocked(pathToSave, jsonToSave);
+            if (shouldSave && reportsToSave is not null)
+                WriteReportsLocked(reportsToSave);
         }
 
         if (shouldNotify)
@@ -734,14 +754,54 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
             string path;
             lock (_syncLock)
                 path = _storagePath;
-            var loaded = ReadFromDiskLocked(path);
-            if (loaded is null)
+            var (db, repo, loaded, _) = OpenAndLoadRepository(path);
+            _historyDb?.Dispose();
+            _historyDb = db;
+            _repository = repo;
+            if (loaded.Count == 0)
                 return;
             lock (_syncLock)
             {
                 _reports.Clear();
                 _reports.AddRange(loaded);
             }
+        }
+    }
+
+    private static (CommanderHistoryDatabase Db, CommanderHistoryRepository Repo, List<CombatPostMortemReport> Reports, bool HasData) OpenAndLoadRepository(string legacyJsonPath)
+    {
+        string dbPath = CommanderHistoryDatabase.ResolveDatabasePath(legacyJsonPath, FileName);
+        var db = new CommanderHistoryDatabase(dbPath);
+        var repo = new CommanderHistoryRepository(db);
+        bool migratedFromLegacy = false;
+
+        if (File.Exists(legacyJsonPath))
+        {
+            var legacy = ReadFromDiskLocked(legacyJsonPath);
+            if (legacy is not null && !repo.HasAnyCombatPostMortems())
+            {
+                try
+                {
+                    repo.ReplaceAllCombatPostMortems(legacy, recordLegacyMigrationFromFile: Path.GetFileName(legacyJsonPath));
+                    CommanderHistoryDatabase.BackupMigratedJsonFile(legacyJsonPath);
+                    migratedFromLegacy = true;
+                }
+                catch (Exception ex)
+                {
+                    AppDiagnosticsLogger.Warn("CombatPostMortem", $"Failed migrating legacy post-mortems to SQLite: {ex.Message}");
+                }
+            }
+        }
+
+        try
+        {
+            var loaded = repo.LoadCombatPostMortems(MaxStoredReports);
+            return (db, repo, loaded, loaded.Count > 0 || migratedFromLegacy);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("CombatPostMortem", $"Failed loading post-mortems from SQLite: {ex.Message}");
+            return (db, repo, new List<CombatPostMortemReport>(), migratedFromLegacy);
         }
     }
 
@@ -796,15 +856,29 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
         }
     }
 
-    private static void WriteToDiskLocked(string path, string json)
+    private void WriteReportsLocked(List<CombatPostMortemReport> reports)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
         try
         {
-            JournalEventHelpers.AtomicWriteUtf8File(path, json);
+            var repo = _repository;
+            if (repo is null)
+            {
+                string targetPath;
+                lock (_syncLock)
+                    targetPath = _storagePath;
+                string dbPath = CommanderHistoryDatabase.ResolveDatabasePath(targetPath, FileName);
+                _historyDb = new CommanderHistoryDatabase(dbPath);
+                _repository = new CommanderHistoryRepository(_historyDb);
+                repo = _repository;
+            }
+            repo.ReplaceAllCombatPostMortems(reports);
         }
         catch (Exception ex)
         {
-            AppDiagnosticsLogger.Warn("CombatPostMortem", $"Failed saving '{path}': {ex.Message}");
+            AppDiagnosticsLogger.Warn("CombatPostMortem", $"Failed saving post-mortems to SQLite: {ex.Message}");
         }
     }
 
@@ -825,5 +899,11 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
             return;
         _fileWatcher.StateUpdated -= OnShipStateUpdated;
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
+        lock (_ioLock)
+        {
+            _historyDb?.Dispose();
+            _historyDb = null;
+            _repository = null;
+        }
     }
 }

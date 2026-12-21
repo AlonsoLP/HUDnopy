@@ -9,7 +9,7 @@
 //              barycentres positioned immediately after the inner binary star pair
 //              A+B, stellar asteroid belts, planets & orbiting brown dwarfs on main
 //              horizontal axis, exclusive binary pair brackets, vertical moons,
-//              left-side moon binary brackets, left-shifted sub-moons, and station
+//              left-side moon binary brackets, right-branched sub-moons, and station
 //              structural icons) shared between Desktop WPF and Web HUD.
 // -----------------------------------------------------------------------------
 
@@ -111,7 +111,7 @@ public sealed record SystemMapLayoutResult(
 /// placed immediately below the inner binary pair (before outer companion stars like C/D), stellar
 /// asteroid belts, planets &amp; orbiting stars horizontally to their right (with top brackets only
 /// for exclusive 2-body binary pairs), moons hanging vertically below their direct parent (with
-/// left-side brackets for binary moon pairs), sub-moons shifted to the left with a side bracket,
+/// left-side brackets for binary moon pairs), sub-moons branched to the right of their parent moon,
 /// and orbital/surface station structural badges.
 /// </summary>
 public static partial class SystemMapLayoutBuilder
@@ -582,7 +582,7 @@ public static partial class SystemMapLayoutBuilder
                 }
                 prevPlanetNodeIdx = planetNodeIdx;
 
-                // Lay out moons (indent 1) and sub-moons (indent 2+, shifted left) vertically underneath this body
+                // Lay out moons (indent 1) vertically and sub-moons (indent 2+) branched to the right underneath this body
                 double subY = currentBandY;
                 double maxSubRightX = colX;
                 LayoutChildrenRecursive(p, planetNodeIdx, colX, ref subY, ref maxSubRightX, bIdx, indentLevel: 1, sysPrefix, nodes, moonBrackets);
@@ -839,6 +839,7 @@ public static partial class SystemMapLayoutBuilder
                 cIdx > 0 &&
                 prevChildNodeIdx >= 0 &&
                 string.Equals(child.Body.DirectParentType, "Null", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(parent.Children[cIdx - 1].Body.DirectParentType, "Null", StringComparison.OrdinalIgnoreCase) &&
                 child.Body.BarycentreId.HasValue &&
                 parent.Children[cIdx - 1].Body.BarycentreId == child.Body.BarycentreId &&
                 siblingNullCounts.GetValueOrDefault(child.Body.BarycentreId.Value) == 2)

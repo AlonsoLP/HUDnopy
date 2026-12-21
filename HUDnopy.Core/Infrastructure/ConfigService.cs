@@ -15,6 +15,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using HUDnopy.Abstractions;
 using HUDnopy.Models;
 using HUDnopy.Localization;
 
@@ -26,6 +27,11 @@ namespace HUDnopy.Services;
 public class ConfigService
 {
     private const string DpapiPrefix = "dpapi:";
+    private const string CrossPlatformCipherPrefix = "enc:v1:";
+
+    private static bool IsProtectedSecretValue(string value) =>
+        value.StartsWith(DpapiPrefix, StringComparison.Ordinal) ||
+        value.StartsWith(CrossPlatformCipherPrefix, StringComparison.Ordinal);
     private static readonly JsonSerializerOptions IndentedJsonOptions = new() { WriteIndented = true };
     private static readonly string[] SecretJsonProperties =
     [
@@ -49,6 +55,7 @@ public class ConfigService
     private readonly string _configPath;
     private readonly Lock _themeApplyLock = new();
     private readonly Dictionary<string, (string Plaintext, string Cipher)> _secretProtectionCache = new(StringComparer.Ordinal);
+    private ISecretProtector? _secretProtectionCacheProtector;
     private volatile AppConfig _current = null!;
     private IHudThemeApplier? _lastAppliedThemeApplier;
     private string _lastAppliedAccentHex = "";
@@ -175,7 +182,8 @@ public class ConfigService
                         NormalizeAndValidate(cfg);
                         if (!string.Equals(path, _configPath, StringComparison.OrdinalIgnoreCase))
                             AppDiagnosticsLogger.Warn("ConfigService", "config.json was unreadable; settings restored from config.json.bak.");
-                        Current = cfg;
+                        lock (StateSyncRoot)
+                            Current = cfg;
                         if (hadPlaintextSecret)
                         {
                             try { WriteConfig(); }
@@ -192,13 +200,17 @@ public class ConfigService
 
             var fresh = new AppConfig();
             NormalizeAndValidate(fresh);
-            Current = fresh;
+            lock (StateSyncRoot)
+                Current = fresh;
             return Current;
         }
     }
 
     private static void NormalizeAndValidate(AppConfig cfg)
     {
+        if (!cfg.EnableMcpServer)
+            cfg.EnableMcpWriteTools = false;
+
         if (cfg.HeaderModules is null)
         {
             cfg.HeaderModules = new List<string> { "system", "credits" };
@@ -356,25 +368,16 @@ public class ConfigService
 
     private static string ProtectSecret(string? value)
     {
-        if (string.IsNullOrEmpty(value) || value.StartsWith(DpapiPrefix, StringComparison.Ordinal))
+        if (string.IsNullOrEmpty(value) || IsProtectedSecretValue(value))
             return value ?? "";
         try
         {
-            byte[] plain = Encoding.UTF8.GetBytes(value);
-            try
-            {
-                byte[] encrypted = ProtectedData.Protect(plain, null, DataProtectionScope.CurrentUser);
-                return DpapiPrefix + Convert.ToBase64String(encrypted);
-            }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(plain);
-            }
+            return PlatformServices.SecretProtector.ProtectString(value);
         }
         catch (Exception ex)
         {
-            AppDiagnosticsLogger.Warn("ConfigService", $"DPAPI protection failed for config secret: {ex.Message}");
-            throw new CryptographicException("DPAPI protection failed for config secret.", ex);
+            AppDiagnosticsLogger.Warn("ConfigService", $"Secret protection failed for config secret: {ex.Message}");
+            throw new CryptographicException("Secret protection failed for config secret.", ex);
         }
     }
 
@@ -382,24 +385,19 @@ public class ConfigService
     {
         if (string.IsNullOrEmpty(value))
             return ("", false);
-        if (!value.StartsWith(DpapiPrefix, StringComparison.Ordinal))
+        if (!IsProtectedSecretValue(value))
             return (value, true);
         try
         {
-            byte[] encrypted = Convert.FromBase64String(value[DpapiPrefix.Length..]);
-            byte[] plain = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser);
-            try
-            {
-                return (Encoding.UTF8.GetString(plain), false);
-            }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(plain);
-            }
+            if (PlatformServices.SecretProtector.TryUnprotectString(value, out string plaintext))
+                return (plaintext, false);
+
+            AppDiagnosticsLogger.Warn("ConfigService", "Secret decryption failed for a config secret (clearing unreadable secret).");
+            return ("", false);
         }
         catch (Exception ex)
         {
-            AppDiagnosticsLogger.Warn("ConfigService", $"DPAPI decryption failed for a config secret (clearing unreadable secret): {ex.Message}");
+            AppDiagnosticsLogger.Warn("ConfigService", $"Secret decryption failed for a config secret (clearing unreadable secret): {ex.Message}");
             return ("", false);
         }
     }
@@ -499,9 +497,10 @@ public class ConfigService
                     try { File.Copy(_configPath, preImportBackup, overwrite: true); } catch { }
                 }
 
+                AppConfig prev;
                 lock (StateSyncRoot)
                 {
-                    var prev = Current;
+                    prev = Current;
                     imported.EdsmApiKey = prev.EdsmApiKey;
                     imported.InaraApiKey = prev.InaraApiKey;
                     imported.DiscordWebhookUrl = prev.DiscordWebhookUrl;
@@ -514,7 +513,16 @@ public class ConfigService
                     NormalizeAndValidate(imported);
                     Current = imported;
                 }
-                WriteConfig();
+                try
+                {
+                    WriteConfig();
+                }
+                catch
+                {
+                    lock (StateSyncRoot)
+                        Current = prev;
+                    throw;
+                }
             }
 
             ApplyThemeToApplication();
@@ -759,6 +767,8 @@ public class ConfigService
             string rawJson;
             lock (StateSyncRoot)
             {
+                if (!Current.EnableMcpServer)
+                    Current.EnableMcpWriteTools = false;
                 lock (DeckLayoutService.DeckTabsSyncRoot)
                 {
                     rawJson = JsonSerializer.Serialize(Current, AppConfigJsonContext.Default.AppConfig);
@@ -799,13 +809,20 @@ public class ConfigService
             if (JsonNode.Parse(rawJson) is not JsonObject obj)
                 throw new CryptographicException("Serialized config root is not a JSON object.");
 
+            var activeProtector = PlatformServices.SecretProtector;
+            if (!ReferenceEquals(_secretProtectionCacheProtector, activeProtector))
+            {
+                _secretProtectionCache.Clear();
+                _secretProtectionCacheProtector = activeProtector;
+            }
+
             bool modified = false;
             foreach (string prop in SecretJsonProperties)
             {
                 if (obj[prop] is JsonValue val && val.TryGetValue<string>(out string? secret) &&
                     !string.IsNullOrEmpty(secret))
                 {
-                    if (!secret.StartsWith(DpapiPrefix, StringComparison.Ordinal))
+                    if (!IsProtectedSecretValue(secret))
                     {
                         if (_secretProtectionCache.TryGetValue(prop, out var cached) &&
                             string.Equals(cached.Plaintext, secret, StringComparison.Ordinal))

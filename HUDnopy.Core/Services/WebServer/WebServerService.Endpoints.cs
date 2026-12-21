@@ -443,5 +443,6 @@ public partial class WebServerService
             MapOperationsAndCarrierEndpoints(app);
             MapTacticalAndSurvivalEndpoints(app);
             MapImmersionAndUtilityEndpoints(app);
+            MapMcpEndpoints(app);
     }
 }

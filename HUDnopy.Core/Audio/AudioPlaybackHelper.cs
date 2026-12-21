@@ -80,7 +80,10 @@ public static class AudioPlaybackHelper
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
                 return;
             try { inner.Dispose(); } catch { }
-            try { ownedDevice.Dispose(); } catch { }
+            if (OperatingSystem.IsWindows())
+            {
+                try { ownedDevice.Dispose(); } catch { }
+            }
         }
     }
 
@@ -90,6 +93,9 @@ public static class AudioPlaybackHelper
     public static IReadOnlyList<AudioDeviceOption> GetOutputDevices(string defaultLabel = "System Default")
     {
         var list = new List<AudioDeviceOption> { new("", defaultLabel) };
+        if (!OperatingSystem.IsWindows())
+            return list;
+
         try
         {
             using var enumerator = new MMDeviceEnumerator();
@@ -150,6 +156,9 @@ public static class AudioPlaybackHelper
         string? deviceId = null,
         bool allowDefaultFallback = true)
     {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Audio output playback via WASAPI/WaveOut is currently supported on Windows only.");
+
         IWavePlayer? wasapi = null;
         try
         {
@@ -176,12 +185,16 @@ public static class AudioPlaybackHelper
             }
             catch
             {
-                try { waveOut.Dispose(); } catch { }
+                if (OperatingSystem.IsWindows())
+                {
+                    try { waveOut.Dispose(); } catch { }
+                }
                 throw;
             }
         }
     }
 
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static IWavePlayer CreateWasapiPlayerInternal(int latencyMs, string? deviceId, bool allowDefaultFallback = true)
     {
         var builder = new WasapiPlayerBuilder()
@@ -252,7 +265,7 @@ public static class AudioPlaybackHelper
     /// </summary>
     public static void PlayDeckClickSfx(AppConfig cfg)
     {
-        if (!cfg.AudioDeckClickEnabled)
+        if (!cfg.AudioDeckClickEnabled || !OperatingSystem.IsWindows())
             return;
 
         float gain = ComputeChannelGain(cfg, "alerts") * 0.42f;
@@ -322,6 +335,7 @@ public static class AudioPlaybackHelper
             throw new InvalidDataException($"Zip archive exceeds entry limit ({archive.Entries.Count} > {maxEntries}).");
 
         long totalBytes = 0;
+        var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         Span<byte> buf = stackalloc byte[8192];
         foreach (var entry in archive.Entries)
         {
@@ -331,7 +345,7 @@ public static class AudioPlaybackHelper
                 continue;
 
             string destPath = Path.GetFullPath(Path.Combine(rootFull, entry.FullName));
-            if (!destPath.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
+            if (!destPath.StartsWith(rootFull, pathComparison))
                 throw new InvalidDataException($"Blocked unsafe zip entry path: '{entry.FullName}'.");
 
             if (string.IsNullOrEmpty(entry.Name) || entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))

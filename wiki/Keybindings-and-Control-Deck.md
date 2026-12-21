@@ -11,7 +11,10 @@ HUDnopy converts your real *Elite Dangerous* control bindings into a live, synch
 - **Odyssey Multi-Preset Scope Isolation (`StartPreset.4.start`):**
   - Parses Frontier's 1-line and 4-line `.start` files (`General`, `Ship`, `SRV`, `OnFoot`), merging scoped bindings without letting On-Foot presets overwrite Ship/General/SRV actions (while keeping Odyssey Ship Mode Switches like `GalaxyMapOpen` and `SystemMapOpen` in `Ship` scope).
   - Enforces XML DTD prohibition (`DtdProcessing.Prohibit`), validates relative `SelectedBindsFile` containment inside `BindingsFolderPath`, marks `UsingDefaultBindings = true` cleanly on parse errors, and drops unmapped default keys when overridden by valid profiles.
-- **DirectInput Set-1 Hardware Scan Codes:**
+- **Zero-Focus-Steal WPF Control Deck & Cross-Platform `IInputInjector`:**
+  - Desktop WPF Control Deck buttons, category tabs, `ChkAutoContextDeck`, 4 Power Distributor PIPs, 10 Quick Flight actions, 4 Combat PIP presets, and dynamic Comms quick-reply buttons use `Focusable="False"` so clicking them never steals keyboard focus from *Elite Dangerous*.
+  - On **Linux / SteamOS Proton**, `LinuxInputInjector` delegates shortcuts and sanitized text cleanly through **X11 (`xdotool`)** or **Wayland (`ydotool`)** using safe `ArgumentList` execution (zero shell strings, extended numpad/lock/F13–F24/`OEM_102` mappings, and `/proc/<pid>/cmdline` Proton detection).
+- **DirectInput Set-1 Hardware Scan Codes (Windows):**
   - Differentiates keyboard-simulatable actions (`CanSimulate = true`, using Primary → Secondary keyboard fallback) from HOTAS/joystick-only inputs while preserving non-keyboard modifier prefixes.
   - Emits DirectInput **Set-1 hardware scan codes** (including `RightShift` extended flags, valid `scanCode` checks, non-US ISO layout fidelity, and guaranteed `try/finally` key-up + full-loop modifier release).
   - Targets only verified *Elite Dangerous* processes (`FindEliteDangerousWindow` excludes web browsers and `EDLaunch.exe`).

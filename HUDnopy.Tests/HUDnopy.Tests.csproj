@@ -10,6 +10,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\HUDnopy.Core\HUDnopy.Core.csproj" />
+    <ProjectReference Include="..\HUDnopy.Platform.Windows\HUDnopy.Platform.Windows.csproj" />
+    <ProjectReference Include="..\HUDnopy.Platform.Linux\HUDnopy.Platform.Linux.csproj" />
+    <ProjectReference Include="..\HUDnopy.Headless\HUDnopy.Headless.csproj" />
     <ProjectReference Include="..\HUDnopy.Desktop\HUDnopy.Desktop.csproj" />
   </ItemGroup>
 

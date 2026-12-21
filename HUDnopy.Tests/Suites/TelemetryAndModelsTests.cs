@@ -1000,10 +1000,24 @@ internal static partial class Program
                        repairedSnap.ShipModules.All(static m => m.HealthPercent == 100),
                     "Repair event with Item='All' must restore hull, FSD, canopy, and installed module health to 100%.");
 
-                // ShipyardSwap must clear stale LastLoadoutJson
+                // ShipyardSwap must clear stale LastLoadoutJson, ShipRebuyCost, CargoCapacity, and FuelMax
+                b2Engine.ApplyJournalLine("""{"timestamp":"2026-12-20T18:00:17Z","event":"Loadout","Ship":"anaconda","ShipID":99,"Rebuy":5000000,"CargoCapacity":128,"FuelCapacity":{"Main":32.0},"Modules":[]}""");
                 b2Engine.ApplyJournalLine("""{"timestamp":"2026-12-20T18:00:18Z","event":"ShipyardSwap","ShipType":"cobramkiii","ShipID":1}""");
-                Assert(string.IsNullOrEmpty(b2Engine.CreateSnapshot().LastLoadoutJson),
-                    "ShipyardSwap must clear stale LastLoadoutJson.");
+                var swapClearSnap = b2Engine.CreateSnapshot();
+                Assert(string.IsNullOrEmpty(swapClearSnap.LastLoadoutJson) &&
+                       swapClearSnap.ShipRebuyCost == 0 &&
+                       swapClearSnap.CargoCapacity == 0 &&
+                       swapClearSnap.FuelMax == 0 &&
+                       !swapClearSnap.HasFuelCapacity,
+                    "ShipyardSwap must clear stale LastLoadoutJson, ShipRebuyCost, CargoCapacity, and FuelMax.");
+
+                // AddLocalizedJournalEntry must format Summary in the configured InterfaceLanguage (not hardcoded es-ES)
+                b2Cfg.Current.InterfaceLanguage = "en-GB";
+                b2Engine.ApplyJournalLine("""{"timestamp":"2026-12-20T18:00:19Z","event":"ShieldState","ShieldsUp":false}""", flushBatch: true);
+                var latestLogEntry = b2Engine.CreateSnapshot().RecentEvents[0];
+                Assert(latestLogEntry.EventType == "ShieldState" &&
+                       !latestLogEntry.Summary.Contains("Escudos", StringComparison.OrdinalIgnoreCase),
+                    $"RecentEvents[0].Summary must honor configured InterfaceLanguage (en-GB), got '{latestLogEntry.Summary}'.");
 
                 // Historical CarrierStats must record LastCarrierJournalUtc monotonically; replay must not
                 var histEngine = new TelemetryStateEngine(b2Cfg);

@@ -396,6 +396,11 @@ public partial class WebServerService
                     (context.Request.Path == "/api/hardware/state" ||
                      context.Request.Path.StartsWithSegments("/api/hardware/icon", StringComparison.OrdinalIgnoreCase) ||
                      context.Request.Path == "/ws/hardware");
+                bool isMcpPostPath = HttpMethods.IsPost(context.Request.Method) &&
+                    context.Request.Path == "/mcp";
+                bool isMcpLoopbackPost = cfg.EnableMcpServer &&
+                    IsLoopbackIp(remoteIp) &&
+                    isMcpPostPath;
                 bool isWingHostWs = cfg.EnableWingSync &&
                     string.Equals(cfg.WingSyncMode, "host", StringComparison.OrdinalIgnoreCase) &&
                     context.WebSockets.IsWebSocketRequest &&
@@ -409,9 +414,17 @@ public partial class WebServerService
                     bool allowOriginlessHardwareWs = context.Request.Path == "/ws/hardware" &&
                         isHardwareLoopbackReadOnly &&
                         string.IsNullOrEmpty(origin);
-                    if (!allowOriginlessHardwareWs && !isWingHostWs && !string.Equals(origin, expectedOrigin, StringComparison.OrdinalIgnoreCase))
+                    bool allowOriginlessMcpPost = isMcpPostPath &&
+                        IsLoopbackIp(remoteIp) &&
+                        string.IsNullOrEmpty(origin);
+                    if (!allowOriginlessHardwareWs && !allowOriginlessMcpPost && !isWingHostWs && !string.Equals(origin, expectedOrigin, StringComparison.OrdinalIgnoreCase))
                     {
                         context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                        return;
+                    }
+                    if (!cfg.EnableMcpServer && allowOriginlessMcpPost)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status404NotFound;
                         return;
                     }
                 }
@@ -422,7 +435,7 @@ public partial class WebServerService
                      context.Request.Path == "/obs-overlay.js" ||
                      context.Request.Path == "/api/obs-state");
 
-                if (!isObsLoopbackReadOnly && !isHardwareLoopbackReadOnly && !isWingHostWs && access is not null &&
+                if (!isObsLoopbackReadOnly && !isHardwareLoopbackReadOnly && !isMcpLoopbackPost && !isWingHostWs && access is not null &&
                     context.Request.Path != "/login" && context.Request.Path != "/favicon.ico" &&
                     context.Request.Path != "/manifest.json" && context.Request.Path != "/sw.js" &&
                     context.Request.Path != "/icon.svg" && context.Request.Path != "/icon-192.png" &&

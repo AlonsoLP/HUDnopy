@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>HUDnopy.Platform.Linux</RootNamespace>
+    <AssemblyName>HUDnopy.Platform.Linux</AssemblyName>
+    <Description>Cross-platform Linux/SteamOS adapters for HUDnopy (AES-256-GCM keystore, Proton path discovery, ydotool/xdotool input, NSS certutil).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="HUDnopy.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\HUDnopy.Core\HUDnopy.Core.csproj" />
+  </ItemGroup>
+
+</Project>

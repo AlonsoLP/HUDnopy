@@ -15,11 +15,12 @@
     </UserControl.Resources>
     <ScrollViewer x:Name="SettingsScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
         <StackPanel>
-            <StackPanel x:Name="ConfigInterfaceSection">
-                <Border Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14,10" Margin="0,0,0,10">
+            <Border x:Name="ConfigInterfaceSection" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14">
+                <StackPanel>
+                <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,10">
                     <Expander x:Name="ExpInterfaceAppearance" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
                         <Expander.Header>
-                            <TextBlock Text="Apariencia y ventana" local:UiText.Key="interface" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="14" TextWrapping="Wrap" />
+                            <TextBlock Text="Apariencia y ventana" local:UiText.Key="interface" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
                         </Expander.Header>
                         <StackPanel Margin="0,10,0,0">
                             <Grid Margin="0,0,0,6">
@@ -71,10 +72,10 @@
                         </StackPanel>
                     </Expander>
                 </Border>
-                <Border x:Name="ConfigThemeSection" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14,10" Margin="0,0,0,10">
+                <Border x:Name="ConfigThemeSection" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,10">
                         <Expander x:Name="ExpThemeConfig" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
                             <Expander.Header>
-                                <TextBlock x:Name="LblThemeConfigHeader" Text="Personalización del tema HUD (escritorio y web)" local:UiText.Key="themeTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="14" TextWrapping="Wrap" />
+                                <TextBlock x:Name="LblThemeConfigHeader" Text="Personalización del tema HUD (escritorio y web)" local:UiText.Key="themeTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
                             </Expander.Header>
                             <Grid Margin="0,10,0,0">
                                 <Grid.ColumnDefinitions>
@@ -124,10 +125,10 @@
                             </Grid>
                         </Expander>
                     </Border>
-                    <Border Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14,10">
+                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,10">
                         <Expander x:Name="ExpHeaderModules" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
                             <Expander.Header>
-                                <TextBlock x:Name="LblHeaderModules" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="14" TextWrapping="Wrap" />
+                                <TextBlock x:Name="LblHeaderModules" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
                             </Expander.Header>
                             <Expander.Resources>
                                 <Style x:Key="HeaderModuleChipStyle" TargetType="ToggleButton">
@@ -176,10 +177,10 @@
                             </StackPanel>
                         </Expander>
                     </Border>
-                    <Border Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14,10" Margin="0,10,0,0">
+                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,0">
                         <Expander x:Name="ExpInterfaceOverlay" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
                             <Expander.Header>
-                                <TextBlock Text="Mini-HUD Overlay, Monitor Único y Modo VR" local:UiText.Key="overlayGroupTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="14" TextWrapping="Wrap" />
+                                <TextBlock Text="Mini-HUD Overlay, Monitor Único y Modo VR" local:UiText.Key="overlayGroupTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
                             </Expander.Header>
                             <StackPanel Margin="0,10,0,0">
                                 <CheckBox x:Name="ChkOverlayClickThrough" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,0,4" Click="OverlaySettingsOption_Changed">
@@ -218,7 +219,7 @@
                                     </ComboBox>
                                     <Button x:Name="BtnToggleOverlaySettings" Content="🪟 Abrir / Cerrar Overlay" local:UiText.Key="overlayOpenBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="12,5" Margin="0,0,0,4" Click="BtnToggleOverlay_Click" />
                                 </WrapPanel>
-                                <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10" Margin="0,10,0,0">
+                                <Border Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10" Margin="0,10,0,0">
                                     <StackPanel>
                                         <TextBlock Text="Seguimiento de Cabeza / Auto-atenuación (OpenTrack UDP)" local:UiText.Key="headTrackingTitle" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="12.5" Margin="0,0,0,6" TextWrapping="Wrap" />
                                         <CheckBox x:Name="ChkEnableHeadTrackingUdp" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,0,4" Click="HeadTrackingOption_Changed">
@@ -252,13 +253,15 @@
                             </StackPanel>
                         </Expander>
                     </Border>
-            </StackPanel>
+                </StackPanel>
+            </Border>
 
-            <StackPanel x:Name="ConfigPathsSection">
-                <Border Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14,10" Margin="0,0,0,10">
+            <Border x:Name="ConfigPathsSection" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14">
+                <StackPanel>
+                <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,10">
                     <Expander x:Name="ExpPathsFiles" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
                         <Expander.Header>
-                            <TextBlock x:Name="TxtConfigPathsTitle" Text="Archivos del juego" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="14" VerticalAlignment="Center" TextWrapping="Wrap" />
+                            <TextBlock x:Name="TxtConfigPathsTitle" Text="Archivos del juego" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" VerticalAlignment="Center" TextWrapping="Wrap" />
                         </Expander.Header>
                         <StackPanel Grid.IsSharedSizeScope="True" Margin="0,10,0,0">
                             <Grid Margin="0,0,0,8">
@@ -295,10 +298,10 @@
                         </StackPanel>
                     </Expander>
                 </Border>
-                <Border Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14,10" Margin="0,0,0,10">
+                <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,10">
                     <Expander x:Name="ExpPathsBindsLauncher" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
                         <Expander.Header>
-                            <TextBlock Text="Perfiles .binds, Copias de Seguridad y Lanzador" local:UiText.Key="bindsLauncherGroupTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="14" TextWrapping="Wrap" />
+                            <TextBlock Text="Perfiles .binds, Copias de Seguridad y Lanzador" local:UiText.Key="bindsLauncherGroupTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
                         </Expander.Header>
                         <StackPanel Margin="0,10,0,0">
                             <WrapPanel VerticalAlignment="Center" Margin="0,0,0,8">
@@ -336,10 +339,10 @@
                         </StackPanel>
                     </Expander>
                 </Border>
-                <Border Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14,10">
+                <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,10">
                     <Expander x:Name="ExpPathsControls" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
                         <Expander.Header>
-                            <TextBlock Text="Controles del juego" local:UiText.Key="controlsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="14" TextWrapping="Wrap" />
+                            <TextBlock Text="Controles del juego" local:UiText.Key="controlsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
                         </Expander.Header>
                         <StackPanel Margin="0,10,0,0">
                             <CheckBox x:Name="ChkHideUnassignedBindings" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,0,6" Click="ChkHideUnassignedBindings_Click">
@@ -359,16 +362,16 @@
                         </StackPanel>
                     </Expander>
                 </Border>
-                <Border Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14,10" Margin="0,10,0,0">
+                <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,0">
                     <Expander x:Name="ExpPathsScreenshots" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
                         <Expander.Header>
-                            <TextBlock Text="Gestor Automático de Capturas de Pantalla (Opcional)" local:UiText.Key="screenshotGroupTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="14" TextWrapping="Wrap" />
+                            <TextBlock Text="Gestor Automático de Capturas de Pantalla (Opcional)" local:UiText.Key="screenshotGroupTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
                         </Expander.Header>
                         <StackPanel Margin="0,10,0,0">
                             <CheckBox x:Name="ChkEnableScreenshotManager" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,0,8" Click="ScreenshotManagerOption_Changed">
                                 <TextBlock Text="Convertir capturas BMP automáticamente vía Journal" local:UiText.Key="screenshotEnableToggle" TextWrapping="Wrap" />
                             </CheckBox>
-                            <Border x:Name="ScreenshotOptionsPanel" Visibility="Collapsed" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10">
+                            <Border x:Name="ScreenshotOptionsPanel" Visibility="Collapsed" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10">
                                 <StackPanel>
                                     <TextBlock Text="Carpeta origen:" local:UiText.Key="screenshotSourceLabel" Foreground="{DynamicResource HudMutedBrush}" FontSize="12" Margin="0,0,0,4" />
                                     <DockPanel Margin="0,0,0,8">
@@ -412,7 +415,8 @@
                         </StackPanel>
                     </Expander>
                 </Border>
-            </StackPanel>
+                </StackPanel>
+            </Border>
 
             <Border x:Name="ConfigWebSection" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14">
                 <StackPanel>
@@ -1654,7 +1658,7 @@
                     </Border>
 
                     <!-- Accordion 3: Bass Shakers / Haptics -->
-                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,10,0,0">
+                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,10">
                         <Expander x:Name="ExpAudioHaptics" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
                             <Expander.Header>
                                 <TextBlock x:Name="TxtAudioHapticsTitle" Text="Bass Shakers / Vibración Háptica (NAudio 22–58 Hz)" local:UiText.Key="hapticsGroupTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
@@ -1676,7 +1680,7 @@
                     </Border>
 
                     <!-- Accordion 4: Stream Deck API & LED / SimHub UDP -->
-                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,10,0,0">
+                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,10">
                         <Expander x:Name="ExpHardwareBridge" IsExpanded="False" Foreground="{DynamicResource HudSecondaryBrush}">
                             <Expander.Header>
                                 <TextBlock x:Name="TxtHardwareBridgeTitle" Text="API Stream Deck y Puente LED / SimHub UDP" local:UiText.Key="hardwareBridgeGroupTitle" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
@@ -1686,6 +1690,14 @@
                                     <TextBlock Text="Activar API Hardware (/api/hardware/state, /ws/hardware)" local:UiText.Key="hardwareApiEnableLabel" TextWrapping="Wrap" />
                                 </CheckBox>
                                 <TextBox x:Name="TxtHardwareApiEndpoint" IsReadOnly="True" MinHeight="38" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudSecondaryBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="6,4" Margin="0,0,0,8" VerticalContentAlignment="Center" FontFamily="Consolas" FontSize="11.5" />
+                                <Border Height="1" Background="{DynamicResource HudBorderBrush}" Margin="0,2,0,8" />
+                                <CheckBox x:Name="ChkEnableMcpServer" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,0,4" Click="McpSetting_Click">
+                                    <TextBlock Text="Enable Local MCP Server (POST /mcp, loopback only)" local:UiText.Key="mcpServerEnableLabel" TextWrapping="Wrap" />
+                                </CheckBox>
+                                <CheckBox x:Name="ChkEnableMcpWriteTools" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="18,0,0,4" Click="McpSetting_Click">
+                                    <TextBlock Text="Allow MCP write tools (e.g. pin field notes)" local:UiText.Key="mcpWriteToolsEnableLabel" TextWrapping="Wrap" />
+                                </CheckBox>
+                                <TextBox x:Name="TxtMcpEndpoint" IsReadOnly="True" MinHeight="38" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudSecondaryBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="6,4" Margin="0,0,0,8" VerticalContentAlignment="Center" FontFamily="Consolas" FontSize="11.5" />
                                 <CheckBox x:Name="ChkEnableHardwareUdp" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,0,6" Click="HardwareSetting_Click">
                                     <TextBlock Text="Enviar paquetes UDP LED locales / LAN" local:UiText.Key="hardwareUdpEnableLabel" />
                                 </CheckBox>
@@ -1705,7 +1717,7 @@
                     </Border>
 
                     <!-- Accordion 5: Encrypted Wingman / Squadron Sync (E2EE AES-256-GCM) -->
-                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,10,0,0">
+                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,0">
                         <Expander x:Name="ExpWingSync" IsExpanded="False" Foreground="{DynamicResource HudSecondaryBrush}">
                             <Expander.Header>
                                 <TextBlock x:Name="TxtWingSyncGroupTitle" Text="Sincronización de Escuadrón E2EE (Wing Sync)" local:UiText.Key="wingSyncGroupTitle" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
@@ -2192,7 +2204,7 @@
                     </Border>
 
                     <!-- Accordion 3: Support & Logs -->
-                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8">
+                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,10">
                         <Expander x:Name="ExpDiagSupport" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
                             <Expander.Header>
                                 <TextBlock x:Name="LblExpDiagSupport" Text="Soporte y registros" local:UiText.Key="diagSupportTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
@@ -2211,7 +2223,7 @@
                     </Border>
 
                     <!-- Accordion 4: Portable Profile Bundle (.zip) -->
-                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,8,0,0">
+                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,10">
                         <Expander x:Name="ExpProfileBundle" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
                             <Expander.Header>
                                 <TextBlock x:Name="LblExpProfileBundle" Text="Paquete Portable de Perfil (.zip)" local:UiText.Key="bundleGroupTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
@@ -2227,7 +2239,7 @@
                     </Border>
 
                     <!-- Accordion 5: Flight Recorder & Offline Replay -->
-                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,8,0,0">
+                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,10">
                         <Expander x:Name="ExpFlightRecorder" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
                             <Expander.Header>
                                 <TextBlock x:Name="LblExpFlightRecorder" Text="Grabador de Vuelo y Replay Offline" local:UiText.Key="recorderGroupTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
@@ -2250,7 +2262,7 @@
                     </Border>
 
                     <!-- Accordion 6: Declarative Plugins (/Plugins) -->
-                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,8,0,0">
+                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,10">
                         <Expander x:Name="ExpDeclarativePlugins" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
                             <Expander.Header>
                                 <TextBlock x:Name="LblExpDeclarativePlugins" Text="Plugins Declarativos (/Plugins)" local:UiText.Key="pluginsGroupTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
@@ -2281,7 +2293,7 @@
                     </Border>
 
                     <!-- Accordion 7: Process & Network Health Monitor Mini-Strip (Opt-In) -->
-                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,8,0,0">
+                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,10">
                         <Expander x:Name="ExpDiagHealthMonitor" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
                             <Expander.Header>
                                 <TextBlock Text="Monitor de Salud del Proceso y Red (Mini-Strip)" local:UiText.Key="healthMonitorGroupTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
@@ -2302,7 +2314,7 @@
                     </Border>
 
                     <!-- Accordion 8: Automatic Journal Archiver (Monthly ZIP + Transparent Reading) -->
-                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,8,0,0">
+                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,0">
                         <Expander x:Name="ExpDiagJournalArchiver" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
                             <Expander.Header>
                                 <TextBlock x:Name="LblExpDiagJournalArchiver" Text="Archivador Mensual de Journals Antiguos (ZIP)" local:UiText.Key="journalArchiverGroupTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
@@ -2379,7 +2391,7 @@
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <TextBlock Text="HUDnopy" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="22" VerticalAlignment="Center" Margin="0,0,10,0" />
                                     <Button x:Name="BtnAboutVersion" Style="{StaticResource HudButtonStyle}" Background="{DynamicResource HudAccentDimBrush}" BorderBrush="{DynamicResource HudAccentBrush}" MinHeight="38" Padding="12,4" VerticalAlignment="Center" Click="BtnOpenExternalUrl_Click">
-                                        <TextBlock x:Name="TxtAboutVersion" Text="v0.9.0" Foreground="{DynamicResource HudAccentBrush}" FontFamily="Consolas" FontWeight="Bold" FontSize="12.5" />
+                                        <TextBlock x:Name="TxtAboutVersion" Text="v1.0.0" Foreground="{DynamicResource HudAccentBrush}" FontFamily="Consolas" FontWeight="Bold" FontSize="12.5" />
                                     </Button>
                                 </StackPanel>
                             </DockPanel>
@@ -2426,7 +2438,7 @@
                 </Border>
 
                 <!-- Accordion 1: Elite Dangerous Ecosystem (Collapsed by default) -->
-                <Border Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,10">
+                <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,10">
                     <Expander x:Name="ExpAboutEcosystem" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
                         <Expander.Header>
                             <TextBlock Text="Ecosistema de Elite Dangerous" local:UiText.Key="aboutCommunityTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
@@ -2451,7 +2463,7 @@
                 </Border>
 
                 <!-- Accordion 2: Runtime Environment & Tech Stack (Collapsed by default) -->
-                <Border Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,10">
+                <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,10">
                     <Expander x:Name="ExpAboutEnv" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
                         <Expander.Header>
                             <TextBlock Text="Entorno técnico" local:UiText.Key="aboutEnvTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
@@ -2477,13 +2489,13 @@
                             <TextBlock Grid.Row="3" Grid.Column="0" Text="Config:" Foreground="{DynamicResource HudMutedBrush}" Margin="0,0,12,5" />
                             <TextBlock x:Name="TxtAboutConfigPath" Grid.Row="3" Grid.Column="1" Foreground="{DynamicResource HudMutedBrush}" FontFamily="Consolas" TextWrapping="Wrap" Margin="0,0,0,5" />
                             <TextBlock Grid.Row="4" Grid.Column="0" Text="Stack:" Foreground="{DynamicResource HudMutedBrush}" Margin="0,0,12,0" />
-                            <TextBlock Grid.Row="4" Grid.Column="1" Text=".NET 10 · WPF · Kestrel HTTPS/WS · NAudio 3.4 WASAPI · Piper TTS · whisper.cpp" Foreground="{DynamicResource HudSecondaryBrush}" TextWrapping="Wrap" />
+                            <TextBlock Grid.Row="4" Grid.Column="1" Text=".NET 10 · WPF · SQLite WAL/FTS5 · Kestrel HTTPS/WS · MCP · NAudio 3.4 WASAPI · Piper TTS · whisper.cpp" Foreground="{DynamicResource HudSecondaryBrush}" TextWrapping="Wrap" />
                         </Grid>
                     </Expander>
                 </Border>
 
                 <!-- Accordion 3: License, Credits & Disclaimer (Collapsed by default) -->
-                <Border Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,10">
+                <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,0">
                     <Expander x:Name="ExpAboutLegal" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
                         <Expander.Header>
                             <TextBlock Text="Licencia y aviso legal" local:UiText.Key="aboutLegalTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />

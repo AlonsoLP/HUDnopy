@@ -953,6 +953,10 @@ internal sealed partial class TelemetryStateEngine
                         _state.FsdBoosterRangeBonusLy = 0;
                         _state.UnladenMassTons = 0;
                         _state.MaxJumpRangeLy = 0;
+                        _state.ShipRebuyCost = 0;
+                        _state.CargoCapacity = 0;
+                        _state.FuelMax = 0;
+                        _state.HasFuelCapacity = false;
                         _state.HasShieldGenerator = false;
                         _state.HasLimpetController = false;
                     }
@@ -1807,7 +1811,7 @@ internal sealed partial class TelemetryStateEngine
             SummaryKey = key,
             SummaryArguments = arguments
         };
-        entry.Summary = JournalTranslations.Summary(entry, "es-ES");
+        entry.Summary = JournalTranslations.Summary(entry, _configService.Current.InterfaceLanguage);
         var current = _state.RecentEvents;
         int keep = Math.Min(current.Count, 49);
         var next = new List<JournalEntryItem>(keep + 1) { entry };

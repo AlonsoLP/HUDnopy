@@ -179,6 +179,7 @@ public partial class MainWindow
                 MinHeight = btnHeight,
                 Margin = new Thickness(5),
                 Padding = new Thickness(8, 6, 8, 6),
+                Focusable = false,
                 Content = stack,
                 ToolTip = item.RequireConfirmation
                     ? $"{item.Label} ({item.ActionId}) — {doubleTapTip}"

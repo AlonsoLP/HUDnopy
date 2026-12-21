@@ -6,9 +6,9 @@
 
 ## Prerequisites
 
-- **Windows 10 or Windows 11 (x64)**
+- **Windows 10 or Windows 11 (x64)** *(for Desktop WPF + Web MFD)* **or Linux x64 / SteamOS** *(for the `HUDnopy.Headless` Web MFD & MCP host)*
 - **Elite Dangerous** *(PC — Live / Odyssey / Horizons. Legacy and Beta sessions run safely while community EDSM/Inara uploads are blocked automatically.)*
-- **[.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)** *(Only needed if building from source; official releases are self-contained.)*
+- **[.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)** *(Only needed if building from source; official Windows and Linux releases are self-contained.)*
 
 ---
 
@@ -22,14 +22,24 @@ Download from [GitHub Releases](https://github.com/AlonsoLP/HUDnopy/releases/lat
 > [!NOTE]
 > **Windows SmartScreen:** Because open-source builds are unsigned, Windows SmartScreen may show an initial prompt (**More info → Run anyway**). Verify binary integrity anytime using `SHA256SUMS.txt` attached to each GitHub Release.
 
-### Option 2 — Build & Test from Source
+### Option 2 — Official Linux x64 / SteamOS Proton Headless Release
+Download **`HUDnopy-v<Version>-linux-x64-headless.tar.gz`** from [GitHub Releases](https://github.com/AlonsoLP/HUDnopy/releases/latest) (self-contained .NET 10 + `libe_sqlite3.so`):
+```bash
+mkdir -p hudnopy-headless && tar -xzf HUDnopy-v<Version>-linux-x64-headless.tar.gz -C hudnopy-headless
+./hudnopy-headless/HUDnopy.Headless --help
+```
+- **Auto-Discovery:** `LinuxElitePathResolver` automatically detects *Elite Dangerous* Proton prefixes (**AppID `359320`**) across native Steam, Flatpak Steam/SteamOS, Snap/XDG paths, and secondary/microSD libraries listed in `libraryfolders.vdf`.
+- **CLI Flags:** `--port <1024-65535>`, `--journals <dir>`, `--binds <dir>`, `--config <file>`, `--lan` (enables PIN-protected LAN access mode `"code"`), `--mcp` (enables loopback local MCP server), `--help`, and `--version`.
+- **Input & Secrets:** Uses X11 (`xdotool`) or Wayland (`ydotool`) safely via `ArgumentList`, stores TLS trust via user NSS `certutil`, and encrypts secrets locally using `AES-256-GCM` (`enc:v1:`) with a `0600` XDG keystore.
+
+### Option 3 — Build & Test from Source
 ```powershell
 git clone https://github.com/AlonsoLP/HUDnopy.git
 cd HUDnopy
 dotnet run --project HUDnopy.Desktop/HUDnopy.Desktop.csproj
 ```
 
-To produce a Release build and execute all **79 automated test suites** (`HUDnopy.Tests`, zero third-party test framework dependencies):
+To produce a Release build and execute all **83 automated test suites** (`HUDnopy.Tests`, zero third-party test framework dependencies):
 ```powershell
 dotnet build HUDnopy.slnx -c Release -warnaserror
 dotnet run --project HUDnopy.Tests/HUDnopy.Tests.csproj -c Release
@@ -43,17 +53,19 @@ HUDnopy probes directory write access using a GUID-unique test file (`ConfigServ
 
 | Artifact | Purpose | Storage & Hardening |
 | --- | --- | --- |
-| `config.json` / `config.json.bak` | App settings, alerts, Deck tabs, themes & API settings | Atomic `.tmp` + `File.Move`; **third-party API keys & Discord Webhook URL encrypted at rest via Windows DPAPI** (`dpapi:<base64>`, fail-closed on encryption error) |
-| `frontier_capi.dat` | Frontier cAPI OAuth 2.0 + PKCE access/refresh tokens | **Windows DPAPI** (`CurrentUser`) encrypted binary; plaintext byte buffers zeroed immediately after save/load |
-| `web-certificate.dat` | Self-signed RSA-2048 HTTPS certificate for Web HUD & PWA | Serialized creation under `CertCacheLock`, atomic `.tmp` write, `UserKeySet` disposal cleanup |
-| `logs/hudnopy-YYYY-MM-DD.log` | Sanitized daily diagnostic logs & Support ZIPs | Always written under `%LocalAppData%\HUDnopy\logs\` (7-day rolling pruning, up to 3 × 5 MB parts/day) |
+| `config.json` / `config.json.bak` | App settings, alerts, Deck tabs, themes & API settings | Atomic `.tmp` + `File.Move`; **third-party API keys & Discord Webhook URL encrypted at rest via Windows DPAPI** (`dpapi:<base64>`) or **Linux `AES-256-GCM`** (`enc:v1:<base64>`, `0600` `.keystore.key`), fail-closed on encryption error |
+| `frontier_capi.dat` | Frontier cAPI OAuth 2.0 + PKCE access/refresh tokens | **Windows DPAPI** / **Linux `AES-256-GCM`** encrypted binary (`0600` on non-Windows); plaintext byte buffers zeroed immediately after save/load |
+| `web-certificate.dat` | Self-signed RSA-2048 HTTPS certificate for Web HUD & PWA | Serialized creation under `CertCacheLock`, atomic `.tmp` write (`0600` on non-Windows), `UserKeySet` disposal cleanup |
+| `hudnopy-history.db` | Embedded SQLite WAL database for Tactical Encounters, Session Ledger (`5,000` archived sessions), Buckyball PBs, Combat Post-Mortem & Field Notes | Shared per-CMDR SQLite WAL storage (`CommanderHistoryDatabase`); automatic non-destructive migration from legacy `.json` files (`.json` → `.json.bak`, corrupt JSON left untouched) |
+| `spansh-cache.db` | Unified SQLite WAL L2 GZip system cache & **FTS5** offline factions index | Bounded LRU up to **`500` systems / `50 MiB`** (`SpanshSqliteCacheStore`) + tokenized FTS5 faction search with automatic migration from legacy `.json.gz` files |
+| `journal-index.db` | Incremental SQLite journal index for Expedition Analytics & Career Trophies | Keyed by `(source_key, file_length, last_write_ticks)` with atomic bitmask merging (`JournalIndexStore`) |
+| `logs/hudnopy-YYYY-MM-DD.log` | Sanitized daily diagnostic logs & Support ZIPs | Always written under `%LocalAppData%\HUDnopy\logs\` (or XDG data dir on Linux); 7-day rolling pruning, up to 3 × 5 MB parts/day |
 | `galpedia_cache.json` | Optional Galpedia Wikipedia/station cache | `%LocalAppData%\HUDnopy\galpedia_cache.json` (atomic write, HTTPS-allowlist checked on load) |
-| `piper/` & `whisper/` | Optional offline Piper Neural TTS & Whisper STT engines/models | `%LocalAppData%\HUDnopy\Piper\` & `%LocalAppData%\HUDnopy\whisper\` |
+| `piper/` & `whisper/` | Optional offline Piper Neural TTS & Whisper STT engines/models | `%LocalAppData%\HUDnopy\Piper\` & `%LocalAppData%\HUDnopy\whisper\` (Windows-only audio playback) |
 | `sounds/` | Optional user custom alert audio folders | Scanned for the 8 NAudio-supported extensions |
-| `Spansh/systems/` | L2 GZip LRU multi-system cache & opt-in `factions-index.json.gz` | Bounded to 100 systems / 20 MiB (`SpanshSystemDataService`) & 128 MiB local factions index |
 | `Commanders/` | Multi-CMDR `FID`-isolated profile payloads & `registry.json` | `%LocalAppData%\HUDnopy\Commanders\{FID}\` (`CommanderProfileService`) |
 | `BindsVault/` | `.binds` Vault backups, launcher manifests & snapshots | Backed up cleanly prior to game upgrades (`BindsProfileLauncherService`) |
-| `Recordings/`, `Plugins/`, `Logbook/`, `FieldNotes/`, `Vision/`, `Checklists/` | Recorded `.hudrec.gz` sessions & declarative `*.plugin.json` (`%AppData%\HUDnopy\`), CMDR logbooks, Pioneer vision finds & checklists (`%LocalAppData%\HUDnopy\`), and pinned field notes (`field-notes.json` in the active config/commander folder, `%LocalAppData%\HUDnopy\FieldNotes\` fallback) | Atomic per-file JSON/GZip persistence (`tactical-encounters.json`, `session-ledger.json`, `bgs-watchlist-history.json` in `%AppData%\HUDnopy\`; `route-feeder.json`, `galpedia_cache.json` in `%LocalAppData%\HUDnopy\`) |
+| `Recordings/`, `Plugins/`, `Logbook/`, `Vision/`, `Checklists/` | Recorded `.hudrec.gz` sessions & declarative `*.plugin.json` (`%AppData%\HUDnopy\`), CMDR logbooks, Pioneer vision finds & checklists (`%LocalAppData%\HUDnopy\`) | Atomic per-file JSON/GZip persistence (`bgs-watchlist-history.json` in `%AppData%\HUDnopy\`; `route-feeder.json`, `galpedia_cache.json` in `%LocalAppData%\HUDnopy\`; historical encounters/ledger/Buckyball/post-mortem/field-notes stored in `hudnopy-history.db`) |
 
 ---
 

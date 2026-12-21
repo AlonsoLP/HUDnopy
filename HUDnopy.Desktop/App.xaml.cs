@@ -50,6 +50,7 @@ public partial class App : System.Windows.Application
 
         try
         {
+            HUDnopy.Platform.Windows.WindowsPlatformBootstrap.Register();
             var services = new ApplicationServices(
                 themeApplier: new HUDnopy.UI.WpfThemeApplier(),
                 screenCaptureProvider: new HUDnopy.UI.WindowsScreenCaptureProvider(),

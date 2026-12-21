@@ -424,7 +424,7 @@ public sealed class SystemMap2DControl : Border
                     Stroke = ParseBrush("#00E676"),
                     StrokeThickness = 1.2,
                     StrokeDashArray = BioDash,
-                    Opacity = 0.85,
+                    Opacity = 0.85 * opacity,
                     IsHitTestVisible = false
                 };
                 Canvas.SetLeft(halo, n.X - n.RadiusPx - 5.5);
@@ -613,7 +613,7 @@ public sealed class SystemMap2DControl : Border
             string starTip = $"{star.Body.BodyName} ({star.Body.BodyType}) [{star.Body.DataSource}]";
             if (!string.IsNullOrWhiteSpace(star.StationsSummary))
                 starTip += $"\n⬡ {star.StationsSummary}";
-            AddInteractiveHitTarget(sx, sy, Math.Max(32, sr * 2.2), starTip, star.Body);
+            AddInteractiveHitTarget(sx, sy, Math.Max(38, sr * 2.2), starTip, star.Body);
         }
 
         double maxOrbit = Math.Min(w, h) * 0.44;
@@ -684,7 +684,7 @@ public sealed class SystemMap2DControl : Border
             string planetTip = $"{p.Body.BodyName} ({p.Body.BodyType}) [{p.Body.DataSource}]";
             if (!string.IsNullOrWhiteSpace(p.StationsSummary))
                 planetTip += $"\n⬡ {p.StationsSummary}";
-            AddInteractiveHitTarget(px, py, Math.Max(26, pr * 2.4), planetTip, p.Body);
+            AddInteractiveHitTarget(px, py, Math.Max(38, pr * 2.4), planetTip, p.Body);
         }
 
         // Render moons & sub-moons in ascending IndentLevel order so parent coordinates resolve cleanly
@@ -717,7 +717,7 @@ public sealed class SystemMap2DControl : Border
             Canvas.SetLeft(mOrb, mx - halfSize);
             Canvas.SetTop(mOrb, my - halfSize);
             _canvas.Children.Add(mOrb);
-            double moonHit = m.IndentLevel > 1 ? 12.0 : 16.0;
+            double moonHit = 38.0;
             string moonTip = $"{m.Body.BodyName} ({m.Body.BodyType}) [{m.Body.DataSource}]";
             if (!string.IsNullOrWhiteSpace(m.StationsSummary))
                 moonTip += $"\n⬡ {m.StationsSummary}";

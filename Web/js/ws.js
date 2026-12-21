@@ -8,14 +8,14 @@
 // -----------------------------------------------------------------------------
 
 import { state, hooks } from './state.js';
-import { reportWebClientError, safeReadJson, showToast } from './utils.js';
+import { fetchWithTimeout, reportWebClientError, safeReadJson, showToast } from './utils.js';
 import { applyWebLiveSpectrum, playWebLocalClickSfx, triggerWebHaptic } from './audio-radio.js';
 
 export async function sendCmd(actionId) {
   playWebLocalClickSfx();
   triggerWebHaptic(String(actionId || '').startsWith('Macro:') ? 'confirm' : 'tap');
   try {
-    const res = await fetch('/api/command/' + encodeURIComponent(actionId), { method: 'POST' });
+    const res = await fetchWithTimeout('/api/command/' + encodeURIComponent(actionId), { method: 'POST' }, 10000);
     if (res.status === 401) {
       location.replace('/login');
       return;
@@ -229,7 +229,7 @@ export function initWsConnectivityListeners() {
 
 export function fetchInitialState() {
 
-fetch('/api/state', { cache: 'no-store' })
+fetchWithTimeout('/api/state', { cache: 'no-store' }, 10000)
   .then(async r => {
     if (r.status === 401) {
       location.replace('/login');

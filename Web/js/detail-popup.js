@@ -609,7 +609,7 @@ export function openWebHeaderModuleDetail(module) {
     case 'cargo': {
       const items = Array.isArray(s.CargoInventory) ? s.CargoInventory : [];
       const top = [...items].sort((a, b) => (b.Count || 0) - (a.Count || 0)).slice(0, 8)
-        .map(c => `${c.Name}: ${c.Count} t`);
+        .map(c => `${c.DisplayName || c.Name}: ${c.Count} t`);
       title = `${s.CargoUsed || 0} / ${s.CargoCapacity || 0} t`;
       fields.push({ label: dp.occupancy || 'Occupancy', value: title });
       fields.push({ label: dp.content || 'Content', value: top.length ? top.join('\n') : (dp.cargoEmpty || 'Cargo hold empty') });

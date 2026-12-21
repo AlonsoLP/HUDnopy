@@ -296,9 +296,10 @@ public static class UnifiedDataMerger
             }
         }
 
+        var normalizedWishlist = OdysseyMaterialCatalog.NormalizeWishlistSet(activeWishlistMaterials);
         foreach (var row in byKey.Values)
         {
-            var disposal = OdysseyMaterialCatalog.Classify(row.Name, row.DisplayName, activeWishlistMaterials);
+            var disposal = OdysseyMaterialCatalog.Classify(row.Name, row.DisplayName, normalizedWishlist, wishlistPreNormalized: true);
             row.BartenderCategory = disposal.Category;
             row.BartenderBadge = disposal.Badge;
             row.BartenderReason = disposal.Reason;

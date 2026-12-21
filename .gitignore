@@ -17,6 +17,7 @@ installer/Output/
 *.trx
 *.nupkg
 *.snupkg
+*_wpftmp.csproj
 coverage.cobertura.xml
 
 # Local runtime configuration, secrets, caches, and user certificates
@@ -24,6 +25,11 @@ config.json
 config.json.bak
 web-certificate.dat
 frontier_capi.dat
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+.keystore.key
 *.cer
 *.pfx
 *.pem
@@ -33,20 +39,15 @@ unhandled_events.jsonl
 galpedia_cache.json
 route-feeder.json
 rare-goods.json
-field-notes.json
 bgs-history.json
 bgs-watchlist-history.json
 logbook-entries.json
 pioneer-finds.json
 flight-checklists.json
-session-ledger.json
-tactical-encounters.json
 ship-integrity.json
 asteroid-respawns.json
 notoriety-tracker.json
 slf-crew.json
-combat-postmortem.json
-buckyball-records.json
 cadet-milestones.json
 cqc-tracker.json
 codex-tracker.json

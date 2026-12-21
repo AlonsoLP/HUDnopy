@@ -29,6 +29,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
 {
     public const string FileName = "cqc-tracker.json";
     private const long MaxFileBytes = 2L * 1024 * 1024;
+    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     private static readonly string[] CqcRankNames =
@@ -107,18 +108,21 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
         string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), FileName);
         lock (_syncLock)
         {
-            if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(_storagePath, targetPath, PathComparison))
                 return;
         }
 
         lock (_ioLock)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
             bool exists = File.Exists(targetPath);
             var loaded = exists ? ReadFromDiskLocked(targetPath) : null;
             string? jsonToAdopt = null;
             lock (_syncLock)
             {
-                if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(_storagePath, targetPath, PathComparison))
                     return;
 
                 _storagePath = targetPath;
@@ -337,7 +341,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
             string json;
             lock (_syncLock)
             {
-                if (gen != _commanderGeneration || !string.Equals(_storagePath, expectedPath, StringComparison.OrdinalIgnoreCase) || Volatile.Read(ref _disposed) != 0)
+                if (gen != _commanderGeneration || !string.Equals(_storagePath, expectedPath, PathComparison) || Volatile.Read(ref _disposed) != 0)
                     return GetSnapshot();
 
                 _auditFilesScanned = Math.Max(_auditFilesScanned, filesScanned);

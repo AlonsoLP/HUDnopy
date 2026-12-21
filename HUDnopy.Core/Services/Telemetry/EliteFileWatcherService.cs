@@ -685,7 +685,8 @@ public partial class EliteFileWatcherService : IDisposable
                 using var cachedProcess = Process.GetProcessById(cachedPid);
                 // Verify ProcessName BEFORE HasExited so recycled PIDs belonging to elevated system processes
                 // do not throw Win32Exception and lock in a permanent false positive.
-                if (IsEliteProcessName(cachedProcess.ProcessName))
+                if (IsEliteProcessName(cachedProcess.ProcessName) ||
+                    (OperatingSystem.IsLinux() && LinuxProcMatchesElite(cachedPid)))
                 {
                     try
                     {
@@ -774,6 +775,98 @@ public partial class EliteFileWatcherService : IDisposable
                 return true;
         }
 
+        if (OperatingSystem.IsLinux())
+        {
+            Process[] truncatedMatches = [];
+            try
+            {
+                truncatedMatches = Process.GetProcessesByName("EliteDangerous6");
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+            }
+
+            bool linuxMatched = false;
+            foreach (var p in truncatedMatches)
+            {
+                using (p)
+                {
+                    if (linuxMatched)
+                        continue;
+
+                    try
+                    {
+                        if (LinuxProcMatchesElite(p.Id) && !p.HasExited)
+                        {
+                            linuxMatched = true;
+                            Volatile.Write(ref _cachedGameProcessId, p.Id);
+                            Volatile.Write(ref _lastProcessCheckTick, now);
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore exiting or unreadable processes.
+                    }
+                }
+            }
+
+            if (linuxMatched)
+                return true;
+
+            if (TryFindLinuxEliteProcessByCmdline(out int linuxPid))
+            {
+                Volatile.Write(ref _cachedGameProcessId, linuxPid);
+                Volatile.Write(ref _lastProcessCheckTick, now);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool LinuxProcMatchesElite(int pid)
+    {
+        try
+        {
+            string cmdlinePath = $"/proc/{pid}/cmdline";
+            if (!File.Exists(cmdlinePath))
+                return false;
+            using var fs = new FileStream(cmdlinePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            byte[] buf = new byte[512];
+            int read = fs.Read(buf, 0, buf.Length);
+            if (read <= 0)
+                return false;
+            string cmd = Encoding.UTF8.GetString(buf, 0, read);
+            return cmd.Contains("EliteDangerous64.exe", StringComparison.OrdinalIgnoreCase) ||
+                   cmd.Contains("EliteDangerous32.exe", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TryFindLinuxEliteProcessByCmdline(out int matchedPid)
+    {
+        matchedPid = 0;
+        try
+        {
+            foreach (string dir in Directory.EnumerateDirectories("/proc"))
+            {
+                string name = Path.GetFileName(dir);
+                if (!int.TryParse(name, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int pid))
+                    continue;
+                if (LinuxProcMatchesElite(pid))
+                {
+                    matchedPid = pid;
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore unreadable /proc directory.
+        }
         return false;
     }
 
@@ -1060,7 +1153,7 @@ public partial class EliteFileWatcherService : IDisposable
 
                 try
                 {
-                    using var fs = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    using var fs = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                     using var reader = new StreamReader(fs, Encoding.UTF8);
                     string rawContent = reader.ReadToEnd();
                     if (string.IsNullOrWhiteSpace(rawContent))
@@ -1114,7 +1207,7 @@ public partial class EliteFileWatcherService : IDisposable
                 if (latestJournal != null)
                 {
                     string journalFileName = latestJournal.Name;
-                    using var fs = new FileStream(latestJournal.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    using var fs = new FileStream(latestJournal.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                     foreach (var (line, endPosition) in ReadCompleteJournalLines(fs))
                     {
                         if (string.IsNullOrWhiteSpace(line))

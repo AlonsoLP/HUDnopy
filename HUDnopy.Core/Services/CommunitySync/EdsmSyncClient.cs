@@ -309,13 +309,14 @@ internal sealed class EdsmSyncClient
             ApplyBackoffCooldown();
             if (offset < batch.Count)
                 RequeueBatch(batch.GetRange(offset, batch.Count - offset), flushEpoch);
-            return $"EDSM: {ex.Message}";
+            return $"EDSM: {AppDiagnosticsLogger.SanitizeText(ex.Message)}";
         }
         catch (Exception ex)
         {
             // Never requeue poison batches that failed serialization or response JSON parsing
-            AppDiagnosticsLogger.Warn("CommunitySync.EDSM", $"Dropped unprocessable EDSM batch ({batch.Count - offset}): {ex.Message}");
-            return $"EDSM: {ex.Message}";
+            string safeErr = AppDiagnosticsLogger.SanitizeText(ex.Message);
+            AppDiagnosticsLogger.Warn("CommunitySync.EDSM", $"Dropped unprocessable EDSM batch ({batch.Count - offset}): {safeErr}");
+            return $"EDSM: {safeErr}";
         }
     }
 
@@ -373,11 +374,11 @@ internal sealed class EdsmSyncClient
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
             {
                 ApplyBackoffCooldown();
-                return (false, $"EDSM: {ex.Message}");
+                return (false, $"EDSM: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
             }
             catch (Exception ex)
             {
-                return (false, $"EDSM: {ex.Message}");
+                return (false, $"EDSM: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
             }
         }
 
@@ -955,7 +956,7 @@ internal sealed class EdsmSyncClient
         catch (Exception ex)
         {
             AppDiagnosticsLogger.ExternalFailure("CommunitySync.EDSM", $"EDSM stations query failed for '{sys}'", ex);
-            return $"EDSM stations error for {sys}: {ex.Message}";
+            return $"EDSM stations error for {sys}: {AppDiagnosticsLogger.SanitizeText(ex.Message)}";
         }
     }
 
@@ -1026,7 +1027,7 @@ internal sealed class EdsmSyncClient
         catch (Exception ex)
         {
             AppDiagnosticsLogger.ExternalFailure("CommunitySync.EDSM", $"EDSM nearby systems query failed for '{sys}'", ex);
-            return $"EDSM sphere-systems error for {sys}: {ex.Message}";
+            return $"EDSM sphere-systems error for {sys}: {AppDiagnosticsLogger.SanitizeText(ex.Message)}";
         }
     }
 
@@ -1167,7 +1168,7 @@ internal sealed class EdsmSyncClient
         catch (Exception ex)
         {
             AppDiagnosticsLogger.ExternalFailure("CommunitySync.EDSM", $"EDSM system summary query failed for '{cleanSys}'", ex);
-            return $"EDSM error for {cleanSys}: {ex.Message}";
+            return $"EDSM error for {cleanSys}: {AppDiagnosticsLogger.SanitizeText(ex.Message)}";
         }
     }
 

@@ -601,7 +601,8 @@ public sealed partial class AlertService : IDisposable
         _lastHullPctRounded = null;
         _lastHullThresholdUsed = null;
         _lastHighGravRounded = null;
-        _canopyProtocolBannerActive = false;
+        lock (_alertsLock)
+            _canopyProtocolBannerActive = false;
         _wasLimpetsReminderActive = false;
         _wasHighGravityActive = false;
         _wasRouteFuelWarningActive = false;

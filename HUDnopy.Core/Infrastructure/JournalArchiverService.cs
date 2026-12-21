@@ -109,6 +109,8 @@ public sealed partial class JournalArchiverService : IDisposable
             var dirInfo = new DirectoryInfo(journalFolder);
             foreach (var file in dirInfo.EnumerateFiles("Journal.*.log"))
             {
+                if ((file.Attributes & FileAttributes.ReparsePoint) != 0)
+                    continue;
                 if (!IsSafeFlatJournalFileName(file.Name))
                     continue;
                 if (!seenNames.Add(file.Name))
@@ -440,6 +442,8 @@ public sealed partial class JournalArchiverService : IDisposable
                 string zipName = $"{ArchiveFilePrefix}{group.Key}.zip";
                 string targetZip = Path.GetFullPath(Path.Combine(archiveDirFull, zipName));
                 if (!IsPathInside(targetZip, archiveDirFull))
+                    continue;
+                if (File.Exists(targetZip) && (File.GetAttributes(targetZip) & FileAttributes.ReparsePoint) != 0)
                     continue;
 
                 string tempZip = Path.GetFullPath(Path.Combine(archiveDirFull, $"{ArchiveFilePrefix}{group.Key}.{Guid.NewGuid():N}.tmp"));

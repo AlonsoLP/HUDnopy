@@ -890,10 +890,15 @@ internal static partial class Program
             ? "0.0.0"
             : (desktopInfo.IndexOf('+') is int plus && plus >= 0 ? desktopInfo[..plus] : desktopInfo).Trim();
 
-        Assert(!string.IsNullOrWhiteSpace(HttpClientHeaderDefaults.ProductVersion) &&
+        // Compare against the real Directory.Build.props <Version> instead of a hardcoded SDK-default sentinel
+        // (the .NET SDK falls back to "1.0.0" when <Version> is missing, which collides with the real v1.0.0 release).
+        string propsVersionForCore = (System.Xml.Linq.XDocument.Load(Path.Combine(FindRepoRoot(), "Directory.Build.props"))
+            .Descendants("Version").FirstOrDefault()?.Value ?? "").Trim();
+        Assert(!string.IsNullOrWhiteSpace(propsVersionForCore) &&
+               !string.IsNullOrWhiteSpace(HttpClientHeaderDefaults.ProductVersion) &&
                HttpClientHeaderDefaults.ProductVersion != "0.0.0" &&
-               HttpClientHeaderDefaults.ProductVersion != "1.0.0",
-            $"HttpClientHeaderDefaults.ProductVersion must reflect Directory.Build.props version, got '{HttpClientHeaderDefaults.ProductVersion}'.");
+               string.Equals(HttpClientHeaderDefaults.ProductVersion, propsVersionForCore, StringComparison.Ordinal),
+            $"HttpClientHeaderDefaults.ProductVersion must reflect Directory.Build.props version '{propsVersionForCore}', got '{HttpClientHeaderDefaults.ProductVersion}'.");
         Assert(string.Equals(HttpClientHeaderDefaults.ProductVersion, expectedDesktopVer, StringComparison.Ordinal),
             $"Version mismatch between HUDnopy.Core ('{HttpClientHeaderDefaults.ProductVersion}') and Desktop ('{expectedDesktopVer}').");
 

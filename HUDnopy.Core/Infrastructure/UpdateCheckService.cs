@@ -296,13 +296,20 @@ public static class UpdateCheckService
                 return new(false, "", "", totalRead, "Downloaded file is not a valid Windows PE executable.");
             }
 
-            string expectedSha = ExtractSha256Hex(release.InstallerSha256);
-            if (!string.IsNullOrEmpty(expectedSha) &&
-                !string.Equals(expectedSha, computedSha, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrWhiteSpace(release.InstallerSha256))
             {
-                TryDeleteFile(partialFile);
-                return new(false, "", computedSha, totalRead,
-                    $"SHA-256 verification failed (expected {expectedSha[..12]}…, got {computedSha[..12]}…).");
+                string expectedSha = ExtractSha256Hex(release.InstallerSha256);
+                if (string.IsNullOrEmpty(expectedSha))
+                {
+                    TryDeleteFile(partialFile);
+                    return new(false, "", computedSha, totalRead, "Malformed expected SHA-256 digest.");
+                }
+                if (!string.Equals(expectedSha, computedSha, StringComparison.OrdinalIgnoreCase))
+                {
+                    TryDeleteFile(partialFile);
+                    return new(false, "", computedSha, totalRead,
+                        $"SHA-256 verification failed (expected {expectedSha[..12]}…, got {computedSha[..12]}…).");
+                }
             }
 
             File.Move(partialFile, destFile, overwrite: true);

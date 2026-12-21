@@ -899,7 +899,9 @@ internal sealed class AiQueryExecutor
     }
 
     internal string QueryWebHudStatus() =>
-        _getWebHudStatus() ?? "Web HUD status is unavailable.";
+        IsPrivacyDesktopActive(out _)
+            ? "Web HUD URLs hidden while Streamer Privacy is active."
+            : (_getWebHudStatus() ?? "Web HUD status is unavailable.");
 
     private async Task<string> QueryFuelEmergencyAsync(CancellationToken ct = default)
     {

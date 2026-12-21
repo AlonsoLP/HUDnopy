@@ -1,12 +1,14 @@
 <div align="center">
 
+<img src="HUDnopy.png" alt="HUDnopy Logo" width="108" />
+
 # HUDnopy
 
 [![CI Build & Tests](https://github.com/AlonsoLP/HUDnopy/actions/workflows/ci.yml/badge.svg)](https://github.com/AlonsoLP/HUDnopy/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/Version-0.9.0-blue.svg)](https://github.com/AlonsoLP/HUDnopy/releases/latest)
+[![Version](https://img.shields.io/badge/Version-1.0.0-blue.svg)](https://github.com/AlonsoLP/HUDnopy/releases/latest)
 [![Website](https://img.shields.io/badge/Website-alonsolp.github.io%2FHUDnopy-FF7100.svg)](https://alonsolp.github.io/HUDnopy/)
-[![.NET 10](https://img.shields.io/badge/.NET-10.0--windows-512BD4)](https://dotnet.microsoft.com/)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20WPF%20%2B%20Web%20HUD-0078D6)](#download--quick-start)
+[![.NET 10](https://img.shields.io/badge/.NET-10.0%20(Win%20%2B%20Linux)-512BD4)](https://dotnet.microsoft.com/)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20WPF%20%C2%B7%20Linux%20Headless%20%C2%B7%20Web%20MFD-0078D6)](#download--quick-start)
 [![License: GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-orange.svg)](LICENSE)
 [![Languages](https://img.shields.io/badge/Languages-EN%20%7C%20ES%20%7C%20FR%20%7C%20DE%20%7C%20RU%20%7C%20PT-brightgreen)](#localization)
 
@@ -14,34 +16,32 @@
 
 **[🌐 Website](https://alonsolp.github.io/HUDnopy/)** · **[⬇ Download Latest Release](https://github.com/AlonsoLP/HUDnopy/releases/latest)** · **[📚 Documentation Wiki](wiki/Home.md)** · **[🐛 Report a Bug](https://github.com/AlonsoLP/HUDnopy/issues)**
 
-![HUDnopy v0.9.0 Cockpit & Web MFD](docs/og-preview.png)
-
 </div>
 
 ---
 
-Built natively with **.NET 10 / WPF** (zero WinForms) and an embedded **Kestrel HTTPS + WebSocket** server, HUDnopy runs locally on Windows alongside *Elite Dangerous* with zero cloud lock-in and full multi-device support for tablets, phones, VR overlays, and second monitors.
+Built natively on a pure cross-platform **`.NET 10`** core (zero WinForms), HUDnopy powers a **Windows WPF** desktop HUD, a **Linux x64 / SteamOS Proton headless server**, an embedded **Kestrel HTTPS + WebSocket** MFD/PWA, and an opt-in **local MCP server** — running locally with zero cloud lock-in and full multi-device support for tablets, phones, VR overlays, and second monitors.
 
 ## At a Glance
 
 | Area | Details |
 | :--- | :--- |
-| **Architecture** | Headless `.NET 10` Core + Native WPF Desktop Shell + Kestrel HTTPS/WebSocket Server |
-| **Voice & Audio** | Warm Piper Neural TTS (14 voices, 6 languages, ~100–150 ms) · Offline Whisper STT · 4-ch WASAPI Mixer · Bass Shaker Haptics · 21 Radio Stations |
+| **Architecture** | 6 Modular `.NET 10` Projects: Pure Core + Windows/Linux Adapters + Linux Headless + WPF Shell + Tests |
+| **Storage & AI Bridge** | Embedded SQLite WAL/FTS5 (`hudnopy-history.db`, `spansh-cache.db`, `JournalIndexStore`) · Opt-In Local MCP Server (`POST /mcp`) |
+| **Voice & Audio** | Warm Piper Neural TTS (14 voices, 6 languages, ~100–150 ms) · Offline Whisper STT · `NAudio 3.4` 4-ch WASAPI Mixer · Bass Shaker Haptics · 21 Radio Stations |
 | **Web MFD / PWA** | Installable PWA (`hudnopy-shell-v2`) · 19 acyclic ES modules · 7 synchronized tabs · OBS Browser Source Overlay |
 | **Alerts & i18n** | 81 native alerts (81/81 automatic sound rules) · 100% parity across 6 languages (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`) |
-| **Integrations & Security** | DPAPI-encrypted Frontier cAPI + 12 strictly opt-in integrations · Streamer Privacy Mode · E2EE Wing Sync · `SHA256SUMS.txt` |
-| **Verification** | 79 automated CI regression suites · Zero-warning Release build (`-warnaserror`) |
+| **Integrations & Security** | Windows DPAPI / Linux AES-256-GCM (`enc:v1:`) secrets · 12 strictly opt-in integrations · Streamer Privacy · E2EE Wing Sync · `SHA256SUMS.txt` |
+| **Verification** | 83 automated CI regression suites · Dual-OS Release builds (`windows-latest` + `ubuntu-latest`, `-warnaserror`) |
 
 ---
 
-## Highlights in v0.9.0
+## Highlights in v1.0.0
 
-- **Streamer Privacy Mode & Cockpit Red Shift (Night Mode):** 1-click redaction across Desktop, Web MFD, OBS Overlay, alerts, and TTS (`global` / `obs-only`), plus an automatic/scheduled dark-crimson palette (`off` / `on` / `auto`).
-- **Visual Panel Layout Editors & Real Installable PWA:** Drag-and-drop card reordering, presets (`default`, `flight`, `exobio`, `combat`), hide/restore trays, 1-click **`Copy PC`** sync from Desktop to Web, and PNG app icons (`hudnopy-shell-v2`).
-- **Exploration, Codex, Lore & Discovery Cards:** Galactic Codex completion across **42 regions**, Nearby Lore Radar (**34 landmarks**), Astrophotography eclipse/alignment detector, Buckyball splits & docking PB timer, Jump Range Sandbox, Pad Size Guard, and PNG Discovery Card generator.
-- **Combat, Survival, Arena & Local Comms:** Combat Post-Mortem report, active-play Notoriety timer (+ Interstellar Factors), SLF Crew wage auditor, AFK Guardian mode, dedicated CQC/Arena tracker, Local Chat Translator with quick-reply presets, and Cadet Tutor coaching.
-- **Fleet Maintenance, Trade & Storage:** Stored Modules optimizer, Ship Structural Integrity + 0% Paintjob Trophy Guard, At-Risk Capital counter, Bulk Sales Tax warning & Station Quick-Flip bargains, Unlock Roadmap, Synthesis Advisor (18 recipes), Passenger Advisor, Asteroid Respawn Tracker (`2h`/`6d`), and Monthly Journal ZIP Auto-Archiver.
+- **Embedded SQLite WAL/FTS5 Storage Engine (`HUDnopy.Core/Storage/`):** Consolidates historical commander data into `hudnopy-history.db` (Session Ledger retaining up to `5,000` sessions, Tactical Encounters, Buckyball PBs, Combat Post-Mortem, Field Notes) with automatic non-destructive `.json` → `.json.bak` migration; adds `spansh-cache.db` (GZip L2 LRU `500` systems / `50 MiB` + instant FTS5 faction search) and incremental `JournalIndexStore`.
+- **Opt-In Local MCP Server & Control Deck Focus Isolation:** Exposes 9 read/query tools (+ opt-in `pin_field_note`) and 3 telemetry resources over loopback `POST /mcp` (JSON-RPC 2.0 `2025-03-26`, read-only by default, Streamer Privacy enforced, CSRF/`64 KiB` guards), and sets `Focusable="False"` on WPF Control Deck, PIPs, Quick Flight, and Comms quick-reply controls so clicking never steals focus from *Elite Dangerous*.
+- **Pure `net10.0` Cross-Platform Core & Linux x64 / SteamOS Proton Headless:** Splits platform adapters into `HUDnopy.Platform.Windows` (`DPAPI`, `SendInput`) and `HUDnopy.Platform.Linux` (`AES-256-GCM` `enc:v1:` `0600` keystore, `xdotool`/`ydotool`, NSS `certutil`, Proton AppID `359320` + Flatpak/microSD `libraryfolders.vdf` discovery), bundled in the self-contained **`HUDnopy.Headless`** CLI host.
+- **Dependencies, Dual-OS CI/Release & 12-Block Deep Audit:** Upgrades `NAudio` to `3.4.0` (PR #12) and `actions/cache` to `v6` (PR #11), adds unified Windows + Linux release publishing with `SHA256SUMS.txt`, unifies Settings panel styling/spacing, and passes **83/83** automated CI regression suites with zero warnings.
 
 ---
 
@@ -87,13 +87,14 @@ Built natively with **.NET 10 / WPF** (zero WinForms) and an embedded **Kestrel 
 ## Download & Quick Start
 
 ### Option A — Download & Install (Recommended for Players)
-No .NET SDK required — official release packages are self-contained for **Windows 10 / 11 (x64)**:
+No .NET SDK required — official release packages are self-contained for **Windows 10 / 11 (x64)** and **Linux (x64)**:
 
-1. Visit the **[Latest GitHub Release](https://github.com/AlonsoLP/HUDnopy/releases/latest)** and download either:
-   - **`HUDnopy-v0.9.0-Setup.exe`** — Per-user Inno Setup installer (no admin UAC prompt; preserves existing settings and tablet TLS certificates on upgrade).
-   - **`HUDnopy-v0.9.0-win-x64-portable.zip`** — Self-contained archive; extract anywhere and run `HUDnopy.exe`.
+1. Visit the **[Latest GitHub Release](https://github.com/AlonsoLP/HUDnopy/releases/latest)** and download:
+   - **`HUDnopy-v1.0.0-Setup.exe`** — Per-user Windows Inno Setup installer (no admin UAC prompt; preserves existing settings, SQLite databases, and tablet TLS certificates on upgrade).
+   - **`HUDnopy-v1.0.0-win-x64-portable.zip`** — Self-contained Windows archive; extract anywhere and run `HUDnopy.exe`.
+   - **`HUDnopy-v1.0.0-linux-x64-headless.tar.gz`** — Self-contained Linux x64 / SteamOS Proton headless server; extract and run `./HUDnopy.Headless --help` (supports `--port`, `--journals`, `--binds`, `--config`, `--lan`, `--mcp`).
 2. *(Optional)* Verify your download against **`SHA256SUMS.txt`**.
-3. Launch **Elite Dangerous** and start **HUDnopy**. Enable the HTTPS Web MFD in Settings if you want to pair a phone or tablet via QR code.
+3. Launch **Elite Dangerous** and start **HUDnopy**. Enable the HTTPS Web MFD in Settings (or pass `--lan` on Linux) if you want to pair a phone or tablet via QR code.
 
 > **Windows SmartScreen Notice:** Because releases are open-source and not commercially code-signed, Windows SmartScreen may display an *"Unknown publisher"* prompt on first launch. Click **More info → Run anyway**, or verify the hash with `SHA256SUMS.txt`.
 
@@ -119,8 +120,8 @@ node --check Web/sw.js docs/app.js docs/i18n.js docs/callback.js
 ## Security & Privacy
 
 - **100% Local-First:** Reads Elite Dangerous journal and JSON files directly on your PC with no account required and zero forced cloud telemetry.
-- **Strictly Opt-In Network:** All 12 community integrations start disabled with zero background network traffic when toggled off.
-- **Encrypted Secrets:** API keys, webhooks, and OAuth tokens are encrypted locally via **Windows DPAPI** (fail-closed) and redacted in diagnostics logs and support ZIPs.
+- **Strictly Opt-In Network:** All 12 community integrations and the local MCP server (`POST /mcp`) start disabled with zero background network traffic when toggled off.
+- **Encrypted Secrets:** API keys, webhooks, and OAuth tokens are encrypted locally via **Windows DPAPI** or **Linux `AES-256-GCM` (`enc:v1:`)** (fail-closed) and redacted in diagnostics logs and support ZIPs.
 - **Hardened Exports & Streams:** CSV exports neutralize formula injection (`CWE-1236`), **Streamer Privacy Mode** redacts sensitive HUD/OBS/TTS data in real time, and official binaries include `SHA256SUMS.txt`.
 
 ---
@@ -130,12 +131,13 @@ node --check Web/sw.js docs/app.js docs/i18n.js docs/callback.js
 ```text
 HUDnopy/
 ├── Directory.Build.props                # Single source of truth for version, copyright, license & assembly metadata
-├── HUDnopy.slnx                         # Solution coordinating HUDnopy.Core, HUDnopy.Desktop & HUDnopy.Tests
-├── HUDnopy.Core/                        # Headless .NET 10 core library (0 WPF/WinForms/System.Drawing dependencies)
-│   ├── Abstractions/                    # ICommanderScopedService, IDiscoveryCardRenderer & platform boundaries
+├── HUDnopy.slnx                         # Solution coordinating all 6 projects (Core, Platform.{Windows,Linux}, Headless, Desktop, Tests)
+├── HUDnopy.Core/                        # Pure net10.0 headless core engine (0 WPF/WinForms/System.Drawing dependencies)
+│   ├── Abstractions/                    # PlatformServices, ISecretProtector, IInputInjector, ICertificateTrustStore, IElitePathResolver, ICommanderScopedService, IDiscoveryCardRenderer
+│   ├── Storage/                         # Embedded SQLite WAL/FTS5 engine (Sqlite/, Indexing/, Caches/, Repositories/)
 │   ├── Audio/                           # AlertSoundService, Speech/Radio/Piper/Whisper/Soundboard & alert-sound-library.json
 │   ├── Catalogs/                        # Static catalogs (ModuleDisplay, Odyssey, ExobiologyGuide, SurfaceSites, Codex, Lore)
-│   ├── Infrastructure/                  # ConfigService (DPAPI), StreamerPrivacyService, JournalArchiverService, Diagnostics, Plugins, Updater
+│   ├── Infrastructure/                  # ConfigService, StreamerPrivacyService, JournalArchiverService, Diagnostics, Plugins, Updater
 │   ├── Localization/                    # FrozenDictionary translation catalogs & 6-language parity validators
 │   ├── Models/                          # Domain models (AiCopilot/, Config/, Exploration/, Operations/, Platform/, Tactical/, Telemetry/)
 │   ├── Resources/Languages/             # 6-language JSON packs (en-GB default, es-ES, fr-FR, de-DE, ru-RU, pt-BR)
@@ -146,13 +148,17 @@ HUDnopy/
 │       ├── Exploration/                 # 2D System Map, Exobiology, Anomalies, Boxel Survey, Astrophotography, Codex, Lore, Buckyball, PadSizeGuard
 │       ├── HardwareAndInput/            # BindingsService, BindsVault, DeckLayoutService, InputSimulator, HeadTracking, Haptics, LED UDP
 │       ├── Integrations/                # Frontier cAPI, Spansh + Factions Dump, Discord, EliteBGS, Ardent, EDAstro/Canonn, Raven, Push
+│       ├── Mcp/                         # Opt-in local MCP JSON-RPC 2.0 server (9 tools, 3 telemetry resources)
 │       ├── Operations/                  # CommsHubService + subfolders:
 │       │   ├── FleetAndEngineering/     # CarrierAnalytics, OutfittingComparator, StoredModules, ShipIntegrity, Autonomy, Rebuy, UnlockRoadmap, Synthesis
 │       │   ├── Mining/                  # MiningProspector, AsteroidRespawnService
 │       │   └── Trade/                   # BulkSalesTax, StationQuickFlip, PassengerAdvisor, ShoppingTrip, Checklists, Ledger
 │       ├── TacticalAndSurvival/         # WingSync E2EE, Powerplay, CombatPostMortem, Notoriety, SLF Crew, AfkGuardian, CQC, AX, Canopy, GCZ
 │       ├── Telemetry/                   # Immutable TelemetryStateEngine, EliteFileWatcherService, UnifiedDataMerger & FlightRecorder
-│       └── WebServer/                   # Kestrel HTTPS/WebSocket partials (Security, Endpoints, Snapshot, Certificates, AccessControl)
+│       └── WebServer/                   # Kestrel HTTPS/WebSocket partials (Security, Endpoints, Endpoints.Mcp, Snapshot, Certificates, AccessControl)
+├── HUDnopy.Platform.Windows/            # Windows adapters (net10.0-windows: DPAPI, SendInput, Root Cert Store, Elite paths)
+├── HUDnopy.Platform.Linux/              # Linux/SteamOS adapters (pure net10.0: AES-256-GCM enc:v1:, xdotool/ydotool, NSS certutil, Proton 359320 discovery)
+├── HUDnopy.Headless/                    # Pure net10.0 CLI console host (Web MFD, telemetry, SQLite & optional MCP server)
 ├── HUDnopy.Desktop/                     # Desktop WPF application shell (UseWPF, zero WinForms, PublishReadyToRun)
 │   ├── HUDnopy.Desktop.csproj           # Desktop executable project referencing HUDnopy.Core
 │   ├── App.xaml(.cs)                    # Single-instance Mutex, global exception guard, session cleanup & port wiring
@@ -165,7 +171,7 @@ HUDnopy/
 │       ├── Themes/                      # Shared WPF styles (SettingsStyles.xaml & accessibility/Night palettes)
 │       ├── Views/                       # 5 modular IHudView UserControls (SettingsView, NavigationView, OperationsView, InventoryView, ActivityView)
 │       └── Windows/                     # HudOverlayWindow (WS_EX_TRANSPARENT + VR Solo Overlay) & FirstRunWizardWindow
-├── HUDnopy.Tests/                       # Zero-dependency CI runner + 13 domain Suites/*.cs + Suites/TestDoubles.cs (79 suites)
+├── HUDnopy.Tests/                       # Zero-dependency CI runner + 16 domain Suites/*.cs + Suites/TestDoubles.cs (83 suites)
 ├── Web/                                 # 19 acyclic ES modules (app.js, obs-overlay.js & 17 js/*.js), obs-overlay.html, manifest.json, sw.js (hudnopy-shell-v2), icon.svg & PWA PNG icons
 ├── installer/                           # Inno Setup 6 Windows x64 per-user installer script (HUDnopy.iss)
 ├── docs/                                # 6-language GitHub Pages site (strict CSP, og-preview.png) & hardened OAuth callback relay (callback.html/js)
@@ -189,7 +195,7 @@ Detailed user manuals, exact settings catalogs, and technical reference pages li
 
 ### Getting Started
 - **[Wiki Home](wiki/Home.md)** — Feature overview, Desktop ↔ Web parity matrix & index
-- **[Installation & Setup](wiki/Installation-and-Setup.md)** — Installer/Portable/Source builds (**79 suites**), First-Run Wizard, Multi-CMDR (`FID`) isolation, 5 Accessibility Palettes, Game HUD XML Sync, 1-Click Auto-Updater, and `%LocalAppData%` / `%AppData%` layout
+- **[Installation & Setup](wiki/Installation-and-Setup.md)** — Windows/Linux/Source builds (**83 suites**), Headless CLI, First-Run Wizard, Multi-CMDR (`FID`) isolation, 5 Accessibility Palettes, Game HUD XML Sync, 1-Click Auto-Updater, and SQLite/storage layout
 - **[Cockpit UI & Navigation Guide](wiki/Cockpit-UI-Guide.md)** — All 7 operational views (29 sub-sections), 14 Header Modules, Visual Panel Layout Editors (`Copy PC`), Streamer Privacy, Cockpit Red Shift, Touch Detail Inspector, VR Solo-Overlay & OpenTrack (`Ctrl+Alt+O`), and 10 Settings tabs (51 accordions + 7 alert groups)
 
 ### Flight, Exploration & Operations
@@ -208,14 +214,14 @@ Detailed user manuals, exact settings catalogs, and technical reference pages li
 - **[Web HUD, PWA & Network Security](wiki/Web-HUD-and-Security.md)** — Installable PWA (`hudnopy-shell-v2`), 19 ES modules, Web Visual Layout Editor (`Copy PC`), Streamer Privacy & Night Mode, OBS Browser Source Overlay, WebSocket endpoints (`/ws`, `/ws/hardware`, `/ws/wing`), IP Blocklist, QR pairing, and REST API reference
 - **[Frontier cAPI & 12 Opt-In Integrations](wiki/Frontier-cAPI-and-Integrations.md)** — Simplified Integrations UI, Anti-Spam Cooldowns, OAuth 2.0 + PKCE, EDDN, EDSM, Inara, Spansh, EDCD, EliteBGS Post-Tick, Ardent, EDAstro/Canonn, Raven Colonial, Mobile Push (ntfy/Telegram), Discord, Galpedia, and Replay isolation
 - **[Diagnostics & Troubleshooting](wiki/Diagnostics-and-Troubleshooting.md)** — Monthly Journal ZIP Auto-Archiver, Portable Profile Bundles, Flight Recorder & Replay, Declarative Plugins, Health Monitor, Support ZIP, secret redaction rules, and troubleshooting fixes
-- **[Architecture, Security & Testing](wiki/Architecture-and-Testing.md)** — Modular layout (`HUDnopy.Core` + Desktop), WebSocket/replay flows, Local vs. Roaming storage, E2EE/SSRF/DPAPI security model, and 79 CI test suites
+- **[Architecture, Security & Testing](wiki/Architecture-and-Testing.md)** — 6-project modular layout (`Core`, `Platform.{Windows,Linux}`, `Headless`, `Desktop`, `Tests`), SQLite WAL/FTS5, Local MCP Server, security model, and **83** CI test suites
 
 ---
 
 ## Contributing & Support
 
 - **Bug Reports & Feature Requests:** Open an issue on [GitHub Issues](https://github.com/AlonsoLP/HUDnopy/issues). For runtime bugs, attach the sanitized **Support ZIP** generated under **Settings → Diagnostics** (API keys, webhooks, and tokens are automatically redacted).
-- **Pull Requests:** Contributions are welcome under **GPL-3.0-only**. Please keep changes clean with `-warnaserror`, preserve 6-language parity, and verify all **79** test suites pass before submitting.
+- **Pull Requests:** Contributions are welcome under **GPL-3.0-only**. Please keep changes clean with `-warnaserror`, preserve 6-language parity, and verify all **83** test suites pass before submitting.
 
 ## License & Disclaimer
 

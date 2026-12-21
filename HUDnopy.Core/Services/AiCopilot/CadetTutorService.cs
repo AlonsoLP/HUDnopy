@@ -84,7 +84,8 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
         string currentPath;
         lock (_syncLock)
             currentPath = _storagePath;
-        if (string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
+        var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (string.Equals(currentPath, targetPath, pathComparison))
             return;
 
         CadetStateRecord? adoptSnapshot = null;

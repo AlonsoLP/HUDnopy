@@ -153,7 +153,7 @@ public partial class MainWindow
         if (UnwrapExplorationBody(item) is { } bodyItem)
         {
             if (bodyItem.Landable.HasValue) AddFieldIfNew(dp["landable"], bodyItem.Landable.Value ? dp["yes"] : dp["no"]);
-            if (bodyItem.SurfaceGravity is double g) AddFieldIfNew(dp["gravity"], $"{g:F2} G");
+            if (bodyItem.SurfaceGravity is double gMs2 && double.IsFinite(gMs2)) AddFieldIfNew(dp["gravity"], $"{gMs2 / 9.80665:F2} G");
             if (bodyItem.SurfaceTemperatureKelvin is double k) AddFieldIfNew(dp["temperature"], $"{k:F0} K");
             AddFieldIfNew(dp["atmosphere"], bodyItem.Atmosphere);
             AddFieldIfNew(dp["volcanism"], bodyItem.Volcanism);
@@ -1147,7 +1147,7 @@ public partial class MainWindow
                     string ranks = string.Join(Environment.NewLine, state.CommanderProfile.Take(8).Select(r => $"{r.Name}: {r.Value}"));
                     fields.Add((dp["summary"], ranks));
                 }
-                if (!privacy.HideTargetsAndCmdr && !string.IsNullOrWhiteSpace(state.LastLoadoutJson))
+                if (!privacy.HideTargetsAndCmdr && !privacy.HideCredits && !string.IsNullOrWhiteSpace(state.LastLoadoutJson))
                 {
                     var (edsyUrl, coriolisUrl) = ShipLoadoutExportService.BuildExportUrls(state.LastLoadoutJson);
                     if (!string.IsNullOrWhiteSpace(edsyUrl))

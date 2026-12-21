@@ -228,6 +228,17 @@ public partial class MainWindow
         {
             long seq = Interlocked.Increment(ref _spanshRouteSeq);
             var ct = ResetSpanshQueryToken(ref _spanshRouteCts);
+            if (GetDesktopPrivacyFlags().HideLocation)
+            {
+                if (ViewNavigation.GridSpanshRoute is not null)
+                {
+                    ViewNavigation.GridSpanshRoute.ItemsSource = null;
+                    ViewNavigation.GridSpanshRoute.Visibility = Visibility.Collapsed;
+                }
+                if (ViewNavigation.TxtSpanshRouteStatus is not null)
+                    ViewNavigation.TxtSpanshRouteStatus.Text = StreamerPrivacyService.RedactedTag;
+                return;
+            }
             string mode = (ViewNavigation.CmbSpanshRouteMode.SelectedItem as ComboBoxItem)?.Tag as string ?? "neutron";
             string dest = ViewNavigation.TxtSpanshRouteDest.Text.Trim();
             double range = double.TryParse(
@@ -254,7 +265,9 @@ public partial class MainWindow
                 if (success && waypoints.Count > 0)
                     ApplySpanshRouteWaypoints(waypoints);
                 else
-                    ViewNavigation.TxtSpanshRouteStatus.Text = message;
+                    ViewNavigation.TxtSpanshRouteStatus.Text = GetDesktopPrivacyFlags().HideLocation
+                        ? StreamerPrivacyService.RedactedTag
+                        : message;
             }
             catch (OperationCanceledException)
             {

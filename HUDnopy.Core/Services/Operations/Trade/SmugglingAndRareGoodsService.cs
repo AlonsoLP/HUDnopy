@@ -79,6 +79,7 @@ public sealed class SmugglingAndRareGoodsService : ICommanderScopedService, IDis
 
     private const long MaxFileBytes = 2L * 1024 * 1024;
     private const int MaxRareLots = 200;
+    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     /// <summary>Returns a smuggling snapshot redacted for Streamer Privacy when requested.</summary>
     public SmugglingProtocolSnapshot GetSmugglingSnapshot(bool hideLocation)
@@ -178,7 +179,7 @@ public sealed class SmugglingAndRareGoodsService : ICommanderScopedService, IDis
         string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), "rare-goods.json");
         lock (_sync)
         {
-            if (string.Equals(_persistencePath, targetPath, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(_persistencePath, targetPath, PathComparison))
                 return;
         }
 
@@ -188,13 +189,16 @@ public sealed class SmugglingAndRareGoodsService : ICommanderScopedService, IDis
 
         lock (_ioSync)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
             bool exists = File.Exists(targetPath);
             List<RareGoodPersistedLot>? loaded = exists ? ReadLotsFromDisk(targetPath) : null;
             string? jsonToSave = null;
 
             lock (_sync)
             {
-                if (string.Equals(_persistencePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(_persistencePath, targetPath, PathComparison))
                     return;
 
                 _persistencePath = targetPath;
@@ -1027,7 +1031,7 @@ public sealed class SmugglingAndRareGoodsService : ICommanderScopedService, IDis
             {
                 lock (_sync)
                 {
-                    if (!string.Equals(path, _persistencePath, StringComparison.OrdinalIgnoreCase) || version != _saveVersion)
+                    if (!string.Equals(path, _persistencePath, PathComparison) || version != _saveVersion)
                         return;
                 }
 

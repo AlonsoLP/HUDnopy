@@ -251,10 +251,11 @@ internal sealed class EddnSyncClient
         }
         catch (Exception ex)
         {
+            string safeErr = AppDiagnosticsLogger.SanitizeText(ex.Message);
             lock (_stateLock)
-                _lastStatus = $"Error: {ex.Message}";
+                _lastStatus = $"Error: {safeErr}";
             AppDiagnosticsLogger.ExternalFailure("EDDN", $"Upload failed for '{gameEvent.EventType}'", ex);
-            _reportStatus($"EDDN: {ex.Message}");
+            _reportStatus($"EDDN: {safeErr}");
         }
         finally
         {
@@ -348,10 +349,11 @@ internal sealed class EddnSyncClient
         }
         catch (Exception ex)
         {
+            string safeErr = AppDiagnosticsLogger.SanitizeText(ex.Message);
             lock (_stateLock)
-                _lastStatus = $"Error ({snapshotName}): {ex.Message}";
+                _lastStatus = $"Error ({snapshotName}): {safeErr}";
             AppDiagnosticsLogger.ExternalFailure("EDDN", $"Snapshot upload failed for '{snapshotName}'", ex);
-            _reportStatus($"EDDN ({snapshotName}): {ex.Message}");
+            _reportStatus($"EDDN ({snapshotName}): {safeErr}");
         }
         finally
         {

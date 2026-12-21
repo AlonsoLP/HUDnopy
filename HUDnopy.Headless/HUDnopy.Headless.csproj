@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>HUDnopy.Headless</RootNamespace>
+    <AssemblyName>HUDnopy.Headless</AssemblyName>
+    <Description>Cross-platform headless console host for HUDnopy (Web MFD, telemetry engine, SQLite storage, and local MCP server).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\HUDnopy.Core\HUDnopy.Core.csproj" />
+    <ProjectReference Include="..\HUDnopy.Platform.Linux\HUDnopy.Platform.Linux.csproj" />
+  </ItemGroup>
+
+</Project>

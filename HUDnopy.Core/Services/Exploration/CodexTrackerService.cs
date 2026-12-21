@@ -75,17 +75,21 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
         string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), FileName);
         string currentPath;
         lock (_syncLock) currentPath = _storagePath;
-        if (string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
+        StringComparison pathCmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (string.Equals(currentPath, targetPath, pathCmp))
             return;
 
         string? jsonToAdopt = null;
         lock (_ioLock)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
             bool targetExists = File.Exists(targetPath);
             var loaded = targetExists ? ReadFromDiskLocked(targetPath) : null;
             lock (_syncLock)
             {
-                if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(_storagePath, targetPath, pathCmp))
                     return;
 
                 _storagePath = targetPath;
@@ -143,15 +147,25 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
                 .ThenBy(static r => r.FileName, Comparer<string>.Create(EliteFileWatcherService.CompareJournalFileRecency))
                 .ToList();
             DateTimeOffset fallbackNow = DateTimeOffset.UtcNow;
+            var sessionFidCache = new Dictionary<string, (bool Resolved, string Fid)>(StringComparer.OrdinalIgnoreCase);
             foreach (var jref in refs)
             {
                 ct.ThrowIfCancellationRequested();
                 bool matchFid = string.IsNullOrEmpty(fidNorm);
-                if (!matchFid &&
-                    EliteFileWatcherService.TryResolveJournalSessionFid(journalFolderPath, jref, refs, out string fileFid) &&
-                    string.Equals(fileFid, fidNorm, StringComparison.OrdinalIgnoreCase))
+                if (!matchFid)
                 {
-                    matchFid = true;
+                    int partIdx = jref.FileName.LastIndexOf('.');
+                    int secondDot = partIdx > 0 ? jref.FileName.LastIndexOf('.', partIdx - 1) : -1;
+                    string sessionStem = secondDot > 0 ? jref.FileName[..secondDot] : jref.FileName;
+                    if (!sessionFidCache.TryGetValue(sessionStem, out var cachedFid))
+                    {
+                        bool resolved = EliteFileWatcherService.TryResolveJournalSessionFid(journalFolderPath, jref, refs, out string fileFid);
+                        cachedFid = (resolved, fileFid);
+                        if (resolved && !string.IsNullOrEmpty(fileFid))
+                            sessionFidCache[sessionStem] = cachedFid;
+                    }
+                    if (cachedFid.Resolved && string.Equals(cachedFid.Fid, fidNorm, StringComparison.OrdinalIgnoreCase))
+                        matchFid = true;
                 }
                 if (!matchFid)
                     continue;
@@ -210,8 +224,9 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
             string json = "";
             lock (_syncLock)
             {
+                StringComparison pathCmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
                 if (Volatile.Read(ref _disposed) != 0 ||
-                    !string.Equals(_storagePath, expectedStoragePath, StringComparison.OrdinalIgnoreCase))
+                    !string.Equals(_storagePath, expectedStoragePath, pathCmp))
                 {
                     aborted = true;
                 }

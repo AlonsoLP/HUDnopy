@@ -30,6 +30,7 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
     public const string FileName = "slf-crew.json";
     private const int MaxWageDedupKeys = 50000;
     private const long MaxFileBytes = 2L * 1024 * 1024;
+    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     private static readonly string[] CombatRanks =
     [
@@ -110,18 +111,21 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
         string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), FileName);
         lock (_syncLock)
         {
-            if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(_storagePath, targetPath, PathComparison))
                 return;
         }
 
         lock (_ioLock)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
             bool exists = File.Exists(targetPath);
             PersistedState? loaded = exists ? ReadFromDiskLocked(targetPath) : null;
             string? jsonToAdopt = null;
             lock (_syncLock)
             {
-                if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(_storagePath, targetPath, PathComparison))
                     return;
 
                 _storagePath = targetPath;
@@ -277,7 +281,7 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
             string? pathToWrite = null;
             lock (_syncLock)
             {
-                if (gen != _commanderGeneration || !string.Equals(_storagePath, expectedPath, StringComparison.OrdinalIgnoreCase) || Volatile.Read(ref _disposed) != 0)
+                if (gen != _commanderGeneration || !string.Equals(_storagePath, expectedPath, PathComparison) || Volatile.Read(ref _disposed) != 0)
                     return GetSnapshot();
 
                 foreach (var (tsUtc, evt, rawLine) in parsedEvents)

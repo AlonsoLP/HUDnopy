@@ -18,15 +18,17 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using HUDnopy.Models;
+using HUDnopy.Storage.Repositories;
 
 namespace HUDnopy.Services;
 
 /// <summary>
-/// Persists quick exploration/surface field notes pinned via voice or HUD controls,
+/// Persists quick exploration/surface field notes pinned via voice or HUD controls in SQLite WAL storage,
 /// tagging each note with live star system, body, latitude, longitude, and UTC timestamp.
 /// </summary>
-public sealed class FieldNotesService : ICommanderScopedService
+public sealed class FieldNotesService : ICommanderScopedService, IDisposable
 {
+    public const string LegacyFileName = "field-notes.json";
     private const int MaxNotes = 500;
     private const int MaxNoteLength = 500;
     private const long MaxPersistedBytes = 4 * 1024 * 1024;
@@ -35,10 +37,13 @@ public sealed class FieldNotesService : ICommanderScopedService
     private readonly Lock _sync = new();
     private readonly Lock _ioSync = new();
 
+    private CommanderHistoryDatabase? _historyDb;
+    private CommanderHistoryRepository? _repository;
     private string _filePath;
     private string _activeScope = "default";
     private readonly List<FieldNotePersistedItem> _notes = new();
     private FieldNotesSnapshot _current = FieldNotesSnapshot.Empty;
+    private int _disposed;
 
     /// <summary>Raised outside locks whenever notes or commander scope change.</summary>
     public event Action<FieldNotesSnapshot>? SnapshotUpdated;
@@ -58,13 +63,18 @@ public sealed class FieldNotesService : ICommanderScopedService
         _watcher = watcher ?? throw new ArgumentNullException(nameof(watcher));
 
         string initialDir = ResolveInitialDirectory(configService, storageDirectoryOverride);
-        _filePath = Path.Combine(initialDir, "field-notes.json");
+        _filePath = Path.Combine(initialDir, LegacyFileName);
 
-        var loaded = ReadNotesFromPath(_filePath);
-        lock (_sync)
+        lock (_ioSync)
         {
-            _notes.AddRange(loaded);
-            _current = BuildSnapshotLocked();
+            var (db, repo, loaded, _) = OpenAndLoadRepository(_filePath);
+            _historyDb = db;
+            _repository = repo;
+            lock (_sync)
+            {
+                _notes.AddRange(loaded);
+                _current = BuildSnapshotLocked();
+            }
         }
     }
 
@@ -73,44 +83,55 @@ public sealed class FieldNotesService : ICommanderScopedService
     /// </summary>
     public void SwitchCommanderDirectory(string? commanderDirectory, bool isInitialAdoption = false)
     {
-        if (string.IsNullOrWhiteSpace(commanderDirectory))
+        if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(commanderDirectory))
             return;
 
         string targetDir = Path.GetFullPath(commanderDirectory.Trim());
-        string targetPath = Path.Combine(targetDir, "field-notes.json");
+        string targetPath = Path.Combine(targetDir, LegacyFileName);
         string scope = Path.GetFileName(targetDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         if (string.IsNullOrWhiteSpace(scope))
             scope = "default";
 
+        StringComparison pathCmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         lock (_sync)
         {
-            if (string.Equals(_filePath, targetPath, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(_filePath, targetPath, pathCmp))
                 return;
         }
 
         FieldNotesSnapshot snap;
         lock (_ioSync)
         {
-            bool targetExists = File.Exists(targetPath);
-            List<FieldNotePersistedItem> loaded = targetExists ? ReadNotesFromPath(targetPath) : new List<FieldNotePersistedItem>();
-            FieldNotesPersistenceDto? migrateDto = null;
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            var (newDb, newRepo, loaded, targetHasData) = OpenAndLoadRepository(targetPath);
+            CommanderHistoryDatabase? oldDb = _historyDb;
+            _historyDb = newDb;
+            _repository = newRepo;
+            List<FieldNotePersistedItem>? notesToAdopt = null;
 
             lock (_sync)
             {
-                if (string.Equals(_filePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(_filePath, targetPath, pathCmp))
+                {
+                    _historyDb = oldDb;
+                    _repository = oldDb is not null ? new CommanderHistoryRepository(oldDb) : null;
+                    newDb.Dispose();
                     return;
+                }
 
                 _filePath = targetPath;
                 _activeScope = scope;
 
-                if (targetExists)
+                if (targetHasData)
                 {
                     _notes.Clear();
                     _notes.AddRange(loaded);
                 }
                 else if (isInitialAdoption && _notes.Count > 0)
                 {
-                    migrateDto = SnapshotPersistenceLocked();
+                    notesToAdopt = new List<FieldNotePersistedItem>(_notes);
                 }
                 else
                 {
@@ -121,8 +142,13 @@ public sealed class FieldNotesService : ICommanderScopedService
                 Volatile.Write(ref _current, snap);
             }
 
-            if (migrateDto is not null)
-                SavePersistenceLocked(targetPath, migrateDto);
+            if (notesToAdopt is not null)
+            {
+                try { newRepo.ReplaceAllFieldNotes(notesToAdopt); }
+                catch (Exception ex) { AppDiagnosticsLogger.Warn("FieldNotes", $"Failed to adopt field notes into SQLite: {ex.Message}"); }
+            }
+
+            oldDb?.Dispose();
         }
 
         PublishSnapshot(snap);
@@ -133,6 +159,9 @@ public sealed class FieldNotesService : ICommanderScopedService
     /// </summary>
     public (bool Ok, FieldNoteItem? Note, string Message) AddNote(string? text, bool hideSensitiveLocation = false)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, null, "Field notes service is shutting down.");
+
         string clean = (text ?? "").Trim();
         if (string.IsNullOrWhiteSpace(clean))
             return (false, null, "Note text cannot be empty.");
@@ -161,21 +190,27 @@ public sealed class FieldNotesService : ICommanderScopedService
         FieldNotesSnapshot snap;
         lock (_ioSync)
         {
-            FieldNotesPersistenceDto dto;
-            string path;
+            if (Volatile.Read(ref _disposed) != 0)
+                return (false, null, "Field notes service is shutting down.");
+
             lock (_sync)
             {
                 _notes.Insert(0, entry);
                 if (_notes.Count > MaxNotes)
                     _notes.RemoveRange(MaxNotes, _notes.Count - MaxNotes);
 
-                path = _filePath;
-                dto = SnapshotPersistenceLocked();
                 snap = BuildSnapshotLocked();
                 Volatile.Write(ref _current, snap);
             }
 
-            SavePersistenceLocked(path, dto);
+            try
+            {
+                EnsureRepositoryLocked().InsertFieldNote(entry, MaxNotes);
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("FieldNotes", $"Failed to save field note to SQLite: {ex.Message}");
+            }
         }
 
         PublishSnapshot(snap);
@@ -195,24 +230,31 @@ public sealed class FieldNotesService : ICommanderScopedService
         if (string.IsNullOrWhiteSpace(id))
             return false;
 
+        string trimmedId = id.Trim();
         FieldNotesSnapshot snap;
         lock (_ioSync)
         {
-            FieldNotesPersistenceDto dto;
-            string path;
+            if (Volatile.Read(ref _disposed) != 0)
+                return false;
+
             lock (_sync)
             {
-                int removed = _notes.RemoveAll(n => string.Equals(n.Id, id.Trim(), StringComparison.OrdinalIgnoreCase));
+                int removed = _notes.RemoveAll(n => string.Equals(n.Id, trimmedId, StringComparison.OrdinalIgnoreCase));
                 if (removed == 0)
                     return false;
 
-                path = _filePath;
-                dto = SnapshotPersistenceLocked();
                 snap = BuildSnapshotLocked();
                 Volatile.Write(ref _current, snap);
             }
 
-            SavePersistenceLocked(path, dto);
+            try
+            {
+                EnsureRepositoryLocked().DeleteFieldNote(trimmedId);
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("FieldNotes", $"Failed to delete field note from SQLite: {ex.Message}");
+            }
         }
 
         PublishSnapshot(snap);
@@ -270,11 +312,6 @@ public sealed class FieldNotesService : ICommanderScopedService
             Notes: items);
     }
 
-    private FieldNotesPersistenceDto SnapshotPersistenceLocked() => new()
-    {
-        Notes = new List<FieldNotePersistedItem>(_notes)
-    };
-
     private static string TruncateSafe(string text, int maxLength)
     {
         if (text.Length <= maxLength)
@@ -285,26 +322,77 @@ public sealed class FieldNotesService : ICommanderScopedService
         return text[..len];
     }
 
-    private static List<FieldNotePersistedItem> ReadNotesFromPath(string path)
+    private CommanderHistoryRepository EnsureRepositoryLocked()
     {
-        var loaded = new List<FieldNotePersistedItem>();
+        if (_repository is not null)
+            return _repository;
+
+        string targetPath;
+        lock (_sync)
+            targetPath = _filePath;
+        string dbPath = CommanderHistoryDatabase.ResolveDatabasePath(targetPath, LegacyFileName);
+        _historyDb = new CommanderHistoryDatabase(dbPath);
+        _repository = new CommanderHistoryRepository(_historyDb);
+        return _repository;
+    }
+
+    private static (CommanderHistoryDatabase Db, CommanderHistoryRepository Repo, List<FieldNotePersistedItem> Notes, bool HasData) OpenAndLoadRepository(string legacyJsonPath)
+    {
+        string dbPath = CommanderHistoryDatabase.ResolveDatabasePath(legacyJsonPath, LegacyFileName);
+        var db = new CommanderHistoryDatabase(dbPath);
+        var repo = new CommanderHistoryRepository(db);
+        bool migratedFromLegacy = false;
+
+        if (File.Exists(legacyJsonPath))
+        {
+            var legacy = ReadNotesFromPath(legacyJsonPath);
+            if (legacy is not null && !repo.HasAnyFieldNotes())
+            {
+                try
+                {
+                    repo.ReplaceAllFieldNotes(legacy, recordLegacyMigrationFromFile: Path.GetFileName(legacyJsonPath));
+                    CommanderHistoryDatabase.BackupMigratedJsonFile(legacyJsonPath);
+                    migratedFromLegacy = true;
+                }
+                catch (Exception ex)
+                {
+                    AppDiagnosticsLogger.Warn("FieldNotes", $"Failed migrating legacy field notes to SQLite: {ex.Message}");
+                }
+            }
+        }
+
+        try
+        {
+            var loaded = repo.LoadFieldNotes(MaxNotes);
+            return (db, repo, loaded, loaded.Count > 0 || migratedFromLegacy);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("FieldNotes", $"Failed loading field notes from SQLite: {ex.Message}");
+            return (db, repo, new List<FieldNotePersistedItem>(), migratedFromLegacy);
+        }
+    }
+
+    private static List<FieldNotePersistedItem>? ReadNotesFromPath(string path)
+    {
         try
         {
             if (!File.Exists(path))
-                return loaded;
+                return null;
 
             var fi = new FileInfo(path);
             if (fi.Length > MaxPersistedBytes)
             {
                 AppDiagnosticsLogger.Warn("FieldNotes", $"Skipping oversized field-notes.json ({fi.Length} bytes).");
-                return loaded;
+                return null;
             }
 
             string json = File.ReadAllText(path, Encoding.UTF8);
             var dto = JsonSerializer.Deserialize(json, CoreJsonContext.Default.FieldNotesPersistenceDto);
             if (dto?.Notes is null)
-                return loaded;
+                return null;
 
+            var loaded = new List<FieldNotePersistedItem>();
             foreach (var n in dto.Notes)
             {
                 if (loaded.Count >= MaxNotes)
@@ -331,24 +419,12 @@ public sealed class FieldNotesService : ICommanderScopedService
                     NoteText = cleanText
                 });
             }
+            return loaded;
         }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("FieldNotes", $"Failed to load field-notes.json: {ex.Message}");
-        }
-        return loaded;
-    }
-
-    private static void SavePersistenceLocked(string path, FieldNotesPersistenceDto dto)
-    {
-        try
-        {
-            string json = JsonSerializer.Serialize(dto, CoreJsonContext.Default.FieldNotesPersistenceDto);
-            JournalEventHelpers.AtomicWriteUtf8File(path, json);
-        }
-        catch (Exception ex)
-        {
-            AppDiagnosticsLogger.Warn("FieldNotes", $"Failed to save field-notes.json: {ex.Message}");
+            return null;
         }
     }
 
@@ -370,6 +446,20 @@ public sealed class FieldNotesService : ICommanderScopedService
         {
             try { h(snap); }
             catch (Exception ex) { AppDiagnosticsLogger.Error("FieldNotes", "Snapshot subscriber failed.", ex); }
+        }
+    }
+
+    /// <summary>Releases pooled SQLite connections held by this service.</summary>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        lock (_ioSync)
+        {
+            _historyDb?.Dispose();
+            _historyDb = null;
+            _repository = null;
         }
     }
 }

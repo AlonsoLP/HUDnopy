@@ -51,10 +51,10 @@ function updateReleaseBadge() {
   const dict = getDict();
   if (badge) {
     if (latestReleaseTag) {
-      const tpl = dict.releaseBadge || 'RELEASE {tag} AVAILABLE · WINDOWS x64';
+      const tpl = dict.releaseBadge || 'RELEASE {tag} AVAILABLE · WIN x64 & LINUX';
       badge.textContent = tpl.replace('{tag}', latestReleaseTag.toUpperCase());
     } else {
-      badge.textContent = dict.releaseBadgeFallback || 'WINDOWS x64 · .NET 10 WPF + WEB MFD';
+      badge.textContent = dict.releaseBadgeFallback || 'WINDOWS x64 & LINUX HEADLESS · .NET 10';
     }
   }
   const meta = document.getElementById('releaseMetaInfo');
@@ -66,7 +66,7 @@ function updateReleaseBadge() {
         .replace('{exeSize}', latestExeSize || '—')
         .replace('{zipSize}', latestZipSize || '—');
     } else {
-      meta.textContent = dict.releaseMetaFallback || 'v0.9.0 · Windows 10/11 x64 · GPL-3.0';
+      meta.textContent = dict.releaseMetaFallback || 'v1.0.0 · Windows 10/11 & Linux x64 · GPL-3.0';
     }
   }
 }

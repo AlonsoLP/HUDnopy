@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\HUDnopy.Core\HUDnopy.Core.csproj" />
+    <ProjectReference Include="..\HUDnopy.Platform.Windows\HUDnopy.Platform.Windows.csproj" />
   </ItemGroup>
 
   <ItemGroup>

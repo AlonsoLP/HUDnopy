@@ -256,12 +256,29 @@ public sealed class SystemHealthMonitorService : IDisposable
             if (candidates.Length == 0)
                 candidates = Process.GetProcessesByName("EliteDangerous32");
 
-            for (int i = 0; i < candidates.Length; i++)
+            if (candidates.Length == 0 && OperatingSystem.IsLinux())
             {
-                if (i == 0)
-                    matched = candidates[i];
-                else
-                    candidates[i].Dispose();
+                var truncated = Process.GetProcessesByName("EliteDangerous6");
+                for (int i = 0; i < truncated.Length; i++)
+                {
+                    if (matched is null && LinuxProcMatchesElite(truncated[i].Id))
+                        matched = truncated[i];
+                    else
+                        truncated[i].Dispose();
+                }
+
+                if (matched is null)
+                    matched = FindLinuxEliteProcessByCmdline();
+            }
+            else
+            {
+                for (int i = 0; i < candidates.Length; i++)
+                {
+                    if (i == 0)
+                        matched = candidates[i];
+                    else
+                        candidates[i].Dispose();
+                }
             }
 
             if (matched is null)
@@ -319,6 +336,51 @@ public sealed class SystemHealthMonitorService : IDisposable
         {
             matched?.Dispose();
         }
+    }
+
+    private static bool LinuxProcMatchesElite(int pid)
+    {
+        try
+        {
+            string cmdlinePath = $"/proc/{pid}/cmdline";
+            if (!File.Exists(cmdlinePath))
+                return false;
+            using var fs = new FileStream(cmdlinePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            byte[] buf = new byte[512];
+            int read = fs.Read(buf, 0, buf.Length);
+            if (read <= 0)
+                return false;
+            string cmd = System.Text.Encoding.UTF8.GetString(buf, 0, read);
+            return cmd.Contains("EliteDangerous64.exe", StringComparison.OrdinalIgnoreCase) ||
+                   cmd.Contains("EliteDangerous32.exe", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static Process? FindLinuxEliteProcessByCmdline()
+    {
+        try
+        {
+            foreach (string dir in Directory.EnumerateDirectories("/proc"))
+            {
+                string name = Path.GetFileName(dir);
+                if (!int.TryParse(name, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int pid))
+                    continue;
+                if (LinuxProcMatchesElite(pid))
+                {
+                    try { return Process.GetProcessById(pid); }
+                    catch { }
+                }
+            }
+        }
+        catch
+        {
+            // Ignore unreadable /proc entries.
+        }
+        return null;
     }
 
     private async Task<int?> ProbeFrontierLatencyAsync(CancellationToken ct)

@@ -32,6 +32,7 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
     private const double WearPercentPerHyperspaceJump = 0.50;
     private const double ArrivalSupercruiseBaselineLs = 500.0;
     private const long MaxFileBytes = 1024L * 1024;
+    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
@@ -85,7 +86,7 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
         lock (_syncLock)
             currentPath = _storagePath;
 
-        if (string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(currentPath, targetPath, PathComparison))
             return;
 
         FlushPendingSave();
@@ -93,11 +94,14 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
         string? jsonToAdopt = null;
         lock (_ioLock)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
             bool exists = File.Exists(targetPath);
             Dictionary<string, ShipIntegrityRecord>? loaded = exists ? ReadFromDisk(targetPath) : null;
             lock (_syncLock)
             {
-                if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(_storagePath, targetPath, PathComparison))
                     return;
 
                 _storagePath = targetPath;
@@ -546,7 +550,7 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
                 JournalEventHelpers.AtomicWriteUtf8File(path, json);
                 lock (_syncLock)
                 {
-                    if (_saveGeneration == gen && string.Equals(_storagePath, path, StringComparison.OrdinalIgnoreCase))
+                    if (_saveGeneration == gen && string.Equals(_storagePath, path, PathComparison))
                         _dirty = false;
                 }
             }

@@ -4,8 +4,9 @@
 # Author:      AlonsoLP
 # Copyright:   Copyright (c) 2026 AlonsoLP
 # License:     GPL-3.0-only (see LICENSE file in the repository root)
-# Description: Continuous Integration workflow building HUDnopy and running
-#              automated tests on every push to main and pull request.
+# Description: Continuous Integration workflow building HUDnopy (Windows WPF +
+#              Linux net10.0 headless) and running automated tests on every push
+#              to main and pull request.
 # -----------------------------------------------------------------------------
 
 name: CI Build & Tests
@@ -84,3 +85,38 @@ jobs:
           name: hudnopy-junit-report
           path: TestResults/hudnopy-tests.xml
           if-no-files-found: warn
+
+  build-linux-headless:
+    name: Linux Headless Build (net10.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-headless-nuget-${{ hashFiles('HUDnopy.Core/*.csproj', 'HUDnopy.Platform.Linux/*.csproj', 'HUDnopy.Headless/*.csproj', 'Directory.Build.props') }}
+          restore-keys: |
+            ${{ runner.os }}-headless-nuget-
+
+      - name: Restore cross-platform projects
+        run: dotnet restore HUDnopy.Headless/HUDnopy.Headless.csproj
+
+      - name: Build HUDnopy.Core, HUDnopy.Platform.Linux & HUDnopy.Headless (Release)
+        run: |
+          dotnet build HUDnopy.Core/HUDnopy.Core.csproj -c Release --no-restore -warnaserror
+          dotnet build HUDnopy.Platform.Linux/HUDnopy.Platform.Linux.csproj -c Release --no-restore -warnaserror
+          dotnet build HUDnopy.Headless/HUDnopy.Headless.csproj -c Release --no-restore -warnaserror
+
+      - name: Smoke-test HUDnopy.Headless CLI (--version & --help)
+        run: |
+          dotnet run --project HUDnopy.Headless/HUDnopy.Headless.csproj -c Release --no-build -- --version
+          dotnet run --project HUDnopy.Headless/HUDnopy.Headless.csproj -c Release --no-build -- --help

@@ -8,7 +8,7 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { copyWebQuickText, formatCount, postWebJson, showToast } from './utils.js';
+import { copyWebQuickText, fetchWithTimeout, formatCount, postWebJson, showToast } from './utils.js';
 
 export function confirmTwoTapReset(key, promptText) {
   const now = Date.now();
@@ -25,7 +25,7 @@ export function confirmTwoTapReset(key, promptText) {
 export async function resetWebCombatSession() {
   if (!confirmTwoTapReset('combat', state.dashboardTranslations?.sessionResetConfirm)) return;
   try {
-    const resp = await fetch('/api/combat/reset', { method: 'POST' });
+    const resp = await fetchWithTimeout('/api/combat/reset', { method: 'POST' }, 15000);
     if (resp.status === 401) { location.replace('/login'); return; }
     if (!resp.ok) { showToast(`⚠ HTTP ${resp.status}`); return; }
     showToast(state.inputTranslations?.webCombatReset || 'Combat session reset');
@@ -37,7 +37,7 @@ export async function resetWebCombatSession() {
 export async function resetWebMiningSession() {
   if (!confirmTwoTapReset('mining', state.dashboardTranslations?.sessionResetConfirm)) return;
   try {
-    const resp = await fetch('/api/mining/reset', { method: 'POST' });
+    const resp = await fetchWithTimeout('/api/mining/reset', { method: 'POST' }, 15000);
     if (resp.status === 401) { location.replace('/login'); return; }
     if (!resp.ok) { showToast(`⚠ HTTP ${resp.status}`); return; }
     showToast(state.inputTranslations?.webMiningReset || 'Mining session reset');
@@ -67,7 +67,8 @@ export async function applyWebPipPreset(preset) {
   _pipPresetBusy = true;
   try {
     const data = await postWebJson('/api/pips/preset', { preset });
-    showToast(data?.success ? `⚡ PIP: ${preset}` : `⚠ ${data?.message || `PIP: ${preset}`}`);
+    if (data?.success) showToast(`⚡ PIP: ${preset}`);
+    else if (!data?.message) showToast(`⚠ PIP: ${preset}`);
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
   } finally {
@@ -96,7 +97,6 @@ export async function archiveWebSessionLedger() {
   try {
     const data = await postWebJson('/api/session/ledger/archive', {});
     if (data?.success === false || data?.ok === false) {
-      if (data.message) showToast(`⚠ ${data.message}`);
       return;
     }
     showToast(data?.archived

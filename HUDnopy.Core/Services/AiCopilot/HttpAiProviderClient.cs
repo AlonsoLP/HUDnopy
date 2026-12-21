@@ -537,6 +537,19 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         AppConfig? cfg = null,
         CancellationToken ct = default)
     {
+        if (!OperatingSystem.IsWindows())
+            return (false, "Windows Speech recognition is only available on Windows.");
+
+        return TranscribeWithWindowsSpeechCore(wavBytes, language, cfg, ct);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private (bool Success, string Transcript) TranscribeWithWindowsSpeechCore(
+        byte[] wavBytes,
+        string language,
+        AppConfig? cfg,
+        CancellationToken ct)
+    {
         try
         {
             ct.ThrowIfCancellationRequested();

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>HUDnopy.Platform.Windows</RootNamespace>
+    <AssemblyName>HUDnopy.Platform.Windows</AssemblyName>
+    <Description>Windows OS platform adapters for HUDnopy (DPAPI secrets, CurrentUser cert store, Elite paths, input availability).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\HUDnopy.Core\HUDnopy.Core.csproj" />
+  </ItemGroup>
+
+</Project>

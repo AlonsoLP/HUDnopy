@@ -2194,6 +2194,8 @@
     "hapticsTestBtn": "Impuls Testen",
     "hardwareBridgeGroupTitle": "Stream Deck API & LED / SimHub UDP-Bridge",
     "hardwareApiEnableLabel": "Hardware-API aktivieren (/api/hardware/state, /ws/hardware, /api/hardware/icon/*.svg)",
+    "mcpServerEnableLabel": "Lokalen MCP-Server aktivieren (POST /mcp, nur Loopback)",
+    "mcpWriteToolsEnableLabel": "MCP-Schreibwerkzeuge erlauben (z. B. Feldnotizen anheften)",
     "hardwareUdpEnableLabel": "Lokale / LAN UDP-LED-Pakete senden",
     "hardwareUdpHostLabel": "UDP-Host (Lokal / LAN):",
     "hardwareUdpPortLabel": "UDP-Port:",

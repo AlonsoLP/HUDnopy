@@ -190,7 +190,8 @@ public sealed class PiperTtsService : IDisposable
         if (!rootFull.EndsWith(Path.DirectorySeparatorChar))
             rootFull += Path.DirectorySeparatorChar;
         string combined = Path.GetFullPath(Path.Combine(rootFull, $"{voiceId}.onnx"));
-        if (!combined.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
+        var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!combined.StartsWith(rootFull, pathComparison))
             throw new ArgumentException("Piper voice path escapes voices directory.", nameof(voiceId));
 
         return combined;
@@ -259,6 +260,8 @@ public sealed class PiperTtsService : IDisposable
     {
         if (IsEngineInstalled())
             return (true, "Piper OK");
+        if (!OperatingSystem.IsWindows())
+            return (false, "Automatic Piper engine download is currently supported on Windows only.");
 
         Directory.CreateDirectory(BaseDirectory);
         string tempZip = Path.Combine(BaseDirectory, "piper_windows_amd64.zip.part");
@@ -585,7 +588,8 @@ public sealed class PiperTtsService : IDisposable
                 return (false, "El archivo descargado está incompleto o corrupto.");
             }
 
-            if (!string.Equals(tempPath, finalPath, StringComparison.OrdinalIgnoreCase))
+            var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!string.Equals(tempPath, finalPath, pathComparison))
                 File.Move(tempPath, finalPath, overwrite: true);
             return (true, "");
         }

@@ -350,6 +350,24 @@ internal static partial class Program
             "Sub-moon ABC 5 i a must branch horizontally to the right of water-world moon ABC 5 i at the same Y (IndentLevel 2).");
         Assert(uStarA.StationCount == 1 && uStarC.StationCount == 1,
             "Expected station counts on root stars A and C in 69 Upsilon Tauri.");
+
+        // 3d. Block 5: Binary moon bracket requires BOTH moons to have DirectParentType == "Null"
+        var mixedMoonBodies = new List<ExplorationBodyItem>
+        {
+            new() { BodyId = 0, BodyName = "BracketTest", SystemName = "BracketTest", StarType = "G", DataSource = "Local" },
+            new() { BodyId = 1, BodyName = "BracketTest 1", SystemName = "BracketTest", PlanetClass = "High metal content body", DirectParentType = "Star", DirectParentBodyId = 0, HostStarBodyId = 0, DataSource = "Local" },
+            new() { BodyId = 2, BodyName = "BracketTest 1 a", SystemName = "BracketTest", PlanetClass = "Rocky body", DirectParentType = "Planet", DirectParentBodyId = 1, ParentPlanetBodyId = 1, BarycentreId = 77, HostStarBodyId = 0, DataSource = "Local" },
+            new() { BodyId = 3, BodyName = "BracketTest 1 b", SystemName = "BracketTest", PlanetClass = "Rocky body", DirectParentType = "Null", DirectParentBodyId = 77, ParentPlanetBodyId = 1, BarycentreId = 77, HostStarBodyId = 0, DataSource = "Local" },
+            new() { BodyId = 4, BodyName = "BracketTest 1 c", SystemName = "BracketTest", PlanetClass = "Rocky body", DirectParentType = "Null", DirectParentBodyId = 77, ParentPlanetBodyId = 1, BarycentreId = 77, HostStarBodyId = 0, DataSource = "Local" }
+        };
+        var mixedMoonLayout = SystemMapLayoutBuilder.Build(mixedMoonBodies, "BracketTest");
+        var mmB = mixedMoonLayout.Nodes.First(n => n.Body.BodyName == "BracketTest 1 b");
+        var mmC = mixedMoonLayout.Nodes.First(n => n.Body.BodyName == "BracketTest 1 c");
+        Assert(mixedMoonLayout.SafeMoonBrackets.Count == 1 &&
+               Math.Abs(mixedMoonLayout.SafeMoonBrackets[0].Y1 - mmB.Y) < 0.1 &&
+               Math.Abs(mixedMoonLayout.SafeMoonBrackets[0].Y2 - mmC.Y) < 0.1,
+            $"Binary moon bracket must only link moons with DirectParentType=Null (count={mixedMoonLayout.SafeMoonBrackets.Count}).");
+
         Assert(!SpanshSystemDataService.IsSystemMapDisplayableStationType("Settlement") &&
                !SpanshSystemDataService.IsSystemMapDisplayableStationType("Planetary Outpost") &&
                !SpanshSystemDataService.IsSystemMapDisplayableStationType("") &&
@@ -873,7 +891,7 @@ internal static partial class Program
         Directory.CreateDirectory(notesDir);
         await File.WriteAllTextAsync(Path.Combine(notesDir, "field-notes.json"),
             """{"Notes":[null,{"Id":null,"StarSystem":null,"BodyName":null,"Latitude":null,"Longitude":null,"NoteText":"  Crater Ridge  "}]}""");
-        var regNotes = new FieldNotesService(regCfg, regStack.Watcher, notesDir);
+        using var regNotes = new FieldNotesService(regCfg, regStack.Watcher, notesDir);
         int notesSubCount = 0;
         regNotes.SnapshotUpdated += _ => throw new InvalidOperationException("BoomNotes");
         regNotes.SnapshotUpdated += _ => notesSubCount++;

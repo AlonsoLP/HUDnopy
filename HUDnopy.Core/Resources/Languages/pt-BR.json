@@ -2194,6 +2194,8 @@
     "hapticsTestBtn": "Testar Vibração",
     "hardwareBridgeGroupTitle": "API Stream Deck / Loupedeck e Ponte LED / SimHub UDP",
     "hardwareApiEnableLabel": "Ativar API de Hardware (/api/hardware/state, /ws/hardware, /api/hardware/icon/*.svg)",
+    "mcpServerEnableLabel": "Ativar servidor MCP local (POST /mcp, somente loopback)",
+    "mcpWriteToolsEnableLabel": "Permitir ferramentas MCP de escrita (ex.: fixar notas de campo)",
     "hardwareUdpEnableLabel": "Enviar pacotes UDP LED locais / LAN",
     "hardwareUdpHostLabel": "Host UDP (local / LAN):",
     "hardwareUdpPortLabel": "Porta UDP:",

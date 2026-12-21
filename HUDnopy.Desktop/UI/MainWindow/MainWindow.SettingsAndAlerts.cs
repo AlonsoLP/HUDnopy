@@ -1328,7 +1328,7 @@ public partial class MainWindow
     internal void ResponsiveGrid_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (sender is UniformGrid grid && e.NewSize.Width > 0 && double.IsFinite(e.NewSize.Width) &&
-            double.TryParse(grid.Tag?.ToString(), out double minimum) && minimum > 0)
+            double.TryParse(grid.Tag?.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double minimum) && minimum > 0)
         {
             double scaledMin = minimum * Math.Max(1.0, _desktopFontScale);
             grid.Columns = Math.Clamp((int)(e.NewSize.Width / scaledMin), 1, 8);
@@ -1407,7 +1407,7 @@ public partial class MainWindow
         if (grid.ColumnDefinitions.Count < 3 || grid.RowDefinitions.Count < 2 || grid.Children.Count < 2)
             return;
 
-        double minColWidth = double.TryParse(grid.Tag?.ToString(), out double parsed) && parsed > 0 ? parsed : 460;
+        double minColWidth = double.TryParse(grid.Tag?.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsed) && parsed > 0 ? parsed : 460;
         double available = grid.ActualWidth;
         double required = (minColWidth * 2 + 12) * Math.Max(1.0, _desktopFontScale);
         bool twoCols = available <= 0 || available >= required;
@@ -1455,12 +1455,12 @@ public partial class MainWindow
         foreach (FrameworkElement el in EnumerateVisualElements(root))
         {
             if (el is Grid { ColumnDefinitions.Count: >= 3, RowDefinitions.Count: >= 2, Children.Count: >= 2 } splitGrid &&
-                splitGrid.Tag is string tagStr && double.TryParse(tagStr, out _))
+                splitGrid.Tag is string tagStr && double.TryParse(tagStr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))
             {
                 UpdateResponsiveSplit(splitGrid);
             }
             else if (el is UniformGrid uGrid && uGrid.ActualWidth > 0 &&
-                     double.TryParse(uGrid.Tag?.ToString(), out double minW) && minW > 0)
+                     double.TryParse(uGrid.Tag?.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double minW) && minW > 0)
             {
                 uGrid.Columns = Math.Clamp((int)(uGrid.ActualWidth / (minW * Math.Max(1.0, _desktopFontScale))), 1, 8);
             }
@@ -2406,7 +2406,8 @@ public partial class MainWindow
     {
         if (_suppressEvents || _settingsView is not { } sv)
             return;
-        _configService.Current.AllowPluginWebhooks = sv.ChkAllowPluginWebhooks.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.AllowPluginWebhooks = sv.ChkAllowPluginWebhooks.IsChecked == true;
         TrySaveConfig("Allow Plugin Webhooks");
     }
 
@@ -2458,7 +2459,8 @@ public partial class MainWindow
     {
         if (_suppressEvents || _settingsView is not { } sv)
             return;
-        _configService.Current.EnableHaptics = sv.ChkEnableHaptics.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableHaptics = sv.ChkEnableHaptics.IsChecked == true;
         TrySaveConfig("Enable Haptics");
     }
 
@@ -2471,7 +2473,8 @@ public partial class MainWindow
             sv.TxtHapticGainVal.Text = $"{gain}%";
         if (_suppressEvents)
             return;
-        _configService.Current.HapticGainPercent = gain;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.HapticGainPercent = gain;
         ScheduleDebouncedConfigSave("Haptic Gain");
     }
 
@@ -2492,6 +2495,32 @@ public partial class MainWindow
         }
         TrySaveConfig("Hardware Bridge Toggles");
         RefreshHardwareStatusUi(GetDesktopSanitizedState());
+    }
+
+    internal void McpSetting_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents || _settingsView is not { } sv)
+            return;
+        bool mcpEnabled = sv.ChkEnableMcpServer.IsChecked == true;
+        bool writeEnabled = mcpEnabled && sv.ChkEnableMcpWriteTools.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.EnableMcpServer = mcpEnabled;
+            _configService.Current.EnableMcpWriteTools = writeEnabled;
+        }
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        try
+        {
+            if (!mcpEnabled)
+                sv.ChkEnableMcpWriteTools.IsChecked = false;
+            sv.ChkEnableMcpWriteTools.IsEnabled = mcpEnabled;
+        }
+        finally
+        {
+            _suppressEvents = prevSuppress;
+        }
+        TrySaveConfig("MCP Server Settings");
     }
 
     internal void BtnSaveHardwareSettings_Click(object sender, RoutedEventArgs e)

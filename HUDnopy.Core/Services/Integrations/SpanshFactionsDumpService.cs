@@ -23,6 +23,7 @@ using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using HUDnopy.Models;
+using HUDnopy.Storage.Caches;
 
 namespace HUDnopy.Services.Integrations;
 
@@ -166,19 +167,19 @@ public sealed class SpanshFactionsDumpService : IDisposable
     private readonly Lock _indexLock = new();
     private readonly Lock _indexLoadLock = new();
     private readonly Lock _metaLock = new();
+    private readonly Lock _sqliteLock = new();
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly CancellationToken _lifetimeToken;
     private readonly PeriodicTimer _timer;
 
+    private SpanshSqliteCacheStore? _sqliteStore;
+    private bool _sqliteUnavailable;
     private CancellationTokenSource? _activeDownloadCts;
-    private List<SpanshFactionRecord>? _records;
-    private Dictionary<string, SpanshFactionRecord>? _byName;
     private DumpMetadata? _cachedMeta;
     private bool _metaLoaded;
     private volatile bool _isDownloading;
     private volatile string _lastMessage = "";
     private long _lastManualDownloadTicks;
-    private long _indexGeneration;
     private int _disposed;
 
     public int GetDownloadCooldownSeconds() =>
@@ -209,23 +210,63 @@ public sealed class SpanshFactionsDumpService : IDisposable
         _ = Task.Run(RunAutoUpdateLoopAsync);
     }
 
+    private SpanshSqliteCacheStore? GetSqliteStore(bool createIfMissing)
+    {
+        lock (_sqliteLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0 || _sqliteUnavailable)
+                return null;
+            if (_sqliteStore is not null)
+                return _sqliteStore;
+            if (!createIfMissing && !File.Exists(Path.Combine(_cacheDir, SpanshSqliteCacheStore.DatabaseFileName)))
+                return null;
+            try
+            {
+                _sqliteStore = new SpanshSqliteCacheStore(_cacheDir);
+                return _sqliteStore;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                _sqliteUnavailable = true;
+                AppDiagnosticsLogger.Warn("Spansh.Factions", $"Failed to initialize SQLite factions store: {ex.Message}");
+                return null;
+            }
+        }
+    }
+
     private void OnConfigChanged(AppConfig cfg)
     {
         if (!cfg.EnableSpanshFactionsDump)
         {
             CancellationTokenSource? toCancel;
             lock (_indexLock)
-            {
-                _records = null;
-                _byName = null;
                 toCancel = _activeDownloadCts;
-            }
             if (toCancel is not null)
             {
                 try { toCancel.Cancel(); } catch (ObjectDisposedException) { }
             }
         }
         RaiseStatusChanged();
+    }
+
+    internal bool IsAutoUpdateDue()
+    {
+        var sqlMeta = GetSqliteStore(createIfMissing: false)?.GetFactionsMeta();
+        if (sqlMeta is { FactionCount: > 0, DownloadedAtUtc: { } sqlLast } &&
+            _timeProvider.GetUtcNow() - sqlLast < AutoUpdateInterval)
+        {
+            return false;
+        }
+
+        var meta = ReadMetadata();
+        if (meta?.DownloadedAtUtc is { } last &&
+            _timeProvider.GetUtcNow() - last < AutoUpdateInterval &&
+            File.Exists(_indexPath))
+        {
+            return false;
+        }
+
+        return true;
     }
 
     private async Task RunAutoUpdateLoopAsync()
@@ -240,8 +281,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
                 if (!cfg.EnableSpanshFactionsDump || !cfg.SpanshFactionsAutoUpdate)
                     continue;
 
-                var meta = ReadMetadata();
-                if (meta?.DownloadedAtUtc is { } last && _timeProvider.GetUtcNow() - last < AutoUpdateInterval && File.Exists(_indexPath))
+                if (!IsAutoUpdateDue())
                     continue;
 
                 await DownloadOrUpdateAsync(force: false, _lifetimeToken).ConfigureAwait(false);
@@ -262,6 +302,21 @@ public sealed class SpanshFactionsDumpService : IDisposable
     public SpanshFactionsDumpStatus GetStatus()
     {
         var cfg = _configService.Current;
+        var sqlMeta = GetSqliteStore(createIfMissing: false)?.GetFactionsMeta();
+        if (sqlMeta is { FactionCount: > 0 })
+        {
+            long dbBytes = GetSqliteStore(createIfMissing: false)?.GetStats().DatabaseBytes ?? 0;
+            return new SpanshFactionsDumpStatus(
+                cfg.EnableSpanshFactionsDump,
+                true,
+                _isDownloading,
+                sqlMeta.FactionCount,
+                sqlMeta.PresenceCount,
+                dbBytes,
+                sqlMeta.DownloadedAtUtc,
+                _lastMessage);
+        }
+
         var meta = ReadMetadata();
         bool hasIndex = File.Exists(_indexPath) && meta is { FactionCount: > 0 };
         long sizeBytes = hasIndex ? meta!.IndexSizeBytes : 0;
@@ -324,17 +379,29 @@ public sealed class SpanshFactionsDumpService : IDisposable
             _lastMessage = "Downloading factions.json.gz...";
             RaiseStatusChanged();
 
-            var prevMeta = ReadMetadata();
+            var prevSqlMeta = GetSqliteStore(createIfMissing: false)?.GetFactionsMeta();
+            var prevMeta = prevSqlMeta is { FactionCount: > 0 }
+                ? new DumpMetadata(prevSqlMeta.ETag, prevSqlMeta.LastModified, prevSqlMeta.DownloadedAtUtc, prevSqlMeta.FactionCount, prevSqlMeta.PresenceCount, 0)
+                : ReadMetadata();
             using var response = await SendValidatedGetAsync(
                 new Uri(FactionsDumpUrl),
                 force ? null : prevMeta,
                 downloadCts.Token).ConfigureAwait(false);
 
-            if (response.StatusCode == HttpStatusCode.NotModified && prevMeta is not null && File.Exists(_indexPath))
+            bool hasLocalStore = prevSqlMeta is { FactionCount: > 0 } || File.Exists(_indexPath);
+            if (response.StatusCode == HttpStatusCode.NotModified && prevMeta is not null && hasLocalStore)
             {
                 Interlocked.Exchange(ref _lastManualDownloadTicks, _timeProvider.GetUtcNow().UtcTicks);
-                var refreshedMeta = prevMeta with { DownloadedAtUtc = _timeProvider.GetUtcNow() };
-                if (WriteMetadata(refreshedMeta, downloadCts.Token))
+                DateTimeOffset now = _timeProvider.GetUtcNow();
+                var refreshedMeta = prevMeta with { DownloadedAtUtc = now };
+                if (prevSqlMeta is { FactionCount: > 0 })
+                {
+                    GetSqliteStore(createIfMissing: false)?.UpdateFactionsMetaTimestamp(now);
+                    _lastMessage = $"Up to date ({refreshedMeta.FactionCount:N0} factions)";
+                    success = true;
+                    resultMsg = _lastMessage;
+                }
+                else if (WriteMetadata(refreshedMeta, downloadCts.Token))
                 {
                     _lastMessage = $"Up to date ({refreshedMeta.FactionCount:N0} factions)";
                     success = true;
@@ -398,36 +465,44 @@ public sealed class SpanshFactionsDumpService : IDisposable
                     else
                     {
                         records.Sort(static (a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
-                        var pendingMeta = new DumpMetadata(
-                            ETag: response.Headers.ETag?.ToString(),
-                            LastModified: response.Content.Headers.LastModified?.ToString("R", CultureInfo.InvariantCulture),
-                            DownloadedAtUtc: _timeProvider.GetUtcNow(),
-                            FactionCount: records.Count,
-                            PresenceCount: presenceCount,
-                            IndexSizeBytes: 0);
-                        long indexBytes = await WriteCompactIndexAndMetadataAsync(records, pendingMeta, downloadCts.Token).ConfigureAwait(false);
-                        if (indexBytes < 0)
+                        string? etag = response.Headers.ETag?.ToString();
+                        string? lastMod = response.Content.Headers.LastModified?.ToString("R", CultureInfo.InvariantCulture);
+                        DateTimeOffset dlUtc = _timeProvider.GetUtcNow();
+
+                        var store = GetSqliteStore(createIfMissing: true);
+                        if (store is not null)
                         {
-                            _lastMessage = "Cancelled";
-                            resultMsg = _lastMessage;
+                            if (downloadCts.IsCancellationRequested || Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableSpanshFactionsDump)
+                            {
+                                _lastMessage = "Cancelled";
+                                resultMsg = _lastMessage;
+                            }
+                            else
+                            {
+                                store.ReplaceAllFactions(records, etag, lastMod, dlUtc, presenceCount);
+                                DeleteLegacyFilesBestEffort();
+                                Interlocked.Exchange(ref _lastManualDownloadTicks, _timeProvider.GetUtcNow().UtcTicks);
+                                _lastMessage = $"Indexed {records.Count:N0} factions";
+                                success = true;
+                                resultMsg = _lastMessage;
+                            }
                         }
                         else
                         {
-                            Interlocked.Exchange(ref _lastManualDownloadTicks, _timeProvider.GetUtcNow().UtcTicks);
-
-                            lock (_indexLock)
+                            var pendingMeta = new DumpMetadata(etag, lastMod, dlUtc, records.Count, presenceCount, 0);
+                            long indexBytes = await WriteCompactIndexAndMetadataAsync(records, pendingMeta, downloadCts.Token).ConfigureAwait(false);
+                            if (indexBytes < 0)
                             {
-                                if (_configService.Current.EnableSpanshFactionsDump && Volatile.Read(ref _disposed) == 0 && !downloadCts.IsCancellationRequested)
-                                {
-                                    Interlocked.Increment(ref _indexGeneration);
-                                    _records = records;
-                                    _byName = byName;
-                                }
+                                _lastMessage = "Cancelled";
+                                resultMsg = _lastMessage;
                             }
-
-                            _lastMessage = $"Indexed {records.Count:N0} factions";
-                            success = true;
-                            resultMsg = _lastMessage;
+                            else
+                            {
+                                Interlocked.Exchange(ref _lastManualDownloadTicks, _timeProvider.GetUtcNow().UtcTicks);
+                                _lastMessage = $"Indexed {records.Count:N0} factions";
+                                success = true;
+                                resultMsg = _lastMessage;
+                            }
                         }
                     }
                 }
@@ -443,7 +518,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
             _lastMessage = "Cancelled";
             resultMsg = _lastMessage;
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidDataException or IOException or UnauthorizedAccessException or UriFormatException or OperationCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidDataException or IOException or UnauthorizedAccessException or UriFormatException or OperationCanceledException or Microsoft.Data.Sqlite.SqliteException)
         {
             AppDiagnosticsLogger.ExternalFailure("Spansh.Factions", "Factions dump update failed", ex);
             _lastMessage = AppDiagnosticsLogger.SanitizeText(ex.Message);
@@ -575,73 +650,30 @@ public sealed class SpanshFactionsDumpService : IDisposable
     public List<SpanshFactionSearchRow> SearchFactions(string query, int maxResults = 25)
     {
         if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableSpanshFactionsDump)
-            return new List<SpanshFactionSearchRow>();
+            return [];
 
         string q = (query ?? "").Trim();
         if (string.IsNullOrWhiteSpace(q))
-            return new List<SpanshFactionSearchRow>();
+            return [];
 
-        if (!EnsureIndexLoaded(out var records, out _))
-            return new List<SpanshFactionSearchRow>();
+        var store = EnsureSqliteIndexReady();
+        if (store is null)
+            return [];
 
-        var meta = ReadMetadata();
-        string updatedDisplay = meta?.DownloadedAtUtc is { } dt
+        var sqlMeta = store.GetFactionsMeta();
+        string updatedDisplay = sqlMeta?.DownloadedAtUtc is { } dt
             ? dt.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture)
             : "Spansh Dump";
 
-        int cap = Math.Clamp(maxResults, 1, 50);
-        var exactMatches = new List<SpanshFactionRecord>(2);
-        var prefixMatches = new List<SpanshFactionRecord>(cap);
-        var containsMatches = new List<SpanshFactionRecord>(cap);
-
-        foreach (var r in records)
+        try
         {
-            if (string.Equals(r.Name, q, StringComparison.OrdinalIgnoreCase))
-            {
-                exactMatches.Add(r);
-            }
-            else if (r.Name.StartsWith(q, StringComparison.OrdinalIgnoreCase))
-            {
-                prefixMatches.Add(r);
-            }
-            else if (exactMatches.Count + prefixMatches.Count < cap &&
-                     r.Name.Contains(q, StringComparison.OrdinalIgnoreCase))
-            {
-                containsMatches.Add(r);
-            }
+            return store.SearchFactions(q, maxResults, updatedDisplay);
         }
-
-        static int CompareMatches(SpanshFactionRecord a, SpanshFactionRecord b)
+        catch (Exception ex) when (ex is IOException or Microsoft.Data.Sqlite.SqliteException)
         {
-            int sc = b.SystemCount.CompareTo(a.SystemCount);
-            return sc != 0 ? sc : string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+            AppDiagnosticsLogger.Warn("Spansh.Factions", $"SQLite FTS5 faction search failed: {ex.Message}");
+            return [];
         }
-
-        if (exactMatches.Count > 1) exactMatches.Sort(CompareMatches);
-        if (exactMatches.Count < cap && prefixMatches.Count > 1) prefixMatches.Sort(CompareMatches);
-        if (exactMatches.Count + prefixMatches.Count < cap && containsMatches.Count > 1) containsMatches.Sort(CompareMatches);
-
-        var rows = new List<SpanshFactionSearchRow>(Math.Min(cap, exactMatches.Count + prefixMatches.Count + containsMatches.Count));
-        void AppendRows(List<SpanshFactionRecord> bucket)
-        {
-            for (int i = 0; i < bucket.Count && rows.Count < cap; i++)
-            {
-                var r = bucket[i];
-                rows.Add(new SpanshFactionSearchRow(
-                    r.Name,
-                    string.IsNullOrWhiteSpace(r.Allegiance) ? "—" : r.Allegiance,
-                    string.IsNullOrWhiteSpace(r.Government) ? "—" : r.Government,
-                    r.SystemCount,
-                    r.ControlledCount,
-                    r.TopSystemsDisplay,
-                    updatedDisplay));
-            }
-        }
-
-        AppendRows(exactMatches);
-        AppendRows(prefixMatches);
-        AppendRows(containsMatches);
-        return rows;
     }
 
     public SpanshFactionRecord? FindFaction(string name)
@@ -653,32 +685,19 @@ public sealed class SpanshFactionsDumpService : IDisposable
         if (string.IsNullOrWhiteSpace(clean))
             return null;
 
-        if (!EnsureIndexLoaded(out var records, out var byName))
+        var store = EnsureSqliteIndexReady();
+        if (store is null)
             return null;
 
-        if (byName.TryGetValue(clean, out var exact))
-            return exact;
-
-        SpanshFactionRecord? best = null;
-        bool bestStarts = false;
-        int bestCount = -1;
-        foreach (var r in records)
+        try
         {
-            if (!r.Name.Contains(clean, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            bool starts = r.Name.StartsWith(clean, StringComparison.OrdinalIgnoreCase);
-            int sysCount = r.SystemCount;
-            if (best is null ||
-                (starts && !bestStarts) ||
-                (starts == bestStarts && sysCount > bestCount))
-            {
-                best = r;
-                bestStarts = starts;
-                bestCount = sysCount;
-            }
+            return store.FindFaction(clean);
         }
-        return best;
+        catch (Exception ex) when (ex is IOException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            AppDiagnosticsLogger.Warn("Spansh.Factions", $"SQLite faction lookup failed: {ex.Message}");
+            return null;
+        }
     }
 
     public List<EliteBgsFactionWatchItem> BuildWatchlistFallbackItems(IReadOnlyCollection<string> factionNames)
@@ -686,35 +705,44 @@ public sealed class SpanshFactionsDumpService : IDisposable
         var result = new List<EliteBgsFactionWatchItem>();
         if (Volatile.Read(ref _disposed) != 0 ||
             !_configService.Current.EnableSpanshFactionsDump ||
-            factionNames.Count == 0 ||
-            !EnsureIndexLoaded(out _, out var byName))
+            factionNames.Count == 0)
         {
             return result;
         }
 
-        DateTimeOffset updatedAt = ReadMetadata()?.DownloadedAtUtc ?? _timeProvider.GetUtcNow();
-        foreach (string rawName in factionNames)
-        {
-            string clean = (rawName ?? "").Trim();
-            if (string.IsNullOrWhiteSpace(clean))
-                continue;
-            if (!byName.TryGetValue(clean, out var record))
-                continue;
+        var store = EnsureSqliteIndexReady();
+        if (store is null)
+            return result;
 
-            foreach (var sys in record.Systems.Take(12))
+        try
+        {
+            var matched = store.FindFactionsByExactNames(factionNames);
+            DateTimeOffset updatedAt = store.GetFactionsMeta()?.DownloadedAtUtc ?? _timeProvider.GetUtcNow();
+            foreach (string rawName in factionNames)
             {
-                result.Add(new EliteBgsFactionWatchItem
+                string clean = (rawName ?? "").Trim();
+                if (string.IsNullOrWhiteSpace(clean) || !matched.TryGetValue(clean, out var record))
+                    continue;
+
+                foreach (var sys in record.Systems.Take(12))
                 {
-                    FactionName = record.Name,
-                    SystemName = sys.SystemName,
-                    InfluencePercent = sys.InfluencePercent,
-                    State = string.IsNullOrWhiteSpace(sys.State) ? "None" : sys.State,
-                    ActiveStates = sys.IsControlling ? "Controlling" : "",
-                    PendingStates = "",
-                    DataSource = "Spansh Dump",
-                    UpdatedAtUtc = updatedAt
-                });
+                    result.Add(new EliteBgsFactionWatchItem
+                    {
+                        FactionName = record.Name,
+                        SystemName = sys.SystemName,
+                        InfluencePercent = sys.InfluencePercent,
+                        State = string.IsNullOrWhiteSpace(sys.State) ? "None" : sys.State,
+                        ActiveStates = sys.IsControlling ? "Controlling" : "",
+                        PendingStates = "",
+                        DataSource = "Spansh Dump",
+                        UpdatedAtUtc = updatedAt
+                    });
+                }
             }
+        }
+        catch (Exception ex) when (ex is IOException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            AppDiagnosticsLogger.Warn("Spansh.Factions", $"SQLite watchlist fallback query failed: {ex.Message}");
         }
         return result;
     }
@@ -723,12 +751,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
     {
         CancellationTokenSource? toCancel;
         lock (_indexLock)
-        {
-            Interlocked.Increment(ref _indexGeneration);
-            _records = null;
-            _byName = null;
             toCancel = _activeDownloadCts;
-        }
         if (toCancel is not null)
         {
             try { toCancel.Cancel(); } catch (ObjectDisposedException) { }
@@ -743,13 +766,13 @@ public sealed class SpanshFactionsDumpService : IDisposable
 
                 try
                 {
-                    if (File.Exists(_indexPath)) File.Delete(_indexPath);
-                    if (File.Exists(_metaPath)) File.Delete(_metaPath);
+                    GetSqliteStore(createIfMissing: false)?.ClearFactions();
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
                 {
-                    AppDiagnosticsLogger.Warn("Spansh.Factions", $"Failed to clear factions dump files: {ex.Message}");
+                    AppDiagnosticsLogger.Warn("Spansh.Factions", $"Failed to clear SQLite factions store: {ex.Message}");
                 }
+                DeleteLegacyFilesBestEffort();
             }
         }
 
@@ -757,37 +780,37 @@ public sealed class SpanshFactionsDumpService : IDisposable
         RaiseStatusChanged();
     }
 
-    private bool EnsureIndexLoaded(out List<SpanshFactionRecord> records, out Dictionary<string, SpanshFactionRecord> byName)
+    private void DeleteLegacyFilesBestEffort()
     {
-        lock (_indexLock)
+        try
         {
-            if (_records is not null && _byName is not null)
-            {
-                records = _records;
-                byName = _byName;
-                return true;
-            }
+            if (File.Exists(_indexPath)) File.Delete(_indexPath);
+            if (File.Exists(_metaPath)) File.Delete(_metaPath);
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppDiagnosticsLogger.Warn("Spansh.Factions", $"Failed to remove legacy factions dump files: {ex.Message}");
+        }
+    }
 
+    private SpanshSqliteCacheStore? EnsureSqliteIndexReady()
+    {
+        var existingStore = GetSqliteStore(createIfMissing: false);
+        if (existingStore is not null && existingStore.GetFactionsMeta() is { FactionCount: > 0 })
+            return existingStore;
+
+        if (!File.Exists(_indexPath))
+            return null;
+
+        // Transparently migrate legacy factions-index.json.gz into SQLite FTS5 while honoring size caps.
         lock (_indexLoadLock)
         {
-            long loadStartGen = Interlocked.Read(ref _indexGeneration);
-            lock (_indexLock)
-            {
-                if (_records is not null && _byName is not null)
-                {
-                    records = _records;
-                    byName = _byName;
-                    return true;
-                }
-            }
+            existingStore = GetSqliteStore(createIfMissing: false);
+            if (existingStore is not null && existingStore.GetFactionsMeta() is { FactionCount: > 0 })
+                return existingStore;
 
             if (!File.Exists(_indexPath))
-            {
-                records = new List<SpanshFactionRecord>(0);
-                byName = new Dictionary<string, SpanshFactionRecord>(0, StringComparer.OrdinalIgnoreCase);
-                return false;
-            }
+                return null;
 
             try
             {
@@ -797,63 +820,41 @@ public sealed class SpanshFactionsDumpService : IDisposable
                 using var boundedDecompressed = new BoundedTimeoutStream(gzipStream, maxLocalBytes, TimeSpan.Zero, CancellationToken.None);
                 var loaded = JsonSerializer.Deserialize<List<SpanshFactionRecord>>(boundedDecompressed, JsonOptions);
                 if (loaded is null || loaded.Count == 0)
-                {
-                    records = new List<SpanshFactionRecord>(0);
-                    byName = new Dictionary<string, SpanshFactionRecord>(0, StringComparer.OrdinalIgnoreCase);
-                    return false;
-                }
+                    return null;
 
                 var cleanRecords = new List<SpanshFactionRecord>(loaded.Count);
-                var map = new Dictionary<string, SpanshFactionRecord>(loaded.Count, StringComparer.OrdinalIgnoreCase);
+                var seen = new HashSet<string>(loaded.Count, StringComparer.OrdinalIgnoreCase);
+                int presenceCount = 0;
                 foreach (var r in loaded)
                 {
-                    if (r is null || string.IsNullOrWhiteSpace(r.Name) || map.ContainsKey(r.Name))
+                    if (r is null || string.IsNullOrWhiteSpace(r.Name) || !seen.Add(r.Name))
                         continue;
 
                     r.Systems = r.Systems is { Count: > 0 }
                         ? r.Systems.Where(static s => s is not null && !string.IsNullOrWhiteSpace(s.SystemName)).ToList()
-                        : new List<SpanshFactionPresence>();
-                    map[r.Name] = r;
+                        : [];
+                    presenceCount += r.Systems.Count;
                     cleanRecords.Add(r);
                 }
 
                 if (cleanRecords.Count == 0)
-                {
-                    records = new List<SpanshFactionRecord>(0);
-                    byName = new Dictionary<string, SpanshFactionRecord>(0, StringComparer.OrdinalIgnoreCase);
-                    return false;
-                }
+                    return null;
 
-                lock (_indexLock)
-                {
-                    if (Volatile.Read(ref _disposed) == 0 && _configService.Current.EnableSpanshFactionsDump)
-                    {
-                        if (_records is not null && _byName is not null)
-                        {
-                            records = _records;
-                            byName = _byName;
-                            return true;
-                        }
-                        if (Interlocked.Read(ref _indexGeneration) == loadStartGen)
-                        {
-                            _records = cleanRecords;
-                            _byName = map;
-                            records = cleanRecords;
-                            byName = map;
-                            return true;
-                        }
-                    }
-                }
+                var meta = ReadMetadata();
+                var store = GetSqliteStore(createIfMissing: true);
+                if (store is null || Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableSpanshFactionsDump)
+                    return null;
+
+                store.ReplaceAllFactions(cleanRecords, meta?.ETag, meta?.LastModified, meta?.DownloadedAtUtc, presenceCount);
+                DeleteLegacyFilesBestEffort();
+                return store;
             }
-            catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+            catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or Microsoft.Data.Sqlite.SqliteException)
             {
-                AppDiagnosticsLogger.Warn("Spansh.Factions", $"Failed to load local factions index: {ex.Message}");
+                AppDiagnosticsLogger.Warn("Spansh.Factions", $"Failed to migrate legacy factions index to SQLite: {ex.Message}");
+                return null;
             }
         }
-
-        records = new List<SpanshFactionRecord>(0);
-        byName = new Dictionary<string, SpanshFactionRecord>(0, StringComparer.OrdinalIgnoreCase);
-        return false;
     }
 
     private async Task<long> WriteCompactIndexAndMetadataAsync(List<SpanshFactionRecord> records, DumpMetadata pendingMeta, CancellationToken ct)
@@ -995,8 +996,6 @@ public sealed class SpanshFactionsDumpService : IDisposable
         CancellationTokenSource? active;
         lock (_indexLock)
         {
-            _records = null;
-            _byName = null;
             active = _activeDownloadCts;
             _activeDownloadCts = null;
         }
@@ -1008,6 +1007,11 @@ public sealed class SpanshFactionsDumpService : IDisposable
         try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { }
         try { _timer.Dispose(); } catch { }
         try { _disposeCts.Dispose(); } catch { }
+        lock (_sqliteLock)
+        {
+            _sqliteStore?.Dispose();
+            _sqliteStore = null;
+        }
         _httpClient.Dispose();
     }
 }

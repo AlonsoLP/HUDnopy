@@ -279,7 +279,8 @@ public class BindingsService
                 if (!pathAllowed && !string.IsNullOrWhiteSpace(folder) && !string.IsNullOrEmpty(candidate))
                 {
                     string fullFolder = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                    pathAllowed = candidate.StartsWith(fullFolder, StringComparison.OrdinalIgnoreCase);
+                    var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                    pathAllowed = candidate.StartsWith(fullFolder, pathComparison);
                 }
 
                 if (pathAllowed && !string.IsNullOrEmpty(candidate) && File.Exists(candidate))
@@ -299,7 +300,7 @@ public class BindingsService
 
         try
         {
-            var allBindsFiles = Directory.GetFiles(folder, "*.binds");
+            var allBindsFiles = Directory.GetFiles(folder, "*.binds", new EnumerationOptions { MatchCasing = MatchCasing.CaseInsensitive });
             if (allBindsFiles.Length == 0)
                 return result;
 
@@ -313,6 +314,8 @@ public class BindingsService
 
                 bool isOdysseyPresetFile = sf.Equals("StartPreset.4.start", StringComparison.OrdinalIgnoreCase);
                 var lines = ReadLinesShared(startPath, preserveEmptyLines: isOdysseyPresetFile);
+                while (lines.Count > 0 && string.IsNullOrEmpty(lines[^1]))
+                    lines.RemoveAt(lines.Count - 1);
                 if (lines.All(string.IsNullOrEmpty))
                     continue;
 

@@ -384,25 +384,25 @@
                                         <StackPanel>
                                             <TextBlock Text="DISTRIBUIDOR DE ENERGÍA (PULSAR PARA AJUSTAR)" local:UiText.Key="power" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,10" />
                                             <UniformGrid Columns="4">
-                                                <Button Style="{StaticResource HudButtonStyle}" Margin="3" Click="BtnAction_Click" Tag="IncreaseSystemsPower">
+                                                <Button Style="{StaticResource HudButtonStyle}" Margin="3" Focusable="False" Click="BtnAction_Click" Tag="IncreaseSystemsPower">
                                                     <StackPanel HorizontalAlignment="Center">
                                                         <TextBlock Text="SIS" local:UiText.Key="pipSystems" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" HorizontalAlignment="Center" />
                                                         <TextBlock x:Name="TxtPipSys" Text="---" Foreground="{DynamicResource HudAccentBrush}" FontSize="20" FontWeight="Black" HorizontalAlignment="Center" Margin="0,4" />
                                                     </StackPanel>
                                                 </Button>
-                                                <Button Style="{StaticResource HudButtonStyle}" Margin="3" Click="BtnAction_Click" Tag="IncreaseEnginesPower">
+                                                <Button Style="{StaticResource HudButtonStyle}" Margin="3" Focusable="False" Click="BtnAction_Click" Tag="IncreaseEnginesPower">
                                                     <StackPanel HorizontalAlignment="Center">
                                                         <TextBlock Text="MOT" local:UiText.Key="pipEngines" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" HorizontalAlignment="Center" />
                                                         <TextBlock x:Name="TxtPipEng" Text="---" Foreground="{DynamicResource HudAccentBrush}" FontSize="20" FontWeight="Black" HorizontalAlignment="Center" Margin="0,4" />
                                                     </StackPanel>
                                                 </Button>
-                                                <Button Style="{StaticResource HudButtonStyle}" Margin="3" Click="BtnAction_Click" Tag="IncreaseWeaponsPower">
+                                                <Button Style="{StaticResource HudButtonStyle}" Margin="3" Focusable="False" Click="BtnAction_Click" Tag="IncreaseWeaponsPower">
                                                     <StackPanel HorizontalAlignment="Center">
                                                         <TextBlock Text="ARM" local:UiText.Key="pipWeapons" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" HorizontalAlignment="Center" />
                                                         <TextBlock x:Name="TxtPipWep" Text="---" Foreground="{DynamicResource HudAccentBrush}" FontSize="20" FontWeight="Black" HorizontalAlignment="Center" Margin="0,4" />
                                                     </StackPanel>
                                                 </Button>
-                                                <Button Style="{StaticResource HudButtonStyle}" Margin="3" Click="BtnAction_Click" Tag="ResetPowerDistribution">
+                                                <Button Style="{StaticResource HudButtonStyle}" Margin="3" Focusable="False" Click="BtnAction_Click" Tag="ResetPowerDistribution">
                                                     <StackPanel HorizontalAlignment="Center">
                                                         <TextBlock Text="RST" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" HorizontalAlignment="Center" />
                                                         <TextBlock Text="⚖" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="20" FontWeight="Black" HorizontalAlignment="Center" Margin="0,4" />
@@ -479,16 +479,16 @@
 
                                     <TextBlock Text="ACCIONES RÁPIDAS DE VUELO Y DEFENSA" local:UiText.Key="quickActions" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,10" />
                                     <UniformGrid Columns="3" Tag="158" SizeChanged="ResponsiveGrid_SizeChanged">
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Click="BtnAction_Click" Tag="Supercruise"><TextBlock Text="🚀 Supercrucero" local:UiText.Key="supercruise" TextWrapping="Wrap" TextAlignment="Center" /></Button>
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Click="BtnAction_Click" Tag="HyperSuperCombination"><TextBlock Text="✦ Salto FSD" local:UiText.Key="fsdJump" TextWrapping="Wrap" TextAlignment="Center" /></Button>
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Click="BtnAction_Click" Tag="TargetNextRouteSystem"><TextBlock Text="🧭 Siguiente Sistema" local:UiText.Key="nextSystem" TextWrapping="Wrap" TextAlignment="Center" /></Button>
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Click="BtnAction_Click" Tag="DeployHeatSink"><TextBlock Text="❄ Eyector Térmico" local:UiText.Key="heatSink" TextWrapping="Wrap" TextAlignment="Center" /></Button>
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Click="BtnAction_Click" Tag="FireChaffLauncher"><TextBlock Text="✨ Lanzar Chaff" local:UiText.Key="chaff" TextWrapping="Wrap" TextAlignment="Center" /></Button>
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Click="BtnAction_Click" Tag="UseShieldCell"><TextBlock Text="🛡 Célula Escudo" local:UiText.Key="shieldCell" TextWrapping="Wrap" TextAlignment="Center" /></Button>
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Click="BtnAction_Click" Tag="SetSpeedZero"><TextBlock Text="⏹ Parada 0%" local:UiText.Key="stop" TextWrapping="Wrap" TextAlignment="Center" /></Button>
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Click="BtnAction_Click" Tag="SetSpeed75"><TextBlock Text="⏩ Crucero 75%" local:UiText.Key="cruise" TextWrapping="Wrap" TextAlignment="Center" /></Button>
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Click="BtnAction_Click" Tag="GalaxyMapOpen"><TextBlock Text="🌌 Mapa Galáctico" local:UiText.Key="galaxyMap" TextWrapping="Wrap" TextAlignment="Center" /></Button>
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Click="BtnAction_Click" Tag="SystemMapOpen"><TextBlock Text="🪐 Mapa del Sistema" local:UiText.Key="systemMap" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="Supercruise"><TextBlock Text="🚀 Supercrucero" local:UiText.Key="supercruise" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="HyperSuperCombination"><TextBlock Text="✦ Salto FSD" local:UiText.Key="fsdJump" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="TargetNextRouteSystem"><TextBlock Text="🧭 Siguiente Sistema" local:UiText.Key="nextSystem" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="DeployHeatSink"><TextBlock Text="❄ Eyector Térmico" local:UiText.Key="heatSink" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="FireChaffLauncher"><TextBlock Text="✨ Lanzar Chaff" local:UiText.Key="chaff" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="UseShieldCell"><TextBlock Text="🛡 Célula Escudo" local:UiText.Key="shieldCell" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="SetSpeedZero"><TextBlock Text="⏹ Parada 0%" local:UiText.Key="stop" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="SetSpeed75"><TextBlock Text="⏩ Crucero 75%" local:UiText.Key="cruise" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="GalaxyMapOpen"><TextBlock Text="🌌 Mapa Galáctico" local:UiText.Key="galaxyMap" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="SystemMapOpen"><TextBlock Text="🪐 Mapa del Sistema" local:UiText.Key="systemMap" TextWrapping="Wrap" TextAlignment="Center" /></Button>
                                     </UniformGrid>
                                 </StackPanel>
                             </Border>
@@ -562,10 +562,10 @@
                             <TextBlock x:Name="TxtCombatSessionStats" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,8" />
                             <WrapPanel Margin="0,0,0,10" VerticalAlignment="Center">
                                 <TextBlock Text="PIPs rápidos:" local:UiText.Key="pipPresetsLabel" Foreground="{DynamicResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,8,6" />
-                                <Button x:Name="BtnPipCombat" Tag="combat" Content="⚔ Combate (WEP 4)" local:UiText.Key="pipPresetCombat" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Click="BtnPipPreset_Click" />
-                                <Button x:Name="BtnPipTank" Tag="tank" Content="🛡 Tanque (SYS 4)" local:UiText.Key="pipPresetTank" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Click="BtnPipPreset_Click" />
-                                <Button x:Name="BtnPipEscape" Tag="escape" Content="🚀 Huida (SYS/ENG)" local:UiText.Key="pipPresetEscape" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Click="BtnPipPreset_Click" />
-                                <Button x:Name="BtnPipBalanced" Tag="balanced" Content="⚖ Equilibrado (2/2/2)" local:UiText.Key="pipPresetBalanced" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,6" Click="BtnPipPreset_Click" />
+                                <Button x:Name="BtnPipCombat" Tag="combat" Content="⚔ Combate (WEP 4)" local:UiText.Key="pipPresetCombat" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Focusable="False" Click="BtnPipPreset_Click" />
+                                <Button x:Name="BtnPipTank" Tag="tank" Content="🛡 Tanque (SYS 4)" local:UiText.Key="pipPresetTank" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Focusable="False" Click="BtnPipPreset_Click" />
+                                <Button x:Name="BtnPipEscape" Tag="escape" Content="🚀 Huida (SYS/ENG)" local:UiText.Key="pipPresetEscape" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Focusable="False" Click="BtnPipPreset_Click" />
+                                <Button x:Name="BtnPipBalanced" Tag="balanced" Content="⚖ Equilibrado (2/2/2)" local:UiText.Key="pipPresetBalanced" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,6" Focusable="False" Click="BtnPipPreset_Click" />
                             </WrapPanel>
                             <Grid Tag="460" SizeChanged="ResponsiveSplit_SizeChanged">
                                 <Grid.ColumnDefinitions>
@@ -794,7 +794,7 @@
                                 <ColumnDefinition Width="260" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Grid.Column="0" Text="PANEL DE CONTROLES Y BOTONERA ASOCIADA AL JUEGO (.BINDS)" local:UiText.Key="title" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap" />
-                            <CheckBox x:Name="ChkAutoContextDeck" Grid.Column="1" Content="Cambio contextual automático" local:UiText.Key="autoContext" Foreground="{DynamicResource HudTextBrush}" VerticalAlignment="Center" Margin="10,0" Click="ChkAutoContextDeck_Click" />
+                            <CheckBox x:Name="ChkAutoContextDeck" Grid.Column="1" Content="Cambio contextual automático" local:UiText.Key="autoContext" Foreground="{DynamicResource HudTextBrush}" Focusable="False" VerticalAlignment="Center" Margin="10,0" Click="ChkAutoContextDeck_Click" />
                             <TextBox x:Name="TxtSearchBinds" Grid.Column="2" MinHeight="38" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" Padding="8,5" Margin="6,0,0,0" TextChanged="TxtSearchBinds_TextChanged" ToolTip="Buscar control por nombre o tecla..." local:UiText.TooltipKey="search" />
                         </Grid>
 

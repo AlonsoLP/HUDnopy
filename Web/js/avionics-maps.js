@@ -8,7 +8,7 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { ensureWebVizBars, escapeHtml, formatText, postWebJson, showToast } from './utils.js';
+import { ensureWebVizBars, escapeHtml, fetchWithTimeout, formatText, postWebJson, showToast } from './utils.js';
 import { openWebRowDetailFromTr } from './detail-popup.js';
 
 export function updateWebSurfaceGuidance(stateArg) {
@@ -196,7 +196,7 @@ loadWebSurfaceSites();
 
 async function loadWebSurfaceSites() {
   try {
-    const resp = await fetch('/api/surface/tactical-sites');
+    const resp = await fetchWithTimeout('/api/surface/tactical-sites', {}, 15000);
     if (!resp.ok) return;
     const data = await resp.json();
     const sites = Array.isArray(data.sites) ? data.sites : [];
@@ -522,8 +522,6 @@ export async function saveWebSurfaceBookmark() {
       if (labelEl) labelEl.value = '';
       renderWebSurfaceBookmarks(data.bookmarks || []);
       showToast(state.inputTranslations?.webBookmarkSaved || 'Bookmark saved');
-    } else if (data && data.message) {
-      showToast(data.message);
     }
   } catch (err) {
     showToast(String(err));
@@ -1360,7 +1358,7 @@ function renderWebSystemMapOrrery(nodes, svg, makeEl) {
 
   if (rootStar) {
     const label = rootStar.bodyName || rootStar.shortLabel || 'Star';
-    const gStar = makeEl('g', { cursor: 'pointer', tabindex: '0', role: 'button', 'aria-label': label });
+    const gStar = makeEl('g', { cursor: 'pointer', tabindex: '0', role: 'button', 'aria-label': label, opacity: matchesWebSystemMapFilter(rootStar, state.systemMapFilter) ? '1' : '0.22' });
     gStar.appendChild(makeEl('circle', { cx, cy, r: Math.max(10, Math.min(18, rootStar.radiusPx || 14)), fill: rootStar.fillHex || '#FFCC66', stroke: rootStar.strokeHex || '#FDBA74' }));
     const tipStar = makeEl('title', {});
     tipStar.textContent = `${label} (${rootStar.bodyType || rootStar.starType || 'Star'})`;
@@ -1374,6 +1372,7 @@ function renderWebSystemMapOrrery(nodes, svg, makeEl) {
   const minOrbit = 28;
   const hasAnySma = planets.some(({ node: p }) => Number(p.semiMajorAxisMeters) > 0);
   const bodyPos = new Map();
+  if (rootStarEntry) bodyPos.set(rootStarEntry.origIdx, { px: cx, py: cy });
 
   planets.forEach(({ node: p, origIdx }, idx) => {
     const orbitR = hasAnySma && Number(p.semiMajorAxisMeters) > 0

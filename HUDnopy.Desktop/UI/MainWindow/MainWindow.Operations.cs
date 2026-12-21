@@ -244,12 +244,13 @@ public partial class MainWindow
         {
             _configService.Current.MiningTargetMinerals = ViewOperations.TxtMiningTargets.Text.Trim();
             _configService.Current.MiningTargetCores = ViewOperations.TxtMiningTargetCores?.Text.Trim() ?? "";
-            if (int.TryParse(ViewOperations.TxtMiningMinPercent.Text.Trim(), out int pct))
+            if (int.TryParse(ViewOperations.TxtMiningMinPercent.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int pct))
                 _configService.Current.MiningMinPercent = Math.Clamp(pct, 1, 100);
             ViewOperations.TxtMiningMinPercent.Text = _configService.Current.MiningMinPercent.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
         bool saved = TrySaveConfig("Mining Filter");
         UpdateMiningUi(_fileWatcher.State);
+        _webServer?.RequestImmediateBroadcast();
         if (saved)
             SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["miningFilterSaved"]);
     }
@@ -352,6 +353,7 @@ public partial class MainWindow
                     Content = $"{preset.Channel} {preset.Label}",
                     Tag = preset.Id,
                     ToolTip = preset.Message,
+                    Focusable = false,
                     MinHeight = 38,
                     Padding = new Thickness(10, 4, 10, 4),
                     Margin = new Thickness(0, 0, 6, 4)
@@ -1488,6 +1490,8 @@ public partial class MainWindow
             {
                 AudioPlaybackHelper.PlayDeckClickSfx(_configService.Current);
                 var radioRes = await _cockpitRadio.TryHandleDeckActionAsync(actionId);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
                 if (radioRes.Handled)
                 {
                     SetStatusBarMessage(radioRes.Success ? $"✓ [{DateTime.Now:HH:mm:ss}] {radioRes.Message}" : $"⚠ [{DateTime.Now:HH:mm:ss}] {radioRes.Message}");
@@ -1736,6 +1740,7 @@ public partial class MainWindow
                 Language = System.Windows.Markup.XmlLanguage.GetLanguage(_uiLanguage),
                 Tag = tab.Id,
                 Style = (Style)FindResource("HudButtonStyle"),
+                Focusable = false,
                 MinWidth = 38,
                 MinHeight = 38,
                 Margin = new Thickness(2),

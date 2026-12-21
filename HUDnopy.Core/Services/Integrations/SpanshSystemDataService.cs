@@ -17,6 +17,7 @@ using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using HUDnopy.Models;
+using HUDnopy.Storage.Caches;
 
 namespace HUDnopy.Services;
 
@@ -31,8 +32,8 @@ public sealed partial class SpanshSystemDataService : IDisposable
     private static readonly TimeSpan DynamicSearchCacheTtl = TimeSpan.FromMinutes(5);
     private const int MaxDisplayedRecords = 100;
     private const int MaxMemoryCachedSystems = 20;
-    private const int MaxDiskCachedSystems = 100;
-    private const long MaxDiskCacheBytes = 20L * 1024 * 1024;
+    private const int MaxDiskCachedSystems = 500;
+    private const long MaxDiskCacheBytes = 50L * 1024 * 1024;
     private const long MaxCachedSnapshotBytes = 25L * 1024 * 1024;
     private const int MaxSearchCacheEntries = 128;
     private static readonly JsonSerializerOptions SharedJsonOptions = HttpClientHeaderDefaults.CaseInsensitiveJsonOptions;
@@ -51,6 +52,9 @@ public sealed partial class SpanshSystemDataService : IDisposable
     private readonly Lock _sync = new();
     private readonly Lock _publishGate = new();
     private readonly Lock _cacheLock = new();
+    private readonly Lock _sqliteLock = new();
+    private SpanshSqliteCacheStore? _sqliteStore;
+    private bool _sqliteUnavailable;
     private readonly Dictionary<ulong, (SpanshSystemSnapshot Snapshot, DateTimeOffset LastUsedUtc)> _memorySystemCache = new();
     private readonly Dictionary<string, ulong> _systemNameToId64 = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<string> _systemNameLruOrder = new();
@@ -425,7 +429,34 @@ public sealed partial class SpanshSystemDataService : IDisposable
     }
 
     /// <summary>
-    /// Returns the number of cached system files, total disk bytes used, and cached search query count.
+    /// Lazily opens the SQLite cache store so zero database files are created while Spansh is disabled.
+    /// </summary>
+    private SpanshSqliteCacheStore? GetSqliteStore(bool createIfMissing)
+    {
+        lock (_sqliteLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0 || _sqliteUnavailable)
+                return null;
+            if (_sqliteStore is not null)
+                return _sqliteStore;
+            if (!createIfMissing && !File.Exists(Path.Combine(_cacheDir, SpanshSqliteCacheStore.DatabaseFileName)))
+                return null;
+            try
+            {
+                _sqliteStore = new SpanshSqliteCacheStore(_cacheDir);
+                return _sqliteStore;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                _sqliteUnavailable = true;
+                AppDiagnosticsLogger.Warn("Spansh.Cache", $"Failed to initialize SQLite cache store: {ex.Message}");
+                return null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns the number of cached system entries, total payload bytes, and cached search query count.
     /// </summary>
     public (int SystemCount, long TotalBytes, int SearchCacheCount) GetCacheStats()
     {
@@ -433,6 +464,13 @@ public sealed partial class SpanshSystemDataService : IDisposable
         long totalBytes = 0;
         try
         {
+            var store = GetSqliteStore(createIfMissing: false);
+            if (store is not null)
+            {
+                var (sqlCount, sqlBytes) = store.GetSystemCacheStats();
+                count += sqlCount;
+                totalBytes += sqlBytes;
+            }
             if (Directory.Exists(_systemsCacheDir))
             {
                 foreach (var fi in new DirectoryInfo(_systemsCacheDir).EnumerateFiles("*.json.gz"))
@@ -442,15 +480,15 @@ public sealed partial class SpanshSystemDataService : IDisposable
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
         {
-            AppDiagnosticsLogger.Warn("Spansh.Cache", $"Failed to inspect Spansh cache directory: {ex.Message}");
+            AppDiagnosticsLogger.Warn("Spansh.Cache", $"Failed to inspect Spansh cache store: {ex.Message}");
         }
         return (count, totalBytes, _searchCache.Count);
     }
 
     /// <summary>
-    /// Clears all in-memory and disk-persisted Spansh system and search caches.
+    /// Clears all in-memory, SQLite, and legacy disk-persisted Spansh system and search caches.
     /// </summary>
     public void ClearCache()
     {
@@ -478,6 +516,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
         }
         try
         {
+            GetSqliteStore(createIfMissing: false)?.ClearSystems();
             if (Directory.Exists(_systemsCacheDir))
             {
                 foreach (string file in Directory.EnumerateFiles(_systemsCacheDir, "*.json.gz"))
@@ -490,7 +529,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
                 try { File.Delete(_legacyCachePath); } catch { }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
         {
             AppDiagnosticsLogger.Warn("Spansh.Cache", $"Failed to clear Spansh disk cache: {ex.Message}");
         }
@@ -538,17 +577,41 @@ public sealed partial class SpanshSystemDataService : IDisposable
             }
         }
 
+        // L2 SQLite cache lookup
+        try
+        {
+            var store = GetSqliteStore(createIfMissing: false);
+            if (store is not null && store.TryGetSystem(id64, out byte[] gzBytes))
+            {
+                await using var ms = new MemoryStream(gzBytes, writable: false);
+                await using var gzipStream = new GZipStream(ms, CompressionMode.Decompress);
+                await using var boundedStream = new BoundedCacheReadStream(gzipStream, MaxCachedSnapshotBytes);
+                SpanshSystemSnapshot? sqlSnap = await JsonSerializer.DeserializeAsync<SpanshSystemSnapshot>(
+                    boundedStream, SharedJsonOptions, cancellationToken).ConfigureAwait(false);
+                if (IsValidCachedSnapshot(sqlSnap, id64))
+                {
+                    if (!cancellationToken.IsCancellationRequested && IsEnabled && Volatile.Read(ref _cacheGeneration) == expectedCacheGen)
+                        StoreMemorySystemCache(sqlSnap, expectedCacheGen);
+                    return sqlSnap;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            AppDiagnosticsLogger.Warn("Spansh.Cache", $"SQLite system cache could not be read for {id64}: {ex.Message}");
+        }
+
+        // Legacy .json.gz fallback with transparent migration into SQLite
         string path = GetSystemCachePath(id64);
         if (File.Exists(path))
         {
             try
             {
-                await using var fileStream = new FileStream(
-                    path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
-                    16 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                if (fileStream.Length <= MaxDiskCacheBytes)
+                byte[] gzBytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+                if (gzBytes.Length <= MaxDiskCacheBytes)
                 {
-                    await using var gzipStream = new GZipStream(fileStream, CompressionMode.Decompress);
+                    await using var ms = new MemoryStream(gzBytes, writable: false);
+                    await using var gzipStream = new GZipStream(ms, CompressionMode.Decompress);
                     await using var boundedStream = new BoundedCacheReadStream(gzipStream, MaxCachedSnapshotBytes);
                     SpanshSystemSnapshot? snapshot = await JsonSerializer.DeserializeAsync<SpanshSystemSnapshot>(
                         boundedStream, SharedJsonOptions, cancellationToken).ConfigureAwait(false);
@@ -556,8 +619,15 @@ public sealed partial class SpanshSystemDataService : IDisposable
                     {
                         if (!cancellationToken.IsCancellationRequested && IsEnabled && Volatile.Read(ref _cacheGeneration) == expectedCacheGen)
                         {
-                            try { File.SetLastWriteTimeUtc(path, _timeProvider.GetUtcNow().UtcDateTime); } catch { }
                             StoreMemorySystemCache(snapshot, expectedCacheGen);
+                            try
+                            {
+                                GetSqliteStore(createIfMissing: true)?.UpsertSystem(
+                                    snapshot.Id64, snapshot.Name, snapshot.SchemaVersion, snapshot.FetchedAtUtc, gzBytes,
+                                    MaxDiskCachedSystems, MaxDiskCacheBytes);
+                                File.Delete(path);
+                            }
+                            catch { }
                         }
                         return snapshot;
                     }
@@ -584,7 +654,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
                     if (IsValidCachedSnapshot(legacy, id64))
                     {
                         if (!cancellationToken.IsCancellationRequested && IsEnabled && Volatile.Read(ref _cacheGeneration) == expectedCacheGen)
-                            StoreMemorySystemCache(legacy, expectedCacheGen);
+                            await WriteCacheAsync(legacy, expectedCacheGen, cancellationToken).ConfigureAwait(false);
                         return legacy;
                     }
                 }
@@ -609,6 +679,51 @@ public sealed partial class SpanshSystemDataService : IDisposable
         }
 
         StoreMemorySystemCache(snapshot, expectedCacheGen);
+        try
+        {
+            byte[] gzBytes;
+            using (var ms = new MemoryStream())
+            {
+                await using (var gzipStream = new GZipStream(ms, CompressionLevel.Fastest, leaveOpen: true))
+                {
+                    await JsonSerializer.SerializeAsync(gzipStream, snapshot, SharedJsonOptions, cancellationToken).ConfigureAwait(false);
+                    await gzipStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                }
+                gzBytes = ms.ToArray();
+            }
+
+            if (cancellationToken.IsCancellationRequested ||
+                Volatile.Read(ref _disposed) != 0 ||
+                !_configService.Current.EnableSpanshSystemData ||
+                Volatile.Read(ref _cacheGeneration) != expectedCacheGen)
+            {
+                return;
+            }
+
+            var store = GetSqliteStore(createIfMissing: true);
+            if (store is not null)
+            {
+                store.UpsertSystem(
+                    snapshot.Id64,
+                    snapshot.Name,
+                    snapshot.SchemaVersion,
+                    snapshot.FetchedAtUtc,
+                    gzBytes,
+                    MaxDiskCachedSystems,
+                    MaxDiskCacheBytes);
+                if (File.Exists(_legacyCachePath))
+                {
+                    try { File.Delete(_legacyCachePath); } catch { }
+                }
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            AppDiagnosticsLogger.Warn("Spansh.Cache", $"SQLite cache write failed: {ex.Message}");
+        }
+
+        // Fallback to legacy per-file GZip cache if SQLite is unavailable
         string targetPath = GetSystemCachePath(snapshot.Id64);
         string temporaryPath = targetPath + $".{Guid.NewGuid():N}.tmp";
         try
@@ -1067,6 +1182,11 @@ public sealed partial class SpanshSystemDataService : IDisposable
             try { request.Cancel(); } catch (ObjectDisposedException) { }
         }
         try { _disposeCts.Dispose(); } catch { }
+        lock (_sqliteLock)
+        {
+            _sqliteStore?.Dispose();
+            _sqliteStore = null;
+        }
         _httpClient.Dispose();
     }
 

@@ -29,6 +29,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
     private bool _isPaused;
     private int _currentIndex;
     private int _dispatchingSpeechCount;
+    private long _playbackGeneration;
     private GalnetPlayerSnapshot _currentSnapshot = GalnetPlayerSnapshot.Empty;
     private int _disposed;
 
@@ -64,6 +65,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
 
         GalnetArticle selected;
         GalnetPlayerSnapshot snap;
+        long playbackGen;
         lock (_sync)
         {
             if (index is int reqIdx)
@@ -74,22 +76,25 @@ public sealed class GalnetVoiceReaderService : IDisposable
             selected = articles[_currentIndex];
             _isPlaying = true;
             _isPaused = false;
+            playbackGen = Interlocked.Increment(ref _playbackGeneration);
             _dispatchingSpeechCount++;
             snap = BuildSnapshotLocked(articles);
             Volatile.Write(ref _currentSnapshot, snap);
         }
 
         bool idleAfterDispatch = false;
+        bool stillCurrent = true;
         try
         {
-            SpeakArticleChunks(selected);
+            SpeakArticleChunks(selected, playbackGen);
         }
         finally
         {
             lock (_sync)
             {
                 _dispatchingSpeechCount = Math.Max(0, _dispatchingSpeechCount - 1);
-                if (_dispatchingSpeechCount == 0 && _isPlaying && !_isPaused &&
+                stillCurrent = Volatile.Read(ref _playbackGeneration) == playbackGen;
+                if (stillCurrent && _dispatchingSpeechCount == 0 && _isPlaying && !_isPaused &&
                     _alertSpeech is not null && !_alertSpeech.IsSpeaking)
                 {
                     _isPlaying = false;
@@ -99,7 +104,8 @@ public sealed class GalnetVoiceReaderService : IDisposable
                 }
             }
         }
-        PublishSnapshot(snap);
+        if (stillCurrent)
+            PublishSnapshot(snap);
         return idleAfterDispatch
             ? (true, $"GalNet playback finished: {selected.Title}")
             : (true, $"Reading GalNet [{snap.CurrentIndex + 1}/{snap.TotalArticles}]: {selected.Title}");
@@ -151,6 +157,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
 
         bool shouldSpeakNow = false;
         GalnetArticle? resumeArticle = null;
+        long playbackGen = 0;
         GalnetPlayerSnapshot snap;
 
         lock (_sync)
@@ -159,6 +166,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
             {
                 _isPaused = true;
                 _isPlaying = false;
+                Interlocked.Increment(ref _playbackGeneration);
             }
             else
             {
@@ -166,6 +174,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
                     _currentIndex = 0;
                 _isPaused = false;
                 _isPlaying = true;
+                playbackGen = Interlocked.Increment(ref _playbackGeneration);
                 _dispatchingSpeechCount++;
                 shouldSpeakNow = true;
                 resumeArticle = articles[_currentIndex];
@@ -177,16 +186,18 @@ public sealed class GalnetVoiceReaderService : IDisposable
 
         if (shouldSpeakNow && resumeArticle is not null)
         {
+            bool stillCurrent = true;
             try
             {
-                SpeakArticleChunks(resumeArticle);
+                SpeakArticleChunks(resumeArticle, playbackGen);
             }
             finally
             {
                 lock (_sync)
                 {
                     _dispatchingSpeechCount = Math.Max(0, _dispatchingSpeechCount - 1);
-                    if (_dispatchingSpeechCount == 0 && _isPlaying && !_isPaused &&
+                    stillCurrent = Volatile.Read(ref _playbackGeneration) == playbackGen;
+                    if (stillCurrent && _dispatchingSpeechCount == 0 && _isPlaying && !_isPaused &&
                         _alertSpeech is not null && !_alertSpeech.IsSpeaking)
                     {
                         _isPlaying = false;
@@ -195,7 +206,8 @@ public sealed class GalnetVoiceReaderService : IDisposable
                     }
                 }
             }
-            PublishSnapshot(snap);
+            if (stillCurrent)
+                PublishSnapshot(snap);
             return (true, $"Resumed GalNet: {resumeArticle.Title}");
         }
 
@@ -216,6 +228,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
         {
             _isPlaying = false;
             _isPaused = false;
+            Interlocked.Increment(ref _playbackGeneration);
             snap = BuildSnapshotLocked(articles);
             Volatile.Write(ref _currentSnapshot, snap);
         }
@@ -252,6 +265,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
                 _currentIndex = 0;
                 _isPlaying = false;
                 _isPaused = false;
+                Interlocked.Increment(ref _playbackGeneration);
             }
             else if (_currentIndex >= articles.Count)
             {
@@ -286,7 +300,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
         PublishSnapshot(updated);
     }
 
-    private void SpeakArticleChunks(GalnetArticle article)
+    private void SpeakArticleChunks(GalnetArticle article, long playbackGeneration)
     {
         if (_alertSpeech is null)
             return;
@@ -300,6 +314,9 @@ public sealed class GalnetVoiceReaderService : IDisposable
         bool isFirst = true;
         while (start < fullText.Length)
         {
+            if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _playbackGeneration) != playbackGeneration)
+                return;
+
             while (start < fullText.Length && char.IsWhiteSpace(fullText[start]))
                 start++;
             if (start >= fullText.Length)
@@ -333,6 +350,9 @@ public sealed class GalnetVoiceReaderService : IDisposable
             string chunk = fullText.Substring(start, length).Trim();
             if (!string.IsNullOrEmpty(chunk))
             {
+                if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _playbackGeneration) != playbackGeneration)
+                    return;
+
                 _alertSpeech.SpeakStreamSentence(chunk, interruptPrevious: isFirst);
                 isFirst = false;
             }
@@ -396,6 +416,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
             wasPlaying = _isPlaying;
             _isPlaying = false;
             _isPaused = false;
+            Interlocked.Increment(ref _playbackGeneration);
         }
 
         if (wasPlaying)

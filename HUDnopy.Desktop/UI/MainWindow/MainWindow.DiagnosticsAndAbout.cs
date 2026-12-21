@@ -238,7 +238,8 @@ public partial class MainWindow
         if (_settingsView is not { } sv) return;
         if (_suppressEvents || _configService is null || sv.ChkEnableAutoUpdateCheck is null)
             return;
-        _configService.Current.EnableAutoUpdateCheck = sv.ChkEnableAutoUpdateCheck.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableAutoUpdateCheck = sv.ChkEnableAutoUpdateCheck.IsChecked == true;
         TrySaveConfig("Auto Update Check");
     }
 
@@ -710,7 +711,8 @@ public partial class MainWindow
                 return;
 
             bool enabled = sv.ChkCaptureUnhandledEvents.IsChecked == true;
-            _configService.Current.CaptureUnhandledEvents = enabled;
+            lock (ConfigService.StateSyncRoot)
+                _configService.Current.CaptureUnhandledEvents = enabled;
             TrySaveConfig("Capture Unhandled Events");
             if (enabled && Interlocked.CompareExchange(ref _unhandledScanInFlight, 1, 0) == 0)
             {
@@ -740,7 +742,8 @@ public partial class MainWindow
             return;
 
         bool enabled = sv.ChkWriteUnhandledEventsFile.IsChecked == true;
-        _configService.Current.WriteUnhandledEventsToFile = enabled;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.WriteUnhandledEventsToFile = enabled;
         TrySaveConfig("Write Unhandled Events File");
         if (enabled)
             _fileWatcher.SaveUnhandledEventsToFile();
@@ -752,7 +755,8 @@ public partial class MainWindow
         if (_suppressEvents)
             return;
 
-        _configService.Current.GroupUnhandledEvents = sv.ChkGroupUnhandledEvents.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.GroupUnhandledEvents = sv.ChkGroupUnhandledEvents.IsChecked == true;
         TrySaveConfig("Group Unhandled Events");
         RefreshUnhandledMessagesUi();
     }
@@ -1221,7 +1225,8 @@ public partial class MainWindow
         if (_settingsView is not { } sv) return;
         if (_suppressEvents || sv.ChkAboutVisualEffects is null)
             return;
-        _configService.Current.EnableUiVisualEffects = sv.ChkAboutVisualEffects.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableUiVisualEffects = sv.ChkAboutVisualEffects.IsChecked == true;
         TrySaveConfig("Visual Effects Toggle");
         UpdateAboutVisualEffectsState(playEntrance: false);
     }

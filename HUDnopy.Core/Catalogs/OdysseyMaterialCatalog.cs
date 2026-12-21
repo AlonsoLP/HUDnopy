@@ -127,10 +127,26 @@ public static class OdysseyMaterialCatalog
         return len == 0 ? "" : new string(buf[..len]);
     }
 
+    public static HashSet<string>? NormalizeWishlistSet(IReadOnlySet<string>? activeWishlistMaterials)
+    {
+        if (activeWishlistMaterials is not { Count: > 0 })
+            return null;
+
+        var normalized = new HashSet<string>(activeWishlistMaterials.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (string wish in activeWishlistMaterials)
+        {
+            string norm = NormalizeKey(wish);
+            if (norm.Length > 0)
+                normalized.Add(norm);
+        }
+        return normalized.Count > 0 ? normalized : null;
+    }
+
     public static OdysseyItemDisposalInfo Classify(
         string? internalName,
         string? displayName,
-        IReadOnlySet<string>? activeWishlistMaterials = null)
+        IReadOnlySet<string>? activeWishlistMaterials = null,
+        bool wishlistPreNormalized = false)
     {
         string normInternal = NormalizeKey(internalName);
         string normDisplay = NormalizeKey(displayName);
@@ -146,15 +162,18 @@ public static class OdysseyMaterialCatalog
                     "Needed by active Engineering Wishlist");
             }
 
-            foreach (string wish in activeWishlistMaterials)
+            if (!wishlistPreNormalized)
             {
-                string normWish = NormalizeKey(wish);
-                if (normWish.Length > 0 && (normWish == normInternal || normWish == normDisplay))
+                foreach (string wish in activeWishlistMaterials)
                 {
-                    return new OdysseyItemDisposalInfo(
-                        CategoryWishlist,
-                        "★ WISHLIST",
-                        "Needed by active Engineering Wishlist");
+                    string normWish = NormalizeKey(wish);
+                    if (normWish.Length > 0 && (normWish == normInternal || normWish == normDisplay))
+                    {
+                        return new OdysseyItemDisposalInfo(
+                            CategoryWishlist,
+                            "★ WISHLIST",
+                            "Needed by active Engineering Wishlist");
+                    }
                 }
             }
         }

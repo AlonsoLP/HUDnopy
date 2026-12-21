@@ -117,7 +117,10 @@ public sealed partial class AiCopilotService
             var noteMatch = FieldNoteCommandRegex().Match(wakeStrippedRaw);
             if (noteMatch.Success)
             {
-                var (_, _, msg) = FieldNotes.AddNote(noteMatch.Groups[1].Value);
+                bool hideLocForNote = StreamerPrivacy?.GetSettingsSnapshot() is { } psNote &&
+                    StreamerPrivacyService.ShouldRedact(psNote, "desktop") &&
+                    psNote.HideLocation;
+                var (_, _, msg) = FieldNotes.AddNote(noteMatch.Groups[1].Value, hideSensitiveLocation: hideLocForNote);
                 return (true, msg);
             }
         }
@@ -297,7 +300,17 @@ public sealed partial class AiCopilotService
         if (SmugglingAndRareGoods is not null &&
             norm is "rare goods" or "rare route" or "mercancias raras" or "ruta de raras")
         {
-            return (true, SmugglingAndRareGoods.BuildRareGoodsSummary());
+            if (hideLocDesktop)
+            {
+                var rgSnap = SmugglingAndRareGoods.CurrentRareGoodsSnapshot;
+                if (rgSnap.ActiveLots > 0)
+                {
+                    return (true, string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Tracking {rgSnap.TotalTons} tons across {rgSnap.ActiveLots} rare lots ({rgSnap.OptimalReadyCount} near optimal {rgSnap.OptimalTargetLy:0} light years). Origin: {StreamerPrivacyService.RedactedTag}."));
+                }
+            }
+            return (true, RedactForDisplayIfPrivacyActive(SmugglingAndRareGoods.BuildRareGoodsSummary()));
         }
 
         if (FieldNotes is not null &&
@@ -728,6 +741,9 @@ public sealed partial class AiCopilotService
                 or "play radio" or "start radio" or "turn on radio"
                 or "allume la radio" or "radio an" or "включи радио" or "liga o radio")
             {
+                if (!OperatingSystem.IsWindows())
+                    return (true, "Cockpit radio playback is currently supported on Windows only.");
+
                 _ = radio.PlayAsync().ContinueWith(
                     static t => AppDiagnosticsLogger.ExternalFailure("AI Copilot Radio", "Failed starting cockpit radio playback.", t.Exception!.GetBaseException()),
                     CancellationToken.None,

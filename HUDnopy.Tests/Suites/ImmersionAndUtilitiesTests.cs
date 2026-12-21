@@ -1838,7 +1838,7 @@ internal static partial class Program
 
             using var cmdrSvc = new CommanderProfileService(cfg, watcher, hub);
             using var smugglingRareSvc = new SmugglingAndRareGoodsService(watcher, hub, cfg);
-            var fieldNotesSvc = new FieldNotesService(cfg, watcher);
+            using var fieldNotesSvc = new FieldNotesService(cfg, watcher);
 
             cmdrSvc.ActiveCommanderChanged += (_, dir, init) =>
             {

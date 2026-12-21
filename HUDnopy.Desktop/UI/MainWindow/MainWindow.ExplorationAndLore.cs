@@ -663,7 +663,8 @@ public partial class MainWindow
             {
                 var list = _configService.Current.SurfaceBookmarks;
                 if (list is not null && idx >= 0 && idx < list.Count &&
-                    string.Equals(list[idx].Label, bookmark.Label, StringComparison.Ordinal) &&
+                    (string.Equals(bookmark.Label, StreamerPrivacyService.RedactedTag, StringComparison.Ordinal) ||
+                     string.Equals(list[idx].Label, bookmark.Label, StringComparison.Ordinal)) &&
                     string.Equals(list[idx].CreatedAt, bookmark.CreatedAt, StringComparison.Ordinal))
                 {
                     resolved = list[idx];
@@ -683,13 +684,15 @@ public partial class MainWindow
             return;
 
         int idx = ViewNavigation.GridSurfaceBookmarks.SelectedIndex;
+        bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
         bool removed;
         lock (ConfigService.StateSyncRoot)
         {
             var list = _configService.Current.SurfaceBookmarks;
             removed = list?.Remove(bookmark) ?? false;
             if (!removed && list is not null && idx >= 0 && idx < list.Count &&
-                string.Equals(list[idx].Label, bookmark.Label, StringComparison.Ordinal) &&
+                ((hideLocation && string.Equals(bookmark.Label, StreamerPrivacyService.RedactedTag, StringComparison.Ordinal)) ||
+                 string.Equals(list[idx].Label, bookmark.Label, StringComparison.Ordinal)) &&
                 string.Equals(list[idx].CreatedAt, bookmark.CreatedAt, StringComparison.Ordinal))
             {
                 list.RemoveAt(idx);

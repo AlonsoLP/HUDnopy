@@ -1,13 +1,13 @@
 <div align="center">
 
+<img src="https://raw.githubusercontent.com/AlonsoLP/HUDnopy/main/HUDnopy.png" alt="HUDnopy Logo" width="108" />
+
 # HUDnopy Documentation
 
-![HUDnopy Cockpit & Web MFD](https://raw.githubusercontent.com/AlonsoLP/HUDnopy/main/docs/og-preview.png)
-
-[![.NET 10 WPF + Web MFD](https://img.shields.io/badge/.NET%2010-WPF%20%2B%20Web%20MFD-512BD4)](Architecture-and-Testing.md)
+[![.NET 10 Win + Linux + Web MFD](https://img.shields.io/badge/.NET%2010-Win%20%2B%20Linux%20%2B%20Web%20MFD-512BD4)](Architecture-and-Testing.md)
 [![Languages](https://img.shields.io/badge/Languages-6%20(100%25%20Parity)-brightgreen)](Installation-and-Setup.md)
 [![Alerts](https://img.shields.io/badge/Native%20Alerts-81-FF7100)](Alerts-System.md)
-[![CI Suites](https://img.shields.io/badge/CI%20Suites-79%20Passing-00E676)](Architecture-and-Testing.md)
+[![CI Suites](https://img.shields.io/badge/CI%20Suites-83%20Passing-00E676)](Architecture-and-Testing.md)
 [![License](https://img.shields.io/badge/License-GPL--3.0--only-orange)](https://github.com/AlonsoLP/HUDnopy/blob/main/LICENSE)
 
 **[🌐 Website](https://alonsolp.github.io/HUDnopy/)** · **[⭐ GitHub Repo](https://github.com/AlonsoLP/HUDnopy)** · **[⬇ Latest Release](https://github.com/AlonsoLP/HUDnopy/releases/latest)** · **[🐛 Report a Bug](https://github.com/AlonsoLP/HUDnopy/issues)**
@@ -16,7 +16,7 @@
 
 ---
 
-HUDnopy is an open-source, local-first Windows companion application for **Elite Dangerous** featuring a native **.NET 10 / WPF** desktop telemetry HUD, an embedded **ASP.NET Core Kestrel HTTPS + WebSocket** responsive Web MFD & installable PWA for tablets and second monitors, a streaming multi-provider AI Copilot (**COVAS**), and verified **6-language localization** (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`).
+HUDnopy is an open-source, local-first companion application for **Elite Dangerous** built on a pure cross-platform **`.NET 10`** core powering a native **Windows WPF** desktop HUD, a **Linux x64 / SteamOS Proton headless server** (`HUDnopy.Headless`), an embedded **ASP.NET Core Kestrel HTTPS + WebSocket** responsive Web MFD & installable PWA, an **embedded SQLite WAL/FTS5** storage engine, an opt-in **local MCP server** (`POST /mcp`), a streaming multi-provider AI Copilot (**COVAS**), and verified **6-language localization** (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`).
 
 > [!TIP]
 > **New to HUDnopy?** Start with **[Installation & Setup](Installation-and-Setup.md)** for the First-Run Wizard and theme setup, then browse **[Cockpit UI & Navigation Guide](Cockpit-UI-Guide.md)** for an overview of all 7 operational views and Visual Layout Editors.
@@ -29,7 +29,7 @@ HUDnopy is an open-source, local-first Windows companion application for **Elite
 - **Exploration, Orrery 2D, 3D Route Projector, Codex & Lore:** Spansh L1/L2 GZip LRU multi-system & search caches, opt-in local `factions.json.gz` index (+ **EliteBGS fallback**), concentric **2D Orrery** (7 filter chips), **3D Route Projector**, **Boxel Survey**, **Anomaly & G5 HGE Predictor**, **Astrophotography Orbital Alignment & Eclipse Detector**, **Galactic Codex Completion Tracker** (42 regions), **Nearby Lore Radar** (34 Generation Ships, INRA bases & historic beacons), **Exobiology Visual Guide & Radar**, **8 Surface Tactical Site schematics**, **Buckyball Splits & Docking PB Timer**, **Jump Range Sandbox**, **Pad Size Guard**, **Planetary Glide Helper**, **Route Feeder**, **Discovery Cards PNG Generator**, **Career Trophies & 2D Milky Way Heatmap**, **Commander Logbook**, **Voice-to-Pin Field Notes**, and opt-in **Screenshot Manager**.
 - **Combat, Survival, CQC, Powerplay 2.0 & E2EE Wingman Sync:** Zero-LLM **PIP Advisor**, **Anti-Xeno (AX) Tactical Assistant**, **Tactical Encounters & Watchlist** (`5,000` LRU + Massacre cross-match), **Combat Post-Mortem Report**, **Active-Play Notoriety Timer + Interstellar Factors**, **SLF Crew Tracker & Wage Auditor**, **AFK Guardian Mode**, **Dedicated CQC / Arena Tracker**, **Powerplay 2.0 Tactical**, opt-in **E2EE Wingman Sync** (`HKDF-SHA256` + `AES-256-GCM`), **Canopy Breach Protocol**, **Fuel Rats / Hull Seals** distress reports, and **Ground Conflict Zone (GCZ)** tracker.
 - **Operations, Fleet Maintenance, Engineering & Trade:** **Stored Modules Optimizer** (200-slot cap & duplicates), **Ship Structural Integrity Tracker + 0% Paintjob Trophy Guard**, **Bulk Sales Tax Warning** (`>25%`/`>50%` demand), **Station Quick-Flip Bargains**, **Passenger & Tourism Advisor**, **Asteroid Respawn Tracker** (`2h`/`6d`), **Synthesis Advisor** (18 recipes), **Engineers & Tech Brokers Unlock Roadmap**, **Multi-Hop Engineering Shopping Trip** (2-opt TSP), **Outfitting Build Comparator**, **Ship Autonomy, At-Risk Capital Counter & Rebuy Auditor**, **Aviation Checklists**, **Mining Prospector**, **Session Profitability Ledger**, **Smuggling & Rare Goods**, **Odyssey Bartender Safe-Sell**, **Colonisation + Raven Colonial**, **Community Goals**, and **Fleet Carrier Upkeep Forecaster & Arbitrage Monitor**.
-- **COVAS AI, Local Chat, Audio, Alerts & Extensibility:** Streaming **Ollama / Gemini / OpenAI** COVAS with token optimization, **5 ship-role + per-ship COVAS Profiles**, **New Commander Cadet Tutor**, **Local Chat Translator & Comms Quick-Reply**, **Mission Board & Pioneer G2/G3 Vision**, **Level 3 Config Auditor** (36 whitelisted keys), **81 native alerts** (7 groups, `81/81` Auto audio rules), **14-voice Piper Neural TTS daemon**, **Offline Whisper STT**, **21-station Cockpit Radio**, **Bass Shaker Haptics**, **4-channel WASAPI Mixer**, **Stream Deck Hardware API & LED UDP Bridge**, **OBS/VR Overlays**, **OpenTrack 6-DOF**, **Monthly Journal ZIP Auto-Archiver** (transparent `.zip` reading), **Flight Recorder & Offline Replay**, **Declarative Plugins**, **Portable Profile Bundles**, **`.binds` Vault & Game Launcher**, **Calibrated Game HUD XML Sync**, **1-Click Verified Auto-Updater**, and **79 automated CI regression test suites**.
+- **COVAS AI, Local MCP, Audio, Alerts & Cross-Platform Extensibility:** Streaming **Ollama / Gemini / OpenAI** COVAS with token optimization, **5 ship-role + per-ship COVAS Profiles**, **New Commander Cadet Tutor**, **Local Chat Translator & Comms Quick-Reply**, **Mission Board & Pioneer G2/G3 Vision**, **Level 3 Config Auditor** (36 whitelisted keys), opt-in **Local MCP Server (`POST /mcp`, 9 tools, 3 resources)**, **Embedded SQLite WAL/FTS5** (`hudnopy-history.db`, `spansh-cache.db`, `JournalIndexStore`), **81 native alerts** (7 groups, `81/81` Auto audio rules), **14-voice Piper Neural TTS daemon**, **Offline Whisper STT**, **21-station Cockpit Radio**, **Bass Shaker Haptics**, **4-channel WASAPI Mixer**, **Stream Deck Hardware API & LED UDP Bridge**, **OBS/VR Overlays**, **OpenTrack 6-DOF**, **Monthly Journal ZIP Auto-Archiver** (transparent `.zip` reading), **Flight Recorder & Offline Replay**, **Declarative Plugins**, **Portable Profile Bundles**, **`.binds` Vault & Game Launcher**, **Calibrated Game HUD XML Sync**, **1-Click Verified Auto-Updater**, **Linux x64 / SteamOS Proton Headless host**, and **83 automated CI regression test suites**.
 
 ---
 
@@ -53,6 +53,7 @@ HUDnopy is an open-source, local-first Windows companion application for **Elite
 | **E2EE Wingman Sync** (`AES-256-GCM`, Host `/ws/wing` / Relay) | **Flight → Combat** (`Wing`) | ✅ | ✅ |
 | **Process & Network Health Mini-Strip** *(Opt-in)* | Global footer status bar | ✅ | ✅ |
 | **Accessibility Palettes (`5` Okabe-Ito / High-Contrast modes)** | **Settings → Theme** → synced globally | ✅ | ✅ |
+| **Local MCP Server** *(Opt-in loopback JSON-RPC 2.0 `POST /mcp`, 9 tools, 3 resources)* | **Settings → Integrations / AI** or `--mcp` on Linux Headless | ✅ *(Host endpoint)* | ✅ *(Served by Host)* |
 | **OBS Browser Source Overlay** (`/obs-overlay`, loopback read-only) | Served by Host → OBS Studio | ❌ *(Browser source)* | ✅ *(Opt-in route)* |
 | **Settings** *(incl. Monthly Journal ZIP Auto-Archiver, DPAPI Secrets, Audio/Haptics/Wing, Alerts, Deck Editor, Diagnostics, About)* | **Settings** (`10` sub-tabs, `51` accordions + `7` alert groups) | ✅ | ❌ *(Host-only security)* |
 
@@ -61,7 +62,7 @@ HUDnopy is an open-source, local-first Windows companion application for **Elite
 ## Documentation Index
 
 ### Getting Started
-- **[Installation & Setup](Installation-and-Setup.md)** — Requirements, Installer/Portable/Source builds (**79 suites**), `%LocalAppData%` / `%AppData%` storage layout, First-Run Wizard, **7 HUD Theme Presets + 5 Accessibility Palettes + Cockpit Red Shift**, **4 XML/EDHM import paths**, fluid font scale, `InputConstraint`, Multi-CMDR (`FID`) isolation, and holographic **About + Auto-Updater**.
+- **[Installation & Setup](Installation-and-Setup.md)** — Requirements, Windows/Linux Headless/Source builds (**83 suites**), SQLite & storage layout, First-Run Wizard, **7 HUD Theme Presets + 5 Accessibility Palettes + Cockpit Red Shift**, **4 XML/EDHM import paths**, fluid font scale, `InputConstraint`, Multi-CMDR (`FID`) isolation, and holographic **About + Auto-Updater**.
 - **[Cockpit UI & Navigation Guide](Cockpit-UI-Guide.md)** — Guided tour of all **7 operational views (29 sub-sections)**, **Customizable Dashboard KPI cards & Visual Layout Editors**, **14 Header Telemetry Modules**, **Streamer Privacy Mode**, **Universal Touch Detail Inspector (`118` labels)**, **Click-Through Tactical Overlay + VR Solo-Overlay (`Ctrl+Alt+O`)**, and **10 Settings sub-tabs (51 accordions + 7 alert groups)**.
 
 ### Flight, Exploration & Operations
@@ -80,7 +81,7 @@ HUDnopy is an open-source, local-first Windows companion application for **Elite
 - **[Web HUD, PWA & Network Security](Web-HUD-and-Security.md)** — Access modes (`local`/`code`/`vpn`), **19 acyclic ES modules**, installable PWA (`hudnopy-shell-v2` + PNG icons), **Visual Panel Layout Editor**, **Cockpit Red Shift**, **Streamer Privacy Mode**, **OBS Browser Source Overlay**, **Stream Deck Hardware API**, **Connected Devices & IP Blocklist**, QR pairing, CSP/CSRF headers, and REST API reference.
 - **[Frontier cAPI & Opt-In Integrations](Frontier-cAPI-and-Integrations.md)** — OAuth 2.0 + PKCE + DPAPI tokens, **EDDN** (14 schemas), **EDSM**, **Inara**, **Spansh**, **EDCD BGS Tick + EliteBGS v5 Post-Tick Watchlist**, **Ardent**, **EDAstro DSSA & Canonn**, **Raven Colonial**, **Mobile Push (ntfy / Telegram)**, **Discord**, and **Galpedia**.
 - **[Diagnostics & Troubleshooting](Diagnostics-and-Troubleshooting.md)** — **Settings → Diagnostics** (**8 accordions** incl. **Monthly Journal ZIP Auto-Archiver**), **Portable Profile Bundle**, **Flight Recorder (`.hudrec.gz`)**, **Declarative Plugins**, **Process/Network Health Monitor**, `ExternalFailure` logging, Support ZIP, Crash Dialog, and troubleshooting.
-- **[Architecture, Security & Testing](Architecture-and-Testing.md)** — Two-project `HUDnopy.Core` + `HUDnopy.Desktop` codebase map, concurrency/immutable snapshots, deterministic shutdown order, DPAPI security model, and **79 automated CI test suites**.
+- **[Architecture, Security & Testing](Architecture-and-Testing.md)** — 6-project modular codebase map (`Core`, `Platform.{Windows,Linux}`, `Headless`, `Desktop`, `Tests`), SQLite WAL/FTS5, Local MCP Server, concurrency/immutable snapshots, deterministic shutdown order, DPAPI / AES-256-GCM security model, and **83 automated CI test suites**.
 
 ---
 

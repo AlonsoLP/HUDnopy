@@ -1319,7 +1319,7 @@ public sealed class AudioSpectrumVisualizerControl : Border
             return;
         }
 
-        _tick += 0.34;
+        _tick = (_tick + 0.34) % (20.0 * Math.PI);
         EnsureBarBrushes(out var accentBrush, out var secondaryBrush, out var okBrush);
         double duckScale = _ducked ? 0.38 : 1.0;
         float[]? liveBands = LiveBandsProvider?.Invoke();

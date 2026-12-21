@@ -190,10 +190,15 @@ internal static partial class Program
             await RunTestAsync("77. v0.9.0 Block E: Jump Range Sandbox, Station Quick-Flip & Pad Size Guard", TestV090BlockEJumpSandboxQuickFlipAndPadGuardAsync);
             await RunTestAsync("78. v0.9.0 Block F: Discovery Cards PNG, Cadet Tutor & Dedicated CQC Tracker", TestV090BlockFDiscoveryCardsCadetTutorAndCqcAsync);
             await RunTestAsync("79. v0.9.0 Block G: Galactic Codex Tracker (42 Regions) & Nearby Lore Radar", TestV090BlockGCodexTrackerAndLoreRadarAsync);
+            await RunTestAsync("80. v1.0.0 Block 1A: SQLite WAL Engine, Spansh FTS5/L2 Cache & Incremental Journal Indexer", TestV100Block1ASqliteSpanshAndJournalIndexAsync);
+            await RunTestAsync("81. v1.0.0 Block 1B: SQLite Historical Repositories & Non-Destructive JSON Migration", TestV100Block1BHistoricalRepositoriesAndMigrationAsync);
+            await RunTestAsync("82. v1.0.0 Block 2: Opt-In Local MCP Server, Streamer Privacy & Control Deck Focusable=False", TestV100Block2McpServerAndDeckFocusAsync);
+            await RunTestAsync("83. v1.0.0 Block 3: Pure net10.0 Decoupling, Linux/Windows Adapters & Headless Host", TestV100Block3CrossPlatformDecouplingAsync);
         }
         finally
         {
             await SharedRestWebHost.ShutdownAsync();
+            ExpeditionAnalyticsService.DisposeDefaultIndexStoreForTests();
             AppDiagnosticsLogger.LogsDirectory = prevLogsDir;
             WebHttpsCertificate.DisposeCachedCertificate();
             string resolvedCert = WebHttpsCertificate.GetResolvedCertificatePathForTest();

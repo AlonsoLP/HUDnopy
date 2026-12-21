@@ -4,8 +4,9 @@
 # Author:      AlonsoLP
 # Copyright:   Copyright (c) 2026 AlonsoLP
 # License:     GPL-3.0-only (see LICENSE file in the repository root)
-# Description: Automated Windows x64 build, Inno Setup installer, portable ZIP,
-#              SHA-256 checksums, and GitHub Release workflow.
+# Description: Automated Windows x64 Desktop (Inno Setup installer + portable
+#              ZIP) and Linux x64 Headless (tar.gz) build, unified SHA-256
+#              checksums, and GitHub Release workflow.
 # -----------------------------------------------------------------------------
 
 name: Build and Release HUDnopy
@@ -17,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build and publish (e.g. v0.9.0)'
+        description: 'Release tag to build and publish (e.g. v1.0.0)'
         required: true
       allow_overwrite:
         description: 'Allow updating an existing GitHub Release for this tag'
@@ -33,11 +34,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-release:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    permissions:
-      contents: write
+  validate-metadata:
+    name: Validate release metadata & Web syntax
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -77,20 +81,7 @@ jobs:
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          Write-Host "Building HUDnopy tag=$tag version=$version prerelease=$isPrerelease"
-
-      - name: Setup .NET 10 SDK
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Cache NuGet packages
-        uses: actions/cache@v6
-        with:
-          path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', 'Directory.Build.props') }}
-          restore-keys: |
-            ${{ runner.os }}-nuget-
+          Write-Host "Validated HUDnopy tag=$tag version=$version prerelease=$isPrerelease"
 
       - name: Check Web HUD & Docs JavaScript syntax
         shell: pwsh
@@ -107,15 +98,38 @@ jobs:
           Write-Host "Validating Web/manifest.json JSON"
           Get-Content -Raw Web/manifest.json | ConvertFrom-Json | Out-Null
 
+  build-windows:
+    name: Build Windows x64 (Desktop + Installer)
+    needs: validate-metadata
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', 'Directory.Build.props') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
       - name: Restore solution once
         shell: pwsh
         run: dotnet restore HUDnopy.slnx
 
-      - name: Build HUDnopy.Core & Tests (Release)
+      - name: Build HUDnopy.Core, Platform.Windows & Tests (Release)
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           dotnet build HUDnopy.Core/HUDnopy.Core.csproj -c Release --no-restore -warnaserror
+          dotnet build HUDnopy.Platform.Windows/HUDnopy.Platform.Windows.csproj -c Release --no-restore -warnaserror
           dotnet build HUDnopy.Tests/HUDnopy.Tests.csproj -c Release --no-restore -warnaserror
 
       - name: Run HUDnopy automated tests
@@ -127,7 +141,7 @@ jobs:
       - name: Publish self-contained Windows x64 binary
         shell: pwsh
         env:
-          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_VERSION: ${{ needs.validate-metadata.outputs.version }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           dotnet publish HUDnopy.Desktop/HUDnopy.Desktop.csproj `
@@ -142,6 +156,8 @@ jobs:
             -o publish/win-x64
           foreach ($req in @(
             'publish/win-x64/HUDnopy.exe',
+            'publish/win-x64/HUDnopy.Platform.Windows.dll',
+            'publish/win-x64/Microsoft.Data.Sqlite.dll',
             'publish/win-x64/Web/index.html',
             'publish/win-x64/Web/manifest.json',
             'publish/win-x64/Web/icon-192.png',
@@ -152,11 +168,14 @@ jobs:
           )) {
             if (-not (Test-Path $req)) { throw "Missing required publish artifact: $req" }
           }
+          if (-not ((Test-Path 'publish/win-x64/e_sqlite3.dll') -or (Test-Path 'publish/win-x64/runtimes/win-x64/native/e_sqlite3.dll'))) {
+            throw "Missing required native SQLite library: e_sqlite3.dll"
+          }
 
       - name: Package portable ZIP
         shell: pwsh
         env:
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_TAG: ${{ needs.validate-metadata.outputs.tag }}
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path dist | Out-Null
@@ -166,8 +185,8 @@ jobs:
       - name: Ensure Inno Setup 6 is available and build installer
         shell: pwsh
         env:
-          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.validate-metadata.outputs.version }}
+          RELEASE_TAG: ${{ needs.validate-metadata.outputs.tag }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
@@ -191,22 +210,151 @@ jobs:
             "installer\HUDnopy.iss"
           Copy-Item "installer\Output\HUDnopy-$($env:RELEASE_TAG)-Setup.exe" "dist\" -Force
 
-      - name: Generate SHA-256 checksums
-        shell: pwsh
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows-x64
+          path: dist/*
+          retention-days: 1
+          if-no-files-found: error
+
+  build-linux-headless:
+    name: Build Linux x64 (Headless Server)
+    needs: validate-metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-headless-nuget-${{ hashFiles('HUDnopy.Core/*.csproj', 'HUDnopy.Platform.Linux/*.csproj', 'HUDnopy.Headless/*.csproj', 'Directory.Build.props') }}
+          restore-keys: |
+            ${{ runner.os }}-headless-nuget-
+
+      - name: Restore cross-platform projects
+        run: dotnet restore HUDnopy.Headless/HUDnopy.Headless.csproj
+
+      - name: Build HUDnopy.Core, HUDnopy.Platform.Linux & HUDnopy.Headless (Release)
         run: |
-          $ErrorActionPreference = 'Stop'
-          $files = Get-ChildItem "dist\*" -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name
-          $lines = foreach ($f in $files) {
-            $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $($f.Name)"
-          }
-          $lines | Out-File -FilePath "dist/SHA256SUMS.txt" -Encoding ascii
+          dotnet build HUDnopy.Core/HUDnopy.Core.csproj -c Release --no-restore -warnaserror
+          dotnet build HUDnopy.Platform.Linux/HUDnopy.Platform.Linux.csproj -c Release --no-restore -warnaserror
+          dotnet build HUDnopy.Headless/HUDnopy.Headless.csproj -c Release --no-restore -warnaserror
+
+      - name: Publish self-contained Linux x64 headless binary
+        env:
+          RELEASE_VERSION: ${{ needs.validate-metadata.outputs.version }}
+        run: |
+          set -euo pipefail
+          dotnet publish HUDnopy.Headless/HUDnopy.Headless.csproj \
+            -c Release \
+            -r linux-x64 \
+            --self-contained true \
+            -warnaserror \
+            -p:PublishReadyToRun=true \
+            -p:DebugType=embedded \
+            -p:Version="$RELEASE_VERSION" \
+            -p:InformationalVersion="$RELEASE_VERSION" \
+            -o publish/linux-x64
+          for req in \
+            publish/linux-x64/HUDnopy.Headless \
+            publish/linux-x64/HUDnopy.Core.dll \
+            publish/linux-x64/HUDnopy.Platform.Linux.dll \
+            publish/linux-x64/Microsoft.Data.Sqlite.dll \
+            publish/linux-x64/Web/index.html \
+            publish/linux-x64/Web/manifest.json \
+            publish/linux-x64/Web/icon-192.png \
+            publish/linux-x64/Web/icon-512.png \
+            publish/linux-x64/Web/apple-touch-icon.png \
+            publish/linux-x64/Web/js/layout-editor.js \
+            publish/linux-x64/Audio/alert-sound-library.json; do
+            if [ ! -f "$req" ]; then
+              echo "Missing required publish artifact: $req" >&2
+              exit 1
+            fi
+          done
+          if [ ! -f publish/linux-x64/libe_sqlite3.so ] && [ ! -f publish/linux-x64/runtimes/linux-x64/native/libe_sqlite3.so ]; then
+            echo "Missing required native SQLite library: libe_sqlite3.so" >&2
+            exit 1
+          fi
+          chmod +x publish/linux-x64/HUDnopy.Headless
+          ./publish/linux-x64/HUDnopy.Headless --version
+          ./publish/linux-x64/HUDnopy.Headless --help
+
+      - name: Package Linux headless archive
+        env:
+          RELEASE_TAG: ${{ needs.validate-metadata.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          tar -czf "dist/HUDnopy-${RELEASE_TAG}-linux-x64-headless.tar.gz" -C publish/linux-x64 .
+
+      - name: Upload Linux release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-linux-x64-headless
+          path: dist/*
+          retention-days: 1
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [validate-metadata, build-windows, build-linux-headless]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download Windows release artifacts
+        uses: actions/download-artifact@v7
+        with:
+          name: release-windows-x64
+          path: dist
+
+      - name: Download Linux release artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: release-linux-x64-headless
+          path: dist
+
+      - name: Generate unified SHA-256 checksums
+        env:
+          RELEASE_TAG: ${{ needs.validate-metadata.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for req in \
+            "dist/HUDnopy-${RELEASE_TAG}-Setup.exe" \
+            "dist/HUDnopy-${RELEASE_TAG}-win-x64-portable.zip" \
+            "dist/HUDnopy-${RELEASE_TAG}-linux-x64-headless.tar.gz"; do
+            if [ ! -f "$req" ]; then
+              echo "Missing expected release binary: $req" >&2
+              exit 1
+            fi
+          done
+          (
+            cd dist
+            find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' |
+              LC_ALL=C sort |
+              xargs -r sha256sum > SHA256SUMS.txt
+          )
+          cat dist/SHA256SUMS.txt
 
       - name: Prepare release notes
         shell: pwsh
         env:
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
-          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          RELEASE_TAG: ${{ needs.validate-metadata.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.validate-metadata.outputs.prerelease }}
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = $env:RELEASE_TAG
@@ -227,20 +375,22 @@ jobs:
           }
 
           $notes = @'
-          ## HUDnopy __TAG__ — Touch-First Cockpit UX, COVAS Level 3, Modular Architecture & Deep Hardening
+          ## HUDnopy __TAG__ — Cross-Platform Core, Embedded SQLite WAL/FTS5, Local MCP Server & Touch-First Cockpit
 
           __BANNER__### Highlights
-          - **Two-Layer Modular Architecture & Touch-First UX (Desktop WPF + Web MFD Parity):**
-            - Strictly isolated headless core (`HUDnopy.Core` with zero WPF/WinForms dependencies) + modular Desktop WPF views (`HUDnopy.Desktop/UI/Views/*`, `HUDnopy.Desktop/UI/Themes/*`, `HUDnopy.Desktop/UI/Controls/*`) and 19 acyclic ES module Web HUD scripts (`Web/app.js`, `Web/obs-overlay.js`, and 17 `Web/js/*.js` modules) with real installable `hudnopy-shell-v2` PWA caching and visual panel layout editors.
-            - Universal Touch Detail Inspector across **10 customizable Dashboard KPI cards**, **14 Header Telemetry Modules**, all **DataGrid/table rows**, the bottom status bar, and External Services Health cards, plus 100% **6-language** localization (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`).
-          - **COVAS AI Copilot Level 3, Voice Ergonomics & Audio/Radio Suite:**
-            - Secret-free `QueryAppConfigAudit()` + whitelisted Level 3 Config Proposals (`1/N` FIFO queue, 6-language Hands-Free voice confirm/dismiss), 18-band mic equalizer, WhatsApp-style bubbles, Screen Vision, hot-plug mic handling, fuzzy Wake Word, Resident Offline Whisper STT, warm Piper Neural TTS daemon (14 voices), and 21-station Cockpit Radio with 4-channel WASAPI mixer.
-          - **Deep Security, Reliability & Installer Hardening (79 Automated CI Suites):**
-            - Windows DPAPI secret protection + `SecretInputBox` masking, single-instance `Mutex` + clean Inno Setup upgrades preserving pairing certificates & user config, hardened Kestrel WebSocket queues/TOCTOU/CSP/IPv6 `/64` rate limiting, strict OAuth callback relay (`docs/callback.html` + `callback.js`), and full 79-suite regression coverage verified on every release.
+          - **Cross-Platform `net10.0` Core & Linux Headless Host:**
+            - `HUDnopy.Core`, `HUDnopy.Platform.Linux`, and `HUDnopy.Headless` target pure `net10.0` with platform adapters for Windows (`DPAPI`, `SendInput`, certificate trust) and Linux/SteamOS Proton (`AES-256-GCM` `enc:v1:` keystore, `xdotool`/`ydotool` injection, NSS trust store, and automatic Proton AppID `359320` discovery).
+            - Full Desktop WPF + Web MFD feature parity with 19 acyclic ES module Web HUD scripts, `hudnopy-shell-v2` PWA caching, touch-friendly `>= 38 px` targets, and 100% **6-language** localization (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`).
+          - **Embedded SQLite WAL/FTS5 Storage & Opt-In Local MCP Server:**
+            - Unified `hudnopy-history.db`, `spansh-cache.db` (GZip L2 cache + FTS5 faction search), and incremental `JournalIndexStore` with non-destructive legacy JSON migration.
+            - Opt-in loopback-only MCP JSON-RPC 2.0 server (`POST /mcp`, read-only by default, Streamer Privacy enforced, CSRF/size guards) and WPF Control Deck `Focusable="False"` isolation.
+          - **Deep Security, Reliability & Installer Hardening (83 Automated CI Suites):**
+            - Verified end-to-end across 83 automated regression suites with `-warnaserror` on both Windows x64 and Linux x64 headless builds.
 
           ### Downloads
           - **Windows Installer (`HUDnopy-__TAG__-Setup.exe`):** Per-user installer (no admin prompt required, Windows 10/11 x64) with Start Menu and optional Desktop shortcuts.
-          - **Portable Archive (`HUDnopy-__TAG__-win-x64-portable.zip`):** Self-contained archive; extract anywhere and run `HUDnopy.exe` (no separate .NET runtime required).
+          - **Windows Portable Archive (`HUDnopy-__TAG__-win-x64-portable.zip`):** Self-contained archive; extract anywhere and run `HUDnopy.exe` (no separate .NET runtime required).
+          - **Linux x64 Headless Server (`HUDnopy-__TAG__-linux-x64-headless.tar.gz`):** Self-contained headless binary hosting the Web MFD, telemetry engine, SQLite stores, and optional MCP server. Extract and run `./HUDnopy.Headless --help`.
           - **Checksums (`SHA256SUMS.txt`):** SHA-256 verification hashes for all release binaries.
 
           > **Windows SmartScreen Note:** As this is an unsigned open-source release, Windows SmartScreen may show a warning on first launch (*More info → Run anyway*).
@@ -252,13 +402,14 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
+          tag_name: ${{ needs.validate-metadata.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: HUDnopy ${{ steps.meta.outputs.tag }}
-          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          name: HUDnopy ${{ needs.validate-metadata.outputs.tag }}
+          prerelease: ${{ needs.validate-metadata.outputs.prerelease == 'true' }}
           body_path: release-notes.md
           fail_on_unmatched_files: true
           files: |
-            dist/HUDnopy-${{ steps.meta.outputs.tag }}-Setup.exe
-            dist/HUDnopy-${{ steps.meta.outputs.tag }}-win-x64-portable.zip
+            dist/HUDnopy-${{ needs.validate-metadata.outputs.tag }}-Setup.exe
+            dist/HUDnopy-${{ needs.validate-metadata.outputs.tag }}-win-x64-portable.zip
+            dist/HUDnopy-${{ needs.validate-metadata.outputs.tag }}-linux-x64-headless.tar.gz
             dist/SHA256SUMS.txt

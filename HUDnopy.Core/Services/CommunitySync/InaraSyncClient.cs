@@ -319,7 +319,7 @@ internal sealed class InaraSyncClient
         }
         catch (Exception ex)
         {
-            return (false, null, $"Inara error: {ex.Message}");
+            return (false, null, $"Inara error: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 
@@ -447,7 +447,7 @@ internal sealed class InaraSyncClient
         }
         catch (Exception ex)
         {
-            return (false, new List<CommunityGoalItem>(), $"Inara CG error: {ex.Message}");
+            return (false, new List<CommunityGoalItem>(), $"Inara CG error: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 
@@ -716,14 +716,15 @@ internal sealed class InaraSyncClient
         {
             ApplyBackoffCooldown();
             RequeueBatch(batch, flushEpoch);
-            return $"Inara: {ex.Message}";
+            return $"Inara: {AppDiagnosticsLogger.SanitizeText(ex.Message)}";
         }
         catch (Exception ex)
         {
             // Never requeue poison batches that failed serialization or response JSON parsing
             ResetStagedFingerprints(batch, flushEpoch);
-            AppDiagnosticsLogger.Warn("CommunitySync.Inara", $"Dropped unprocessable Inara batch ({batch.Count}): {ex.Message}");
-            return $"Inara: {ex.Message}";
+            string safeErr = AppDiagnosticsLogger.SanitizeText(ex.Message);
+            AppDiagnosticsLogger.Warn("CommunitySync.Inara", $"Dropped unprocessable Inara batch ({batch.Count}): {safeErr}");
+            return $"Inara: {safeErr}";
         }
     }
 

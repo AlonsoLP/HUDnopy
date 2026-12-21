@@ -31,6 +31,8 @@ public sealed class AlertSoundService : IDisposable
     private const int MaximumNotesPerProfile = 32;
     private const int MaximumNoteDurationMilliseconds = 3000;
     public const string FileProfilePrefix = "file:";
+    private static readonly StringComparer PathKeyComparer =
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
     private static readonly System.Collections.Frozen.FrozenSet<string> SupportedExtensions =
         System.Collections.Frozen.FrozenSet.ToFrozenSet([".wav", ".mp3", ".aif", ".aiff", ".m4a", ".aac", ".wma", ".flac"], StringComparer.OrdinalIgnoreCase);
     private readonly string _baseDirectory = AppContext.BaseDirectory;
@@ -45,7 +47,7 @@ public sealed class AlertSoundService : IDisposable
     private int _activePlaybackCount;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> _synthesizedWaveCache =
         new(StringComparer.OrdinalIgnoreCase);
-    private volatile SoundCatalog _soundCatalog = new([], new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase), []);
+    private volatile SoundCatalog _soundCatalog = new([], new Dictionary<string, string>(PathKeyComparer), []);
 
     public IReadOnlyList<AlertSoundProfileOption> Profiles => _soundCatalog.Options;
     public IReadOnlyList<string> DirectoryErrors => _soundCatalog.Errors;
@@ -113,7 +115,7 @@ public sealed class AlertSoundService : IDisposable
 
     public void ReloadProfiles()
     {
-        var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var files = new Dictionary<string, string>(PathKeyComparer);
         var errors = new List<string>();
         string[] directories;
         lock (ConfigService.StateSyncRoot)
@@ -175,7 +177,7 @@ public sealed class AlertSoundService : IDisposable
     /// </summary>
     public void PlayInstrumentTone(double frequencyHz, int durationMs, double gainScale = 0.25)
     {
-        if (IsDisposed)
+        if (IsDisposed || !OperatingSystem.IsWindows())
             return;
 
         double safeFreq = double.IsFinite(frequencyHz) ? Math.Clamp(frequencyHz, 220.0, 2400.0) : 880.0;
@@ -211,7 +213,7 @@ public sealed class AlertSoundService : IDisposable
         int gapMs = 20,
         double gainScale = 0.25)
     {
-        if (IsDisposed || notes.Length == 0)
+        if (IsDisposed || notes.Length == 0 || !OperatingSystem.IsWindows())
             return;
 
         double safeScale = double.IsFinite(gainScale) ? Math.Clamp(gainScale, 0.05, 0.8) : 0.25;
@@ -270,7 +272,7 @@ public sealed class AlertSoundService : IDisposable
 
     private void Play(string alertId, AlertSeverity severity, string? selectedProfile)
     {
-        if (IsDisposed)
+        if (IsDisposed || !OperatingSystem.IsWindows())
             return;
         double volume;
         lock (ConfigService.StateSyncRoot)
@@ -306,6 +308,9 @@ public sealed class AlertSoundService : IDisposable
         double volume,
         Func<(Stream? Stream, WaveStream Reader)> readerFactory)
     {
+        if (!OperatingSystem.IsWindows())
+            return;
+
         while (true)
         {
             int cur = Volatile.Read(ref _activePlaybackCount);

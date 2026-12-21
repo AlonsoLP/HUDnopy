@@ -102,7 +102,7 @@ public static partial class AppDiagnosticsLogger
     [GeneratedRegex(@"(https?://)([^/\s:@]+:[^/\s@]+)(@)", RegexOptions.IgnoreCase)]
     private static partial Regex UrlUserInfoRegex();
 
-    [GeneratedRegex(@"\bdpapi:[A-Za-z0-9+/=]{16,}", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(dpapi|enc:v1):[A-Za-z0-9+/=]{16,}", RegexOptions.IgnoreCase)]
     private static partial Regex DpapiBlobRegex();
 
     [GeneratedRegex(@"(https?://(?:ptb\.|canary\.)?discord(?:app)?\.com/api(?:/v\d+)?/webhooks/\d+/)([^\s""']+)", RegexOptions.IgnoreCase)]
@@ -116,6 +116,9 @@ public static partial class AppDiagnosticsLogger
 
     [GeneratedRegex(@"([A-Za-z]:[\\/]+Users[\\/]+)(?:[^\\/\r\n""':=]{1,64}?(?=[\\/])|[^\\/\s""']+)", RegexOptions.IgnoreCase)]
     private static partial Regex WindowsUserPathRegex();
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9./-])(/(?:home|Users)/)([^/\s""'=:]{1,64})")]
+    private static partial Regex UnixUserPathRegex();
 
     /// <summary>
     /// Root directory where daily diagnostic logs are written.
@@ -181,7 +184,7 @@ public static partial class AppDiagnosticsLogger
         redacted = UrlUserInfoRegex().Replace(redacted, "$1[REMOVED]$3");
         redacted = BearerTokenRegex().Replace(redacted, "$1[REMOVED]");
         redacted = BasicAuthRegex().Replace(redacted, "$1[REMOVED]");
-        redacted = DpapiBlobRegex().Replace(redacted, "dpapi:[REMOVED]");
+        redacted = DpapiBlobRegex().Replace(redacted, "$1:[REMOVED]");
         redacted = StandaloneJwtRegex().Replace(redacted, "[REMOVED_JWT]");
         redacted = JsonQuotedSecretRegex().Replace(redacted, "$1[REMOVED]$3");
         redacted = QueryOrKeyValueSecretRegex().Replace(redacted, "$1[REMOVED]");
@@ -199,6 +202,7 @@ public static partial class AppDiagnosticsLogger
                 redacted = redacted.Replace($"/{escUser}/", "/[USER]/", StringComparison.OrdinalIgnoreCase);
         }
         redacted = WindowsUserPathRegex().Replace(redacted, "$1[USER]");
+        redacted = UnixUserPathRegex().Replace(redacted, "$1[USER]");
         if (HostNameRegex is not null)
             redacted = HostNameRegex.Replace(redacted, "[HOST]");
         return redacted;
@@ -425,7 +429,7 @@ public static partial class AppDiagnosticsLogger
     private static void WriteZipTextEntry(ZipArchive archive, string entryName, string content)
     {
         var entry = archive.CreateEntry(entryName, CompressionLevel.Optimal);
-        using var sw = new StreamWriter(entry.Open(), Encoding.UTF8);
+        using var sw = new StreamWriter(entry.Open(), Utf8NoBom);
         sw.Write(content);
     }
 

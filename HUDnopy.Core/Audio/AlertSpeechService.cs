@@ -248,12 +248,16 @@ public sealed class AlertSpeechService : IDisposable
 
     public IReadOnlyList<string> GetInstalledVoiceNames()
     {
+        if (!OperatingSystem.IsWindows())
+            return Array.Empty<string>();
+
         try
         {
             using var synthesizer = new SpeechSynthesizer();
             string[] names = synthesizer.GetInstalledVoices()
-                .Where(voice => voice.Enabled)
-                .Select(voice => voice.VoiceInfo.Name)
+                .Where(static voice => OperatingSystem.IsWindows() && voice.Enabled)
+                .Select(static voice => OperatingSystem.IsWindows() ? voice.VoiceInfo.Name : "")
+                .Where(static name => !string.IsNullOrEmpty(name))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase)
                 .ToArray();
@@ -533,6 +537,12 @@ public sealed class AlertSpeechService : IDisposable
 
     private void EnqueueSpeech(SpeechRequest request)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            request.Dispose();
+            return;
+        }
+
         if (TextSanitizer is Func<string, string> sanitizer && !string.IsNullOrWhiteSpace(request.Text))
         {
             string cleaned = sanitizer(request.Text);
@@ -758,7 +768,7 @@ public sealed class AlertSpeechService : IDisposable
 
     private void TryPreSynthesizeNextQueued()
     {
-        if (IsDisposed)
+        if (IsDisposed || !OperatingSystem.IsWindows())
             return;
 
         string speechEngine;
@@ -908,6 +918,9 @@ public sealed class AlertSpeechService : IDisposable
 
             if (!synthesizedWithPiper)
             {
+                if (!OperatingSystem.IsWindows())
+                    return;
+
                 audioStream = new MemoryStream();
                 using (var synthesizer = new SpeechSynthesizer())
                 {
@@ -915,8 +928,9 @@ public sealed class AlertSpeechService : IDisposable
                     if (knownVoices is null)
                     {
                         string[] discovered = synthesizer.GetInstalledVoices()
-                            .Where(voice => voice.Enabled)
-                            .Select(voice => voice.VoiceInfo.Name)
+                            .Where(static voice => OperatingSystem.IsWindows() && voice.Enabled)
+                            .Select(static voice => OperatingSystem.IsWindows() ? voice.VoiceInfo.Name : "")
+                            .Where(static name => !string.IsNullOrEmpty(name))
                             .Distinct(StringComparer.OrdinalIgnoreCase)
                             .ToArray();
                         knownVoices = new HashSet<string>(discovered, StringComparer.OrdinalIgnoreCase);
@@ -952,7 +966,7 @@ public sealed class AlertSpeechService : IDisposable
                     {
                         lock (synthGate)
                         {
-                            if (!synthDisposed)
+                            if (!synthDisposed && OperatingSystem.IsWindows())
                             {
                                 try { synthesizer.SpeakAsyncCancelAll(); } catch { }
                             }

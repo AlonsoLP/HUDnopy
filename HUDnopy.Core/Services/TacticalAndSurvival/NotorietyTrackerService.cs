@@ -28,6 +28,7 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
     public const int MaxNotoriety = 10;
     public const string FileName = "notoriety-tracker.json";
     private const long MaxFileBytes = 2L * 1024 * 1024;
+    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
     private static readonly TimeSpan PersistInterval = TimeSpan.FromSeconds(30);
     private const int IdleTickIntervalMs = 15_000;
 
@@ -84,7 +85,7 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
         string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), FileName);
         lock (_syncLock)
         {
-            if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(_storagePath, targetPath, PathComparison))
                 return;
         }
 
@@ -92,13 +93,16 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
 
         lock (_ioLock)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
             bool exists = File.Exists(targetPath);
             NotorietyStateRecord? loaded = exists ? ReadFromDiskLocked(targetPath) : null;
             string? jsonToAdopt = null;
 
             lock (_syncLock)
             {
-                if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(_storagePath, targetPath, PathComparison))
                     return;
 
                 _storagePath = targetPath;
@@ -499,7 +503,7 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
             {
                 lock (_syncLock)
                 {
-                    if (_saveVersion == version && string.Equals(_storagePath, path, StringComparison.OrdinalIgnoreCase))
+                    if (_saveVersion == version && string.Equals(_storagePath, path, PathComparison))
                     {
                         _dirty = false;
                         _lastPersistUtc = DateTimeOffset.UtcNow;

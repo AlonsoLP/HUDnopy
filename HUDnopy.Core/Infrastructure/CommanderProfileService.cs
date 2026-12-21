@@ -127,70 +127,8 @@ public sealed class CommanderProfileService : IDisposable
         if (string.IsNullOrWhiteSpace(journalPath) || !File.Exists(journalPath))
             return false;
 
-        try
-        {
-            using var fs = new FileStream(journalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var sr = new StreamReader(fs, Encoding.UTF8);
-
-            for (int i = 0; i < 40; i++)
-            {
-                string? line = sr.ReadLine();
-                if (line is null)
-                    break;
-                if (string.IsNullOrWhiteSpace(line))
-                    continue;
-
-                if (!line.Contains("\"Commander\"", StringComparison.Ordinal) &&
-                    !line.Contains("\"LoadGame\"", StringComparison.Ordinal) &&
-                    !line.Contains("\"Location\"", StringComparison.Ordinal) &&
-                    !line.Contains("\"FSDJump\"", StringComparison.Ordinal))
-                    continue;
-
-                try
-                {
-                    using var doc = JsonDocument.Parse(line);
-                    var root = doc.RootElement;
-                    string evt = JsonElementExtensions.GetStr(root, "event") ?? "";
-
-                    if (string.Equals(evt, "Commander", StringComparison.Ordinal))
-                    {
-                        string f = SanitizeFid(JsonElementExtensions.GetStr(root, "FID"));
-                        if (!string.IsNullOrEmpty(f)) fid = f;
-                        string n = JsonElementExtensions.GetStr(root, "Name") ?? "";
-                        if (!string.IsNullOrEmpty(n)) commanderName = n;
-                    }
-                    else if (string.Equals(evt, "LoadGame", StringComparison.Ordinal))
-                    {
-                        string f = SanitizeFid(JsonElementExtensions.GetStr(root, "FID"));
-                        if (!string.IsNullOrEmpty(f)) fid = f;
-                        string c = JsonElementExtensions.GetStr(root, "Commander") ?? "";
-                        if (!string.IsNullOrEmpty(c)) commanderName = c;
-                        string s = JsonElementExtensions.GetStr(root, "Ship_Localised") ?? "";
-                        if (string.IsNullOrEmpty(s)) s = JsonElementExtensions.GetStr(root, "Ship") ?? "";
-                        if (!string.IsNullOrEmpty(s)) ship = s;
-                    }
-                    else if (evt is "Location" or "FSDJump")
-                    {
-                        string sys = JsonElementExtensions.GetStr(root, "StarSystem") ?? "";
-                        if (!string.IsNullOrEmpty(sys) && string.IsNullOrEmpty(starSystem))
-                            starSystem = sys;
-                    }
-
-                    if (!string.IsNullOrEmpty(fid) && !string.IsNullOrEmpty(commanderName) &&
-                        !string.IsNullOrEmpty(ship) && !string.IsNullOrEmpty(starSystem))
-                    {
-                        break;
-                    }
-                }
-                catch (JsonException) { }
-            }
-        }
-        catch
-        {
-            return false;
-        }
-
-        return !string.IsNullOrEmpty(fid);
+        var entry = new JournalSourceEntry(Path.GetFileName(journalPath), DateTimeOffset.MinValue, 0, journalPath, null, null);
+        return JournalArchiverService.TryReadJournalHeader(entry, out fid, out commanderName, out ship, out starSystem);
     }
 
     /// <summary>Returns the canonical isolated storage directory for the given FID.</summary>
@@ -390,10 +328,10 @@ public sealed class CommanderProfileService : IDisposable
                 Volatile.Write(ref _currentSnapshot, snap);
             }
 
-            _configService.Save();
             SaveRegistry(regDto);
         }
 
+        _configService.Save();
         PublishSnapshot(snap);
         PublishActiveCommanderChanged(safeTarget, targetDir, isInitialAdoption);
 

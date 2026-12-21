@@ -851,7 +851,7 @@ internal sealed class AiPromptBuilder
             chunks.Add(_queryExecutor.QueryLandingPadReport(s));
         if (!hideAnySensitive && AiTextUtilities.ContainsAny(p, "alerta", "alerte", "warnung", "оповещ", "тревог", "aviso", "peligro activo", "active alerts"))
             chunks.Add(_queryExecutor.QueryActiveAlertsReport());
-        if (AiTextUtilities.ContainsAny(p, "web hud", "web mfd", "codigo de sesion", "url del servidor", "session code", "code de session", "sitzungscode", "код сессии"))
+        if (!privacyDesktop && AiTextUtilities.ContainsAny(p, "web hud", "web mfd", "codigo de sesion", "url del servidor", "session code", "code de session", "sitzungscode", "код сессии"))
             chunks.Add(_queryExecutor.QueryWebHudStatus());
         if (AiTextUtilities.ContainsAny(p, "sintesis", "sintetizar", "synthesi", "synthese", "синтез", "sintese", "inyeccion fsd", "inyeccion de fsd", "fsd injection", "fsd boost", "oxigeno", "oxygen", "oxygene", "sauerstoff", "кислород", "oxigenio", "aire", "soporte vital", "life support", "afmu"))
             chunks.Add(AiQueryExecutor.BuildSynthesisReadinessReport(s.MaterialsInventory));

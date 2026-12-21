@@ -457,9 +457,10 @@ public sealed class ScreenshotManagerService : IDisposable
         if (!Directory.Exists(sourceFolder))
             return (false, null, $"Screenshot source folder does not exist: {sourceFolder}");
 
+        StringComparison pathCmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         string sourceRootFull = EnsureTrailingSlash(Path.GetFullPath(sourceFolder));
         string sourcePath = Path.GetFullPath(Path.Combine(sourceRootFull, safeSourceName));
-        if (!sourcePath.StartsWith(sourceRootFull, StringComparison.OrdinalIgnoreCase))
+        if (!sourcePath.StartsWith(sourceRootFull, pathCmp))
             return (false, null, "Rejected screenshot path outside source directory.");
 
         if (!await WaitForFileReadyAsync(sourcePath, ct).ConfigureAwait(false))
@@ -555,7 +556,7 @@ public sealed class ScreenshotManagerService : IDisposable
 
         bool deletedOriginal = false;
         if (cfgDeleteOriginalBmp &&
-            !string.Equals(Path.GetFullPath(sourcePath), Path.GetFullPath(targetPath), StringComparison.OrdinalIgnoreCase))
+            !string.Equals(Path.GetFullPath(sourcePath), Path.GetFullPath(targetPath), pathCmp))
         {
             try
             {

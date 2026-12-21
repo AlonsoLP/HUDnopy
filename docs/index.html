@@ -6,20 +6,20 @@
   <meta name="referrer" content="no-referrer" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none';" />
   <title>HUDnopy — Elite Dangerous Telemetry HUD, Web MFD &amp; COVAS AI Copilot</title>
-  <meta name="description" content="Open-source v0.9.0 Desktop Telemetry HUD, HTTPS Web MFD, Streamer Privacy, Cockpit Red Shift, 2D Orrery &amp; 3D Route Projector, Galactic Codex, E2EE Wingman Sync, Stream Deck/OBS/VR bridge, and Streaming COVAS AI Copilot with 14 Offline Piper Voices for Elite Dangerous." />
+  <meta name="description" content="Open-source v1.0.0 Desktop Telemetry HUD, Linux x64 Headless Server, HTTPS Web MFD, embedded SQLite WAL/FTS5, Local MCP Server, Streamer Privacy, Cockpit Red Shift, 2D Orrery &amp; 3D Route Projector, Galactic Codex, E2EE Wingman Sync, Stream Deck/OBS/VR bridge, and Streaming COVAS AI Copilot with 14 Offline Piper Voices for Elite Dangerous." />
   <meta name="theme-color" content="#FF7100" />
   <link rel="canonical" href="https://alonsolp.github.io/HUDnopy/" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://alonsolp.github.io/HUDnopy/" />
   <meta property="og:title" content="HUDnopy — Elite Dangerous Telemetry HUD, Web MFD &amp; COVAS AI Copilot" />
-  <meta property="og:description" content="Open-source v0.9.0 Desktop &amp; HTTPS Web MFD with Streamer Privacy, Cockpit Red Shift, Visual Layout Editors, 2D Orrery &amp; 3D Route, Galactic Codex, 81 Alerts, E2EE Wing Sync, OBS/VR &amp; Stream Deck bridge, and COVAS AI Copilot." />
+  <meta property="og:description" content="Open-source v1.0.0 Desktop &amp; Linux Headless MFD with SQLite WAL/FTS5, Local MCP Server, Streamer Privacy, Cockpit Red Shift, Visual Layout Editors, 2D Orrery &amp; 3D Route, Galactic Codex, 81 Alerts, E2EE Wing Sync, OBS/VR &amp; Stream Deck bridge, and COVAS AI Copilot." />
   <meta property="og:image" content="https://alonsolp.github.io/HUDnopy/og-preview.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
-  <meta property="og:image:alt" content="HUDnopy v0.9.0 Elite Dangerous Telemetry HUD and MFD Preview" />
+  <meta property="og:image:alt" content="HUDnopy v1.0.0 Elite Dangerous Telemetry HUD and MFD Preview" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="HUDnopy — Elite Dangerous Telemetry HUD, Web MFD &amp; COVAS AI Copilot" />
-  <meta name="twitter:description" content="Real-time v0.9.0 Desktop &amp; HTTPS Web MFD for Elite Dangerous with Streamer Privacy, Night Mode, 2D Orrery, Galactic Codex, E2EE Wing Sync, 81 Alerts, 14-voice Piper Neural TTS, and COVAS AI Copilot." />
+  <meta name="twitter:description" content="Real-time v1.0.0 Desktop, Linux Headless &amp; HTTPS Web MFD for Elite Dangerous with SQLite WAL/FTS5, Local MCP Server, Streamer Privacy, Night Mode, 2D Orrery, Galactic Codex, E2EE Wing Sync, 81 Alerts, 14-voice Piper Neural TTS, and COVAS AI Copilot." />
   <meta name="twitter:image" content="https://alonsolp.github.io/HUDnopy/og-preview.png" />
   <link rel="icon" type="image/png" href="HUDnopy.png" />
   <link rel="stylesheet" href="styles.css" />
@@ -29,8 +29,8 @@
     "@type": "SoftwareApplication",
     "name": "HUDnopy",
     "applicationCategory": "GameApplication",
-    "softwareVersion": "0.9.0",
-    "operatingSystem": "Windows 10, Windows 11",
+    "softwareVersion": "1.0.0",
+    "operatingSystem": "Windows 10, Windows 11, Linux x64 (Headless)",
     "url": "https://alonsolp.github.io/HUDnopy/",
     "codeRepository": "https://github.com/AlonsoLP/HUDnopy",
     "downloadUrl": "https://github.com/AlonsoLP/HUDnopy/releases/latest",
@@ -45,7 +45,7 @@
       "price": "0",
       "priceCurrency": "USD"
     },
-    "description": "Open-source Elite Dangerous Telemetry HUD, HTTPS Web MFD, Streamer Privacy Mode, Cockpit Red Shift, Visual Panel Layout Editors, 2D Orrery & 3D Route Projector, Galactic Codex, E2EE Wingman Sync, Fleet Carrier suite, Stream Deck/OBS/VR hardware bridge, and COVAS AI Copilot."
+    "description": "Open-source Elite Dangerous Telemetry HUD, Linux x64 Headless Server, HTTPS Web MFD, embedded SQLite WAL/FTS5 storage, opt-in Local MCP Server, Streamer Privacy Mode, Cockpit Red Shift, Visual Panel Layout Editors, 2D Orrery & 3D Route Projector, Galactic Codex, E2EE Wingman Sync, Fleet Carrier suite, Stream Deck/OBS/VR hardware bridge, and COVAS AI Copilot."
   }
   </script>
 </head>
@@ -94,12 +94,12 @@
     <!-- Hero + Interactive Auto-Rotating HUDnopy App Preview -->
     <section class="hero">
       <div>
-        <div class="eyebrow"><span class="status-dot" aria-hidden="true"></span><span id="releaseBadgeText">WINDOWS x64 · .NET 10 WPF + WEB MFD</span></div>
+        <div class="eyebrow"><span class="status-dot" aria-hidden="true"></span><span id="releaseBadgeText">WINDOWS x64 &amp; LINUX HEADLESS · .NET 10</span></div>
         <h1 data-i18n-html="heroTitle">
           YOUR SHIP'S SECOND COCKPIT <span>&amp; VOICE AI COPILOT</span>
         </h1>
         <p class="hero-lead" data-i18n="heroLead">
-          HUDnopy turns your desktop, tablet, or secondary monitor into a real-time Elite Dangerous holographic MFD. Version 0.9.0 adds Streamer Privacy Mode, Cockpit Red Shift (Night Mode), Visual Panel Layout Editors (Copy PC), Monthly Journal ZIP Auto-Archiver, Galactic Codex (42 Regions), Discovery Cards PNG, Cadet Tutor, Local Chat Translator, Combat Post-Mortem, and Bulk Sales Tax &amp; Integrity Guards—alongside 14 header modules, 2D Orrery &amp; 3D Route Projector, E2EE Wing Sync, OBS/VR &amp; Stream Deck bridge, and COVAS AI Copilot with 14 offline Piper voices.
+          HUDnopy turns your desktop, tablet, or secondary monitor into a real-time Elite Dangerous holographic MFD. Version 1.0.0 introduces embedded SQLite WAL/FTS5 storage (5,000-session ledger &amp; instant offline faction search), an opt-in loopback MCP server for AI agents, pure net10.0 cross-platform Linux x64 / SteamOS Proton headless hosting, and zero-focus-steal Control Deck isolation—alongside Streamer Privacy, Cockpit Red Shift, Visual Panel Layout Editors, 2D Orrery &amp; 3D Route Projector, 81 native alerts, and COVAS AI Copilot with 14 offline Piper voices.
         </p>
 
         <div class="cta-grid">
@@ -112,7 +112,7 @@
         </div>
 
         <div class="release-meta">
-          <span id="releaseMetaInfo" data-i18n="releaseMetaFallback">v0.9.0 · Windows 10/11 x64 · GPL-3.0</span>
+          <span id="releaseMetaInfo" data-i18n="releaseMetaFallback">v1.0.0 · Windows 10/11 &amp; Linux x64 · GPL-3.0</span>
           <span class="release-meta-sep" aria-hidden="true">·</span>
           <a id="linkReleaseNotes" href="https://github.com/AlonsoLP/HUDnopy/releases/latest" target="_blank" rel="noopener" data-i18n="linkReleaseNotes">Release Notes</a>
           <span class="release-meta-sep" aria-hidden="true">·</span>
@@ -358,7 +358,7 @@
     <!-- Feature Showcase Grid -->
     <div class="section-head" id="features">
       <h2 data-i18n="featHeader">◈ TACTICAL CAPABILITIES &amp; MODULES</h2>
-      <p data-i18n="featSub">Built natively for Windows 10/11 in pure .NET 10 WPF (zero WinForms) + modular Kestrel HTTPS Web MFD with zero cloud lock-in.</p>
+      <p data-i18n="featSub">Built on a pure .NET 10 headless core (zero WinForms) powering Windows 10/11 WPF, Linux x64 / SteamOS Proton Headless, and a modular Kestrel HTTPS Web MFD.</p>
     </div>
 
     <section class="features-grid">
@@ -382,7 +382,7 @@
         <span class="feature-tag" data-i18n="f3Tag">2D ORRERY · CODEX · ASTRO</span>
         <h3 data-i18n="f3Title">2D Orrery, Galactic Codex, Lore &amp; Spansh</h3>
         <p data-i18n="f3Desc">
-          14 Header Modules &amp; Touch Detail Inspector, 45-pad diagram, concentric 2D Orrery (7 filters), 3D Route Projector, Galactic Codex (42 Regions), Nearby Lore Radar, Astrophotography guide, Buckyball Timer, Jump Range Sandbox, Pad Size Guard, Exobiology Radar, and L2-cached Spansh + offline factions index.
+          14 Header Modules &amp; Touch Detail Inspector, 45-pad diagram, concentric 2D Orrery (7 filters), 3D Route Projector, Galactic Codex (42 Regions), Nearby Lore Radar, Astrophotography guide, Buckyball Timer, Jump Range Sandbox, Pad Size Guard, Exobiology Radar, and SQLite WAL/FTS5 Spansh cache (500 systems / 50 MiB).
         </p>
       </article>
 
@@ -390,7 +390,7 @@
         <span class="feature-tag" data-i18n="f4Tag">WEB MFD · NIGHT MODE · LAYOUTS</span>
         <h3 data-i18n="f4Title">HTTPS Web MFD, Red Shift, Layouts &amp; VR/OBS</h3>
         <p data-i18n="f4Desc">
-          Embedded Kestrel HTTPS/WebSocket PWA (QR, IP blocklist, VPN, Wake Lock, Cockpit Red Shift Night Mode, Visual Panel Layout Editors with Copy PC, 5 Accessibility Palettes) + Monthly Journal ZIP Auto-Archiver, OBS/VR Solo-Overlay, OpenTrack 6-DOF, Stream Deck SVG API, LED UDP Bridge, and Flight Replay.
+          Embedded Kestrel HTTPS/WebSocket PWA (QR, IP blocklist, VPN, Wake Lock, Night Mode, Layout Editors with Copy PC, 5 Accessibility Palettes), opt-in Local MCP Server (POST /mcp), Linux x64 / SteamOS Proton Headless host, Focusable=False Deck isolation, Journal ZIP Archiver, OBS/VR Overlay, OpenTrack 6-DOF, Stream Deck API &amp; Flight Replay.
         </p>
       </article>
 
@@ -422,7 +422,7 @@
         <div class="step-card">
           <div class="step-num">01</div>
           <h3 data-i18n="qsStep1Title">Download &amp; Verify</h3>
-          <p data-i18n="qsStep1Desc">Grab the Windows Installer (.exe) or Portable (.zip) release above and optionally verify its hash against SHA256SUMS.txt.</p>
+          <p data-i18n="qsStep1Desc">Grab the Windows Installer (.exe), Portable (.zip), or Linux x64 Headless (.tar.gz) archive above and verify its hash against SHA256SUMS.txt.</p>
         </div>
         <div class="step-card">
           <div class="step-num">02</div>
@@ -439,7 +439,7 @@
       <div class="trust-card">
         <div class="trust-copy">
           <h3 data-i18n="trustTitle">Open-Source · Opt-In · Windows SmartScreen Notice</h3>
-          <p data-i18n="trustDesc">All 12 external community integrations start disabled with zero background network traffic. API keys and OAuth tokens are encrypted locally via Windows DPAPI. Because releases are open-source and not commercially code-signed, Windows SmartScreen may show an "Unknown publisher" prompt—click "More info → Run anyway" or verify SHA256SUMS.txt.</p>
+          <p data-i18n="trustDesc">All 12 external community integrations and the Local MCP Server start disabled with zero background network traffic. API keys and OAuth tokens are encrypted locally via Windows DPAPI or Linux AES-256-GCM. Because releases are open-source and not commercially code-signed, Windows SmartScreen may show an "Unknown publisher" prompt—click "More info → Run anyway" or verify SHA256SUMS.txt.</p>
         </div>
         <div class="trust-badges">
           <span class="trust-badge" data-i18n="trustBadge1">✓ DPAPI Encrypted</span>

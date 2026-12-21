@@ -40,6 +40,7 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
         string Keywords,
         bool IsAutoEvaluated);
 
+    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
     private static readonly JsonSerializerOptions StorageJsonOptions = new()
     {
         WriteIndented = true
@@ -146,19 +147,22 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
 
         lock (_sync)
         {
-            if (string.Equals(_filePath, targetPath, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(_filePath, targetPath, PathComparison))
                 return;
         }
 
         lock (_ioSync)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
             bool exists = File.Exists(targetPath);
             PersistedChecklistState? loaded = exists ? LoadFromDisk(targetPath) : null;
             string? jsonToSave = null;
 
             lock (_sync)
             {
-                if (string.Equals(_filePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(_filePath, targetPath, PathComparison))
                     return;
 
                 _filePath = targetPath;
@@ -732,7 +736,7 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
             {
                 lock (_sync)
                 {
-                    if (!string.Equals(_filePath, path, StringComparison.OrdinalIgnoreCase) || version != _saveVersion)
+                    if (!string.Equals(_filePath, path, PathComparison) || version != _saveVersion)
                         return;
                 }
                 JournalEventHelpers.AtomicWriteUtf8File(path, json);

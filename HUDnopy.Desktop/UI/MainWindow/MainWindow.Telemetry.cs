@@ -1335,12 +1335,24 @@ public partial class MainWindow
 
     private void BtnExportEdsy_Click(object sender, RoutedEventArgs e)
     {
+        var privacy = GetDesktopPrivacyFlags();
+        if (privacy.HideTargetsAndCmdr || privacy.HideCredits)
+        {
+            SetStatusBarMessage(StreamerPrivacyService.RedactedTag);
+            return;
+        }
         string? url = ShipLoadoutExportService.BuildEdsyUrl(_fileWatcher.State.LastLoadoutJson);
         OpenExternalLoadoutUrl(url);
     }
 
     private void BtnExportCoriolis_Click(object sender, RoutedEventArgs e)
     {
+        var privacy = GetDesktopPrivacyFlags();
+        if (privacy.HideTargetsAndCmdr || privacy.HideCredits)
+        {
+            SetStatusBarMessage(StreamerPrivacyService.RedactedTag);
+            return;
+        }
         string? url = ShipLoadoutExportService.BuildCoriolisUrl(_fileWatcher.State.LastLoadoutJson);
         OpenExternalLoadoutUrl(url);
     }

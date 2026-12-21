@@ -31,7 +31,7 @@ public partial class EliteFileWatcherService
         if (!ShouldReadSnapshotFile(path, out var fileStamp)) return;
         try
         {
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var doc = JsonDocument.Parse(fs);
             bool hadStamp = _snapshotFileStamps.ContainsKey(path);
             bool writtenInSession = _sessionStartUtc != DateTime.MinValue && fileStamp.LastWriteUtcTicks >= _sessionStartUtc.Ticks;
@@ -82,7 +82,7 @@ public partial class EliteFileWatcherService
         if (!ShouldReadSnapshotFile(path, out _)) return;
         try
         {
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var doc = JsonDocument.Parse(fs);
             if (apply(doc.RootElement))
             {
@@ -107,7 +107,7 @@ public partial class EliteFileWatcherService
         if (!ShouldReadSnapshotFile(path, out var fileStamp)) return;
         try
         {
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var doc = JsonDocument.Parse(fs);
             bool hadStamp = _snapshotFileStamps.ContainsKey(path);
             bool writtenInSession = _sessionStartUtc != DateTime.MinValue && fileStamp.LastWriteUtcTicks >= _sessionStartUtc.Ticks;
@@ -301,6 +301,10 @@ public partial class EliteFileWatcherService
                 Items = items.OrderBy(static i => i.DisplayName, StringComparer.CurrentCultureIgnoreCase).ToList()
             };
             return (snap, false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch
         {

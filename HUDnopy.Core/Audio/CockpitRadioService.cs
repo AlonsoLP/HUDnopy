@@ -643,6 +643,8 @@ public sealed partial class CockpitRadioService : IDisposable
     {
         if (_disposed)
             return (false, "Radio service disposed.");
+        if (!OperatingSystem.IsWindows())
+            return (false, "Cockpit radio playback is currently supported on Windows only.");
 
         var stations = GetAllStations();
         string curId;
@@ -714,21 +716,7 @@ public sealed partial class CockpitRadioService : IDisposable
             var (reader, dsp, output) = await Task.Run(() =>
             {
                 connectToken.ThrowIfCancellationRequested();
-                MediaFoundationReader? mf = null;
-                IWavePlayer? wo = null;
-                try
-                {
-                    mf = new MediaFoundationReader(resolvedStreamUrl);
-                    var sp = new RadioDspSampleProvider(mf.ToSampleProvider(), dspMode, initialGain, squelch ? 300 : 0);
-                    wo = AudioPlaybackHelper.CreateAndInitOutputPlayer(sp, latencyMs: 90, deviceId: outDeviceId);
-                    return (mf, sp, wo);
-                }
-                catch
-                {
-                    try { wo?.Dispose(); } catch { }
-                    try { mf?.Dispose(); } catch { }
-                    throw;
-                }
+                return CreateRadioPipeline(resolvedStreamUrl, dspMode, initialGain, squelch, outDeviceId);
             }, connectToken).ConfigureAwait(false);
 
             var postConnectCfg = ReadRadioConfigSnapshot();
@@ -743,7 +731,7 @@ public sealed partial class CockpitRadioService : IDisposable
                 }
                 else
                 {
-                    _reader = reader;
+                    _reader = OperatingSystem.IsWindows() ? reader as MediaFoundationReader : null;
                     _dspProvider = dsp;
                     _output = output;
                     _isPlaying = true;
@@ -1229,6 +1217,33 @@ public sealed partial class CockpitRadioService : IDisposable
         }
     }
 
+    private static (WaveStream Reader, RadioDspSampleProvider Dsp, IWavePlayer Output) CreateRadioPipeline(
+        string resolvedStreamUrl,
+        string dspMode,
+        float initialGain,
+        bool squelch,
+        string outDeviceId)
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Cockpit radio MediaFoundation playback is currently supported on Windows only.");
+
+        MediaFoundationReader? mf = null;
+        IWavePlayer? wo = null;
+        try
+        {
+            mf = new MediaFoundationReader(resolvedStreamUrl);
+            var sp = new RadioDspSampleProvider(mf.ToSampleProvider(), dspMode, initialGain, squelch ? 300 : 0);
+            wo = AudioPlaybackHelper.CreateAndInitOutputPlayer(sp, latencyMs: 90, deviceId: outDeviceId);
+            return (mf, sp, wo);
+        }
+        catch
+        {
+            try { wo?.Dispose(); } catch { }
+            try { mf?.Dispose(); } catch { }
+            throw;
+        }
+    }
+
     private void StopInternal(bool notify, bool preserveSleepTimer)
     {
         CancellationTokenSource? connectCts;
@@ -1583,6 +1598,8 @@ public sealed partial class CockpitRadioService : IDisposable
                     float env = _staticSamplesRemaining / (float)_staticTotalSamples;
                     float noise = ((float)_rng.NextDouble() * 2f - 1f) * 0.28f;
                     _phase += 2.0 * Math.PI * 1050.0 / (_sampleRate * _channels);
+                    if (_phase >= 2.0 * Math.PI)
+                        _phase -= 2.0 * Math.PI;
                     float carrier = (float)Math.Sin(_phase) * 0.04f;
                     sample = sample * (1f - env * 0.75f) + (noise + carrier) * env;
                     _staticSamplesRemaining--;

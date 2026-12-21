@@ -11,7 +11,6 @@
 using System;
 using System.Net;
 using System.Net.Sockets;
-using System.Text;
 using System.Text.Json;
 using System.Threading;
 using HUDnopy.Models;
@@ -67,6 +66,9 @@ public sealed class HardwareTelemetryBridgeService : IDisposable
 
         if (!IPAddress.TryParse(trimmed, out var ip))
             return false;
+
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
 
         if (IPAddress.IsLoopback(ip))
         {
@@ -127,8 +129,17 @@ public sealed class HardwareTelemetryBridgeService : IDisposable
         if (!IsAllowedLocalOrLanHost(host, out var ip) || ip is null)
             return false;
 
-        if (ip.IsIPv4MappedToIPv6)
-            ip = ip.MapToIPv4();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (!force)
+        {
+            lock (_sendLock)
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                    return false;
+                if ((now - _lastSentUtc).TotalMilliseconds < 100.0)
+                    return false;
+            }
+        }
 
         int port = Math.Clamp(rawPort, 1024, 65535);
         var effectiveState = StreamerPrivacy is { } sp
@@ -136,7 +147,6 @@ public sealed class HardwareTelemetryBridgeService : IDisposable
             : state;
         var dto = HardwareTelemetrySnapshotBuilder.Build(effectiveState, themeAccentHex);
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(dto, HttpClientHeaderDefaults.CamelCaseJsonOptions);
-        DateTimeOffset now = DateTimeOffset.UtcNow;
 
         lock (_sendLock)
         {
