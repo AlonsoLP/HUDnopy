@@ -4,7 +4,7 @@
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
-// Description: NAudio 3.3 helpers providing low-latency WasapiPlayer output with
+// Description: NAudio 3.4 helpers providing low-latency WasapiPlayer output with
 //              per-channel device routing, master/channel gain mixer, EffectChain
 //              mic conditioning, COVAS voice DSP + live FFT spectrum, and sci-fi SFX.
 // -----------------------------------------------------------------------------
@@ -32,7 +32,7 @@ public sealed record AudioDeviceOption(string Id, string Name)
 }
 
 /// <summary>
-/// Shared NAudio 3.3 audio helpers for low-latency WASAPI playback, device routing,
+/// Shared NAudio 3.4 audio helpers for low-latency WASAPI playback, device routing,
 /// master mixer gains, COVAS voice DSP + FFT analysis, and synthesized console SFX.
 /// </summary>
 public static class AudioPlaybackHelper

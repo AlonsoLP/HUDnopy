@@ -179,7 +179,7 @@ public class AppConfig
     public bool RadioSquelchEnabled { get; set; } = true;
     public bool RadioCombatDuckEnabled { get; set; } = true;
     public bool RadioWitchspaceStaticEnabled { get; set; } = true;
-    // Unified NAudio 3.3 Master Mixer, Device Routing, COVAS Voice DSP & Tactical SFX
+    // Unified NAudio 3.4 Master Mixer, Device Routing, COVAS Voice DSP & Tactical SFX
     public int AudioMasterVolumePercent { get; set; } = 100;
     public bool AudioMasterMuted { get; set; }
     public int AudioVoiceVolumePercent { get; set; } = 100;

@@ -2,7 +2,7 @@
 
 **Contents:** [4-Channel WASAPI Mixer](#unified-4-channel-wasapi-audio-mixer-settings--voice--audio) · [21 Radio Stations](#21-built-in-curated-stations-1014--1694-mhz--galnet-voice-player) · [DSP Modes & Spectrum](#3-exact-radio-dsp-modes-radiodspsampleprovider) · [Bass Shaker Haptics & Soundboard](#bass-shaker-haptics--cockpit-acoustic-soundboard)
 
-HUDnopy runs a unified **NAudio 3.3 WASAPI** shared-mode audio pipeline (`AudioPlaybackHelper`, `AlertSpeechService`, `AlertSoundService`, `CockpitRadioService`) keeping voice synthesis, sound effects, and internet cockpit radio completely lock-safe and synced across Desktop and Web HUD.
+HUDnopy runs a unified **NAudio 3.4 WASAPI** shared-mode audio pipeline (`AudioPlaybackHelper`, `AlertSpeechService`, `AlertSoundService`, `CockpitRadioService`) keeping voice synthesis, sound effects, and internet cockpit radio completely lock-safe and synced across Desktop and Web HUD.
 
 ---
 
@@ -72,7 +72,7 @@ Every mode clamps `BiQuadFilter` cutoffs strictly below `0.45 × sampleRate` (pr
 ## Bass Shaker Haptics & Cockpit Acoustic Soundboard
 
 ### Bass Shaker Haptics (`HapticTelemetryService`)
-Opt-in sub-bass NAudio 3.3 PCM16 WAV synthesizer (**`22–58 Hz`** at `44.1 kHz`, capped at `2` concurrent pulses, configurable `HapticOutputDeviceId` & `HapticGainPercent` `0–100%`, default `75%`) built for ButtKicker / tactile transducers:
+Opt-in sub-bass NAudio 3.4 PCM16 WAV synthesizer (**`22–58 Hz`** at `44.1 kHz`, capped at `2` concurrent pulses, configurable `HapticOutputDeviceId` & `HapticGainPercent` `0–100%`, default `75%`) built for ButtKicker / tactile transducers:
 - **5 Distinct Waveform Profiles:**
   - `Impact` (`34 → 22 Hz`, `180 ms`): hull hits, shield collapse (`ShieldsUp == false` debounced), `UnderAttack` / `HullDamage`.
   - `FsdJump` (`26 → 48 → 22 Hz`, `520 ms`): `StartJump` / `FSDJump` hyperspace ignition & exit surge.

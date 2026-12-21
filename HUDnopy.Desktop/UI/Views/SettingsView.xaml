@@ -1548,7 +1548,7 @@
                     <Border x:Name="AudioMixerCard" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,0,0,10">
                         <Expander x:Name="ExpAudioMixer" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
                             <Expander.Header>
-                                <TextBlock x:Name="TxtAudioMixerTitle" Text="Mezclador de audio de cabina (NAudio 3.3 WASAPI)" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
+                                <TextBlock x:Name="TxtAudioMixerTitle" Text="Mezclador de audio de cabina (NAudio 3.4 WASAPI)" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
                             </Expander.Header>
                             <StackPanel Margin="0,10,0,0">
                                 <!-- 1. Master (full touch row) -->
@@ -2477,7 +2477,7 @@
                             <TextBlock Grid.Row="3" Grid.Column="0" Text="Config:" Foreground="{DynamicResource HudMutedBrush}" Margin="0,0,12,5" />
                             <TextBlock x:Name="TxtAboutConfigPath" Grid.Row="3" Grid.Column="1" Foreground="{DynamicResource HudMutedBrush}" FontFamily="Consolas" TextWrapping="Wrap" Margin="0,0,0,5" />
                             <TextBlock Grid.Row="4" Grid.Column="0" Text="Stack:" Foreground="{DynamicResource HudMutedBrush}" Margin="0,0,12,0" />
-                            <TextBlock Grid.Row="4" Grid.Column="1" Text=".NET 10 · WPF · Kestrel HTTPS/WS · NAudio 3.3 WASAPI · Piper TTS · whisper.cpp" Foreground="{DynamicResource HudSecondaryBrush}" TextWrapping="Wrap" />
+                            <TextBlock Grid.Row="4" Grid.Column="1" Text=".NET 10 · WPF · Kestrel HTTPS/WS · NAudio 3.4 WASAPI · Piper TTS · whisper.cpp" Foreground="{DynamicResource HudSecondaryBrush}" TextWrapping="Wrap" />
                         </Grid>
                     </Expander>
                 </Border>

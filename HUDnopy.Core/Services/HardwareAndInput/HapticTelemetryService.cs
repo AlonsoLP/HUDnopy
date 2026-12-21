@@ -4,7 +4,7 @@
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
-// Description: Opt-in sub-bass NAudio 3.3 synthesizer (22-58 Hz) for ButtKicker /
+// Description: Opt-in sub-bass NAudio 3.4 synthesizer (22-58 Hz) for ButtKicker /
 //              Bass Shaker transducers driven by Status.json and Journal events.
 // -----------------------------------------------------------------------------
 

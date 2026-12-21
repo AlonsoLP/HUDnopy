@@ -70,7 +70,7 @@ Built natively with **.NET 10 / WPF** (zero WinForms) and an embedded **Kestrel 
 - Built-in **Spansh** plotters (Neutron, Road to Riches, Exomastery, Fleet Carrier, Trade, Pristine Rings, Nearest Services, Colonisation Suppliers, Material Traders, Repair Docks, Ship/Module search), **L1/L2 GZip LRU Multi-System Cache**, and opt-in **Spansh `factions.json.gz` Local Index** (with automatic EliteBGS fallback).
 - **GalNet News + Voice Playlist** and **Galpedia** lore cards.
 
-### COVAS AI Copilot & Multi-Channel NAudio 3.3 Suite
+### COVAS AI Copilot & Multi-Channel NAudio 3.4 Suite
 - Supports **Ollama / LM Studio**, **Google Gemini**, and **OpenAI / Groq / OpenRouter** with real-time **SSE streaming**, **Token Optimization** (>20 zero-LLM query categories), **New Commander Cadet Tutor Mode**, **Ship COVAS Profiles**, **Level 3 Config Auditor**, **Mission Board & Pioneer G2/G3 Screen Vision**, Subspace Comms DSP, fuzzy **Voice Macros**, **Visual Timed Macros**, and Wake-Word follow-up.
 - Persistent warm **Piper Neural TTS** daemon (~100–150 ms, **14 voices across 6 languages**), **Resident Offline Whisper STT**, **Subspace Cockpit Radio** (21 stations + 24-band FFT), **Cockpit Acoustic Soundboard** (5 edge cues), **Bass Shaker Haptics** (22–58 Hz secondary WASAPI), and **4-Channel WASAPI Audio Mixer**.
 

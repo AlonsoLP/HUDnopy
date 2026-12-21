@@ -188,7 +188,7 @@ internal static partial class Program
             Assert(deckVolRes.Handled && deckVolRes.Success, "Expected RadioVolumeUp deck action to be handled.");
         }
 
-        // 5. NAudio 3.3 Master Mixer, Voice DSP normalization & Device enumeration
+        // 5. NAudio 3.4 Master Mixer, Voice DSP normalization & Device enumeration
         var mixCfg = new AppConfig { AudioMasterVolumePercent = 50, AudioVoiceVolumePercent = 80, AlertSoundVolumePercent = 60, RadioVolumePercent = 100 };
         Assert(Math.Abs(AudioPlaybackHelper.ComputeChannelGain(mixCfg, "voice") - 0.4f) < 0.001f, "Expected 0.5 * 0.8 = 0.4 voice gain.");
         mixCfg.AudioMasterMuted = true;

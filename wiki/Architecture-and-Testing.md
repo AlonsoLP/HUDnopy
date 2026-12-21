@@ -11,7 +11,7 @@ flowchart TD
   ED["Elite Dangerous (Journals, Status, Cargo, Market, ModulesInfo)"] --> FW["EliteFileWatcherService (Volatile ShipState + GameEventHub)"]
   REC["FlightRecorderService (IsReplay 1x / 2x / 5x)"] --> FW
   FW --> WPF["HUDnopy.Desktop (WPF Shell, 5 Views, 13 Controls, VR Overlay)"]
-  FW --> ALT["AlertService (81 rules) + NAudio 3.3 (Piper, Soundboard, Haptics)"]
+  FW --> ALT["AlertService (81 rules) + NAudio 3.4 (Piper, Soundboard, Haptics)"]
   FW --> AI["AiCopilotService (Zero-LLM, 48 QUERY, 46 ACTION, Vision, Cadet)"]
   FW --> INT["12 Opt-In Integrations (Bypassed during IsReplay)"]
   FW --> WEB["WebServerService (Kestrel HTTPS + Brotli / GZip)"]
@@ -46,7 +46,7 @@ HUDnopy/
 │       ├── Themes/                      # Shared WPF styles (SettingsStyles.xaml + DynamicResource accessibility palettes)
 │       └── Views/                       # 5 IHudView modular views: NavigationView, OperationsView, InventoryView, ActivityView + lazy-loaded SettingsView (ViewConfigHost)
 ├── HUDnopy.Core/                        # Headless .NET 10 class library (0 WPF/WinForms/System.Drawing dependencies)
-│   ├── HUDnopy.Core.csproj              # AspNetCore.App, NAudio 3.3, System.Speech, ProtectedData + embedded resources
+│   ├── HUDnopy.Core.csproj              # AspNetCore.App, NAudio 3.4, System.Speech, ProtectedData + embedded resources
 │   ├── Abstractions/                    # Core boundary ports (ICommanderScopedService, IHudThemeApplier, IScreenCaptureProvider, IScreenshotImageConverter, IDiscoveryCardRenderer, etc.)
 │   ├── Audio/                           # AlertSoundService, AlertSpeechService, AudioPlaybackHelper, CockpitRadioService, Piper/Whisper, Soundboard, GalNet Voice & alert-sound-library.json
 │   ├── Catalogs/                        # Static catalogs (ExobiologyVisualGuide, GalacticCodex, LoreRadar, MaterialMetadata, ModuleDisplay, OdysseyMaterial, ShipPadSize, SurfaceSiteTactical)
