@@ -11,6 +11,9 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <!-- Keep only the WPF framework resource satellites that match HUDnopy's 6 UI languages (en, de, es, fr, pt-BR, ru);
+         framework-level strings (e.g. TextBox Cut/Copy/Paste) stay localized for those users while dropping 8 unused cultures. -->
+    <SatelliteResourceLanguages>en;de;es;fr;pt-BR;ru</SatelliteResourceLanguages>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">

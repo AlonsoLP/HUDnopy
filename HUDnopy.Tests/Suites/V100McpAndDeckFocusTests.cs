@@ -139,6 +139,58 @@ internal static partial class Program
                 $"MCP initialize failed ({initRes.StatusCode}): {body}");
         }
 
+        // 5a. v1.0.1: MCP protocol revision negotiation (echo supported revisions, fall back to latest) + MCP-Protocol-Version header guard
+        Assert(McpServerConstants.SupportedProtocolVersions.Contains(McpServerConstants.ProtocolVersion) &&
+               McpServerConstants.SupportedProtocolVersions.Contains(McpServerConstants.DefaultAssumedProtocolVersion) &&
+               McpServerConstants.SupportedProtocolVersions[0] == McpServerConstants.ProtocolVersion &&
+               McpServerConstants.NegotiateProtocolVersion(null) == McpServerConstants.ProtocolVersion &&
+               McpServerConstants.NegotiateProtocolVersion("") == McpServerConstants.ProtocolVersion &&
+               McpServerConstants.NegotiateProtocolVersion("1999-01-01") == McpServerConstants.ProtocolVersion &&
+               McpServerConstants.NegotiateProtocolVersion("2025-06-18") == "2025-06-18",
+            "McpServerConstants must expose latest-first SupportedProtocolVersions and negotiate unknown/empty revisions to the latest.");
+
+        foreach (string requested in new[] { "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25" })
+        {
+            string initBody = JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0",
+                id = "nv",
+                method = "initialize",
+                @params = new { protocolVersion = requested }
+            });
+            using var negReq = MakeMcpRequest(mcpUrl, initBody);
+            using var negRes = await webScope.Http.SendAsync(negReq);
+            string negBody = await negRes.Content.ReadAsStringAsync();
+            Assert(negRes.StatusCode == HttpStatusCode.OK &&
+                   negBody.Contains($"\"protocolVersion\":\"{requested}\"", StringComparison.Ordinal),
+                $"MCP initialize must echo supported revision '{requested}', got: {negBody}");
+        }
+
+        using (var unknownVerReq = MakeMcpRequest(mcpUrl, """{"jsonrpc":"2.0","id":"nu","method":"initialize","params":{"protocolVersion":"1999-01-01"}}"""))
+        using (var unknownVerRes = await webScope.Http.SendAsync(unknownVerReq))
+        {
+            string body = await unknownVerRes.Content.ReadAsStringAsync();
+            Assert(unknownVerRes.StatusCode == HttpStatusCode.OK &&
+                   body.Contains($"\"protocolVersion\":\"{McpServerConstants.ProtocolVersion}\"", StringComparison.Ordinal),
+                $"MCP initialize with an unsupported revision must answer with the latest supported revision, got: {body}");
+        }
+
+        using (var badHeaderReq = MakeMcpRequest(mcpUrl, """{"jsonrpc":"2.0","id":"h1","method":"ping"}"""))
+        {
+            badHeaderReq.Headers.TryAddWithoutValidation(McpServerConstants.ProtocolVersionHeader, "1999-01-01");
+            using var badHeaderRes = await webScope.Http.SendAsync(badHeaderReq);
+            Assert(badHeaderRes.StatusCode == HttpStatusCode.BadRequest,
+                $"Unsupported MCP-Protocol-Version header must return 400, got {badHeaderRes.StatusCode}.");
+        }
+
+        using (var goodHeaderReq = MakeMcpRequest(mcpUrl, """{"jsonrpc":"2.0","id":"h2","method":"ping"}"""))
+        {
+            goodHeaderReq.Headers.TryAddWithoutValidation(McpServerConstants.ProtocolVersionHeader, "2025-06-18");
+            using var goodHeaderRes = await webScope.Http.SendAsync(goodHeaderReq);
+            Assert(goodHeaderRes.StatusCode == HttpStatusCode.OK,
+                $"Supported MCP-Protocol-Version header must be accepted, got {goodHeaderRes.StatusCode}.");
+        }
+
         using (var notifReq = MakeMcpRequest(mcpUrl, """{"jsonrpc":"2.0","method":"notifications/initialized"}"""))
         using (var notifRes = await webScope.Http.SendAsync(notifReq))
         {

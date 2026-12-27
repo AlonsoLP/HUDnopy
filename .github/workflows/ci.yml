@@ -74,9 +74,37 @@ jobs:
         shell: pwsh
         run: dotnet build HUDnopy.Tests/HUDnopy.Tests.csproj -c Release --no-restore -warnaserror
 
-      - name: Run HUDnopy.Tests
+      - name: Install dotnet-coverage
         shell: pwsh
-        run: dotnet run --project HUDnopy.Tests/HUDnopy.Tests.csproj -c Release --no-build -- --junit TestResults/hudnopy-tests.xml
+        run: dotnet tool install --global dotnet-coverage --version 18.*
+
+      - name: Run HUDnopy.Tests (with code coverage)
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet-coverage collect --settings coverage.settings.xml --output-format cobertura --output TestResults/coverage.cobertura.xml "dotnet run --project HUDnopy.Tests/HUDnopy.Tests.csproj -c Release --no-build -- --junit TestResults/hudnopy-tests.xml"
+
+      - name: Publish coverage summary
+        if: always()
+        shell: pwsh
+        run: |
+          $cov = 'TestResults/coverage.cobertura.xml'
+          if (-not (Test-Path $cov)) { Write-Host 'No coverage report produced.'; return }
+          [xml]$x = Get-Content -Raw $cov
+          $overall = [math]::Round([double]$x.coverage.'line-rate' * 100, 1)
+          $lines = @(
+            '### Code coverage (shipping assemblies, line rate)',
+            '',
+            "**Overall: $overall %** ($($x.coverage.'lines-covered') / $($x.coverage.'lines-valid') lines)",
+            '',
+            '| Assembly | Line rate |',
+            '| --- | ---: |'
+          )
+          foreach ($p in ($x.coverage.packages.package | Sort-Object name)) {
+            $lines += "| $($p.name) | $([math]::Round([double]$p.'line-rate' * 100, 1)) % |"
+          }
+          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          $lines | ForEach-Object { Write-Host $_ }
 
       - name: Upload JUnit test report
         if: always()
@@ -85,6 +113,15 @@ jobs:
           name: hudnopy-junit-report
           path: TestResults/hudnopy-tests.xml
           if-no-files-found: warn
+
+      - name: Upload code coverage report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hudnopy-coverage-report
+          path: TestResults/coverage.cobertura.xml
+          if-no-files-found: warn
+          retention-days: 14
 
   build-linux-headless:
     name: Linux Headless Build (net10.0)

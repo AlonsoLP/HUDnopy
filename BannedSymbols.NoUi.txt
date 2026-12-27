@@ -1,0 +1,15 @@
+; -----------------------------------------------------------------------------
+; Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+; File:        BannedSymbols.NoUi.txt
+; Author:      AlonsoLP
+; Copyright:   Copyright (c) 2026 AlonsoLP
+; License:     GPL-3.0-only (see LICENSE file in the repository root)
+; Description: Additional BannedApiAnalyzers (RS0030) deny-list for the headless,
+;              UI-free projects (HUDnopy.Core, HUDnopy.Platform.Windows,
+;              HUDnopy.Platform.Linux, HUDnopy.Headless). Enforces AGENTS.md rule 3
+;              (no System.Drawing in the core layers) at compile time.
+; -----------------------------------------------------------------------------
+
+N:System.Drawing;The headless layers must not depend on System.Drawing. Use pure byte/pixel buffers or an Abstractions/ port implemented in HUDnopy.Desktop.
+N:System.Drawing.Imaging;The headless layers must not depend on System.Drawing.
+N:System.Drawing.Drawing2D;The headless layers must not depend on System.Drawing.

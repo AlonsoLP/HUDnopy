@@ -5,7 +5,7 @@
 # HUDnopy
 
 [![CI Build & Tests](https://github.com/AlonsoLP/HUDnopy/actions/workflows/ci.yml/badge.svg)](https://github.com/AlonsoLP/HUDnopy/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/Version-1.0.0-blue.svg)](https://github.com/AlonsoLP/HUDnopy/releases/latest)
+[![Version](https://img.shields.io/badge/Version-1.0.1-blue.svg)](https://github.com/AlonsoLP/HUDnopy/releases/latest)
 [![Website](https://img.shields.io/badge/Website-alonsolp.github.io%2FHUDnopy-FF7100.svg)](https://alonsolp.github.io/HUDnopy/)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0%20(Win%20%2B%20Linux)-512BD4)](https://dotnet.microsoft.com/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20WPF%20%C2%B7%20Linux%20Headless%20%C2%B7%20Web%20MFD-0078D6)](#download--quick-start)
@@ -36,12 +36,13 @@ Built natively on a pure cross-platform **`.NET 10`** core (zero WinForms), HUDn
 
 ---
 
-## Highlights in v1.0.0
+## Highlights in v1.0
 
 - **Embedded SQLite WAL/FTS5 Storage Engine (`HUDnopy.Core/Storage/`):** Consolidates historical commander data into `hudnopy-history.db` (Session Ledger retaining up to `5,000` sessions, Tactical Encounters, Buckyball PBs, Combat Post-Mortem, Field Notes) with automatic non-destructive `.json` → `.json.bak` migration; adds `spansh-cache.db` (GZip L2 LRU `500` systems / `50 MiB` + instant FTS5 faction search) and incremental `JournalIndexStore`.
-- **Opt-In Local MCP Server & Control Deck Focus Isolation:** Exposes 9 read/query tools (+ opt-in `pin_field_note`) and 3 telemetry resources over loopback `POST /mcp` (JSON-RPC 2.0 `2025-03-26`, read-only by default, Streamer Privacy enforced, CSRF/`64 KiB` guards), and sets `Focusable="False"` on WPF Control Deck, PIPs, Quick Flight, and Comms quick-reply controls so clicking never steals focus from *Elite Dangerous*.
+- **Opt-In Local MCP Server & Control Deck Focus Isolation:** Exposes 9 read/query tools (+ opt-in `pin_field_note`) and 3 telemetry resources over loopback `POST /mcp` (JSON-RPC 2.0, negotiated MCP revisions `2024-11-05` → `2025-11-25`, read-only by default, Streamer Privacy enforced, CSRF/`64 KiB` guards), and sets `Focusable="False"` on WPF Control Deck, PIPs, Quick Flight, and Comms quick-reply controls so clicking never steals focus from *Elite Dangerous*.
 - **Pure `net10.0` Cross-Platform Core & Linux x64 / SteamOS Proton Headless:** Splits platform adapters into `HUDnopy.Platform.Windows` (`DPAPI`, `SendInput`) and `HUDnopy.Platform.Linux` (`AES-256-GCM` `enc:v1:` `0600` keystore, `xdotool`/`ydotool`, NSS `certutil`, Proton AppID `359320` + Flatpak/microSD `libraryfolders.vdf` discovery), bundled in the self-contained **`HUDnopy.Headless`** CLI host.
 - **Dependencies, Dual-OS CI/Release & 12-Block Deep Audit:** Upgrades `NAudio` to `3.4.0` (PR #12) and `actions/cache` to `v6` (PR #11), adds unified Windows + Linux release publishing with `SHA256SUMS.txt`, unifies Settings panel styling/spacing, and passes **83/83** automated CI regression suites with zero warnings.
+- **Maintenance in v1.0.1:** MCP `initialize` now negotiates the protocol revision (`2024-11-05` → `2025-11-25`) and validates the `MCP-Protocol-Version` header; AGENTS.md rules are enforced at compile time via `BannedApiAnalyzers`, warnings are errors in every build, CI publishes `dotnet-coverage` reports, and the Windows package drops 8 unused WPF framework language packs.
 
 ---
 
@@ -90,9 +91,9 @@ Built natively on a pure cross-platform **`.NET 10`** core (zero WinForms), HUDn
 No .NET SDK required — official release packages are self-contained for **Windows 10 / 11 (x64)** and **Linux (x64)**:
 
 1. Visit the **[Latest GitHub Release](https://github.com/AlonsoLP/HUDnopy/releases/latest)** and download:
-   - **`HUDnopy-v1.0.0-Setup.exe`** — Per-user Windows Inno Setup installer (no admin UAC prompt; preserves existing settings, SQLite databases, and tablet TLS certificates on upgrade).
-   - **`HUDnopy-v1.0.0-win-x64-portable.zip`** — Self-contained Windows archive; extract anywhere and run `HUDnopy.exe`.
-   - **`HUDnopy-v1.0.0-linux-x64-headless.tar.gz`** — Self-contained Linux x64 / SteamOS Proton headless server; extract and run `./HUDnopy.Headless --help` (supports `--port`, `--journals`, `--binds`, `--config`, `--lan`, `--mcp`).
+   - **`HUDnopy-v1.0.1-Setup.exe`** — Per-user Windows Inno Setup installer (no admin UAC prompt; preserves existing settings, SQLite databases, and tablet TLS certificates on upgrade).
+   - **`HUDnopy-v1.0.1-win-x64-portable.zip`** — Self-contained Windows archive; extract anywhere and run `HUDnopy.exe`.
+   - **`HUDnopy-v1.0.1-linux-x64-headless.tar.gz`** — Self-contained Linux x64 / SteamOS Proton headless server; extract and run `./HUDnopy.Headless --help` (supports `--port`, `--journals`, `--binds`, `--config`, `--lan`, `--mcp`).
 2. *(Optional)* Verify your download against **`SHA256SUMS.txt`**.
 3. Launch **Elite Dangerous** and start **HUDnopy**. Enable the HTTPS Web MFD in Settings (or pass `--lan` on Linux) if you want to pair a phone or tablet via QR code.
 

@@ -1,0 +1,36 @@
+; -----------------------------------------------------------------------------
+; Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+; File:        BannedSymbols.txt
+; Author:      AlonsoLP
+; Copyright:   Copyright (c) 2026 AlonsoLP
+; License:     GPL-3.0-only (see LICENSE file in the repository root)
+; Description: Microsoft.CodeAnalysis.BannedApiAnalyzers (RS0030) deny-list applied
+;              to every shipping project (Core, Platform.*, Headless, Desktop).
+;              Enforces AGENTS.md rules at compile time. Format: <DocId>;<message>
+; -----------------------------------------------------------------------------
+
+; --- Rule 8: hardened outbound HTTP (timeouts, retries, public-only DNS, User-Agent) ---
+M:System.Net.Http.HttpClient.#ctor;Use HttpClientHeaderDefaults.CreateHttpClient so timeouts, transient retries, bounded decompression and the public-only socket handler apply.
+T:System.Net.Http.HttpClientHandler;Use SocketsHttpHandler (see HttpClientHeaderDefaults.CreatePublicOnlySocketsHandler).
+
+; --- Rule 8: never hand a string to the OS shell implicitly ---
+M:System.Diagnostics.Process.Start(System.String);Use Process.Start(ProcessStartInfo) with an explicit UseShellExecute value and ArgumentList.
+M:System.Diagnostics.Process.Start(System.String,System.String);Use Process.Start(ProcessStartInfo) with an explicit UseShellExecute value and ArgumentList.
+
+; --- Rule 8: predictable, private temp files ---
+M:System.IO.Path.GetTempFileName;Creates predictable files in the shared temp folder. Create a GUID-named file in an app-owned directory instead.
+
+; --- Source-generated regex only (AOT/startup friendly, no ReDoS surprises from per-call construction) ---
+M:System.Text.RegularExpressions.Regex.IsMatch(System.String,System.String);Declare a [GeneratedRegex] instead.
+M:System.Text.RegularExpressions.Regex.IsMatch(System.String,System.String,System.Text.RegularExpressions.RegexOptions);Declare a [GeneratedRegex] instead.
+M:System.Text.RegularExpressions.Regex.Match(System.String,System.String);Declare a [GeneratedRegex] instead.
+M:System.Text.RegularExpressions.Regex.Match(System.String,System.String,System.Text.RegularExpressions.RegexOptions);Declare a [GeneratedRegex] instead.
+M:System.Text.RegularExpressions.Regex.Matches(System.String,System.String);Declare a [GeneratedRegex] instead.
+M:System.Text.RegularExpressions.Regex.Matches(System.String,System.String,System.Text.RegularExpressions.RegexOptions);Declare a [GeneratedRegex] instead.
+M:System.Text.RegularExpressions.Regex.Replace(System.String,System.String,System.String);Declare a [GeneratedRegex] instead.
+M:System.Text.RegularExpressions.Regex.Replace(System.String,System.String,System.String,System.Text.RegularExpressions.RegexOptions);Declare a [GeneratedRegex] instead.
+M:System.Text.RegularExpressions.Regex.Split(System.String,System.String);Declare a [GeneratedRegex] instead.
+M:System.Text.RegularExpressions.Regex.Split(System.String,System.String,System.Text.RegularExpressions.RegexOptions);Declare a [GeneratedRegex] instead.
+
+; --- Rule 3: Desktop must stay 100% free of Windows Forms (also verified by Suite #47) ---
+N:System.Windows.Forms;HUDnopy forbids WinForms dependencies. Use WPF or Win32 P/Invoke via [LibraryImport].

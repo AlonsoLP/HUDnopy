@@ -429,5 +429,36 @@ internal static partial class Program
             Assert(line.Contains("SQLite", StringComparison.Ordinal),
                 $"installer/HUDnopy.iss {lang}.RemoveUserDataPrompt must mention SQLite databases.");
         }
+
+        // 10. v1.0.1 build-hardening contracts: banned-API analyzers, warnings-as-errors, coverage & satellite trimming
+        string buildProps = await File.ReadAllTextAsync(Path.Combine(repoRoot, "Directory.Build.props"));
+        Assert(buildProps.Contains("<TreatWarningsAsErrors>true</TreatWarningsAsErrors>", StringComparison.Ordinal) &&
+               buildProps.Contains("NU1903", StringComparison.Ordinal) &&
+               buildProps.Contains("Microsoft.CodeAnalysis.BannedApiAnalyzers", StringComparison.Ordinal) &&
+               buildProps.Contains("BannedSymbols.txt", StringComparison.Ordinal) &&
+               buildProps.Contains("BannedSymbols.NoUi.txt", StringComparison.Ordinal),
+            "Directory.Build.props must enable TreatWarningsAsErrors (advisories excluded) and wire BannedApiAnalyzers with both deny-lists.");
+
+        string banned = await File.ReadAllTextAsync(Path.Combine(repoRoot, "BannedSymbols.txt"));
+        string bannedNoUi = await File.ReadAllTextAsync(Path.Combine(repoRoot, "BannedSymbols.NoUi.txt"));
+        Assert(banned.Contains("M:System.Net.Http.HttpClient.#ctor;", StringComparison.Ordinal) &&
+               banned.Contains("T:System.Net.Http.HttpClientHandler;", StringComparison.Ordinal) &&
+               banned.Contains("M:System.IO.Path.GetTempFileName;", StringComparison.Ordinal) &&
+               banned.Contains("M:System.Text.RegularExpressions.Regex.IsMatch(System.String,System.String);", StringComparison.Ordinal) &&
+               banned.Contains("N:System.Windows.Forms;", StringComparison.Ordinal) &&
+               bannedNoUi.Contains("N:System.Drawing;", StringComparison.Ordinal),
+            "BannedSymbols.txt / BannedSymbols.NoUi.txt must deny parameterless HttpClient, HttpClientHandler, GetTempFileName, static Regex, WinForms and (headless layers) System.Drawing.");
+
+        string desktopCsproj = await File.ReadAllTextAsync(Path.Combine(repoRoot, "HUDnopy.Desktop", "HUDnopy.Desktop.csproj"));
+        Assert(desktopCsproj.Contains("<SatelliteResourceLanguages>", StringComparison.Ordinal) &&
+               new[] { "en", "de", "es", "fr", "pt-BR", "ru" }.All(l => desktopCsproj.Contains(l, StringComparison.Ordinal)),
+            "HUDnopy.Desktop.csproj must keep WPF framework satellites for all 6 UI languages (en, de, es, fr, pt-BR, ru).");
+
+        string ciWorkflow = await File.ReadAllTextAsync(Path.Combine(repoRoot, ".github", "workflows", "ci.yml"));
+        Assert(File.Exists(Path.Combine(repoRoot, "coverage.settings.xml")) &&
+               ciWorkflow.Contains("dotnet-coverage collect", StringComparison.Ordinal) &&
+               ciWorkflow.Contains("coverage.settings.xml", StringComparison.Ordinal) &&
+               ciWorkflow.Contains("hudnopy-coverage-report", StringComparison.Ordinal),
+            "ci.yml must collect and upload dotnet-coverage results using coverage.settings.xml.");
     }
 }

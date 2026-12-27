@@ -66,7 +66,7 @@ function updateReleaseBadge() {
         .replace('{exeSize}', latestExeSize || '—')
         .replace('{zipSize}', latestZipSize || '—');
     } else {
-      meta.textContent = dict.releaseMetaFallback || 'v1.0.0 · Windows 10/11 & Linux x64 · GPL-3.0';
+      meta.textContent = dict.releaseMetaFallback || 'v1.0.1 · Windows 10/11 & Linux x64 · GPL-3.0';
     }
   }
 }

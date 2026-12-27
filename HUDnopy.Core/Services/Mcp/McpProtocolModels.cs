@@ -18,7 +18,30 @@ namespace HUDnopy.Services.Mcp;
 /// </summary>
 public static class McpServerConstants
 {
-    public const string ProtocolVersion = "2025-03-26";
+    /// <summary>Latest MCP specification revision implemented by this server (returned when the client requests none or an unknown revision).</summary>
+    public const string ProtocolVersion = "2025-11-25";
+
+    /// <summary>Name of the HTTP header MCP clients send on every request after <c>initialize</c> (revision 2025-06-18+).</summary>
+    public const string ProtocolVersionHeader = "MCP-Protocol-Version";
+
+    /// <summary>
+    /// Revision assumed by the Streamable HTTP transport when a client omits <see cref="ProtocolVersionHeader"/>
+    /// (required by the 2025-06-18+ specification for backwards compatibility).
+    /// </summary>
+    public const string DefaultAssumedProtocolVersion = "2025-03-26";
+
+    /// <summary>
+    /// MCP revisions this server can speak. HUDnopy only exposes <c>tools</c> and <c>resources</c> over plain JSON
+    /// responses, which are wire-compatible across all of these revisions.
+    /// </summary>
+    public static readonly string[] SupportedProtocolVersions =
+    [
+        "2025-11-25",
+        "2025-06-18",
+        "2025-03-26",
+        "2024-11-05"
+    ];
+
     public const string ServerName = "hudnopy";
     public const int MaxRequestBytes = 64 * 1024;
 
@@ -27,6 +50,17 @@ public static class McpServerConstants
     public const int MethodNotFound = -32601;
     public const int InvalidParams = -32602;
     public const int InternalError = -32603;
+
+    /// <summary>Returns <see langword="true"/> when <paramref name="version"/> is one of <see cref="SupportedProtocolVersions"/>.</summary>
+    public static bool IsSupportedProtocolVersion(string? version) =>
+        !string.IsNullOrEmpty(version) && Array.IndexOf(SupportedProtocolVersions, version) >= 0;
+
+    /// <summary>
+    /// Negotiates the protocol revision for <c>initialize</c>: echoes the client's requested revision when supported,
+    /// otherwise answers with the latest revision this server implements (per the MCP lifecycle specification).
+    /// </summary>
+    public static string NegotiateProtocolVersion(string? requestedVersion) =>
+        IsSupportedProtocolVersion(requestedVersion) ? requestedVersion! : ProtocolVersion;
 }
 
 /// <summary>

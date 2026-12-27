@@ -6,14 +6,28 @@
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
     <Product>HUDnopy</Product>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Authors>AlonsoLP</Authors>
     <Copyright>Copyright (c) 2026 AlonsoLP</Copyright>
     <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
     <PackageProjectUrl>https://alonsolp.github.io/HUDnopy/</PackageProjectUrl>
     <RepositoryUrl>https://github.com/AlonsoLP/HUDnopy</RepositoryUrl>
+    <!-- Same strictness as CI (-warnaserror) for IDE and local builds. NuGet vulnerability advisories (NU1901-NU1904)
+         stay warnings so a third-party advisory can never block a restore or a hotfix release. -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
   </PropertyGroup>
+
+  <!-- Compile-time enforcement of AGENTS.md rules (RS0030). Tests are exempt; XAML temp projects (*_wpftmp) are matched by prefix. -->
+  <ItemGroup Condition="!$(MSBuildProjectName.StartsWith('HUDnopy.Tests'))">
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0" PrivateAssets="all" />
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)BannedSymbols.txt" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'HUDnopy.Core' Or '$(MSBuildProjectName)' == 'HUDnopy.Platform.Windows' Or '$(MSBuildProjectName)' == 'HUDnopy.Platform.Linux' Or '$(MSBuildProjectName)' == 'HUDnopy.Headless'">
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)BannedSymbols.NoUi.txt" />
+  </ItemGroup>
 
   <ItemGroup>
     <AssemblyMetadata Include="Authors" Value="$(Authors)" />

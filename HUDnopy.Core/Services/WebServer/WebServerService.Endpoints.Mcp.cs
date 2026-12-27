@@ -67,6 +67,21 @@ public partial class WebServerService
             if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } maxBody)
                 maxBody.MaxRequestBodySize = McpServerConstants.MaxRequestBytes + 1;
 
+            // MCP 2025-06-18+ Streamable HTTP: an invalid or unsupported MCP-Protocol-Version header MUST yield 400.
+            // A missing header is tolerated (the transport then assumes the 2025-03-26 revision).
+            string? requestedProtocolHeader = context.Request.Headers[McpServerConstants.ProtocolVersionHeader].ToString();
+            if (!string.IsNullOrWhiteSpace(requestedProtocolHeader) &&
+                !McpServerConstants.IsSupportedProtocolVersion(requestedProtocolHeader.Trim()))
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                await WriteJsonAsync(context, new
+                {
+                    error = "Unsupported MCP-Protocol-Version.",
+                    supported = McpServerConstants.SupportedProtocolVersions
+                }).ConfigureAwait(false);
+                return;
+            }
+
             if (context.Request.ContentLength is long contentLen && contentLen > McpServerConstants.MaxRequestBytes)
             {
                 context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;

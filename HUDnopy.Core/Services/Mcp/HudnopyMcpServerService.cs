@@ -124,7 +124,12 @@ public sealed class HudnopyMcpServerService
                 {
                     "initialize" => SuccessResult(requestId, new
                     {
-                        protocolVersion = McpServerConstants.ProtocolVersion,
+                        protocolVersion = McpServerConstants.NegotiateProtocolVersion(
+                            paramsEl.ValueKind == JsonValueKind.Object &&
+                            paramsEl.TryGetProperty("protocolVersion", out var requestedVersion) &&
+                            requestedVersion.ValueKind == JsonValueKind.String
+                                ? requestedVersion.GetString()
+                                : null),
                         capabilities = new
                         {
                             tools = new { listChanged = false },
