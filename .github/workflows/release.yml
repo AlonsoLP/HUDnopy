@@ -317,13 +317,13 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Download Windows release artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: release-windows-x64
           path: dist
 
       - name: Download Linux release artifact
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: release-linux-x64-headless
           path: dist
