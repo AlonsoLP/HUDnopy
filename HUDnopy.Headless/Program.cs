@@ -121,6 +121,12 @@ internal static class Program
                 Console.WriteLine($"LAN PIN:  {services.WebServer.SessionCode}");
             if (services.Configuration.Current.EnableMcpServer)
                 Console.WriteLine($"MCP:      https://127.0.0.1:{services.WebServer.CurrentPort}/mcp (loopback only)");
+            if (PlatformServices.InputInjector is LinuxInputInjector linuxInput)
+            {
+                Console.WriteLine($"Input:    {linuxInput.ActiveBackend}");
+                if (linuxInput.ActiveBackend == LinuxInputInjector.LinuxInputBackend.None)
+                    Console.WriteLine("Hint:     Grant write access to /dev/uinput (group 'input') or install ydotool/xdotool for key injection.");
+            }
             Console.WriteLine("Press Ctrl+C to stop.");
 
             try
@@ -141,6 +147,7 @@ internal static class Program
                 try { await services.WebServer.StopAsync().ConfigureAwait(false); } catch { }
                 try { services.Dispose(); } catch { }
             }
+            try { (PlatformServices.InputInjector as IDisposable)?.Dispose(); } catch { }
             sigtermReg?.Dispose();
             Console.CancelKeyPress -= onCancelKey;
             AppDomain.CurrentDomain.ProcessExit -= onProcessExit;

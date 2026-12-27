@@ -42,9 +42,11 @@ public sealed record WebNetworkInterfaceOption(string Id, string DisplayName, IP
 public partial class WebServerService : IDisposable
 {
     private static readonly JsonSerializerOptions CamelCaseJsonOptions = HttpClientHeaderDefaults.CamelCaseJsonOptions;
-    private static readonly object[] StaticEngineeringCatalog = EngineeringWishlistService.Catalog
-        .Select(static b => (object)new { b.Id, b.DisplayName })
-        .ToArray();
+    private static readonly PreSerializedJson StaticEngineeringCatalog = PreSerializedJson.From(
+        EngineeringWishlistService.Catalog
+            .Select(static b => new WebEngineeringCatalogItemDto { Id = b.Id, DisplayName = b.DisplayName })
+            .ToArray(),
+        WebSnapshotJsonContext.Default.WebEngineeringCatalogItemDtoArray);
     private readonly ConfigService _configService;
     private readonly EliteFileWatcherService _fileWatcher;
     private readonly BindingsService _bindingsService;
@@ -343,48 +345,54 @@ public partial class WebServerService : IDisposable
         PrecompressedAsset? ObsJs,
         FrozenDictionary<string, byte[]> PngIcons);
     private sealed record ManifestAssetCache(string AccentHex, PrecompressedAsset Asset);
-    private sealed record GalnetArticlesCache(IReadOnlyList<GalnetArticle>? Source, object[] Views);
+    private sealed record GalnetArticlesCache(IReadOnlyList<GalnetArticle>? Source, PreSerializedJson SerializedViews);
     private sealed record SpanshViewCache(SpanshSystemDataState? Source, string Language, SpanshSystemDisplay View);
     private sealed record CarrierViewCache(CarrierState? Source, string Language, CarrierDisplay View);
     private sealed record MarketFlagsCache(IReadOnlyList<MarketCommodityItem>? Source, string Language, string[] Flags);
     private sealed record ExplorationBodiesCache(IReadOnlyList<ExplorationBodyItem>? Source, string Language, ExplorationBodyView[] Views);
     private sealed record ProfileCache(IReadOnlyList<ProfileValueItem>? Source, string Language, ProfileValueView[] Views);
     private sealed record JournalEventsCache(IReadOnlyList<JournalEntryItem>? Source, string Language, JournalEntryView[] Views);
-    private sealed record SystemMapCache(IReadOnlyList<ExplorationBodyItem>? Source, string System, object? View);
-    private sealed record LoadoutLinksCache(string? LoadoutJson, object? Links);
-    private sealed record WishlistCache(IReadOnlyList<MaterialItem>? Mats, IReadOnlyList<BackpackItem>? Backpack, IReadOnlyList<BackpackItem>? Locker, string[] Blueprints, IReadOnlyList<WishlistMaterialRow> Rows);
+    private sealed record SystemMapCache(IReadOnlyList<ExplorationBodyItem>? Source, string System, PreSerializedJson? SerializedView);
+    private sealed record LoadoutLinksCache(string? LoadoutJson, PreSerializedJson? SerializedLinks);
+    private sealed record WishlistCache(IReadOnlyList<MaterialItem>? Mats, IReadOnlyList<BackpackItem>? Backpack, IReadOnlyList<BackpackItem>? Locker, string[] Blueprints, IReadOnlyList<WishlistMaterialRow> Rows, PreSerializedJson SerializedRows);
     private sealed record CargoStatesCache(IReadOnlyList<CargoItem>? Source, string Language, string[] States);
-    private sealed record MissionsViewCache(IReadOnlyList<MissionItem>? Source, string Language, long MinuteEpoch, object[] Views);
+    private sealed record MissionsViewCache(IReadOnlyList<MissionItem>? Source, string Language, long MinuteEpoch, WebMissionViewDto[] Views);
     private sealed record PassengersViewCache(IReadOnlyList<PassengerItem>? Source, string Language, string[] Expiries, string[] Types);
     private sealed record BackpackTypesCache(IReadOnlyList<BackpackItem>? Source, string Language, string[] Types);
     private sealed record SnapshotStatusesCache(MarketSnapshot? Market, OutfittingSnapshot? Outfitting, ShipyardSnapshot? Shipyard, ColonisationSnapshot? Colonisation, string Language, string MarketStatus, string OutfittingStatus, string ShipyardStatus, string ConstructionStatus, string ConstructionProgress);
-    private sealed record UnifiedFactionsCache(IReadOnlyList<SystemFactionItem>? Source, IReadOnlyList<EliteBgsFactionWatchItem>? Watchlist, string CurrentSystem, List<UnifiedFactionRow> Rows);
-    private sealed record UnifiedStationsCache(SpanshSystemSnapshot? Spansh, string CurrentSystem, string StationName, bool Docked, string AssignedType, string Economy, string BodyName, MarketSnapshot? Market, OutfittingSnapshot? Outfitting, ShipyardSnapshot? Shipyard, List<UnifiedStationRow> Rows);
-    private sealed record UnifiedOnFootCache(IReadOnlyList<BackpackItem>? Backpack, IReadOnlyList<BackpackItem>? Locker, IReadOnlyList<WishlistMaterialRow>? WishlistRows, List<UnifiedOnFootItem> Rows);
-    private sealed record UnifiedCarrierCache(IReadOnlyList<CarrierCargoItem>? Cargo, IReadOnlyList<CarrierMarketOrderItem>? Orders, List<UnifiedCarrierItem> Rows);
-    private sealed record ResolvedDeckCache(long Revision, bool UseCustom, bool HideUnassigned, string Language, int ActiveMask, int TabCount, List<ResolvedDeckTab> Tabs);
-    private sealed record BoxelViewCache(string System, bool HeliumRich, int RecentCount, object? View);
-    private sealed record BindingsProjectionCache(IReadOnlyList<GameBinding>? Source, long Revision, object[] Items);
+    private sealed record UnifiedFactionsCache(IReadOnlyList<SystemFactionItem>? Source, IReadOnlyList<EliteBgsFactionWatchItem>? Watchlist, string CurrentSystem, PreSerializedJson SerializedRows);
+    private sealed record UnifiedStationsCache(SpanshSystemSnapshot? Spansh, string CurrentSystem, string StationName, bool Docked, string DockedStationType, string DockedStationEconomy, string AssignedType, string Economy, string BodyName, MarketSnapshot? Market, OutfittingSnapshot? Outfitting, ShipyardSnapshot? Shipyard, PreSerializedJson SerializedRows);
+    private sealed record UnifiedOnFootCache(IReadOnlyList<BackpackItem>? Backpack, IReadOnlyList<BackpackItem>? Locker, IReadOnlyList<WishlistMaterialRow>? WishlistRows, PreSerializedJson SerializedRows);
+    private sealed record UnifiedCarrierCache(IReadOnlyList<CarrierCargoItem>? Cargo, IReadOnlyList<CarrierMarketOrderItem>? Orders, PreSerializedJson SerializedRows);
+    private sealed record RadioStationListsCache(CockpitRadioService? Radio, string Signature, PreSerializedJson SerializedStations, PreSerializedJson SerializedPresets);
+    private sealed record ActiveSpanshRouteCache(SpanshRouteWaypoint[] Source, PreSerializedJson Serialized);
+    private sealed record UnlockRoadmapCache(IReadOnlyList<MaterialItem>? Mats, IReadOnlyList<CargoItem>? Cargo, IReadOnlyList<BackpackItem>? Locker, IReadOnlyList<BackpackItem>? Backpack, IReadOnlyList<EngineerProgressItem>? Engineers, bool HasCredits500k, bool HasBounty100k, string Language, PreSerializedJson Serialized);
+    private sealed record SynthesisAdvisorCache(IReadOnlyList<MaterialItem>? Mats, bool IsLowDensityOrEdge, string Language, PreSerializedJson Serialized);
+    private sealed record StoredModulesAnalysisCache(IReadOnlyList<StoredModuleItem>? Modules, string System, string Station, bool Docked, string? CarrierCallsign, bool HideLocation, PreSerializedJson Serialized);
+    private sealed record PassengerAdvisorCache(IReadOnlyList<ShipModuleItem>? ShipModules, IReadOnlyList<PassengerItem>? Manifest, double[]? StarPos, IReadOnlyList<RouteWaypoint>? NavRoute, long MinuteEpoch, PreSerializedJson Serialized);
+    private sealed record ResolvedDeckCache(long Revision, bool UseCustom, bool HideUnassigned, string Language, int ActiveMask, int TabCount, List<ResolvedDeckTab> Tabs, PreSerializedJson SerializedTabs);
+    private sealed record BoxelViewCache(string System, bool HeliumRich, int RecentCount, WebBoxelViewDto? View);
+    private sealed record BindingsProjectionCache(IReadOnlyList<GameBinding>? Source, long Revision, PreSerializedJson SerializedItems);
     private sealed record VoiceMacrosCache(long Revision, int Count, VoiceMacroDefinition[] Macros);
     private sealed record BannerAlertIdsCache(long Revision, int Count, string[] Ids);
     private sealed record BlueprintsCache(long Revision, int Count, string[] Items);
     private sealed record SurfaceBookmarksCache(long Revision, int Count, SurfaceBookmarkItem[] Items);
     private sealed record LanguageBundleCache(
         string Language,
-        IReadOnlyDictionary<string, string> DeckTranslations,
-        IReadOnlyDictionary<string, string> SectionTranslations,
-        IReadOnlyDictionary<string, NavigationText> NavigationTranslations,
-        IReadOnlyDictionary<string, string> DashboardTranslations,
-        IReadOnlyDictionary<string, string> CoreAlertTranslations,
-        IReadOnlyDictionary<string, string> TableHeaders,
-        IReadOnlyDictionary<string, string> MaterialTranslations,
-        IReadOnlyDictionary<string, string> FlightTranslations,
-        IReadOnlyDictionary<string, string> OperationsTranslations,
-        IReadOnlyDictionary<string, string> ExplorationTranslations,
-        IReadOnlyDictionary<string, string> InputTranslations,
-        object LanguageSettings,
-        object DetailPopup,
-        object UiTranslations,
+        PreSerializedJson DeckTranslations,
+        PreSerializedJson SectionTranslations,
+        PreSerializedJson NavigationTranslations,
+        PreSerializedJson DashboardTranslations,
+        PreSerializedJson CoreAlertTranslations,
+        PreSerializedJson TableHeaders,
+        PreSerializedJson MaterialTranslations,
+        PreSerializedJson FlightTranslations,
+        PreSerializedJson OperationsTranslations,
+        PreSerializedJson ExplorationTranslations,
+        PreSerializedJson InputTranslations,
+        PreSerializedJson LanguageSettings,
+        PreSerializedJson DetailPopup,
+        PreSerializedJson UiTranslations,
         string ReadyStatusText,
         string DefaultProfileLabel);
 
@@ -464,6 +472,12 @@ public partial class WebServerService : IDisposable
     private UnifiedStationsCache? _cachedUnifiedStations;
     private UnifiedOnFootCache? _cachedUnifiedOnFoot;
     private UnifiedCarrierCache? _cachedUnifiedCarrier;
+    private RadioStationListsCache? _cachedRadioStationLists;
+    private ActiveSpanshRouteCache? _cachedActiveSpanshRoute;
+    private UnlockRoadmapCache? _cachedUnlockRoadmap;
+    private SynthesisAdvisorCache? _cachedSynthesisAdvisor;
+    private StoredModulesAnalysisCache? _cachedStoredModulesAnalysis;
+    private PassengerAdvisorCache? _cachedPassengerAdvisor;
     private ResolvedDeckCache? _cachedResolvedDeck;
     private LanguageBundleCache? _cachedLanguageBundle;
     private BoxelViewCache? _cachedBoxelView;

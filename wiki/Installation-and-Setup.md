@@ -30,7 +30,7 @@ mkdir -p hudnopy-headless && tar -xzf HUDnopy-v<Version>-linux-x64-headless.tar.
 ```
 - **Auto-Discovery:** `LinuxElitePathResolver` automatically detects *Elite Dangerous* Proton prefixes (**AppID `359320`**) across native Steam, Flatpak Steam/SteamOS, Snap/XDG paths, and secondary/microSD libraries listed in `libraryfolders.vdf`.
 - **CLI Flags:** `--port <1024-65535>`, `--journals <dir>`, `--binds <dir>`, `--config <file>`, `--lan` (enables PIN-protected LAN access mode `"code"`), `--mcp` (enables loopback local MCP server), `--help`, and `--version`.
-- **Input & Secrets:** Uses X11 (`xdotool`) or Wayland (`ydotool`) safely via `ArgumentList`, stores TLS trust via user NSS `certutil`, and encrypts secrets locally using `AES-256-GCM` (`enc:v1:`) with a `0600` XDG keystore.
+- **Input & Secrets:** Prefers direct kernel **`/dev/uinput`** injection (zero external tool, works on Wayland, X11, and SteamOS gamescope when the user belongs to group `input` with a udev rule), falling back cleanly to `ydotool` (Wayland) or `xdotool` (X11). Stores TLS trust via user NSS `certutil`, and encrypts secrets locally using `AES-256-GCM` (`enc:v1:`) with a `0600` XDG keystore.
 
 ### Option 3 — Build & Test from Source
 ```powershell
@@ -55,7 +55,7 @@ HUDnopy probes directory write access using a GUID-unique test file (`ConfigServ
 | --- | --- | --- |
 | `config.json` / `config.json.bak` | App settings, alerts, Deck tabs, themes & API settings | Atomic `.tmp` + `File.Move`; **third-party API keys & Discord Webhook URL encrypted at rest via Windows DPAPI** (`dpapi:<base64>`) or **Linux `AES-256-GCM`** (`enc:v1:<base64>`, `0600` `.keystore.key`), fail-closed on encryption error |
 | `frontier_capi.dat` | Frontier cAPI OAuth 2.0 + PKCE access/refresh tokens | **Windows DPAPI** / **Linux `AES-256-GCM`** encrypted binary (`0600` on non-Windows); plaintext byte buffers zeroed immediately after save/load |
-| `web-certificate.dat` | Self-signed RSA-2048 HTTPS certificate for Web HUD & PWA | Serialized creation under `CertCacheLock`, atomic `.tmp` write (`0600` on non-Windows), `UserKeySet` disposal cleanup |
+| `web-certificate.dat` | Self-signed ECDSA P-256 HTTPS certificate for Web HUD & PWA | Serialized creation under `CertCacheLock`, atomic `.tmp` write (`0600` on non-Windows), `UserKeySet` disposal cleanup |
 | `hudnopy-history.db` | Embedded SQLite WAL database for Tactical Encounters, Session Ledger (`5,000` archived sessions), Buckyball PBs, Combat Post-Mortem & Field Notes | Shared per-CMDR SQLite WAL storage (`CommanderHistoryDatabase`); automatic non-destructive migration from legacy `.json` files (`.json` → `.json.bak`, corrupt JSON left untouched) |
 | `spansh-cache.db` | Unified SQLite WAL L2 GZip system cache & **FTS5** offline factions index | Bounded LRU up to **`500` systems / `50 MiB`** (`SpanshSqliteCacheStore`) + tokenized FTS5 faction search with automatic migration from legacy `.json.gz` files |
 | `journal-index.db` | Incremental SQLite journal index for Expedition Analytics & Career Trophies | Keyed by `(source_key, file_length, last_write_ticks)` with atomic bitmask merging (`JournalIndexStore`) |

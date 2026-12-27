@@ -278,6 +278,16 @@ public partial class WebServerService
             context.RequestAborted);
     }
 
+    private static Task WriteJsonAsync<T>(HttpContext context, T payload, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo)
+    {
+        context.Response.ContentType = "application/json; charset=utf-8";
+        return JsonSerializer.SerializeAsync(
+            context.Response.Body,
+            payload,
+            typeInfo,
+            context.RequestAborted);
+    }
+
     private static async Task<(bool IsValid, JsonDocument? Document)> TryReadOptionalJsonBodyAsync(HttpContext context)
     {
         try

@@ -1906,6 +1906,205 @@ internal static partial class Program
                            !stopBody.Contains("Sol", StringComparison.OrdinalIgnoreCase),
                         $"POST /api/recorder/record/toggle (stop) must redact origin system in saved filename under HideLocation: {stopBody}");
                 }
+
+                // v1.1.0 B2: Strongly-typed WebFullStatePayload + WebSnapshotJsonContext byte-for-byte parity & benchmark
+                b8Web.Stack.Watcher.ApplyCapiEnrichment(s =>
+                {
+                    s.CurrentSystem = "Colonia";
+                    s.ShipType = "Anaconda";
+                    s.RecentEvents =
+                    [
+                        new JournalEntryItem
+                        {
+                            Timestamp = "2026-12-27T10:00:00Z",
+                            EventType = "FSDJump",
+                            SummaryKey = "jump",
+                            SummaryArguments = ["Colonia", 42, 123456789012L, 98.5, true, null]
+                        }
+                    ];
+                    s.ExplorationBodies =
+                    [
+                        new ExplorationBodyItem
+                        {
+                            BodyName = "Colonia 1",
+                            PlanetClass = "High metal content world",
+                            DistanceFromArrivalLs = 123.4,
+                            SurfaceGravity = 9.81,
+                            EstimatedCredits = 150000
+                        }
+                    ];
+                    s.ActiveMissions =
+                    [
+                        new MissionItem { Id = "1", Name = "Data Delivery", Expiry = DateTimeOffset.UtcNow.AddHours(12) }
+                    ];
+                });
+                b8Web.Stack.Config.Current.StreamerPrivacyEnabled = false;
+                b8Web.Stack.Alerts.NotifyPluginAlert("B2 Parity", "Test alert message");
+                AppDiagnosticsLogger.Warn("B2Test", "Parity diagnostic issue");
+
+                var typedPayload = b8Web.Server.BuildFullPayload();
+                byte[] sourceGenBytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+                    typedPayload,
+                    WebSnapshotJsonContext.Default.WebFullStatePayload);
+                byte[] reflectionBytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes<object>(typedPayload);
+                Assert(sourceGenBytes.AsSpan().SequenceEqual(reflectionBytes),
+                    $"WebSnapshotJsonContext output must match reflection byte-for-byte (sg={sourceGenBytes.Length} vs refl={reflectionBytes.Length}).");
+
+                // Also verify camelCase HardwareTelemetrySnapshot parity on CoreJsonContext
+                var hwDto = HardwareTelemetrySnapshotBuilder.Build(b8Web.Stack.Watcher.State, b8Web.Stack.Config.Current);
+                byte[] hwSourceGen = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+                    hwDto,
+                    CoreJsonContext.Default.HardwareTelemetrySnapshot);
+                byte[] hwReflection = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+                    hwDto,
+                    HttpClientHeaderDefaults.CamelCaseJsonOptions);
+                Assert(hwSourceGen.AsSpan().SequenceEqual(hwReflection),
+                    $"CoreJsonContext.HardwareTelemetrySnapshot output must match reflection CamelCaseJsonOptions byte-for-byte.");
+
+                // Source-contract check: WebServer hot paths must use source-gen contexts (no untyped BuildFullPayload reflection).
+                string snapshotSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "WebServer", "WebServerService.Snapshot.cs");
+                string endpointsSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "WebServer", "WebServerService.Endpoints.cs");
+                string tacticalEndpointsSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "WebServer", "WebServerService.Endpoints.Tactical.cs");
+                Assert(snapshotSrc.Contains("WebSnapshotJsonContext.Default.WebFullStatePayload", StringComparison.Ordinal) &&
+                       snapshotSrc.Contains("CoreJsonContext.Default.HardwareTelemetrySnapshot", StringComparison.Ordinal) &&
+                       snapshotSrc.Contains("PreSerializedJson.From(", StringComparison.Ordinal) &&
+                       endpointsSrc.Contains("WebSnapshotJsonContext.Default.WebFullStatePayload", StringComparison.Ordinal) &&
+                       tacticalEndpointsSrc.Contains("CoreJsonContext.Default.HardwareTelemetrySnapshot", StringComparison.Ordinal) &&
+                       !snapshotSrc.Contains("JsonSerializer.Serialize(writer, BuildFullPayload())", StringComparison.Ordinal) &&
+                       !snapshotSrc.Contains("JsonSerializer.SerializeToUtf8Bytes(BuildFullPayload())", StringComparison.Ordinal),
+                    "WebServer hot paths must serialize WebFullStatePayload and HardwareTelemetrySnapshot through source-gen contexts.");
+
+                // Structural checks on PreSerializedJson sections and SummaryArguments primitive boxing.
+                using (var fullDoc = System.Text.Json.JsonDocument.Parse(sourceGenBytes))
+                {
+                    var root = fullDoc.RootElement;
+                    Assert(root.GetProperty("deckTabs").ValueKind == System.Text.Json.JsonValueKind.Array &&
+                           root.GetProperty("deckTabs").GetArrayLength() > 0,
+                        "Pre-serialized deckTabs must emit a non-empty JSON array.");
+                    Assert(root.GetProperty("flightTranslations").ValueKind == System.Text.Json.JsonValueKind.Object &&
+                           root.GetProperty("flightTranslations").EnumerateObject().Any(),
+                        "Pre-serialized flightTranslations must emit a non-empty JSON object.");
+                    Assert(root.GetProperty("operationsTranslations").ValueKind == System.Text.Json.JsonValueKind.Object &&
+                           root.GetProperty("operationsTranslations").EnumerateObject().Any(),
+                        "Pre-serialized operationsTranslations must emit a non-empty JSON object.");
+                    Assert(root.GetProperty("engineeringCatalog").ValueKind == System.Text.Json.JsonValueKind.Array &&
+                           root.GetProperty("engineeringCatalog").GetArrayLength() > 0 &&
+                           root.GetProperty("engineeringCatalog")[0].TryGetProperty("Id", out _),
+                        "Pre-serialized engineeringCatalog must emit PascalCase items.");
+                    Assert(root.GetProperty("bindings").ValueKind == System.Text.Json.JsonValueKind.Array,
+                        "Pre-serialized bindings must emit a JSON array.");
+                    Assert(root.GetProperty("galnetArticles").ValueKind == System.Text.Json.JsonValueKind.Array,
+                        "Pre-serialized galnetArticles must emit a JSON array.");
+                    Assert(root.GetProperty("systemMap").ValueKind == System.Text.Json.JsonValueKind.Object &&
+                           root.GetProperty("systemMap").TryGetProperty("nodes", out var mapNodes) &&
+                           mapNodes.ValueKind == System.Text.Json.JsonValueKind.Array,
+                        "Pre-serialized systemMap must emit a JSON object with camelCase nodes.");
+                    Assert(root.GetProperty("loadoutLinks").ValueKind == System.Text.Json.JsonValueKind.Object &&
+                           root.GetProperty("loadoutLinks").TryGetProperty("edsyUrl", out _) &&
+                           root.GetProperty("loadoutLinks").TryGetProperty("coriolisUrl", out _),
+                        "Pre-serialized loadoutLinks must emit a JSON object with edsyUrl and coriolisUrl when loadout JSON is present.");
+                    foreach (string arrKey in new[] { "unifiedFactions", "unifiedStations", "unifiedOnFoot", "unifiedCarrierInventory", "activeSpanshRoute", "engineeringWishlist" })
+                    {
+                        Assert(root.GetProperty(arrKey).ValueKind == System.Text.Json.JsonValueKind.Array,
+                            $"Pre-serialized '{arrKey}' must emit a JSON array.");
+                    }
+                    foreach (string objKey in new[] { "unlockRoadmap", "synthesisAdvisor", "storedModulesAnalysis", "passengerAdvisor" })
+                    {
+                        Assert(root.GetProperty(objKey).ValueKind == System.Text.Json.JsonValueKind.Object,
+                            $"Pre-serialized '{objKey}' must emit a JSON object.");
+                    }
+                    var argsElem = root.GetProperty("state").GetProperty("RecentEvents")[0].GetProperty("SummaryArguments");
+                    Assert(argsElem.ValueKind == System.Text.Json.JsonValueKind.Array &&
+                           argsElem.GetArrayLength() == 6 &&
+                           argsElem[0].GetString() == "Colonia" &&
+                           argsElem[1].GetInt32() == 42 &&
+                           argsElem[2].GetInt64() == 123456789012L &&
+                           argsElem[4].GetBoolean() &&
+                           argsElem[5].ValueKind == System.Text.Json.JsonValueKind.Null,
+                        "RecentEvents[0].SummaryArguments primitive boxing round-trip must preserve exact values.");
+                }
+
+                // B2 cache-invalidation regressions: StarPos (SynthesisAdvisor), DockedStationType/Economy (UnifiedStations), Docked (StoredModules)
+                b8Web.Stack.Watcher.ApplyCapiEnrichment(s =>
+                {
+                    s.MaterialsInventory =
+                    [
+                        new MaterialItem { Name = "carbon", DisplayName = "Carbon", Count = 10, Category = "Raw" },
+                        new MaterialItem { Name = "vanadium", DisplayName = "Vanadium", Count = 10, Category = "Raw" },
+                        new MaterialItem { Name = "germanium", DisplayName = "Germanium", Count = 10, Category = "Raw" }
+                    ];
+                    s.StarPos = [0.0, 0.0, 0.0];
+                    s.RawFlags |= (uint)EliteStatusFlags.Docked;
+                    s.StationName = "Jameson Memorial";
+                    s.DockedStationType = "";
+                    s.DockedStationEconomy = "";
+                    s.StoredModules = [new StoredModuleItem { Name = "int_powerplant_size5_class5", DisplayName = "5A Power Plant", StarSystem = "Colonia", StationName = "Jameson Memorial" }];
+                });
+                byte[] invBeforeBytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+                    b8Web.Server.BuildFullPayload(), WebSnapshotJsonContext.Default.WebFullStatePayload);
+                using (var d1 = System.Text.Json.JsonDocument.Parse(invBeforeBytes))
+                {
+                    Assert(!d1.RootElement.GetProperty("synthesisAdvisor").GetProperty("LowJumponiumEdgeWarning").GetBoolean(),
+                        "Bubble StarPos with basic FSD injection must not trigger rim LowJumponiumEdgeWarning.");
+                }
+                b8Web.Stack.Watcher.ApplyCapiEnrichment(s =>
+                {
+                    s.StarPos = [0.0, 2000.0, 0.0];
+                    s.DockedStationType = "Orbis";
+                    s.DockedStationEconomy = "High Tech";
+                    s.RawFlags &= ~(uint)EliteStatusFlags.Docked;
+                });
+                byte[] invAfterBytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+                    b8Web.Server.BuildFullPayload(), WebSnapshotJsonContext.Default.WebFullStatePayload);
+                using (var d2 = System.Text.Json.JsonDocument.Parse(invAfterBytes))
+                {
+                    Assert(d2.RootElement.GetProperty("synthesisAdvisor").GetProperty("LowJumponiumEdgeWarning").GetBoolean(),
+                        "SynthesisAdvisor cache must invalidate when StarPos enters low-density rim.");
+                    string stationsRaw = d2.RootElement.GetProperty("unifiedStations").GetRawText();
+                    Assert(stationsRaw.Contains("Orbis", StringComparison.Ordinal) &&
+                           stationsRaw.Contains("High Tech", StringComparison.Ordinal),
+                        $"UnifiedStations cache must invalidate on DockedStationType/Economy changes: {stationsRaw}");
+                }
+
+                // v1.1.0: GET /api/trade/rares/nearby unredacted proximity + Streamer Privacy anti-trilateration redaction
+                b8Web.Stack.Watcher.ApplyCapiEnrichment(s =>
+                {
+                    s.CurrentSystem = "Lave";
+                    s.StarPos = [75.75, 48.75, 70.75];
+                });
+                b8Web.Stack.Config.Current.StreamerPrivacyEnabled = false;
+                string nearbyJson = await b8Web.Http.GetStringAsync($"{b8Web.BaseUrl}/api/trade/rares/nearby?maxLy=50&largePad=1&maxLs=5000");
+                using (var nrDoc = JsonDocument.Parse(nearbyJson))
+                {
+                    var nrRoot = nrDoc.RootElement;
+                    Assert(nrRoot.GetProperty("success").GetBoolean() &&
+                           !nrRoot.GetProperty("redacted").GetBoolean() &&
+                           nrRoot.GetProperty("usingLivePosition").GetBoolean() &&
+                           nrRoot.GetProperty("referenceSystem").GetString() == "Lave" &&
+                           nrRoot.GetProperty("items")[0].GetProperty("commodityName").GetString() == "Lavian Brandy",
+                        $"GET /api/trade/rares/nearby must rank Lavian Brandy first from Lave: {nearbyJson}");
+                }
+                b8Web.Stack.Config.Current.StreamerPrivacyEnabled = true;
+                b8Web.Stack.Config.Current.StreamerPrivacyScope = "global";
+                b8Web.Stack.Config.Current.StreamerPrivacyHideLocation = true;
+                string nearbyRedactedJson = await b8Web.Http.GetStringAsync($"{b8Web.BaseUrl}/api/trade/rares/nearby?maxLy=50");
+                using (var nrRedactedDoc = JsonDocument.Parse(nearbyRedactedJson))
+                {
+                    var nrRedactedRoot = nrRedactedDoc.RootElement;
+                    Assert(nrRedactedRoot.GetProperty("redacted").GetBoolean() &&
+                           nrRedactedRoot.GetProperty("items").GetArrayLength() == 0 &&
+                           nrRedactedRoot.GetProperty("referenceSystem").GetString() == StreamerPrivacyService.RedactedTag,
+                        $"GET /api/trade/rares/nearby must redact distances/items under HideLocation: {nearbyRedactedJson}");
+                }
+                b8Web.Stack.Config.Current.StreamerPrivacyEnabled = false;
+
+                // Negative maxLy/maxLs must keep safe defaults (not clamp to 0 = unlimited).
+                string negParamsJson = await b8Web.Http.GetStringAsync($"{b8Web.BaseUrl}/api/trade/rares/nearby?maxLy=-10&maxLs=-5&q=Hutton");
+                using (var negDoc = JsonDocument.Parse(negParamsJson))
+                {
+                    Assert(negDoc.RootElement.GetProperty("items").GetArrayLength() == 0,
+                        $"Negative maxLy/maxLs must NOT expand search to unlimited (got: {negParamsJson}).");
+                }
             }
             finally
             {

@@ -398,7 +398,7 @@ public partial class WebServerService
             app.MapGet("/api/state", async context =>
             {
                 var payload = BuildFullPayload();
-                await WriteJsonAsync(context, payload);
+                await WriteJsonAsync(context, payload, WebSnapshotJsonContext.Default.WebFullStatePayload);
             });
 
             app.MapPost("/api/command/{actionId}", async (HttpContext context, string actionId) =>

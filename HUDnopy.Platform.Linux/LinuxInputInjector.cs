@@ -4,8 +4,8 @@
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
-// Description: Linux X11 (xdotool) and Wayland (ydotool) input injector using
-//              ArgumentList execution (zero shell interpolation).
+// Description: Linux input injector supporting direct /dev/uinput (primary),
+//              Wayland (ydotool), and X11 (xdotool) with safe ArgumentList calls.
 // -----------------------------------------------------------------------------
 
 using System;
@@ -14,6 +14,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,19 +23,26 @@ using HUDnopy.Abstractions;
 namespace HUDnopy.Platform.Linux;
 
 /// <summary>
-/// Injects keyboard shortcuts and sanitized Unicode chat text into Elite Dangerous on Linux/SteamOS
-/// using <c>ydotool</c> (Wayland) or <c>xdotool</c> (X11) with safe argument lists (no shell strings).
+/// Injects keyboard shortcuts and sanitized text into Elite Dangerous on Linux/SteamOS.
+/// Prefers direct kernel <c>/dev/uinput</c> (zero external tool, zero per-key process spawn,
+/// works on Wayland, X11, and gamescope) and falls back cleanly to <c>ydotool</c> or <c>xdotool</c>
+/// with safe argument lists (no shell strings).
 /// </summary>
-public sealed class LinuxInputInjector : IInputInjector
+public sealed class LinuxInputInjector : IInputInjector, IDisposable
 {
     public const int MaxTextLength = 256;
+
+    private const int KeyCodeLeftShift = 42;
+    private const int DefaultAttachSettleDelayMs = 150;
+    private const int DefaultInterKeyDelayMs = 12;
 
     /// <summary>Backend selected for Linux input injection.</summary>
     public enum LinuxInputBackend
     {
         None = 0,
         Xdotool = 1,
-        Ydotool = 2
+        Ydotool = 2,
+        Uinput = 3
     }
 
     private static readonly FrozenDictionary<string, string> X11SpecialKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -135,19 +143,50 @@ public sealed class LinuxInputInjector : IInputInjector
         ["F21"] = 191, ["F22"] = 192, ["F23"] = 193, ["F24"] = 194
     }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
-    private readonly LinuxInputBackend _backend;
-    private readonly Func<string, IReadOnlyList<string>, CancellationToken, Task<bool>> _processRunner;
+    // US-ANSI printable ASCII (0x20..0x7E) -> (evdev keycode, LeftShift required).
+    private static readonly FrozenDictionary<char, (int KeyCode, bool NeedsShift)> AsciiEvdevMap = BuildAsciiEvdevMap();
 
-    /// <summary>Gets the active backend detected for this Linux session.</summary>
-    public LinuxInputBackend ActiveBackend => _backend;
+    private static readonly int[] SupportedEvdevCodes = LinuxEvdevCodes.Values
+        .Concat(AsciiEvdevMap.Values.Select(static v => v.KeyCode))
+        .Append(KeyCodeLeftShift)
+        .Distinct()
+        .Order()
+        .ToArray();
+
+    private readonly SemaphoreSlim _uinputLock = new(1, 1);
+    private readonly Func<IUinputDevice?> _uinputFactory;
+    private readonly Func<string, IReadOnlyList<string>, CancellationToken, Task<bool>> _processRunner;
+    private readonly LinuxInputBackend _fallbackBackend;
+    private readonly bool _hasX11TextFallback;
+    private readonly int _attachSettleDelayMs;
+    private readonly int _interKeyDelayMs;
+
+    private int _backend;
+    private IUinputDevice? _uinputDevice;
+    private int _disposed;
+
+    /// <summary>Gets the active backend detected (or fallen back to) for this Linux session.</summary>
+    public LinuxInputBackend ActiveBackend => (LinuxInputBackend)Volatile.Read(ref _backend);
 
     /// <inheritdoc />
-    public bool IsSupported => _backend != LinuxInputBackend.None;
+    public bool IsSupported => Volatile.Read(ref _disposed) == 0 && ActiveBackend != LinuxInputBackend.None;
 
-    /// <summary>Creates a production Linux injector that auto-detects Wayland/X11 tooling.</summary>
+    /// <summary>Creates a production Linux injector preferring <c>/dev/uinput</c> over <c>ydotool</c>/<c>xdotool</c>.</summary>
     public LinuxInputInjector()
-        : this(DetectBackend(), DefaultRunProcessAsync)
     {
+        bool hasX11 = OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DISPLAY"));
+        LinuxInputBackend toolFallback = DetectToolBackend(hasX11, out bool hasXdotool);
+        LinuxInputBackend primary = LinuxUinputDevice.FindWritableDevicePath() is not null
+            ? LinuxInputBackend.Uinput
+            : toolFallback;
+
+        _backend = (int)primary;
+        _fallbackBackend = primary == LinuxInputBackend.Uinput ? toolFallback : LinuxInputBackend.None;
+        _hasX11TextFallback = hasX11 && hasXdotool;
+        _uinputFactory = static () => LinuxUinputDevice.TryCreate(SupportedEvdevCodes);
+        _processRunner = DefaultRunProcessAsync;
+        _attachSettleDelayMs = DefaultAttachSettleDelayMs;
+        _interKeyDelayMs = DefaultInterKeyDelayMs;
     }
 
     /// <summary>Creates an injector with an explicit backend and process runner (for deterministic unit testing).</summary>
@@ -155,8 +194,50 @@ public sealed class LinuxInputInjector : IInputInjector
         LinuxInputBackend backend,
         Func<string, IReadOnlyList<string>, CancellationToken, Task<bool>> processRunner)
     {
-        _backend = backend;
+        _backend = (int)backend;
+        _fallbackBackend = LinuxInputBackend.None;
+        _hasX11TextFallback = false;
+        _uinputFactory = static () => null;
         _processRunner = processRunner ?? throw new ArgumentNullException(nameof(processRunner));
+        _attachSettleDelayMs = 0;
+        _interKeyDelayMs = 0;
+    }
+
+    /// <summary>Creates an injector with an injectable <c>uinput</c> factory (for deterministic unit testing).</summary>
+    internal LinuxInputInjector(
+        LinuxInputBackend backend,
+        Func<IUinputDevice?> uinputFactory,
+        Func<string, IReadOnlyList<string>, CancellationToken, Task<bool>>? processRunner = null,
+        LinuxInputBackend fallbackBackend = LinuxInputBackend.None,
+        bool hasX11TextFallback = false,
+        int attachSettleDelayMs = 0,
+        int interKeyDelayMs = 0)
+    {
+        _backend = (int)backend;
+        _fallbackBackend = fallbackBackend;
+        _hasX11TextFallback = hasX11TextFallback;
+        _uinputFactory = uinputFactory ?? throw new ArgumentNullException(nameof(uinputFactory));
+        _processRunner = processRunner ?? DefaultRunProcessAsync;
+        _attachSettleDelayMs = Math.Max(0, attachSettleDelayMs);
+        _interKeyDelayMs = Math.Max(0, interKeyDelayMs);
+    }
+
+    /// <summary>Returns the deduplicated sorted set of evdev keycodes declared on the virtual <c>uinput</c> keyboard.</summary>
+    public static IReadOnlyCollection<int> GetAllSupportedEvdevCodes() => SupportedEvdevCodes;
+
+    /// <summary>Maps a printable US-ANSI ASCII character (<c>0x20..0x7E</c>) to its evdev keycode and Shift state.</summary>
+    public static bool TryMapAsciiToEvdev(char ch, out int keyCode, out bool needsShift)
+    {
+        if (AsciiEvdevMap.TryGetValue(ch, out var mapping))
+        {
+            keyCode = mapping.KeyCode;
+            needsShift = mapping.NeedsShift;
+            return true;
+        }
+
+        keyCode = 0;
+        needsShift = false;
+        return false;
     }
 
     /// <inheritdoc />
@@ -203,6 +284,7 @@ public sealed class LinuxInputInjector : IInputInjector
 
     private static bool HasLinuxEliteProcessByCmdline()
     {
+        byte[] buf = new byte[4096];
         try
         {
             foreach (string dir in Directory.EnumerateDirectories("/proc"))
@@ -217,7 +299,6 @@ public sealed class LinuxInputInjector : IInputInjector
                     if (!File.Exists(cmdlinePath))
                         continue;
                     using var fs = new FileStream(cmdlinePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                    byte[] buf = new byte[512];
                     int read = fs.Read(buf, 0, buf.Length);
                     if (read <= 0)
                         continue;
@@ -253,7 +334,121 @@ public sealed class LinuxInputInjector : IInputInjector
         if (tokens.Length == 0)
             return false;
 
-        if (_backend == LinuxInputBackend.Xdotool)
+        LinuxInputBackend backend = ActiveBackend;
+        if (backend == LinuxInputBackend.Uinput)
+        {
+            var codes = new List<int>(tokens.Length);
+            foreach (string token in tokens)
+            {
+                if (!TryMapEvdevCode(token, out int code))
+                    return false;
+                if (!codes.Contains(code))
+                    codes.Add(code);
+            }
+
+            var (uinputHandled, uinputOk, fallback) = await SendUinputKeyComboAsync(codes, clampedHoldMs, ct).ConfigureAwait(false);
+            if (uinputHandled)
+                return uinputOk;
+
+            if (fallback == LinuxInputBackend.None)
+                return false;
+
+            backend = fallback;
+        }
+
+        return await SendToolKeyComboAsync(backend, tokens, clampedHoldMs, ct).ConfigureAwait(false);
+    }
+
+    private async Task<(bool Handled, bool Success, LinuxInputBackend Fallback)> SendUinputKeyComboAsync(
+        List<int> codes,
+        int clampedHoldMs,
+        CancellationToken ct)
+    {
+        bool lockTaken = false;
+        try
+        {
+            await _uinputLock.WaitAsync(ct).ConfigureAwait(false);
+            lockTaken = true;
+            if (Volatile.Read(ref _disposed) != 0)
+                return (true, false, LinuxInputBackend.None);
+
+            var (device, fallback) = await EnsureUinputDeviceLockedAsync(ct).ConfigureAwait(false);
+            if (device is null)
+                return (fallback == LinuxInputBackend.None, false, fallback);
+
+            var pressedCodes = new List<int>(codes.Count);
+            bool allEmitted = true;
+            try
+            {
+                for (int i = 0; i < codes.Count; i++)
+                {
+                    int code = codes[i];
+                    if (!device.EmitKey(code, pressed: true))
+                    {
+                        allEmitted = false;
+                        break;
+                    }
+                    // Track immediately after EmitKey(down) so a subsequent EmitSyn failure still releases it in finally.
+                    pressedCodes.Add(code);
+                    if (!device.EmitSyn())
+                    {
+                        allEmitted = false;
+                        break;
+                    }
+
+                    if (_interKeyDelayMs > 0 && i < codes.Count - 1)
+                        await Task.Delay(_interKeyDelayMs, ct).ConfigureAwait(false);
+                }
+
+                if (allEmitted)
+                    await Task.Delay(clampedHoldMs, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                allEmitted = false;
+            }
+            finally
+            {
+                // Release every pressed key in reverse order WITHOUT passing ct so cancellation never leaves a key stuck down.
+                for (int i = pressedCodes.Count - 1; i >= 0; i--)
+                {
+                    int code = pressedCodes[i];
+                    if (!device.EmitKey(code, pressed: false) || !device.EmitSyn())
+                    {
+                        allEmitted = false;
+                        if (!device.IsOpen)
+                            break;
+                    }
+                }
+            }
+
+            if (!device.IsOpen)
+                DiscardUinputDeviceLocked();
+
+            return (true, allEmitted, LinuxInputBackend.None);
+        }
+        catch (OperationCanceledException)
+        {
+            return (true, false, LinuxInputBackend.None);
+        }
+        catch (ObjectDisposedException)
+        {
+            return (true, false, LinuxInputBackend.None);
+        }
+        finally
+        {
+            if (lockTaken)
+                ReleaseUinputLockSafely();
+        }
+    }
+
+    private async Task<bool> SendToolKeyComboAsync(
+        LinuxInputBackend backend,
+        string[] tokens,
+        int clampedHoldMs,
+        CancellationToken ct)
+    {
+        if (backend == LinuxInputBackend.Xdotool)
         {
             var xKeys = new List<string>(tokens.Length);
             foreach (string token in tokens)
@@ -268,14 +463,15 @@ public sealed class LinuxInputInjector : IInputInjector
             return await _processRunner("xdotool", args, ct).ConfigureAwait(false);
         }
 
-        if (_backend == LinuxInputBackend.Ydotool)
+        if (backend == LinuxInputBackend.Ydotool)
         {
             var codes = new List<int>(tokens.Length);
             foreach (string token in tokens)
             {
                 if (!TryMapEvdevCode(token, out int code))
                     return false;
-                codes.Add(code);
+                if (!codes.Contains(code))
+                    codes.Add(code);
             }
 
             var args = new List<string>(codes.Count * 2 + 3)
@@ -305,7 +501,42 @@ public sealed class LinuxInputInjector : IInputInjector
         if (clean.Length == 0)
             return false;
 
-        return _backend switch
+        LinuxInputBackend backend = ActiveBackend;
+        if (backend == LinuxInputBackend.Uinput)
+        {
+            var mapped = new List<(int KeyCode, bool NeedsShift)>(clean.Length);
+            bool allAscii = true;
+            foreach (char ch in clean)
+            {
+                if (TryMapAsciiToEvdev(ch, out int keyCode, out bool needsShift))
+                {
+                    mapped.Add((keyCode, needsShift));
+                }
+                else
+                {
+                    allAscii = false;
+                    break;
+                }
+            }
+
+            if (!allAscii)
+            {
+                if (_hasX11TextFallback)
+                    return await _processRunner("xdotool", ["type", "--clearmodifiers", "--delay", "12", "--", clean], ct).ConfigureAwait(false);
+                return false;
+            }
+
+            var (handled, ok, fallback) = await SendUinputTextAsync(mapped, ct).ConfigureAwait(false);
+            if (handled)
+                return ok;
+
+            if (fallback == LinuxInputBackend.None)
+                return false;
+
+            backend = fallback;
+        }
+
+        return backend switch
         {
             LinuxInputBackend.Xdotool => await _processRunner("xdotool", ["type", "--clearmodifiers", "--delay", "12", "--", clean], ct).ConfigureAwait(false),
             LinuxInputBackend.Ydotool => await _processRunner("ydotool", ["type", "--", clean], ct).ConfigureAwait(false),
@@ -313,7 +544,211 @@ public sealed class LinuxInputInjector : IInputInjector
         };
     }
 
-    /// <summary>Strips control characters and caps length before dispatching text to external input tools.</summary>
+    private async Task<(bool Handled, bool Success, LinuxInputBackend Fallback)> SendUinputTextAsync(
+        List<(int KeyCode, bool NeedsShift)> mapped,
+        CancellationToken ct)
+    {
+        bool lockTaken = false;
+        try
+        {
+            await _uinputLock.WaitAsync(ct).ConfigureAwait(false);
+            lockTaken = true;
+            if (Volatile.Read(ref _disposed) != 0)
+                return (true, false, LinuxInputBackend.None);
+
+            var (device, fallback) = await EnsureUinputDeviceLockedAsync(ct).ConfigureAwait(false);
+            if (device is null)
+                return (fallback == LinuxInputBackend.None, false, fallback);
+
+            bool shiftHeld = false;
+            int? heldKey = null;
+            bool allEmitted = true;
+            try
+            {
+                for (int i = 0; i < mapped.Count; i++)
+                {
+                    if (Volatile.Read(ref _disposed) != 0)
+                    {
+                        allEmitted = false;
+                        break;
+                    }
+                    ct.ThrowIfCancellationRequested();
+
+                    var (keyCode, needsShift) = mapped[i];
+
+                    if (needsShift != shiftHeld)
+                    {
+                        if (!device.EmitKey(KeyCodeLeftShift, pressed: needsShift))
+                        {
+                            allEmitted = false;
+                            break;
+                        }
+                        // On press, track immediately after EmitKey so a failed EmitSyn still releases LeftShift in finally.
+                        if (needsShift)
+                            shiftHeld = true;
+                        if (!device.EmitSyn())
+                        {
+                            allEmitted = false;
+                            break;
+                        }
+                        // On release, clear only after EmitSyn succeeds so a failed sync triggers a retry in finally.
+                        if (!needsShift)
+                            shiftHeld = false;
+                        if (_interKeyDelayMs > 0)
+                            await Task.Delay(_interKeyDelayMs, ct).ConfigureAwait(false);
+                    }
+
+                    if (!device.EmitKey(keyCode, pressed: true))
+                    {
+                        allEmitted = false;
+                        break;
+                    }
+                    heldKey = keyCode;
+                    if (!device.EmitSyn())
+                    {
+                        allEmitted = false;
+                        break;
+                    }
+
+                    if (_interKeyDelayMs > 0)
+                        await Task.Delay(_interKeyDelayMs, ct).ConfigureAwait(false);
+
+                    if (!device.EmitKey(keyCode, pressed: false))
+                    {
+                        allEmitted = false;
+                        break;
+                    }
+                    if (!device.EmitSyn())
+                    {
+                        allEmitted = false;
+                        break;
+                    }
+                    heldKey = null;
+
+                    if (i + 1 < mapped.Count && _interKeyDelayMs > 0)
+                        await Task.Delay(_interKeyDelayMs, ct).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                allEmitted = false;
+            }
+            finally
+            {
+                // Release any active character key and LeftShift unconditionally (no ct).
+                if (heldKey.HasValue)
+                {
+                    if (!device.EmitKey(heldKey.Value, pressed: false) || !device.EmitSyn())
+                        allEmitted = false;
+                }
+                if (shiftHeld && device.IsOpen)
+                {
+                    if (!device.EmitKey(KeyCodeLeftShift, pressed: false) || !device.EmitSyn())
+                        allEmitted = false;
+                }
+            }
+
+            if (!device.IsOpen)
+                DiscardUinputDeviceLocked();
+
+            return (true, allEmitted, LinuxInputBackend.None);
+        }
+        catch (OperationCanceledException)
+        {
+            return (true, false, LinuxInputBackend.None);
+        }
+        catch (ObjectDisposedException)
+        {
+            return (true, false, LinuxInputBackend.None);
+        }
+        finally
+        {
+            if (lockTaken)
+                ReleaseUinputLockSafely();
+        }
+    }
+
+    private async Task<(IUinputDevice? Device, LinuxInputBackend Fallback)> EnsureUinputDeviceLockedAsync(CancellationToken ct)
+    {
+        LinuxInputBackend current = ActiveBackend;
+        if (current != LinuxInputBackend.Uinput)
+            return (null, current);
+
+        if (_uinputDevice is { IsOpen: true } existing)
+            return (existing, LinuxInputBackend.None);
+
+        DiscardUinputDeviceLocked();
+
+        IUinputDevice? created = _uinputFactory();
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            try { created?.Dispose(); } catch { }
+            return (null, LinuxInputBackend.None);
+        }
+
+        if (created is null || !created.IsOpen)
+        {
+            try { created?.Dispose(); } catch { }
+            if (_fallbackBackend != LinuxInputBackend.None)
+            {
+                // Switch away permanently so subsequent calls don't repeatedly probe a failing uinput device.
+                Volatile.Write(ref _backend, (int)_fallbackBackend);
+                return (null, _fallbackBackend);
+            }
+            return (null, LinuxInputBackend.None);
+        }
+
+        _uinputDevice = created;
+        if (_attachSettleDelayMs > 0)
+            await Task.Delay(_attachSettleDelayMs, ct).ConfigureAwait(false);
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            DiscardUinputDeviceLocked();
+            return (null, LinuxInputBackend.None);
+        }
+
+        return (created, LinuxInputBackend.None);
+    }
+
+    private void DiscardUinputDeviceLocked()
+    {
+        IUinputDevice? old = Interlocked.Exchange(ref _uinputDevice, null);
+        if (old is not null)
+        {
+            try { old.Dispose(); } catch { }
+        }
+    }
+
+    private void ReleaseUinputLockSafely()
+    {
+        try { _uinputLock.Release(); } catch (ObjectDisposedException) { }
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        // Tear down any open virtual keyboard device; wait briefly for any in-flight emit to release keys first.
+        bool lockTaken = false;
+        try
+        {
+            lockTaken = _uinputLock.Wait(TimeSpan.FromSeconds(2));
+            DiscardUinputDeviceLocked();
+        }
+        catch
+        {
+            DiscardUinputDeviceLocked();
+        }
+        finally
+        {
+            if (lockTaken)
+                ReleaseUinputLockSafely();
+        }
+    }
+
+    /// <summary>Strips control characters and caps length before dispatching text to input backends.</summary>
     public static string SanitizeText(string? raw)
     {
         if (string.IsNullOrEmpty(raw))
@@ -383,24 +818,89 @@ public sealed class LinuxInputInjector : IInputInjector
             : trimmed;
     }
 
-    private static LinuxInputBackend DetectBackend()
+    private static LinuxInputBackend DetectToolBackend(bool hasX11, out bool hasXdotool)
     {
+        hasXdotool = false;
         if (!OperatingSystem.IsLinux())
             return LinuxInputBackend.None;
 
         bool isWayland = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
-        bool hasX11 = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DISPLAY"));
+        bool? cachedXdotool = null;
+        bool HasXdotool() => cachedXdotool ??= IsExecutableInPath("xdotool");
 
+        LinuxInputBackend result;
         if (isWayland && IsExecutableInPath("ydotool"))
-            return LinuxInputBackend.Ydotool;
-        if (hasX11 && IsExecutableInPath("xdotool"))
-            return LinuxInputBackend.Xdotool;
-        if (IsExecutableInPath("ydotool"))
-            return LinuxInputBackend.Ydotool;
-        if (IsExecutableInPath("xdotool"))
-            return LinuxInputBackend.Xdotool;
+            result = LinuxInputBackend.Ydotool;
+        else if (hasX11 && HasXdotool())
+            result = LinuxInputBackend.Xdotool;
+        else if (IsExecutableInPath("ydotool"))
+            result = LinuxInputBackend.Ydotool;
+        else if (HasXdotool())
+            result = LinuxInputBackend.Xdotool;
+        else
+            result = LinuxInputBackend.None;
 
-        return LinuxInputBackend.None;
+        hasXdotool = hasX11 && HasXdotool();
+        return result;
+    }
+
+    private static FrozenDictionary<char, (int KeyCode, bool NeedsShift)> BuildAsciiEvdevMap()
+    {
+        var map = new Dictionary<char, (int, bool)>(95)
+        {
+            [' '] = (57, false),
+            ['!'] = (2, true),
+            ['"'] = (40, true),
+            ['#'] = (4, true),
+            ['$'] = (5, true),
+            ['%'] = (6, true),
+            ['&'] = (8, true),
+            ['\''] = (40, false),
+            ['('] = (10, true),
+            [')'] = (11, true),
+            ['*'] = (9, true),
+            ['+'] = (13, true),
+            [','] = (51, false),
+            ['-'] = (12, false),
+            ['.'] = (52, false),
+            ['/'] = (53, false),
+            ['0'] = (11, false),
+            ['1'] = (2, false),
+            ['2'] = (3, false),
+            ['3'] = (4, false),
+            ['4'] = (5, false),
+            ['5'] = (6, false),
+            ['6'] = (7, false),
+            ['7'] = (8, false),
+            ['8'] = (9, false),
+            ['9'] = (10, false),
+            [':'] = (39, true),
+            [';'] = (39, false),
+            ['<'] = (51, true),
+            ['='] = (13, false),
+            ['>'] = (52, true),
+            ['?'] = (53, true),
+            ['@'] = (3, true),
+            ['['] = (26, false),
+            ['\\'] = (43, false),
+            [']'] = (27, false),
+            ['^'] = (7, true),
+            ['_'] = (12, true),
+            ['`'] = (41, false),
+            ['{'] = (26, true),
+            ['|'] = (43, true),
+            ['}'] = (27, true),
+            ['~'] = (41, true)
+        };
+
+        for (char c = 'a'; c <= 'z'; c++)
+        {
+            int code = LinuxEvdevCodes[c.ToString()];
+            map[c] = (code, false);
+            map[char.ToUpperInvariant(c)] = (code, true);
+        }
+
+        return map.ToFrozenDictionary();
     }
 
     private static bool IsExecutableInPath(string name)

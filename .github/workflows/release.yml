@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build and publish (e.g. v1.0.1)'
+        description: 'Release tag to build and publish (e.g. v1.1.0)'
         required: true
       allow_overwrite:
         description: 'Allow updating an existing GitHub Release for this tag'

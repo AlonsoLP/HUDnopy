@@ -25,4 +25,6 @@ namespace HUDnopy.Services;
 [JsonSerializable(typeof(HUDnopy.Models.CommanderRegistryDto))]
 [JsonSerializable(typeof(HUDnopy.Models.CommanderProfilePayloadDto))]
 [JsonSerializable(typeof(HUDnopy.Models.FieldNotesPersistenceDto))]
+[JsonSerializable(typeof(HardwareTelemetrySnapshot))]
+[JsonSerializable(typeof(NearbyRareGoodsResponseDto))]
 internal sealed partial class CoreJsonContext : JsonSerializerContext;

@@ -256,7 +256,7 @@ public sealed class AlertSpeechService : IDisposable
             using var synthesizer = new SpeechSynthesizer();
             string[] names = synthesizer.GetInstalledVoices()
                 .Where(static voice => OperatingSystem.IsWindows() && voice.Enabled)
-                .Select(static voice => OperatingSystem.IsWindows() ? voice.VoiceInfo.Name : "")
+                .Select(static voice => OperatingSystem.IsWindows() ? (voice.VoiceInfo.Name ?? "") : "")
                 .Where(static name => !string.IsNullOrEmpty(name))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase)
@@ -929,7 +929,7 @@ public sealed class AlertSpeechService : IDisposable
                     {
                         string[] discovered = synthesizer.GetInstalledVoices()
                             .Where(static voice => OperatingSystem.IsWindows() && voice.Enabled)
-                            .Select(static voice => OperatingSystem.IsWindows() ? voice.VoiceInfo.Name : "")
+                            .Select(static voice => OperatingSystem.IsWindows() ? (voice.VoiceInfo.Name ?? "") : "")
                             .Where(static name => !string.IsNullOrEmpty(name))
                             .Distinct(StringComparer.OrdinalIgnoreCase)
                             .ToArray();

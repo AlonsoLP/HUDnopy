@@ -146,7 +146,7 @@ public sealed class HardwareTelemetryBridgeService : IDisposable
             ? sp.CreateSanitizedSnapshot(state, "web")
             : state;
         var dto = HardwareTelemetrySnapshotBuilder.Build(effectiveState, themeAccentHex);
-        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(dto, HttpClientHeaderDefaults.CamelCaseJsonOptions);
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(dto, CoreJsonContext.Default.HardwareTelemetrySnapshot);
 
         lock (_sendLock)
         {

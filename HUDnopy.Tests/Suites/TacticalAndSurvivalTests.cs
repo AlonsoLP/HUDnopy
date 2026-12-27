@@ -1253,6 +1253,64 @@ internal static partial class Program
             cfg.Current.StreamerPrivacyRedactAlertsAndTts = false;
         }
 
+        // v1.1.0: Nearby Rare Goods Catalog integrity, 3D proximity sorting, filters, and COVAS summary
+        {
+            var entries = RareGoodsFinderCatalog.Entries;
+            Assert(entries.Length == 95, $"Expected 95 curated RareGoodsFinderCatalog entries, got {entries.Length}.");
+            Assert(entries.Select(static e => e.CommodityName).Distinct(StringComparer.OrdinalIgnoreCase).Count() == entries.Length,
+                "RareGoodsFinderCatalog entries must have unique commodity names.");
+            Assert(entries.All(static e =>
+                !string.IsNullOrWhiteSpace(e.SystemName) &&
+                !string.IsNullOrWhiteSpace(e.StationName) &&
+                e.PadSize is "L" or "M" &&
+                e.DistanceToArrivalLs > 0 &&
+                e.TypicalAllocationTons > 0 &&
+                double.IsFinite(e.X) && double.IsFinite(e.Y) && double.IsFinite(e.Z)),
+                "Every RareGoodsFinderCatalog entry must have valid strings, pad L/M, positive LS/alloc, and finite 3D coords.");
+
+            // Proximity from Lave should place Lavian Brandy first at 0.0 LY.
+            var fromLave = RareGoodsFinderCatalog.FindNearby([75.75, 48.75, 70.75], maxDistanceLy: 50, requireLargePad: true, maxArrivalLs: 5000);
+            Assert(fromLave.Count > 0 &&
+                   fromLave[0].CommodityName == "Lavian Brandy" &&
+                   fromLave[0].DistanceLy == 0.0,
+                $"Expected Lavian Brandy first at 0.0 LY from Lave (got '{fromLave.FirstOrDefault()?.CommodityName}' at {fromLave.FirstOrDefault()?.DistanceLy}).");
+
+            // maxArrivalLs filter excludes Hutton Orbital (6,395,198 LS) while maxArrivalLs=0 includes it.
+            var huttonShort = RareGoodsFinderCatalog.FindNearby([0, 0, 0], maxDistanceLy: 20, maxArrivalLs: 5000, query: "Hutton");
+            var huttonAll = RareGoodsFinderCatalog.FindNearby([0, 0, 0], maxDistanceLy: 20, maxArrivalLs: 0, query: "Hutton");
+            Assert(huttonShort.Count == 0 && huttonAll.Any(static i => i.CommodityName == "The Hutton Mug"),
+                "maxArrivalLs filter must exclude Hutton Orbital when <= 5000 LS and include it when 0 (unlimited).");
+
+            // excludePermit toggles Shinrarta Dezhra (Waters of Shintara).
+            var shintaraExcluded = RareGoodsFinderCatalog.FindNearby([55.71875, 17.59375, 27.15625], maxDistanceLy: 10, excludePermit: true, query: "Shintara");
+            var shintaraIncluded = RareGoodsFinderCatalog.FindNearby([55.71875, 17.59375, 27.15625], maxDistanceLy: 10, excludePermit: false, query: "Shintara");
+            Assert(shintaraExcluded.Count == 0 && shintaraIncluded.Count == 1 && shintaraIncluded[0].PermitRequired,
+                "excludePermit must hide permit-locked systems by default and show them when disabled.");
+
+            // excludeIllegal toggles restricted items (Onionhead).
+            var illegalExcluded = RareGoodsFinderCatalog.FindNearby([12.46875, -66.71875, -22.90625], maxDistanceLy: 10, excludeIllegal: true, query: "Onionhead");
+            var illegalIncluded = RareGoodsFinderCatalog.FindNearby([12.46875, -66.71875, -22.90625], maxDistanceLy: 10, excludeIllegal: false, query: "Onionhead");
+            Assert(illegalExcluded.Count == 0 && illegalIncluded.Any(static i => i.CommodityName == "Onionhead" && i.RestrictedOrIllegal),
+                "excludeIllegal must hide restricted commodities when enabled.");
+
+            // requireLargePad excludes M-only stations (Crom / Hutton / Karetii).
+            var mediumOnlyCheck = RareGoodsFinderCatalog.FindNearby([-125.59375, 44.03125, 78.40625], maxDistanceLy: 5, requireLargePad: true, query: "Karetii");
+            Assert(mediumOnlyCheck.Count == 0, "requireLargePad must exclude M-only outpost Karetii Couture.");
+
+            // BuildNearbySummary falls back cleanly to Sol when starPos is null.
+            string solSummary = RareGoodsFinderCatalog.BuildNearbySummary(null, null);
+            Assert(solSummary.Contains("from Sol", StringComparison.Ordinal) && solSummary.Contains("Indi Bourbon", StringComparison.Ordinal),
+                $"BuildNearbySummary Sol fallback unexpected: '{solSummary}'.");
+
+            // Cross-catalog parity: every Finder commodity resolves cleanly through HUDnopy.Models.RareGoodsCatalog for live tracking.
+            var unresolved = entries
+                .Where(static e => !RareGoodsCatalog.TryGetDisplayName(e.CommodityName, null, out _, out _))
+                .Select(static e => e.CommodityName)
+                .ToList();
+            Assert(unresolved.Count == 0,
+                $"Every RareGoodsFinderCatalog entry must exist in RareGoodsCatalog for tracking (missing: {string.Join(", ", unresolved)}).");
+        }
+
         // B7-P2.5 Non-object JSON resilience & SessionLedger BackpackChange Count overflow clamp
         var arrElem = ParseJson("[]");
         var slHub = new GameEventHub();

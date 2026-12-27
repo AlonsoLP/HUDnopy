@@ -4,7 +4,7 @@
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
-// Description: Self-signed HTTPS certificate generator and DPAPI-protected store for the Web HUD.
+// Description: Self-signed ECDSA P-256 HTTPS certificate generator and protected store for the Web HUD.
 // -----------------------------------------------------------------------------
 
 using System.Net;
@@ -18,7 +18,7 @@ using System.Threading;
 namespace HUDnopy.Services;
 
 /// <summary>
-/// Self-signed HTTPS certificate generator and DPAPI-protected store for the Web HUD.
+/// Self-signed ECDSA P-256 HTTPS certificate generator and protected store for the Web HUD.
 /// </summary>
 internal static class WebHttpsCertificate
 {
@@ -243,14 +243,15 @@ internal static class WebHttpsCertificate
             }
 
             string writePath = ResolveCertificatePath(forWrite: true);
-            using var key = RSA.Create(2048);
-            var request = new CertificateRequest("CN=HUDnopy", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var request = new CertificateRequest("CN=HUDnopy", key, HashAlgorithmName.SHA256);
             request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
             request.CertificateExtensions.Add(new X509KeyUsageExtension(
-                X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment,
+                X509KeyUsageFlags.DigitalSignature,
                 true));
             request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
                 new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") }, false));
+            request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
             var names = new SubjectAlternativeNameBuilder();
             names.AddDnsName("localhost");
             names.AddIpAddress(IPAddress.Loopback);

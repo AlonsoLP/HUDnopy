@@ -5,7 +5,7 @@
 # HUDnopy
 
 [![CI Build & Tests](https://github.com/AlonsoLP/HUDnopy/actions/workflows/ci.yml/badge.svg)](https://github.com/AlonsoLP/HUDnopy/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/Version-1.0.1-blue.svg)](https://github.com/AlonsoLP/HUDnopy/releases/latest)
+[![Version](https://img.shields.io/badge/Version-1.1.0-blue.svg)](https://github.com/AlonsoLP/HUDnopy/releases/latest)
 [![Website](https://img.shields.io/badge/Website-alonsolp.github.io%2FHUDnopy-FF7100.svg)](https://alonsolp.github.io/HUDnopy/)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0%20(Win%20%2B%20Linux)-512BD4)](https://dotnet.microsoft.com/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20WPF%20%C2%B7%20Linux%20Headless%20%C2%B7%20Web%20MFD-0078D6)](#download--quick-start)
@@ -36,13 +36,13 @@ Built natively on a pure cross-platform **`.NET 10`** core (zero WinForms), HUDn
 
 ---
 
-## Highlights in v1.0
+## Highlights in v1.1
 
-- **Embedded SQLite WAL/FTS5 Storage Engine (`HUDnopy.Core/Storage/`):** Consolidates historical commander data into `hudnopy-history.db` (Session Ledger retaining up to `5,000` sessions, Tactical Encounters, Buckyball PBs, Combat Post-Mortem, Field Notes) with automatic non-destructive `.json` → `.json.bak` migration; adds `spansh-cache.db` (GZip L2 LRU `500` systems / `50 MiB` + instant FTS5 faction search) and incremental `JournalIndexStore`.
-- **Opt-In Local MCP Server & Control Deck Focus Isolation:** Exposes 9 read/query tools (+ opt-in `pin_field_note`) and 3 telemetry resources over loopback `POST /mcp` (JSON-RPC 2.0, negotiated MCP revisions `2024-11-05` → `2025-11-25`, read-only by default, Streamer Privacy enforced, CSRF/`64 KiB` guards), and sets `Focusable="False"` on WPF Control Deck, PIPs, Quick Flight, and Comms quick-reply controls so clicking never steals focus from *Elite Dangerous*.
-- **Pure `net10.0` Cross-Platform Core & Linux x64 / SteamOS Proton Headless:** Splits platform adapters into `HUDnopy.Platform.Windows` (`DPAPI`, `SendInput`) and `HUDnopy.Platform.Linux` (`AES-256-GCM` `enc:v1:` `0600` keystore, `xdotool`/`ydotool`, NSS `certutil`, Proton AppID `359320` + Flatpak/microSD `libraryfolders.vdf` discovery), bundled in the self-contained **`HUDnopy.Headless`** CLI host.
-- **Dependencies, Dual-OS CI/Release & 12-Block Deep Audit:** Upgrades `NAudio` to `3.4.0` (PR #12) and `actions/cache` to `v6` (PR #11), adds unified Windows + Linux release publishing with `SHA256SUMS.txt`, unifies Settings panel styling/spacing, and passes **83/83** automated CI regression suites with zero warnings.
-- **Maintenance in v1.0.1:** MCP `initialize` now negotiates the protocol revision (`2024-11-05` → `2025-11-25`) and validates the `MCP-Protocol-Version` header; AGENTS.md rules are enforced at compile time via `BannedApiAnalyzers`, warnings are errors in every build, CI publishes `dotnet-coverage` reports, and the Windows package drops 8 unused WPF framework language packs.
+- **Nearby Rare Goods Finder (95 Spansh-Verified Stations):** Offline 3D proximity catalog (`RareGoodsFinderCatalog`) with live distance, arrival LS, Large-pad, permit-locked, illegal/restricted, and text filters, 1-click system copy, Sol fallback, `GET /api/trade/rares/nearby` (with anti-trilateration Streamer Privacy redaction), zero-LLM COVAS query, full Desktop WPF ↔ Web HUD touch-safe (`>= 38 px`) parity, and 100% cross-catalog tracking parity with `HUDnopy.Models.RareGoodsCatalog`.
+- **Linux Direct `/dev/uinput` Keyboard Injection (X11 & Wayland):** Pure `net10.0` virtual keyboard backend (`LinuxUinputDevice`) using `[LibraryImport("libc")]` kernel ABI structs and `EINTR`-safe loops, lazy device creation, reverse-order stuck-key release guards, 95-char printable ASCII evdev map, permanent fallback to `ydotool`/`xdotool`, and startup backend status in `HUDnopy.Headless`.
+- **Pre-Serialized Web HUD Snapshots (`32` Sections):** Replaces anonymous payload reflection with strongly-typed DTOs (`WebSnapshotJsonContext`) and `PreSerializedJson` raw UTF-8 byte caching across **32** static/slow-changing sections (`4.57×` speedup over Phase 1 source-gen / `4.17×` vs baseline reflection on warmed `153.7 KiB` frames), plus source-generated `CoreJsonContext` on `/ws/hardware` and 10 Hz UDP hardware broadcasts.
+- **Per-Host HTTP Circuit Breaker & ECDSA P-256 Local TLS:** Adds a zero-dependency `HttpCircuitBreakerHandler` (`Closed`/`Open`/`HalfOpen` single-flight probing, `45s → 90s → 180s` backoff, `Retry-After` honoring, handler-internal timeout enforcement, loopback bypass) and upgrades newly generated local HTTPS certificates to **NIST ECDSA P-256** (`ecdsa-with-SHA256`, `DigitalSignature`-only Key Usage, RFC 5280 SKI) while staying backward-compatible with existing `web-certificate.dat` files.
+- **Dependencies & CI Hardening:** Upgrades `Microsoft.Data.Sqlite`, `System.Speech`, and `System.Security.Cryptography.ProtectedData` to **`11.0.1`** (`SQLite 3.53.4`, `0` outdated/vulnerable/deprecated packages across all 6 projects) and `actions/download-artifact` to `v8`, building on the v1.0 **SQLite WAL/FTS5**, **Local MCP Server**, pure `net10.0` cross-platform Linux Headless, `BannedApiAnalyzers` compile-time rules, and `dotnet-coverage` foundation.
 
 ---
 
@@ -65,7 +65,7 @@ Built natively on a pure cross-platform **`.NET 10`** core (zero WinForms), HUDn
 
 ### Engineering, Inventory, Fleet Carrier & Odyssey Operations
 - Ship & Odyssey **Engineering Wishlist**, **Engineers & Tech Brokers Unlock Roadmap**, **Synthesis Advisor** (18 recipes), **Multi-Hop Shopping Trip Planner** (2-opt TSP + Spansh Material Traders), offline **Outfitting Build Comparator**, **Stored Modules Optimizer** (200-slot cap & duplicates), **Ship Structural Integrity + 0% Paintjob Trophy Guard**, **At-Risk Capital & Rebuy Auditor**, and **Odyssey Bartender Safe-Sell** tags + **Material Farming Cheatsheet**.
-- **Aviation Pre-Flight Checklists** (4 profiles, 10 auto-checks), **Passenger & Tourism Advisor**, **Mining Prospector** + **Asteroid Respawn Tracker (`2h`/`6d`)**, **Session Profitability Ledger** (7 activities, 30 archives, CSV/Markdown), **Bulk Sales Tax Warning & Station Quick-Flip Bargains**, **Smuggling Protocol & Rare Goods 160 Ly Route Planner**, **Colonisation live stock + Raven Colonial**, **Community Goals**, and **Fleet Carrier Upkeep Forecaster & Arbitrage Monitor**.
+- **Aviation Pre-Flight Checklists** (4 profiles, 10 auto-checks), **Passenger & Tourism Advisor**, **Mining Prospector** + **Asteroid Respawn Tracker (`2h`/`6d`)**, **Session Profitability Ledger** (7 activities, 30 archives, CSV/Markdown), **Bulk Sales Tax Warning & Station Quick-Flip Bargains**, **Smuggling Protocol, Rare Goods 160 Ly Route Planner & Nearby Rare Goods Finder (95 stations)**, **Colonisation live stock + Raven Colonial**, **Community Goals**, and **Fleet Carrier Upkeep Forecaster & Arbitrage Monitor**.
 
 ### Spansh Suite, GalNet Voice & Galpedia
 - Built-in **Spansh** plotters (Neutron, Road to Riches, Exomastery, Fleet Carrier, Trade, Pristine Rings, Nearest Services, Colonisation Suppliers, Material Traders, Repair Docks, Ship/Module search), **L1/L2 GZip LRU Multi-System Cache**, and opt-in **Spansh `factions.json.gz` Local Index** (with automatic EliteBGS fallback).
@@ -78,7 +78,7 @@ Built natively on a pure cross-platform **`.NET 10`** core (zero WinForms), HUDn
 ### Frontier cAPI, 12 Opt-In Integrations, Web MFD & Hardware APIs
 - **DPAPI-encrypted Frontier cAPI** (OAuth 2.0 + PKCE) plus **12 strictly opt-in integrations**:
   1. **EDDN** (14 schemas) · 2. **EDSM** · 3. **Inara** · 4. **Spansh** (+ local `factions.json.gz`) · 5. **EDCD BGS Tick** · 6. **EliteBGS Post-Tick Watchlist** · 7. **Ardent Insight Market API** · 8. **EDAstro DSSA / Canonn** · 9. **Raven Colonial** · 10. **Mobile Push (ntfy / Telegram)** · 11. **Galpedia** · 12. **Discord RPC / Webhooks**.
-- Self-signed **HTTPS Web MFD & Installable PWA** (`19` acyclic ES modules, `7` synchronized tabs, Fullscreen `⛶`, Wake Lock `☀`, Brotli/GZip pre-compression, `hudnopy-shell-v2` SW, ISO QR pairing, Connected Devices & IP Blocklist), plus opt-in **Stream Deck / Loupedeck Hardware API** (`/api/hardware/*`, `144×144` SVG icons, `/ws/hardware`) and **LED/SimHub UDP Bridge**.
+- Self-signed **ECDSA P-256 HTTPS Web MFD & Installable PWA** (`19` acyclic ES modules, `7` synchronized tabs, Fullscreen `⛶`, Wake Lock `☀`, Brotli/GZip pre-compression, source-generated `WebSnapshotJsonContext` with `32` pre-serialized sections, `hudnopy-shell-v2` SW, ISO QR pairing, Connected Devices & IP Blocklist), plus opt-in **Stream Deck / Loupedeck Hardware API** (`/api/hardware/*`, `144×144` SVG icons, `/ws/hardware`) and **LED/SimHub UDP Bridge**.
 
 ### Settings, Accessibility, Extensibility & Installer
 - **Touch-First Unified Settings** (`10` tabs, `51` accordions + `7` dynamic alert groups), **5 Calibrated Accessibility Palettes** (Okabe-Ito colorblind + WCAG AAA High Contrast), **81 native alerts** (`Popup` vs `Top Banner`, 81/81 auto sound rules), **Game HUD XML Sync & Restore**, **Control Deck Editor** (`★ Favorites`, 6 auto-contexts, `.binds` Vault & Game Launcher), **Portable Profile Bundles**, **Flight Recorder & Offline Replay**, **Zero-Code Declarative Plugins**, **1-Click Verified Auto-Updater**, **Diagnostics & Support ZIP**, and per-user Windows x64 Inno Setup installer / portable ZIP.
@@ -91,9 +91,9 @@ Built natively on a pure cross-platform **`.NET 10`** core (zero WinForms), HUDn
 No .NET SDK required — official release packages are self-contained for **Windows 10 / 11 (x64)** and **Linux (x64)**:
 
 1. Visit the **[Latest GitHub Release](https://github.com/AlonsoLP/HUDnopy/releases/latest)** and download:
-   - **`HUDnopy-v1.0.1-Setup.exe`** — Per-user Windows Inno Setup installer (no admin UAC prompt; preserves existing settings, SQLite databases, and tablet TLS certificates on upgrade).
-   - **`HUDnopy-v1.0.1-win-x64-portable.zip`** — Self-contained Windows archive; extract anywhere and run `HUDnopy.exe`.
-   - **`HUDnopy-v1.0.1-linux-x64-headless.tar.gz`** — Self-contained Linux x64 / SteamOS Proton headless server; extract and run `./HUDnopy.Headless --help` (supports `--port`, `--journals`, `--binds`, `--config`, `--lan`, `--mcp`).
+   - **`HUDnopy-v1.1.0-Setup.exe`** — Per-user Windows Inno Setup installer (no admin UAC prompt; preserves existing settings, SQLite databases, and tablet TLS certificates on upgrade).
+   - **`HUDnopy-v1.1.0-win-x64-portable.zip`** — Self-contained Windows archive; extract anywhere and run `HUDnopy.exe`.
+   - **`HUDnopy-v1.1.0-linux-x64-headless.tar.gz`** — Self-contained Linux x64 / SteamOS Proton headless server; extract and run `./HUDnopy.Headless --help` (supports `--port`, `--journals`, `--binds`, `--config`, `--lan`, `--mcp`).
 2. *(Optional)* Verify your download against **`SHA256SUMS.txt`**.
 3. Launch **Elite Dangerous** and start **HUDnopy**. Enable the HTTPS Web MFD in Settings (or pass `--lan` on Linux) if you want to pair a phone or tablet via QR code.
 
@@ -137,8 +137,8 @@ HUDnopy/
 │   ├── Abstractions/                    # PlatformServices, ISecretProtector, IInputInjector, ICertificateTrustStore, IElitePathResolver, ICommanderScopedService, IDiscoveryCardRenderer
 │   ├── Storage/                         # Embedded SQLite WAL/FTS5 engine (Sqlite/, Indexing/, Caches/, Repositories/)
 │   ├── Audio/                           # AlertSoundService, Speech/Radio/Piper/Whisper/Soundboard & alert-sound-library.json
-│   ├── Catalogs/                        # Static catalogs (ModuleDisplay, Odyssey, ExobiologyGuide, SurfaceSites, Codex, Lore)
-│   ├── Infrastructure/                  # ConfigService, StreamerPrivacyService, JournalArchiverService, Diagnostics, Plugins, Updater
+│   ├── Catalogs/                        # Static catalogs (ModuleDisplay, Odyssey, ExobiologyGuide, SurfaceSites, Codex, Lore, RareGoodsFinder)
+│   ├── Infrastructure/                  # ConfigService, StreamerPrivacyService, JournalArchiverService, HttpCircuitBreaker, Diagnostics, Plugins, Updater
 │   ├── Localization/                    # FrozenDictionary translation catalogs & 6-language parity validators
 │   ├── Models/                          # Domain models (AiCopilot/, Config/, Exploration/, Operations/, Platform/, Tactical/, Telemetry/)
 │   ├── Resources/Languages/             # 6-language JSON packs (en-GB default, es-ES, fr-FR, de-DE, ru-RU, pt-BR)
@@ -156,9 +156,9 @@ HUDnopy/
 │       │   └── Trade/                   # BulkSalesTax, StationQuickFlip, PassengerAdvisor, ShoppingTrip, Checklists, Ledger
 │       ├── TacticalAndSurvival/         # WingSync E2EE, Powerplay, CombatPostMortem, Notoriety, SLF Crew, AfkGuardian, CQC, AX, Canopy, GCZ
 │       ├── Telemetry/                   # Immutable TelemetryStateEngine, EliteFileWatcherService, UnifiedDataMerger & FlightRecorder
-│       └── WebServer/                   # Kestrel HTTPS/WebSocket partials (Security, Endpoints, Endpoints.Mcp, Snapshot, Certificates, AccessControl)
+│       └── WebServer/                   # Kestrel HTTPS/WebSocket partials (Security, Endpoints, Endpoints.Mcp, Snapshot, WebSnapshotPayload, Certificates, AccessControl)
 ├── HUDnopy.Platform.Windows/            # Windows adapters (net10.0-windows: DPAPI, SendInput, Root Cert Store, Elite paths)
-├── HUDnopy.Platform.Linux/              # Linux/SteamOS adapters (pure net10.0: AES-256-GCM enc:v1:, xdotool/ydotool, NSS certutil, Proton 359320 discovery)
+├── HUDnopy.Platform.Linux/              # Linux/SteamOS adapters (pure net10.0: AES-256-GCM enc:v1:, /dev/uinput/ydotool/xdotool, NSS certutil, Proton 359320 discovery)
 ├── HUDnopy.Headless/                    # Pure net10.0 CLI console host (Web MFD, telemetry, SQLite & optional MCP server)
 ├── HUDnopy.Desktop/                     # Desktop WPF application shell (UseWPF, zero WinForms, PublishReadyToRun)
 │   ├── HUDnopy.Desktop.csproj           # Desktop executable project referencing HUDnopy.Core

@@ -1161,6 +1161,42 @@
             <thead><tr><th data-translation-key="commodity">Mercancía</th><th data-translation-key="quantity">Cantidad</th><th data-translation-key="rareOrigin">Origen</th><th data-translation-key="rareDistance">Distancia</th><th data-translation-key="status">Estado</th></tr></thead>
             <tbody id="webRareGoodsBody"></tbody>
           </table></div>
+          <div id="webNearbyRareGoodsBlock" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--hud-border);">
+            <h4 style="color:var(--hud-accent);margin:0 0 8px 0;" data-operations-key="rareFinderTitle">🧭 Buscador de mercancías raras cercanas</h4>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+              <input id="webNearbyRareSearch" type="search" data-input-action="nearby-rare-filter" placeholder="Filter rare good, system or station..." aria-label="Filter nearby rare goods" style="min-height:38px;min-width:190px;flex:1 1 190px;" />
+              <select id="webNearbyRareMaxLy" data-change-action="nearby-rare-filter" aria-label="Maximum distance in light years" style="min-height:38px;">
+                <option value="50">50 LY</option>
+                <option value="100">100 LY</option>
+                <option value="150" selected>150 LY</option>
+                <option value="250">250 LY</option>
+                <option value="0" data-operations-key="rareFinderAllLy">All LY</option>
+              </select>
+              <select id="webNearbyRareMaxLs" data-change-action="nearby-rare-filter" aria-label="Maximum arrival distance in light seconds" style="min-height:38px;">
+                <option value="1000">≤ 1,000 LS</option>
+                <option value="5000" selected>≤ 5,000 LS</option>
+                <option value="25000">≤ 25,000 LS</option>
+                <option value="0" data-operations-key="rareFinderAllLs">All LS</option>
+              </select>
+              <label style="display:inline-flex;align-items:center;gap:6px;min-height:38px;cursor:pointer;"><input id="webNearbyRareLargePad" type="checkbox" data-change-action="nearby-rare-filter" /> <span data-operations-key="rareFinderLargePad">Large pad (L)</span></label>
+              <label style="display:inline-flex;align-items:center;gap:6px;min-height:38px;cursor:pointer;"><input id="webNearbyRareExcludePermit" type="checkbox" checked data-change-action="nearby-rare-filter" /> <span data-operations-key="rareFinderExcludePermit">No permit</span></label>
+              <label style="display:inline-flex;align-items:center;gap:6px;min-height:38px;cursor:pointer;"><input id="webNearbyRareExcludeIllegal" type="checkbox" data-change-action="nearby-rare-filter" /> <span data-operations-key="rareFinderExcludeIllegal">Legal only</span></label>
+            </div>
+            <div id="webNearbyRareStatus" style="font-size:0.84rem;color:var(--hud-muted);margin-bottom:6px;"></div>
+            <div class="table-scroll"><table class="hud-table">
+              <thead><tr>
+                <th data-translation-key="commodity">Mercancía</th>
+                <th data-translation-key="system">Sistema</th>
+                <th data-translation-key="station">Estación</th>
+                <th data-translation-key="rareDistance">Distancia</th>
+                <th data-translation-key="rareArrivalLs">Llegada (LS)</th>
+                <th data-translation-key="rarePadCol">Plataforma</th>
+                <th data-translation-key="rareAllocCol">Máx (t)</th>
+                <th data-translation-key="status">Estado</th>
+              </tr></thead>
+              <tbody id="webNearbyRareBody"></tbody>
+            </table></div>
+          </div>
         </div>
       </div>
       <div class="hud-card operations-section module-section" data-section-title="Materiales" data-section-key="materials">

@@ -140,6 +140,7 @@ import {
   clearWebRareGoods,
   clearWebTargetBuild,
   controlWebFlightReplay,
+  copyWebNearbyRareSystem,
   copyWebRepairSystem,
   copyWebRescueReport,
   exportWebEncountersCsv,
@@ -147,6 +148,7 @@ import {
   findWebRepairStation,
   importWebTargetBuild,
   refreshWebCarrierArbitrage,
+  refreshWebNearbyRareGoods,
   resetWebCombatSession,
   resetWebMiningSession,
   saveWebMiningFilter,
@@ -436,6 +438,7 @@ const CLICK_ACTIONS = {
     if (await toggleWebLoreVisited(id, cur) && state.lastPayload) renderState(state.lastPayload);
   },
   'rares-clear': () => clearWebRareGoods(),
+  'copy-nearby-rare-system': el => { if (el.dataset.arg) copyWebNearbyRareSystem(el.dataset.arg); },
   'scan-commanders': () => scanWebCommanders(),
   'add-field-note': () => addWebFieldNote(),
   'delete-field-note': el => { if (el.dataset.arg) deleteWebFieldNote(el.dataset.arg); },
@@ -470,6 +473,7 @@ const CHANGE_ACTIONS = {
   'switch-commander': el => switchWebCommander(el.value),
   'soundboard-toggle': el => toggleWebSoundboard(!!el.checked),
   'cheatsheet-filter': () => refreshWebMaterialCheatsheet(),
+  'nearby-rare-filter': () => refreshWebNearbyRareGoods(),
   'stored-modules-filter': () => renderWebStoredModulesRows(),
   'jump-sandbox-input': () => recalculateWebJumpSandbox(),
   'toggle-cadet-tutor': async el => { if (await controlWebCadetTutor({ enabled: !!el.checked }) && state.lastPayload) renderState(state.lastPayload); },
@@ -480,6 +484,7 @@ const INPUT_ACTIONS = {
   'ship-locker-filter': () => renderWebShipLockerFilter(),
   'preview-radio-volume': el => previewWebRadioVolume(el.value),
   'cheatsheet-filter': () => refreshWebMaterialCheatsheet(150),
+  'nearby-rare-filter': () => refreshWebNearbyRareGoods(150),
   'stored-modules-filter': () => renderWebStoredModulesRows(),
   'jump-sandbox-input': () => recalculateWebJumpSandbox()
 };
@@ -584,6 +589,7 @@ function bootstrap() {
   initDetailPopupListeners();
   initOperationsListeners();
   refreshWebMaterialCheatsheet();
+  refreshWebNearbyRareGoods();
   initMicrophoneDeviceListener();
   bindDelegatedEvents();
   bindFilterListeners();

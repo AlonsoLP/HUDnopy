@@ -418,7 +418,118 @@ public partial class MainWindow
                 ViewInventory.GridRareGoods.ItemsSource = rg.Lots;
             ViewInventory.GridRareGoods.Visibility = rg.Lots.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
+
+        ApplyNearbyRareGoodsToUi();
     }
+
+    private string _lastNearbyRareSig = "";
+
+    internal void ApplyNearbyRareGoodsToUi(bool force = false)
+    {
+        if (ViewInventory.GridNearbyRareGoods is null || ViewInventory.TxtNearbyRareStatus is null)
+            return;
+
+        var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+        if (ViewInventory.TxtNearbyRareSearch is not null)
+            ViewInventory.TxtNearbyRareSearch.ToolTip = ops["rareFinderSearchPlaceholder"];
+
+        bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
+        if (hideLocation)
+        {
+            string privSig = $"{_uiLanguage}|PRIVACY";
+            if (!force && string.Equals(privSig, _lastNearbyRareSig, StringComparison.Ordinal))
+                return;
+            _lastNearbyRareSig = privSig;
+            ViewInventory.GridNearbyRareGoods.ItemsSource = Array.Empty<NearbyRareGoodResult>();
+            ViewInventory.TxtNearbyRareStatus.Text = ops["rareFinderPrivacyHidden"];
+            return;
+        }
+
+        var st = _fileWatcher.State;
+        bool hasLivePos = RareGoodsFinderCatalog.HasValidStarPos(st.StarPos);
+        string refSys = hasLivePos && HttpClientHeaderDefaults.IsValidSystemName(st.CurrentSystem)
+            ? st.CurrentSystem.Trim()
+            : "Sol";
+
+        string query = (ViewInventory.TxtNearbyRareSearch?.Text ?? "").Trim();
+        double maxLy = 150.0;
+        if ((ViewInventory.CmbNearbyRareMaxLy?.SelectedItem as ComboBoxItem)?.Tag is string lyTag &&
+            double.TryParse(lyTag, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsedLy))
+        {
+            maxLy = parsedLy;
+        }
+        int maxLs = 5000;
+        if ((ViewInventory.CmbNearbyRareMaxLs?.SelectedItem as ComboBoxItem)?.Tag is string lsTag &&
+            int.TryParse(lsTag, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int parsedLs))
+        {
+            maxLs = parsedLs;
+        }
+        bool largePad = ViewInventory.ChkNearbyRareLargePad?.IsChecked == true;
+        bool excludePermit = ViewInventory.ChkNearbyRareExcludePermit?.IsChecked != false;
+        bool excludeIllegal = ViewInventory.ChkNearbyRareExcludeIllegal?.IsChecked == true;
+
+        string posKey = hasLivePos
+            ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{st.StarPos![0]:0.0},{st.StarPos[1]:0.0},{st.StarPos[2]:0.0}")
+            : "SOL";
+        string sig = $"{_uiLanguage}|{posKey}|{refSys}|{query}|{maxLy}|{maxLs}|{largePad}|{excludePermit}|{excludeIllegal}";
+        if (!force && string.Equals(sig, _lastNearbyRareSig, StringComparison.Ordinal))
+            return;
+        _lastNearbyRareSig = sig;
+
+        var items = RareGoodsFinderCatalog.FindNearby(
+            st.StarPos,
+            maxDistanceLy: maxLy,
+            requireLargePad: largePad,
+            maxArrivalLs: maxLs,
+            excludePermit: excludePermit,
+            excludeIllegal: excludeIllegal,
+            query: query,
+            limit: 30);
+
+        ViewInventory.GridNearbyRareGoods.ItemsSource = items;
+        if (items.Count == 0)
+        {
+            ViewInventory.TxtNearbyRareStatus.Text = ops["rareFinderEmpty"];
+        }
+        else if (hasLivePos)
+        {
+            ViewInventory.TxtNearbyRareStatus.Text = string.Format(
+                System.Globalization.CultureInfo.GetCultureInfo(_uiLanguage),
+                ops["rareFinderStatusFromSystem"],
+                items.Count,
+                refSys);
+        }
+        else
+        {
+            ViewInventory.TxtNearbyRareStatus.Text = string.Format(
+                System.Globalization.CultureInfo.GetCultureInfo(_uiLanguage),
+                ops["rareFinderStatusFromSol"],
+                items.Count);
+        }
+    }
+
+    internal void NearbyRareFilter_Changed(object sender, EventArgs e) => ApplyNearbyRareGoodsToUi(force: true);
+
+    internal void BtnCopyNearbyRareSystem_Click(object sender, RoutedEventArgs e) => CopySelectedNearbyRareSystem();
+
+    internal void GridNearbyRareGoods_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e) => CopySelectedNearbyRareSystem();
+
+    private void CopySelectedNearbyRareSystem() =>
+        RunUi("Copy Rare Goods System", () =>
+        {
+            if (GetDesktopPrivacyFlags().HideLocation)
+                return;
+
+            var item = ViewInventory.GridNearbyRareGoods?.SelectedItem as NearbyRareGoodResult
+                ?? (ViewInventory.GridNearbyRareGoods?.ItemsSource as IEnumerable<NearbyRareGoodResult>)?.FirstOrDefault();
+            if (item is null || string.IsNullOrWhiteSpace(item.SystemName))
+                return;
+
+            if (TrySetClipboardText(item.SystemName))
+                SetStatusBarMessage($"📋 {item.SystemName} ({item.CommodityName} · {item.DistanceLyDisplay})");
+            else
+                SetStatusBarMessage($"⚠ {DetailPopupTranslations.ForLanguage(_uiLanguage)["detailCopyFailed"]}");
+        });
 
     private void BtnAxClearCaustic_Click(object sender, RoutedEventArgs e) =>
         _antiXenoTactical.ClearCaustic();

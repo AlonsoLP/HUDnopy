@@ -45,7 +45,7 @@ public partial class InventoryView : System.Windows.Controls.UserControl, IHudVi
     /// <inheritdoc/>
     public IEnumerable<System.Windows.Controls.DataGrid> GetTables() =>
     [
-        GridCargo, GridBulkSalesTax, GridRareGoods, GridMaterials, GridMaterialCheatsheet, GridSynthesisAdvisor, GridEngineeringWishlist, GridShoppingTripStops, GridEngineers, GridUnlockRoadmap,
+        GridCargo, GridBulkSalesTax, GridRareGoods, GridNearbyRareGoods, GridMaterials, GridMaterialCheatsheet, GridSynthesisAdvisor, GridEngineeringWishlist, GridShoppingTripStops, GridEngineers, GridUnlockRoadmap,
         GridBackpack, GridMarket, GridQuickFlips, GridSpanshTrade, GridArdentMarket,
         GridOutfittingMatches, GridStoredModules, GridOutfitting, GridStoredShips, GridShipyard
     ];
@@ -65,6 +65,9 @@ public partial class InventoryView : System.Windows.Controls.UserControl, IHudVi
         CmbOnFootBartenderFilter.Width = 195 * scale;
         TxtArdentCommodity.Width = 200 * scale;
         CmbArdentMode.Width = 135 * scale;
+        TxtNearbyRareSearch.Width = 190 * scale;
+        CmbNearbyRareMaxLy.Width = 115 * scale;
+        CmbNearbyRareMaxLs.Width = 135 * scale;
     }
 
     private void MaterialFilter_Changed(object sender, EventArgs e) => _host?.MaterialFilter_Changed(sender, e);
@@ -86,6 +89,9 @@ public partial class InventoryView : System.Windows.Controls.UserControl, IHudVi
     private void BtnImportTargetBuild_Click(object sender, RoutedEventArgs e) => _host?.BtnImportTargetBuild_Click(sender, e);
     private void BtnClearTargetBuild_Click(object sender, RoutedEventArgs e) => _host?.BtnClearTargetBuild_Click(sender, e);
     private void BtnClearRareGoods_Click(object sender, RoutedEventArgs e) => _host?.BtnClearRareGoods_Click(sender, e);
+    private void NearbyRareFilter_Changed(object sender, EventArgs e) => _host?.NearbyRareFilter_Changed(sender, e);
+    private void BtnCopyNearbyRareSystem_Click(object sender, RoutedEventArgs e) => _host?.BtnCopyNearbyRareSystem_Click(sender, e);
+    private void GridNearbyRareGoods_MouseDoubleClick(object sender, MouseButtonEventArgs e) => _host?.GridNearbyRareGoods_MouseDoubleClick(sender, e);
     private void CheatsheetFilter_Changed(object sender, EventArgs e) => _host?.CheatsheetFilter_Changed(sender, e);
     private void BtnCopyCheatsheetSystem_Click(object sender, RoutedEventArgs e) => _host?.BtnCopyCheatsheetSystem_Click(sender, e);
     private void StoredModulesFilter_Changed(object sender, EventArgs e) => _host?.StoredModulesFilter_Changed(sender, e);

@@ -14,6 +14,9 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
@@ -812,9 +815,45 @@ internal static partial class Program
             using var missingProbeCert = WebHttpsCertificate.TryLoadExistingWithoutRegenerating();
             Assert(missingProbeCert is null && !File.Exists(certFile),
                 "WebHttpsCertificate.TryLoadExistingWithoutRegenerating must return null and never create a missing web-certificate.dat.");
+
+            // v1.1.0 B5: Verify freshly generated local HTTPS certificate uses ECDSA P-256 (RFC 5480) + SKI.
+            var freshCert = WebHttpsCertificate.LoadOrCreate([IPAddress.Loopback]);
+            Assert(freshCert.HasPrivateKey, "Fresh ECDSA P-256 certificate must carry a private key.");
+            using (var pubEcdsa = freshCert.GetECDsaPublicKey())
+            {
+                Assert(pubEcdsa is not null && pubEcdsa.KeySize == 256,
+                    $"Expected ECDSA P-256 public key (256-bit), got {(pubEcdsa is null ? "null" : $"{pubEcdsa.KeySize}-bit")}.");
+                string? curveOid = pubEcdsa!.ExportParameters(includePrivateParameters: false).Curve.Oid?.Value;
+                Assert(string.Equals(curveOid, "1.2.840.10045.3.1.7", StringComparison.Ordinal),
+                    $"Expected NIST P-256 / secp256r1 curve OID 1.2.840.10045.3.1.7, got '{curveOid}'.");
+            }
+            using (var pubRsa = freshCert.GetRSAPublicKey())
+                Assert(pubRsa is null, "Fresh WebHttpsCertificate must not use RSA.");
+            Assert(string.Equals(freshCert.SignatureAlgorithm.Value, "1.2.840.10045.4.3.2", StringComparison.Ordinal),
+                $"Expected ecdsa-with-SHA256 signature OID 1.2.840.10045.4.3.2, got '{freshCert.SignatureAlgorithm.Value}'.");
+            var kuExt = freshCert.Extensions.OfType<X509KeyUsageExtension>().FirstOrDefault();
+            Assert(kuExt is not null && kuExt.KeyUsages == X509KeyUsageFlags.DigitalSignature,
+                $"Expected RFC 5480 DigitalSignature-only KeyUsage for ECDSA leaf cert, got '{kuExt?.KeyUsages}'.");
+            var ekuExt = freshCert.Extensions.OfType<X509EnhancedKeyUsageExtension>().FirstOrDefault();
+            Assert(ekuExt is not null && ekuExt.EnhancedKeyUsages.Cast<Oid>().Any(static o => o.Value == "1.3.6.1.5.5.7.3.1"),
+                "Expected Server Authentication EKU (1.3.6.1.5.5.7.3.1) on ECDSA P-256 certificate.");
+            var skiExt = freshCert.Extensions.OfType<X509SubjectKeyIdentifierExtension>().FirstOrDefault();
+            Assert(skiExt is not null && !string.IsNullOrWhiteSpace(skiExt.SubjectKeyIdentifier),
+                "Expected non-empty SubjectKeyIdentifier extension on ECDSA P-256 certificate.");
+
+            using (var reloadedPublic = WebHttpsCertificate.TryLoadExistingWithoutRegenerating())
+            {
+                Assert(reloadedPublic is not null && !reloadedPublic.HasPrivateKey,
+                    "TryLoadExistingWithoutRegenerating must return a public-only certificate.");
+                using var reloadedEcdsa = reloadedPublic!.GetECDsaPublicKey();
+                Assert(reloadedEcdsa is not null && reloadedEcdsa.KeySize == 256,
+                    "Reloaded public-only certificate must expose ECDSA P-256 key.");
+            }
         }
         finally
         {
+            WebHttpsCertificate.DisposeCachedCertificate();
+            try { if (File.Exists(certFile)) File.Delete(certFile); } catch { }
             if (certExistedBefore && File.Exists(certBackup))
                 File.Move(certBackup, certFile, overwrite: true);
         }

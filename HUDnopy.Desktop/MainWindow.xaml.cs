@@ -2369,6 +2369,7 @@ public partial class MainWindow : Window
         UpdateRouteStarMapUi(s);
         UpdateBoxelSurveyUi(s);
         UpdateSurfaceSiteTacticalUi(s);
+        ApplyNearbyRareGoodsToUi();
         RefreshPluginWidgetsUi(s);
         RefreshHardwareStatusUi(s);
         UpdateSurfaceNavigationUi(s);

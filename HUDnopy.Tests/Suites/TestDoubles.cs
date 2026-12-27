@@ -53,6 +53,15 @@ internal static partial class Program
         }
     }
 
+    private sealed class ManualTimeProvider(DateTimeOffset startUtc) : TimeProvider
+    {
+        private long _utcTicks = startUtc.UtcTicks;
+
+        public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref _utcTicks), TimeSpan.Zero);
+
+        public void Advance(TimeSpan delta) => Interlocked.Add(ref _utcTicks, delta.Ticks);
+    }
+
     private sealed class FakeHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
@@ -313,6 +322,7 @@ internal static partial class Program
     {
         private readonly Func<HttpMessageHandler>? _prevFactory;
         private readonly TimeProvider _prevRetryTimeProvider;
+        private readonly TimeProvider _prevCircuitBreakerTimeProvider;
 
         public MockHttpScope(Func<HttpRequestMessage, HttpResponseMessage> responder, bool instantRetries = true)
             : this(() => new FakeHttpMessageHandler(responder), instantRetries)
@@ -328,15 +338,19 @@ internal static partial class Program
         {
             _prevFactory = HttpClientHeaderDefaults.TestHttpHandlerFactory;
             _prevRetryTimeProvider = HttpClientHeaderDefaults.RetryTimeProvider;
+            _prevCircuitBreakerTimeProvider = HttpClientHeaderDefaults.CircuitBreakerTimeProvider;
             HttpClientHeaderDefaults.TestHttpHandlerFactory = factory;
             if (instantRetries)
                 HttpClientHeaderDefaults.RetryTimeProvider = new InstantTimeProvider();
+            HttpClientHeaderDefaults.ResetCircuitBreakers();
         }
 
         public void Dispose()
         {
             HttpClientHeaderDefaults.TestHttpHandlerFactory = _prevFactory;
             HttpClientHeaderDefaults.RetryTimeProvider = _prevRetryTimeProvider;
+            HttpClientHeaderDefaults.CircuitBreakerTimeProvider = _prevCircuitBreakerTimeProvider;
+            HttpClientHeaderDefaults.ResetCircuitBreakers();
         }
     }
 

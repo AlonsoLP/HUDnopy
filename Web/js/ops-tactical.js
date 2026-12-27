@@ -8,7 +8,7 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { copyWebQuickText, fetchWithTimeout, formatCount, postWebJson, showToast } from './utils.js';
+import { copyWebQuickText, fetchWithTimeout, formatCount, formatText, isRedactedValue, postWebJson, safeReadJson, showToast } from './utils.js';
 
 export function confirmTwoTapReset(key, promptText) {
   const now = Date.now();
@@ -342,6 +342,156 @@ export async function clearWebRareGoods() {
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
   }
+}
+
+let _nearbyRareTimer = null;
+let _nearbyRareAbort = null;
+let _nearbyRareSeq = 0;
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    if (_nearbyRareTimer) {
+      clearTimeout(_nearbyRareTimer);
+      _nearbyRareTimer = null;
+    }
+    if (_nearbyRareAbort) {
+      try { _nearbyRareAbort.abort(); } catch { }
+      _nearbyRareAbort = null;
+    }
+  });
+}
+
+export function clearWebNearbyRareGoodsForPrivacy(message) {
+  if (_nearbyRareTimer) {
+    clearTimeout(_nearbyRareTimer);
+    _nearbyRareTimer = null;
+  }
+  ++_nearbyRareSeq;
+  if (_nearbyRareAbort) {
+    try { _nearbyRareAbort.abort(); } catch { }
+    _nearbyRareAbort = null;
+  }
+  const body = document.getElementById('webNearbyRareBody');
+  const statusEl = document.getElementById('webNearbyRareStatus');
+  if (body) body.replaceChildren();
+  if (statusEl) statusEl.textContent = message || state.operationsTranslations?.rareFinderPrivacyHidden || 'Nearby rare goods hidden under Streamer Privacy.';
+}
+
+export function refreshWebNearbyRareGoods(debounceMs = 0) {
+  if (_nearbyRareTimer) {
+    clearTimeout(_nearbyRareTimer);
+    _nearbyRareTimer = null;
+  }
+
+  const runFetch = async () => {
+    const body = document.getElementById('webNearbyRareBody');
+    const statusEl = document.getElementById('webNearbyRareStatus');
+    if (!body || !statusEl) return;
+
+    const seq = ++_nearbyRareSeq;
+    if (_nearbyRareAbort) {
+      try { _nearbyRareAbort.abort(); } catch { }
+    }
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    _nearbyRareAbort = ac;
+    const timer = ac ? setTimeout(() => ac.abort(), 15000) : null;
+
+    try {
+      const q = encodeURIComponent((document.getElementById('webNearbyRareSearch')?.value || '').trim());
+      const maxLy = encodeURIComponent(document.getElementById('webNearbyRareMaxLy')?.value || '150');
+      const maxLs = encodeURIComponent(document.getElementById('webNearbyRareMaxLs')?.value || '5000');
+      const largePad = document.getElementById('webNearbyRareLargePad')?.checked ? '1' : '0';
+      const excludePermit = document.getElementById('webNearbyRareExcludePermit')?.checked === false ? '0' : '1';
+      const excludeIllegal = document.getElementById('webNearbyRareExcludeIllegal')?.checked ? '1' : '0';
+
+      const resp = await fetch(
+        `/api/trade/rares/nearby?q=${q}&maxLy=${maxLy}&maxLs=${maxLs}&largePad=${largePad}&excludePermit=${excludePermit}&excludeIllegal=${excludeIllegal}&limit=30`,
+        ac ? { signal: ac.signal } : undefined
+      );
+      if (resp.status === 401) { location.replace('/login'); return; }
+      const data = await safeReadJson(resp);
+      if (!resp.ok || !data) {
+        if (seq === _nearbyRareSeq) state._lastNearbyRareTriggerSig = '';
+        return;
+      }
+      if (seq !== _nearbyRareSeq) return;
+
+      const ops = state.operationsTranslations || {};
+      if (data.redacted) {
+        body.replaceChildren();
+        statusEl.textContent = ops.rareFinderPrivacyHidden || 'Nearby rare goods hidden under Streamer Privacy.';
+        return;
+      }
+
+      const items = Array.isArray(data.items) ? data.items : [];
+      if (items.length === 0) {
+        statusEl.textContent = ops.rareFinderEmpty || 'No rare goods match your current filters.';
+      } else if (data.usingLivePosition) {
+        const tpl = ops.rareFinderStatusFromSystem || '{0} nearby rare goods from {1}';
+        statusEl.textContent = formatText(tpl, items.length, data.referenceSystem || 'Sol');
+      } else {
+        const tpl = ops.rareFinderStatusFromSol || '{0} nearby rare goods (Sol fallback — jump or log in for live position)';
+        statusEl.textContent = formatText(tpl, items.length);
+      }
+
+      body.replaceChildren();
+      for (const item of items) {
+        const tr = document.createElement('tr');
+        const tdComm = document.createElement('td');
+        tdComm.textContent = item.commodityName ?? '';
+
+        const tdSys = document.createElement('td');
+        const sysName = item.systemName ?? '';
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'deck-button';
+        copyBtn.style.minHeight = '38px';
+        copyBtn.style.padding = '4px 10px';
+        copyBtn.dataset.action = 'copy-nearby-rare-system';
+        copyBtn.dataset.arg = sysName;
+        copyBtn.textContent = `📋 ${sysName}`;
+        tdSys.appendChild(copyBtn);
+
+        const tdStation = document.createElement('td');
+        tdStation.textContent = item.stationName ?? '';
+
+        const tdDist = document.createElement('td');
+        tdDist.textContent = item.distanceLyDisplay ?? '';
+
+        const tdLs = document.createElement('td');
+        tdLs.textContent = item.arrivalLsDisplay ?? '';
+
+        const tdPad = document.createElement('td');
+        tdPad.textContent = item.padSize ?? '';
+
+        const tdAlloc = document.createElement('td');
+        tdAlloc.textContent = item.allocationDisplay ?? '';
+
+        const tdFlags = document.createElement('td');
+        tdFlags.textContent = item.flagsDisplay ?? '';
+
+        tr.append(tdComm, tdSys, tdStation, tdDist, tdLs, tdPad, tdAlloc, tdFlags);
+        body.appendChild(tr);
+      }
+    } catch {
+      // Transient abort or network interruption ignored; allow next state push to retry.
+      if (seq === _nearbyRareSeq) state._lastNearbyRareTriggerSig = '';
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (_nearbyRareAbort === ac) _nearbyRareAbort = null;
+    }
+  };
+
+  if (debounceMs > 0) {
+    _nearbyRareTimer = setTimeout(runFetch, debounceMs);
+  } else {
+    runFetch();
+  }
+}
+
+export function copyWebNearbyRareSystem(systemName) {
+  if (!systemName || isRedactedValue(systemName)) return;
+  copyWebQuickText(systemName);
 }
 
 export async function adjustWebNotoriety(action) {

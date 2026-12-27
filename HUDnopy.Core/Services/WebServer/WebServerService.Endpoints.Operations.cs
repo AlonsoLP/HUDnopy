@@ -757,6 +757,84 @@ public partial class WebServerService
                 }, camelCase: true);
             });
 
+            app.MapGet("/api/trade/rares/nearby", async (HttpContext context) =>
+            {
+                var (_, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
+                if (hideLoc)
+                {
+                    await WriteJsonAsync(
+                        context,
+                        new NearbyRareGoodsResponseDto(
+                            Success: true,
+                            Redacted: true,
+                            UsingLivePosition: false,
+                            ReferenceSystem: StreamerPrivacyService.RedactedTag,
+                            TotalCatalogCount: RareGoodsFinderCatalog.Entries.Length,
+                            Items: Array.Empty<NearbyRareGoodResult>()),
+                        CoreJsonContext.Default.NearbyRareGoodsResponseDto);
+                    return;
+                }
+
+                string q = context.Request.Query["q"].ToString().Trim();
+                if (q.Length > 80)
+                    q = q[..80];
+
+                double maxLy = 150.0;
+                if (double.TryParse(context.Request.Query["maxLy"].ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsedLy) &&
+                    double.IsFinite(parsedLy) &&
+                    parsedLy >= 0.0)
+                {
+                    maxLy = Math.Min(parsedLy, 50_000.0);
+                }
+
+                int maxLs = 5000;
+                if (int.TryParse(context.Request.Query["maxLs"].ToString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int parsedLs) &&
+                    parsedLs >= 0)
+                {
+                    maxLs = Math.Min(parsedLs, 10_000_000);
+                }
+
+                string largePadRaw = context.Request.Query["largePad"].ToString();
+                bool requireLargePad = largePadRaw.Equals("true", StringComparison.OrdinalIgnoreCase) || largePadRaw == "1";
+
+                string excludePermitRaw = context.Request.Query["excludePermit"].ToString();
+                bool excludePermit = !(excludePermitRaw.Equals("false", StringComparison.OrdinalIgnoreCase) || excludePermitRaw == "0");
+
+                string excludeIllegalRaw = context.Request.Query["excludeIllegal"].ToString();
+                bool excludeIllegal = excludeIllegalRaw.Equals("true", StringComparison.OrdinalIgnoreCase) || excludeIllegalRaw == "1";
+
+                int limit = 25;
+                if (int.TryParse(context.Request.Query["limit"].ToString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int parsedLimit))
+                    limit = Math.Clamp(parsedLimit, 1, 50);
+
+                var st = _fileWatcher.State;
+                bool hasLivePos = RareGoodsFinderCatalog.HasValidStarPos(st.StarPos);
+                string refSys = hasLivePos && HttpClientHeaderDefaults.IsValidSystemName(st.CurrentSystem)
+                    ? st.CurrentSystem.Trim()
+                    : "Sol";
+
+                var items = RareGoodsFinderCatalog.FindNearby(
+                    st.StarPos,
+                    maxDistanceLy: maxLy,
+                    requireLargePad: requireLargePad,
+                    maxArrivalLs: maxLs,
+                    excludePermit: excludePermit,
+                    excludeIllegal: excludeIllegal,
+                    query: q,
+                    limit: limit);
+
+                await WriteJsonAsync(
+                    context,
+                    new NearbyRareGoodsResponseDto(
+                        Success: true,
+                        Redacted: false,
+                        UsingLivePosition: hasLivePos,
+                        ReferenceSystem: refSys,
+                        TotalCatalogCount: RareGoodsFinderCatalog.Entries.Length,
+                        Items: items),
+                    CoreJsonContext.Default.NearbyRareGoodsResponseDto);
+            });
+
             app.MapGet("/api/materials/cheatsheet", async (HttpContext context) =>
             {
                 string q = context.Request.Query["q"].ToString();

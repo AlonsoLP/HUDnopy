@@ -55,6 +55,70 @@
                                 <DataGridTextColumn Header="Estado" local:TableHeader.Key="status" Binding="{Binding StatusBadge}" Width="125" MinWidth="105" />
                             </DataGrid.Columns>
                         </DataGrid>
+                        <Border BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,10,0,0">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,6">
+                                    <Button x:Name="BtnCopyNearbyRareSystem" DockPanel.Dock="Right" Content="📋 Copiar sistema" local:UiText.Key="rareFinderCopySystem" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="8,0,0,0" Click="BtnCopyNearbyRareSystem_Click" />
+                                    <TextBlock Text="🧭 BUSCADOR DE MERCANCÍAS RARAS CERCANAS" local:UiText.Key="rareFinderTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
+                                </DockPanel>
+                                <WrapPanel Margin="0,0,0,6">
+                                    <TextBox x:Name="TxtNearbyRareSearch"
+                                             Width="190"
+                                             MinHeight="38"
+                                             VerticalContentAlignment="Center"
+                                             Margin="0,0,8,6"
+                                             Padding="6,4"
+                                             Background="{DynamicResource HudBgBrush}"
+                                             Foreground="{DynamicResource HudTextBrush}"
+                                             CaretBrush="{DynamicResource HudAccentBrush}"
+                                             BorderBrush="{DynamicResource HudBorderBrush}"
+                                             TextChanged="NearbyRareFilter_Changed" />
+                                    <ComboBox x:Name="CmbNearbyRareMaxLy"
+                                              Width="115"
+                                              MinHeight="38"
+                                              Margin="0,0,8,6"
+                                              SelectedIndex="2"
+                                              SelectionChanged="NearbyRareFilter_Changed">
+                                        <ComboBoxItem Content="50 LY" Tag="50" />
+                                        <ComboBoxItem Content="100 LY" Tag="100" />
+                                        <ComboBoxItem Content="150 LY" Tag="150" />
+                                        <ComboBoxItem Content="250 LY" Tag="250" />
+                                        <ComboBoxItem Content="All LY" local:UiText.Key="rareFinderAllLy" Tag="0" />
+                                    </ComboBox>
+                                    <ComboBox x:Name="CmbNearbyRareMaxLs"
+                                              Width="135"
+                                              MinHeight="38"
+                                              Margin="0,0,8,6"
+                                              SelectedIndex="1"
+                                              SelectionChanged="NearbyRareFilter_Changed">
+                                        <ComboBoxItem Content="≤ 1,000 LS" Tag="1000" />
+                                        <ComboBoxItem Content="≤ 5,000 LS" Tag="5000" />
+                                        <ComboBoxItem Content="≤ 25,000 LS" Tag="25000" />
+                                        <ComboBoxItem Content="All LS" local:UiText.Key="rareFinderAllLs" Tag="0" />
+                                    </ComboBox>
+                                    <CheckBox x:Name="ChkNearbyRareLargePad" Content="Large pad (L)" local:UiText.Key="rareFinderLargePad" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,12,6" Click="NearbyRareFilter_Changed" />
+                                    <CheckBox x:Name="ChkNearbyRareExcludePermit" Content="No permit" local:UiText.Key="rareFinderExcludePermit" IsChecked="True" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,12,6" Click="NearbyRareFilter_Changed" />
+                                    <CheckBox x:Name="ChkNearbyRareExcludeIllegal" Content="Legal only" local:UiText.Key="rareFinderExcludeIllegal" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,0,6" Click="NearbyRareFilter_Changed" />
+                                </WrapPanel>
+                                <TextBlock x:Name="TxtNearbyRareStatus" Foreground="{DynamicResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                <DataGrid x:Name="GridNearbyRareGoods" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="240"
+                                          MouseDoubleClick="GridNearbyRareGoods_MouseDoubleClick"
+                                          Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                          AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
+                                          ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Mercancía" local:TableHeader.Key="commodity" Binding="{Binding CommodityName}" Width="*" MinWidth="135" />
+                                        <DataGridTextColumn Header="Sistema" local:TableHeader.Key="system" Binding="{Binding SystemName}" Width="125" MinWidth="105" />
+                                        <DataGridTextColumn Header="Estación" local:TableHeader.Key="station" Binding="{Binding StationName}" Width="140" MinWidth="115" />
+                                        <DataGridTextColumn Header="Distancia" local:TableHeader.Key="rareDistance" Binding="{Binding DistanceLyDisplay}" Width="88" MinWidth="78" />
+                                        <DataGridTextColumn Header="Llegada (LS)" local:TableHeader.Key="rareArrivalLs" Binding="{Binding ArrivalLsDisplay}" Width="98" MinWidth="85" />
+                                        <DataGridTextColumn Header="Plataforma" local:TableHeader.Key="rarePadCol" Binding="{Binding PadSize}" Width="74" MinWidth="62" />
+                                        <DataGridTextColumn Header="Máx (t)" local:TableHeader.Key="rareAllocCol" Binding="{Binding AllocationDisplay}" Width="74" MinWidth="62" />
+                                        <DataGridTextColumn Header="Estado" local:TableHeader.Key="status" Binding="{Binding FlagsDisplay}" Width="115" MinWidth="95" />
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </Border>
                 <Border x:Name="SmugglingStatusCard" DockPanel.Dock="Bottom" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,10,0,0">

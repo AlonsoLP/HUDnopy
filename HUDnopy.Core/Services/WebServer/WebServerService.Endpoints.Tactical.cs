@@ -317,7 +317,7 @@ public partial class WebServerService
                     ? _streamerPrivacy.CreateSanitizedSnapshot(_fileWatcher.State, privacySettings, "web")
                     : _fileWatcher.State;
                 var dto = HardwareTelemetrySnapshotBuilder.Build(safeState, _configService.Current);
-                await WriteJsonAsync(context, dto, camelCase: true);
+                await WriteJsonAsync(context, dto, CoreJsonContext.Default.HardwareTelemetrySnapshot);
             });
 
             app.MapGet("/api/hardware/icon/{key}", async (HttpContext context, string key) =>

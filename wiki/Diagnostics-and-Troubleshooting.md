@@ -77,7 +77,7 @@ HUDnopy ships an automated, privacy-first diagnostics & extensibility console or
 
 ### Linux Headless / SteamOS Proton paths or key injection fail
 - Pass `--journals <dir>` and `--binds <dir>` explicitly if your Steam Proton library lives outside standard Steam/Flatpak/`libraryfolders.vdf` paths.
-- Ensure `xdotool` (X11) or `ydotool` + `ydotoold` (Wayland) is installed and executable if triggering remote Control Deck keyboard actions.
+- For direct kernel key injection on Wayland, X11, or SteamOS gamescope (recommended, zero external process overhead), allow user access to `/dev/uinput` with a udev rule (`KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"` in `/etc/udev/rules.d/99-hudnopy-uinput.rules`, plus `sudo usermod -aG input "$USER"` and re-login). Alternatively, install `ydotool` + `ydotoold` (Wayland) or `xdotool` (X11). `HUDnopy.Headless` prints the active `Input:` backend on startup.
 
 ### Streamer Privacy Mode redacts locations or stops Copy/Inara buttons
 - Check the header **`BtnStreamerPrivacy`** (Desktop) or **`#btnWebStreamerPrivacy`** (Web MFD) toggle and its scope (`global` vs `obs-only`) under **Settings → Web Server**. When active, redacted fields (`[HIDDEN]`) intentionally suppress clipboard copy, external Inara/EDSY/Coriolis links, and remote lookups to avoid accidental stream leaks.

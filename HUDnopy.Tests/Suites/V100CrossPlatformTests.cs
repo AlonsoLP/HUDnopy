@@ -13,6 +13,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -460,5 +461,283 @@ internal static partial class Program
                ciWorkflow.Contains("coverage.settings.xml", StringComparison.Ordinal) &&
                ciWorkflow.Contains("hudnopy-coverage-report", StringComparison.Ordinal),
             "ci.yml must collect and upload dotnet-coverage results using coverage.settings.xml.");
+
+        // 11. v1.1.0 B1: Direct Linux /dev/uinput ABI, key combos, stuck-key guard, ASCII typing & disposal
+        Assert(Marshal.SizeOf<LinuxUinputDevice.InputId>() == 8 &&
+               Marshal.SizeOf<LinuxUinputDevice.UinputSetup>() == 92 &&
+               Marshal.SizeOf<LinuxUinputDevice.InputEvent64>() == 24,
+            "LinuxUinputDevice structs must match 64-bit Linux kernel ABI sizes (8, 92, 24 bytes).");
+
+        Assert(LinuxUinputDevice.UiDevCreate == 0x00005501 &&
+               LinuxUinputDevice.UiDevDestroy == 0x00005502 &&
+               LinuxUinputDevice.UiDevSetup == 0x405C5503 &&
+               LinuxUinputDevice.UiSetEvBit == 0x40045564 &&
+               LinuxUinputDevice.UiSetKeyBit == 0x40045565,
+            "LinuxUinputDevice ioctl constants must match linux/uinput.h.");
+
+        var (setupId, setupName) = LinuxUinputDevice.BuildSetupDescriptor("HUDnopy Virtual Keyboard");
+        Assert(setupId.BusType == LinuxUinputDevice.BusUsb &&
+               setupId.Vendor == LinuxUinputDevice.VendorId &&
+               setupId.Product == LinuxUinputDevice.ProductId &&
+               setupName[0] == (byte)'H' &&
+               setupName[24] == 0,
+            "BuildSetupDescriptor must populate USB IDs and NUL-terminated device name.");
+
+        var (_, overlongName) = LinuxUinputDevice.BuildSetupDescriptor(new string('A', 120));
+        Assert(overlongName[78] == (byte)'A' && overlongName[79] == 0,
+            "BuildSetupDescriptor must truncate names >79 bytes cleanly with trailing NUL.");
+
+        // Multi-byte UTF-8 boundary: 39 * 2-byte 'é' = 78 bytes; 40th would split at byte 79 -> must truncate at 78.
+        var (_, utf8Name) = LinuxUinputDevice.BuildSetupDescriptor(new string('é', 45));
+        Assert(utf8Name[78] == 0 && utf8Name[79] == 0,
+            "BuildSetupDescriptor must not split multi-byte UTF-8 sequences at the 79-byte boundary.");
+
+        // Supported evdev code table bounds check
+        var allCodes = LinuxInputInjector.GetAllSupportedEvdevCodes();
+        Assert(allCodes.All(static c => c is > 0 and <= LinuxUinputDevice.MaxEvdevKeyCode) &&
+               allCodes.Contains(42) && allCodes.Contains(28) && allCodes.Contains(57) && allCodes.Contains(194),
+            "GetAllSupportedEvdevCodes must stay within 1..KEY_MAX and include core keys.");
+
+        // All 95 printable ASCII chars (0x20..0x7E) must map; non-ASCII must be rejected.
+        for (int ch = 0x20; ch <= 0x7E; ch++)
+        {
+            Assert(LinuxInputInjector.TryMapAsciiToEvdev((char)ch, out int asciiCode, out _) && asciiCode > 0,
+                $"TryMapAsciiToEvdev must map printable ASCII char 0x{ch:X2}.");
+        }
+        Assert(LinuxInputInjector.TryMapAsciiToEvdev('A', out int codeA, out bool shiftA) && codeA == 30 && shiftA &&
+               LinuxInputInjector.TryMapAsciiToEvdev('a', out int codea, out bool shifta) && codea == 30 && !shifta &&
+               LinuxInputInjector.TryMapAsciiToEvdev('!', out int codeBang, out bool shiftBang) && codeBang == 2 && shiftBang &&
+               !LinuxInputInjector.TryMapAsciiToEvdev('ñ', out _, out _) &&
+               !LinuxInputInjector.TryMapAsciiToEvdev('Ж', out _, out _),
+            "TryMapAsciiToEvdev shift flags or non-ASCII rejection mismatch.");
+
+        int factoryCalls = 0;
+        FakeUinputDevice? activeFake = null;
+        using (var uinputInj = new LinuxInputInjector(
+            LinuxInputInjector.LinuxInputBackend.Uinput,
+            () =>
+            {
+                factoryCalls++;
+                activeFake = new FakeUinputDevice();
+                return activeFake;
+            }))
+        {
+            Assert(factoryCalls == 0, "uinput device must be created lazily (not during constructor).");
+
+            // Key combo Shift+J
+            Assert(await uinputInj.SendKeyComboAsync("Key_LeftShift+Key_J", 15),
+                "uinput SendKeyComboAsync(Shift+J) failed.");
+            Assert(factoryCalls == 1 && activeFake is not null,
+                "uinput factory must be invoked exactly once on first emit.");
+            Assert(activeFake!.Events.SequenceEqual([
+                (42, true), (-1, false),
+                (36, true), (-1, false),
+                (36, false), (-1, false),
+                (42, false), (-1, false)
+            ]), $"Unexpected uinput Shift+J sequence: {string.Join(", ", activeFake.Events)}");
+
+            // Reuse existing device & test mid-hold cancellation still releases all keys in reverse order.
+            activeFake.Events.Clear();
+            using (var cancelCts = new CancellationTokenSource())
+            {
+                cancelCts.CancelAfter(25);
+                bool cancelledOk = await uinputInj.SendKeyComboAsync("Key_LeftControl+Key_L", 500, cancelCts.Token);
+                Assert(!cancelledOk && factoryCalls == 1, "Cancelled uinput combo must return false and reuse device.");
+            }
+            Assert(activeFake.Events.SequenceEqual([
+                (29, true), (-1, false),
+                (38, true), (-1, false),
+                (38, false), (-1, false),
+                (29, false), (-1, false)
+            ]), $"Cancelled uinput combo must release all keys in reverse order: {string.Join(", ", activeFake.Events)}");
+
+            // ASCII typing "/l o7!" must release Shift at the end.
+            activeFake.Events.Clear();
+            Assert(await uinputInj.SendUnicodeTextAsync("/l o7!"), "uinput SendUnicodeTextAsync('/l o7!') failed.");
+            var expectedTextSeq = new List<(int Code, bool Pressed)>
+            {
+                (53, true), (-1, false), (53, false), (-1, false), // /
+                (38, true), (-1, false), (38, false), (-1, false), // l
+                (57, true), (-1, false), (57, false), (-1, false), // space
+                (24, true), (-1, false), (24, false), (-1, false), // o
+                (8, true), (-1, false), (8, false), (-1, false),   // 7
+                (42, true), (-1, false),                           // Shift down
+                (2, true), (-1, false), (2, false), (-1, false),   // !
+                (42, false), (-1, false)                           // Shift up
+            };
+            Assert(activeFake.Events.SequenceEqual(expectedTextSeq),
+                $"Unexpected uinput text sequence: {string.Join(", ", activeFake.Events)}");
+
+            // Duplicate token deduplication preserves clean press/release sequence.
+            activeFake.Events.Clear();
+            Assert(await uinputInj.SendKeyComboAsync("Key_LeftShift+Key_LeftShift+Key_J", 15),
+                "uinput duplicate-modifier combo failed.");
+            Assert(activeFake.Events.SequenceEqual([
+                (42, true), (-1, false),
+                (36, true), (-1, false),
+                (36, false), (-1, false),
+                (42, false), (-1, false)
+            ]), $"Duplicate tokens must be deduplicated in uinput combo: {string.Join(", ", activeFake.Events)}");
+
+            // Non-ASCII without X11 fallback returns false cleanly without emitting any events.
+            activeFake.Events.Clear();
+            Assert(!await uinputInj.SendUnicodeTextAsync("Привет") && activeFake.Events.Count == 0,
+                "Non-ASCII text on pure uinput without X11 fallback must return false and emit nothing.");
+
+            // Dispose destroys device idempotently and rejects subsequent sends.
+            uinputInj.Dispose();
+            uinputInj.Dispose();
+            Assert(activeFake.DisposeCount == 1 && !uinputInj.IsSupported &&
+                   !await uinputInj.SendKeyComboAsync("Key_L", 15),
+                "Disposed uinput injector must destroy device once and reject further commands.");
+        }
+
+        // Failed EmitSyn after EmitKey(down) must still emit release in finally (no stuck keys).
+        FakeUinputDevice? synFailFake = null;
+        using (var synFailInj = new LinuxInputInjector(
+            LinuxInputInjector.LinuxInputBackend.Uinput,
+            () => synFailFake = new FakeUinputDevice { FailOnSynNumber = 2 }))
+        {
+            bool synOk = await synFailInj.SendKeyComboAsync("Key_LeftShift+Key_J", 15);
+            Assert(!synOk && synFailFake is not null &&
+                   synFailFake.Events.Any(static e => e == (42, false)) &&
+                   synFailFake.Events.Any(static e => e == (36, false)),
+                $"Failed EmitSyn after key-down must still release all pressed keys: {string.Join(", ", synFailFake?.Events ?? [])}");
+        }
+
+        // Fallback when uinput creation fails at runtime
+        int fallbackToolCalls = 0;
+        using (var fallbackInj = new LinuxInputInjector(
+            LinuxInputInjector.LinuxInputBackend.Uinput,
+            () => null,
+            (_, _, _) => { fallbackToolCalls++; return Task.FromResult(true); },
+            fallbackBackend: LinuxInputInjector.LinuxInputBackend.Ydotool))
+        {
+            Assert(await fallbackInj.SendKeyComboAsync("Key_L", 15) &&
+                   fallbackToolCalls == 1 &&
+                   fallbackInj.ActiveBackend == LinuxInputInjector.LinuxInputBackend.Ydotool,
+                "Failed uinput creation must fall back permanently to configured tool backend.");
+        }
+
+        // Key-up EmitSyn failure in SendUnicodeTextAsync must still re-emit release + sync in finally (asymmetric tracking fix).
+        FakeUinputDevice? textSynFailFake = null;
+        using (var textSynFailInj = new LinuxInputInjector(
+            LinuxInputInjector.LinuxInputBackend.Uinput,
+            () => textSynFailFake = new FakeUinputDevice { FailOnSynNumber = 2 }))
+        {
+            bool textOk = await textSynFailInj.SendUnicodeTextAsync("a");
+            int releaseCount = textSynFailFake?.Events.Count(static e => e == (30, false)) ?? 0;
+            Assert(!textOk && releaseCount == 2,
+                $"Failed key-up EmitSyn in SendUnicodeTextAsync must retry release in finally (got {releaseCount} releases).");
+        }
+
+        // Concurrent fallback race: once _backend switches to fallback, queued callers must NOT re-invoke _uinputFactory.
+        int raceFactoryCalls = 0;
+        int raceFallbackCalls = 0;
+        using (var raceInj = new LinuxInputInjector(
+            LinuxInputInjector.LinuxInputBackend.Uinput,
+            () =>
+            {
+                int call = Interlocked.Increment(ref raceFactoryCalls);
+                if (call == 1)
+                {
+                    Thread.Sleep(40);
+                    return null;
+                }
+                return new FakeUinputDevice();
+            },
+            (_, _, _) => { Interlocked.Increment(ref raceFallbackCalls); return Task.FromResult(true); },
+            fallbackBackend: LinuxInputInjector.LinuxInputBackend.Ydotool))
+        {
+            bool[] raceResults = await Task.WhenAll(
+                raceInj.SendKeyComboAsync("Key_L", 10),
+                raceInj.SendKeyComboAsync("Key_L", 10));
+            Assert(raceResults.All(static ok => ok) &&
+                   raceFactoryCalls == 1 &&
+                   raceFallbackCalls == 2 &&
+                   raceInj.ActiveBackend == LinuxInputInjector.LinuxInputBackend.Ydotool,
+                $"Concurrent fallback race must invoke uinput factory only once (factory={raceFactoryCalls}, fallback={raceFallbackCalls}).");
+        }
+
+        // Dispose racing against a slow _uinputFactory must immediately dispose the returned device (zero leak).
+        var factoryEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFactory = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        FakeUinputDevice? leakedCandidate = null;
+        var raceDisposeInj = new LinuxInputInjector(
+            LinuxInputInjector.LinuxInputBackend.Uinput,
+            () =>
+            {
+                factoryEntered.TrySetResult(true);
+                releaseFactory.Task.Wait(TimeSpan.FromSeconds(5));
+                leakedCandidate = new FakeUinputDevice();
+                return leakedCandidate;
+            });
+        Task<bool> pendingEmit = Task.Run(() => raceDisposeInj.SendKeyComboAsync("Key_L", 10));
+        await factoryEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Task disposeTask = Task.Run(() => raceDisposeInj.Dispose());
+        // Wait deterministically until Dispose() has set _disposed = 1 (IsSupported becomes false).
+        var waitDisposedSw = System.Diagnostics.Stopwatch.StartNew();
+        while (raceDisposeInj.IsSupported && waitDisposedSw.Elapsed < TimeSpan.FromSeconds(2))
+            await Task.Delay(5);
+        Assert(!raceDisposeInj.IsSupported, "Dispose() must flip IsSupported to false while waiting on _uinputLock.");
+        releaseFactory.TrySetResult(true);
+        await Task.WhenAll(pendingEmit, disposeTask);
+        Assert(!await pendingEmit && leakedCandidate is not null && leakedCandidate.DisposeCount == 1,
+            $"Dispose racing with uinput factory must dispose newly created device cleanly (disposeCount={leakedCandidate?.DisposeCount}).");
+
+        // Dispose called during the attach settle delay must abort before emitting any key events and dispose the device.
+        var settleCreated = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        FakeUinputDevice? settleCandidate = null;
+        var settleDisposeInj = new LinuxInputInjector(
+            LinuxInputInjector.LinuxInputBackend.Uinput,
+            () =>
+            {
+                settleCandidate = new FakeUinputDevice();
+                settleCreated.TrySetResult(true);
+                return settleCandidate;
+            },
+            attachSettleDelayMs: 120);
+        Task<bool> settleEmit = Task.Run(() => settleDisposeInj.SendKeyComboAsync("Key_L", 10));
+        await settleCreated.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Task settleDisposeTask = Task.Run(() => settleDisposeInj.Dispose());
+        await Task.WhenAll(settleEmit, settleDisposeTask);
+        Assert(!await settleEmit &&
+               settleCandidate is not null &&
+               settleCandidate.Events.Count == 0 &&
+               settleCandidate.DisposeCount == 1,
+            $"Dispose during attach settle delay must abort with zero emitted events (events={settleCandidate?.Events.Count}, disposeCount={settleCandidate?.DisposeCount}).");
+    }
+
+    private sealed class FakeUinputDevice : IUinputDevice
+    {
+        private int _synCount;
+        public List<(int Code, bool Pressed)> Events { get; } = [];
+        public int DisposeCount { get; private set; }
+        public int FailOnSynNumber { get; init; }
+        public bool IsOpen => DisposeCount == 0;
+
+        public bool EmitKey(int evdevCode, bool pressed)
+        {
+            if (!IsOpen)
+                return false;
+            Events.Add((evdevCode, pressed));
+            return true;
+        }
+
+        public bool EmitSyn()
+        {
+            if (!IsOpen)
+                return false;
+            _synCount++;
+            if (FailOnSynNumber > 0 && _synCount == FailOnSynNumber)
+                return false;
+            Events.Add((-1, false));
+            return true;
+        }
+
+        public void Dispose()
+        {
+            DisposeCount++;
+        }
     }
 }

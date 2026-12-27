@@ -57,7 +57,7 @@ public sealed class SystemHealthMonitorService : IDisposable
     {
         _configService = configService;
         _latencyProbeOverride = latencyProbeOverride;
-        _http = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(4), allowAutoRedirect: false);
+        _http = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(4), allowAutoRedirect: false, enableCircuitBreaker: false);
         RefreshConfig();
     }
 
@@ -338,7 +338,7 @@ public sealed class SystemHealthMonitorService : IDisposable
         }
     }
 
-    private static bool LinuxProcMatchesElite(int pid)
+    private static bool LinuxProcMatchesElite(int pid, byte[]? sharedBuffer = null)
     {
         try
         {
@@ -346,7 +346,7 @@ public sealed class SystemHealthMonitorService : IDisposable
             if (!File.Exists(cmdlinePath))
                 return false;
             using var fs = new FileStream(cmdlinePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            byte[] buf = new byte[512];
+            byte[] buf = sharedBuffer ?? new byte[4096];
             int read = fs.Read(buf, 0, buf.Length);
             if (read <= 0)
                 return false;
@@ -362,6 +362,7 @@ public sealed class SystemHealthMonitorService : IDisposable
 
     private static Process? FindLinuxEliteProcessByCmdline()
     {
+        byte[] sharedBuffer = new byte[4096];
         try
         {
             foreach (string dir in Directory.EnumerateDirectories("/proc"))
@@ -369,7 +370,7 @@ public sealed class SystemHealthMonitorService : IDisposable
                 string name = Path.GetFileName(dir);
                 if (!int.TryParse(name, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int pid))
                     continue;
-                if (LinuxProcMatchesElite(pid))
+                if (LinuxProcMatchesElite(pid, sharedBuffer))
                 {
                     try { return Process.GetProcessById(pid); }
                     catch { }

@@ -313,6 +313,14 @@ public sealed partial class AiCopilotService
             return (true, RedactForDisplayIfPrivacyActive(SmugglingAndRareGoods.BuildRareGoodsSummary()));
         }
 
+        if (norm is "nearby rare goods" or "nearest rare goods" or "find rare goods" or
+            "materias raras cercanas" or "mercancias raras cercanas" or "raras cercanas" or "rare goods cerca")
+        {
+            if (hideLocDesktop)
+                return (true, $"Nearby rare goods hidden under Streamer Privacy ({StreamerPrivacyService.RedactedTag}).");
+            return (true, RareGoodsFinderCatalog.BuildNearbySummary(s.StarPos, s.CurrentSystem));
+        }
+
         if (FieldNotes is not null &&
             norm is "list field notes" or "field notes" or "notas de campo" or "mis notas")
         {

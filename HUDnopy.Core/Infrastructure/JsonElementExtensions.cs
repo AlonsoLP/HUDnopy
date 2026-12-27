@@ -280,10 +280,10 @@ internal static class HttpClientHeaderDefaults
         }
     };
 
-    internal static HttpClient CreatePublicOnlyHttpClient(TimeSpan timeout, bool allowAutoRedirect = false)
+    internal static HttpClient CreatePublicOnlyHttpClient(TimeSpan timeout, bool allowAutoRedirect = false, bool enableCircuitBreaker = true)
     {
         HttpMessageHandler handler = TestHttpHandlerFactory?.Invoke() ?? CreatePublicOnlySocketsHandler(allowAutoRedirect);
-        return CreateHttpClient(timeout, handler, allowAutoRedirect);
+        return CreateHttpClient(timeout, handler, allowAutoRedirect, enableCircuitBreaker);
     }
 
     /// <summary>
@@ -297,10 +297,30 @@ internal static class HttpClientHeaderDefaults
     internal static TimeProvider RetryTimeProvider { get; set; } = TimeProvider.System;
 
     /// <summary>
-    /// Creates an <see cref="HttpClient"/> configured with the specified timeout, automatic GZip/Brotli decompression,
-    /// DNS-safe connection pooling, transient idempotent GET/HEAD retries, and the unified HUDnopy User-Agent.
+    /// Optional time provider for <see cref="DefaultCircuitBreaker"/> cooldowns (defaults to <see cref="TimeProvider.System"/>).
     /// </summary>
-    public static HttpClient CreateHttpClient(TimeSpan timeout, HttpMessageHandler? handler = null, bool allowAutoRedirect = true)
+    internal static TimeProvider CircuitBreakerTimeProvider { get; set; } = TimeProvider.System;
+
+    /// <summary>
+    /// Shared per-host circuit breaker registry protecting outbound community integrations.
+    /// </summary>
+    internal static HostCircuitBreakerRegistry DefaultCircuitBreaker { get; } = new();
+
+    /// <summary>
+    /// Clears all tracked host circuit breaker state (intended for test isolation).
+    /// </summary>
+    internal static void ResetCircuitBreakers() => DefaultCircuitBreaker.Reset();
+
+    /// <summary>
+    /// Creates an <see cref="HttpClient"/> configured with the specified timeout, automatic GZip/Brotli decompression,
+    /// DNS-safe connection pooling, transient idempotent GET/HEAD retries, optional per-host circuit breaking,
+    /// and the unified HUDnopy User-Agent.
+    /// </summary>
+    public static HttpClient CreateHttpClient(
+        TimeSpan timeout,
+        HttpMessageHandler? handler = null,
+        bool allowAutoRedirect = true,
+        bool enableCircuitBreaker = true)
     {
         HttpMessageHandler innerHandler = handler
             ?? TestHttpHandlerFactory?.Invoke()
@@ -310,8 +330,18 @@ internal static class HttpClientHeaderDefaults
                 AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Brotli,
                 PooledConnectionLifetime = TimeSpan.FromMinutes(5)
             };
-        var retryHandler = new TransientHttpRetryHandler(innerHandler);
-        var client = new HttpClient(retryHandler) { Timeout = timeout };
+        HttpMessageHandler pipeline = new TransientHttpRetryHandler(innerHandler);
+        TimeSpan clientTimeout = timeout;
+        if (enableCircuitBreaker)
+        {
+            bool hasFiniteTimeout = timeout > TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan;
+            pipeline = new HttpCircuitBreakerHandler(pipeline, DefaultCircuitBreaker, hasFiniteTimeout ? timeout : null);
+            // Keep HttpClient.Timeout slightly above the handler's internal CTS so ResponseContentRead still has
+            // a hard upper bound without masking timeout expirations as caller cancellation.
+            if (hasFiniteTimeout)
+                clientTimeout = timeout + TimeSpan.FromSeconds(5);
+        }
+        var client = new HttpClient(pipeline) { Timeout = clientTimeout };
         client.DefaultRequestHeaders.UserAgent.Add(UserAgent);
         return client;
     }
@@ -489,7 +519,8 @@ internal static class HttpClientHeaderDefaults
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             bool isIdempotent = request.Method == HttpMethod.Get || request.Method == HttpMethod.Head;
-            if (!isIdempotent)
+            bool isCircuitProbe = request.Options.TryGetValue(HttpCircuitBreakerHandler.CircuitProbeOptionKey, out bool probeFlag) && probeFlag;
+            if (!isIdempotent || isCircuitProbe)
                 return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
             for (int attempt = 0; ; attempt++)

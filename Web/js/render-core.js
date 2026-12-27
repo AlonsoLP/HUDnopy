@@ -12,7 +12,7 @@ import { escapeHtml, formatCount, formatText, isValidCssHexColor, renderTableRow
 import { renderWebAudioMixer, renderWebCockpitRadio } from './audio-radio.js';
 import { refreshWebJournalFiles, renderWebGalpedia, renderWebShipLockerFilter } from './operations.js';
 import { renderWebBoxelSurvey } from './ops-exploration.js';
-import { renderWebFlightChecklist, renderWebSurvivalAndGcz } from './ops-tactical.js';
+import { clearWebNearbyRareGoodsForPrivacy, refreshWebNearbyRareGoods, renderWebFlightChecklist, renderWebSurvivalAndGcz } from './ops-tactical.js';
 import { renderWebVisionCards } from './ops-immersion.js';
 import { renderWebAvionicsVisuals, renderWebExoRadar, renderWebPlanetaryNav, renderWebRouteStarMap, renderWebSurfaceBookmarks, renderWebSystemMap, updateWebSurfaceGuidance } from './avionics-maps.js';
 import { applyNavigationMenuPosition, renderAlerts, renderHeaderModules, renderMemoized, renderWebBottomStatusBar } from './render-helpers.js';
@@ -1837,6 +1837,37 @@ export function renderState(payload) {
         l => l.StatusBadge ?? l.statusBadge ?? ''
       ], '');
     });
+  }
+
+  const nrSearchEl = document.getElementById('webNearbyRareSearch');
+  if (nrSearchEl && operations.rareFinderSearchPlaceholder) {
+    nrSearchEl.placeholder = operations.rareFinderSearchPlaceholder;
+    nrSearchEl.setAttribute('aria-label', operations.rareFinderSearchPlaceholder);
+  }
+  const nrMaxLyEl = document.getElementById('webNearbyRareMaxLy');
+  if (nrMaxLyEl && payload.tableHeaders?.rareDistance) nrMaxLyEl.setAttribute('aria-label', payload.tableHeaders.rareDistance);
+  const nrMaxLsEl = document.getElementById('webNearbyRareMaxLs');
+  if (nrMaxLsEl && payload.tableHeaders?.rareArrivalLs) nrMaxLsEl.setAttribute('aria-label', payload.tableHeaders.rareArrivalLs);
+  const nrHideLoc = !!(payload.streamerPrivacy?.activeForWeb && payload.streamerPrivacy?.hideLocation);
+  if (nrHideLoc) {
+    const privSig = `${langKey}|PRIV`;
+    if (state._lastNearbyRareTriggerSig !== privSig) {
+      state._lastNearbyRareTriggerSig = privSig;
+      clearWebNearbyRareGoodsForPrivacy(operations.rareFinderPrivacyHidden);
+    }
+  } else {
+    const hasFinitePos = Array.isArray(s.StarPos) && s.StarPos.length >= 3 &&
+      Number.isFinite(Number(s.StarPos[0])) &&
+      Number.isFinite(Number(s.StarPos[1])) &&
+      Number.isFinite(Number(s.StarPos[2]));
+    const nrPosKey = hasFinitePos
+      ? `${Number(s.StarPos[0]).toFixed(1)},${Number(s.StarPos[1]).toFixed(1)},${Number(s.StarPos[2]).toFixed(1)}`
+      : 'SOL';
+    const nrSig = `${langKey}|OK|${nrPosKey}|${s.CurrentSystem || ''}`;
+    if (state._lastNearbyRareTriggerSig !== nrSig) {
+      state._lastNearbyRareTriggerSig = nrSig;
+      refreshWebNearbyRareGoods();
+    }
   }
 
   renderMaterials(s);

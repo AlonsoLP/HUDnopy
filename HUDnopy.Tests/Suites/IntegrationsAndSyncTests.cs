@@ -345,6 +345,294 @@ internal static partial class Program
                 $"Expected POST not to retry on 503 (1 attempt), got {post503Attempts} attempts.");
         }
 
+        // B3: Per-host HTTP circuit breaker state machine, isolation, loopback bypass, Half-Open probe & eviction
+        {
+            var cbClock = new ManualTimeProvider(new DateTimeOffset(2026, 12, 27, 12, 0, 0, TimeSpan.Zero));
+            var cbHits = new ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var cbModes = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            TaskCompletionSource<HttpResponseMessage>? holdProbe = null;
+            TaskCompletionSource<bool>? probeEntered = null;
+
+            using var cbScope = new MockHttpScope(async (req, ct) =>
+            {
+                string host = req.RequestUri!.Host;
+                int hit = cbHits.AddOrUpdate(host, 1, static (_, c) => c + 1);
+                string mode = cbModes.TryGetValue(host, out string? m) ? m : "ok";
+
+                if (mode == "transient-once")
+                    return new HttpResponseMessage(hit == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK);
+                if (mode == "404")
+                    return new HttpResponseMessage(HttpStatusCode.NotFound);
+                if (mode == "401")
+                    return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+                if (mode == "400")
+                    return new HttpResponseMessage(HttpStatusCode.BadRequest);
+                if (mode == "500")
+                    return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+                if (mode == "408")
+                    return new HttpResponseMessage(HttpStatusCode.RequestTimeout);
+                if (mode == "429")
+                    return new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+                if (mode == "429-ra-600")
+                {
+                    var r = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+                    r.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(600));
+                    return r;
+                }
+                if (mode == "429-ra-120")
+                {
+                    var r = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+                    r.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(120));
+                    return r;
+                }
+                if (mode == "throw")
+                    throw new HttpRequestException("Upstream socket reset");
+                if (mode == "hold-probe")
+                {
+                    probeEntered?.TrySetResult(true);
+                    using var reg = ct.Register(() => holdProbe?.TrySetCanceled(ct));
+                    return await holdProbe!.Task.ConfigureAwait(false);
+                }
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            });
+            HttpClientHeaderDefaults.CircuitBreakerTimeProvider = cbClock;
+
+            using var cbClientA = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(5));
+            using var cbClientB = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(5));
+            using var cbBypass = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(5), enableCircuitBreaker: false);
+
+            // 1. Transient GET recovery (503 -> 200) must NOT trip breaker
+            cbModes["cb-transient.test"] = "transient-once";
+            using (var r = await cbClientA.GetAsync("https://cb-transient.test/ok"))
+                Assert(r.StatusCode == HttpStatusCode.OK, "B3: Transient GET should recover to 200.");
+            Assert(HttpClientHeaderDefaults.DefaultCircuitBreaker.GetState("cb-transient.test") == CircuitBreakerState.Closed,
+                "B3: Recovered transient GET must keep circuit Closed.");
+
+            // 2. 4xx (400/401/404) do NOT trip breaker and reset prior consecutive failures
+            cbModes["cb-4xx.test"] = "500";
+            using (await cbClientA.PostAsync("https://cb-4xx.test/op", new StringContent("{}"))) { }
+            using (await cbClientA.PostAsync("https://cb-4xx.test/op", new StringContent("{}"))) { }
+            cbModes["cb-4xx.test"] = "404";
+            using (var r404 = await cbClientA.GetAsync("https://cb-4xx.test/item"))
+                Assert(r404.StatusCode == HttpStatusCode.NotFound, "B3: Expected 404.");
+            cbModes["cb-4xx.test"] = "401";
+            using (await cbClientA.GetAsync("https://cb-4xx.test/auth")) { }
+            cbModes["cb-4xx.test"] = "400";
+            using (await cbClientA.GetAsync("https://cb-4xx.test/bad")) { }
+            cbModes["cb-4xx.test"] = "500";
+            using (await cbClientA.PostAsync("https://cb-4xx.test/op", new StringContent("{}"))) { }
+            using (await cbClientA.PostAsync("https://cb-4xx.test/op", new StringContent("{}"))) { }
+            Assert(HttpClientHeaderDefaults.DefaultCircuitBreaker.GetState("cb-4xx.test") == CircuitBreakerState.Closed,
+                "B3: 4xx responses must not trip circuit and must reset consecutive failure count.");
+
+            // 3. 3 consecutive failures (500, 408, 429) trip breaker; 4th throws HttpCircuitOpenException with 0 inner hits
+            cbModes["cb-a.test"] = "500";
+            using (await cbClientA.PostAsync("https://cb-a.test/1", new StringContent("{}"))) { }
+            cbModes["cb-a.test"] = "408";
+            using (await cbClientA.PostAsync("https://cb-a.test/2", new StringContent("{}"))) { }
+            cbModes["cb-a.test"] = "429";
+            using (await cbClientA.PostAsync("https://cb-a.test/3", new StringContent("{}"))) { }
+            Assert(HttpClientHeaderDefaults.DefaultCircuitBreaker.GetState("cb-a.test") == CircuitBreakerState.Open,
+                "B3: 3 consecutive 500/408/429 failures must open circuit.");
+            int hitsBeforeOpen = cbHits["cb-a.test"];
+
+            bool threwOpen = false;
+            try { await cbClientA.GetAsync("https://cb-a.test/4"); }
+            catch (HttpCircuitOpenException ex)
+            {
+                threwOpen = ex.StatusCode == HttpStatusCode.ServiceUnavailable &&
+                            ex.Message.Contains("HTTP 503", StringComparison.Ordinal) &&
+                            ex.Host.Equals("cb-a.test", StringComparison.OrdinalIgnoreCase);
+            }
+            Assert(threwOpen && cbHits["cb-a.test"] == hitsBeforeOpen,
+                "B3: Open circuit must throw HttpCircuitOpenException (HTTP 503) with 0 inner hits.");
+
+            // 4. Shared across separate HttpClient instances for the same host
+            bool threwOnClientB = false;
+            try { await cbClientB.GetAsync("https://cb-a.test/from-b"); }
+            catch (HttpCircuitOpenException) { threwOnClientB = true; }
+            Assert(threwOnClientB && cbHits["cb-a.test"] == hitsBeforeOpen,
+                "B3: Open circuit must be shared across separate HttpClient instances.");
+
+            // 5. Per-host isolation: cb-b.test remains healthy
+            using (var rOther = await cbClientA.GetAsync("https://cb-b.test/ok"))
+                Assert(rOther.StatusCode == HttpStatusCode.OK, "B3: Open circuit for cb-a.test must not affect cb-b.test.");
+
+            // 6. enableCircuitBreaker: false bypasses open circuit
+            cbModes["cb-a.test"] = "ok";
+            using (var rBypass = await cbBypass.GetAsync("https://cb-a.test/bypass"))
+                Assert(rBypass.StatusCode == HttpStatusCode.OK, "B3: enableCircuitBreaker:false must bypass open circuit.");
+
+            // 7. Loopback bypass (localhost and 127.0.0.1 never trip)
+            cbModes["localhost"] = "500";
+            cbModes["127.0.0.1"] = "500";
+            for (int i = 0; i < 5; i++)
+            {
+                using (await cbClientA.PostAsync("http://localhost:11434/api/chat", new StringContent("{}"))) { }
+                using (await cbClientA.PostAsync("http://127.0.0.1:1234/health", new StringContent("{}"))) { }
+            }
+            Assert(HttpClientHeaderDefaults.DefaultCircuitBreaker.GetState("localhost") == CircuitBreakerState.Closed &&
+                   HttpClientHeaderDefaults.DefaultCircuitBreaker.GetState("127.0.0.1") == CircuitBreakerState.Closed,
+                "B3: Loopback hosts must bypass circuit breaker completely.");
+
+            // 8. HttpRequestException counts toward opening the circuit
+            cbModes["cb-ex.test"] = "throw";
+            for (int i = 0; i < 3; i++)
+            {
+                try { await cbClientA.PostAsync("https://cb-ex.test/err", new StringContent("{}")); }
+                catch (HttpRequestException) { }
+            }
+            Assert(HttpClientHeaderDefaults.DefaultCircuitBreaker.GetState("cb-ex.test") == CircuitBreakerState.Open,
+                "B3: 3 consecutive HttpRequestExceptions must open circuit.");
+
+            // 9. Half-Open single-probe concurrency + successful recovery closes circuit
+            cbClock.Advance(TimeSpan.FromSeconds(45));
+            holdProbe = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            probeEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            cbModes["cb-a.test"] = "hold-probe";
+            Task<HttpResponseMessage> probeTask = cbClientA.GetAsync("https://cb-a.test/probe");
+            await probeEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(HttpClientHeaderDefaults.DefaultCircuitBreaker.GetState("cb-a.test") == CircuitBreakerState.HalfOpen,
+                "B3: First request after cooldown must enter HalfOpen probe.");
+
+            bool secondRejected = false;
+            try { await cbClientB.GetAsync("https://cb-a.test/concurrent"); }
+            catch (HttpCircuitOpenException) { secondRejected = true; }
+            Assert(secondRejected, "B3: Concurrent request during active HalfOpen probe must fail fast.");
+
+            holdProbe.SetResult(new HttpResponseMessage(HttpStatusCode.OK));
+            using (var probeResp = await probeTask)
+                Assert(probeResp.StatusCode == HttpStatusCode.OK, "B3: HalfOpen probe should return 200.");
+            Assert(HttpClientHeaderDefaults.DefaultCircuitBreaker.GetState("cb-a.test") == CircuitBreakerState.Closed,
+                "B3: Successful HalfOpen probe must close circuit.");
+
+            // 10. Caller cancellation during Half-Open probe releases ProbeInFlight immediately
+            cbModes["cb-cancel.test"] = "500";
+            for (int i = 0; i < 3; i++)
+                using (await cbClientA.PostAsync("https://cb-cancel.test/fail", new StringContent("{}"))) { }
+            cbClock.Advance(TimeSpan.FromSeconds(45));
+            holdProbe = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            probeEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            cbModes["cb-cancel.test"] = "hold-probe";
+            using (var callerCts = new CancellationTokenSource())
+            {
+                Task<HttpResponseMessage> canceledProbe = cbClientA.GetAsync("https://cb-cancel.test/p1", callerCts.Token);
+                await probeEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                callerCts.Cancel();
+                bool wasCanceled = false;
+                try { await canceledProbe; }
+                catch (OperationCanceledException) { wasCanceled = true; }
+                Assert(wasCanceled, "B3: Caller cancellation should throw OperationCanceledException.");
+            }
+            Assert(HttpClientHeaderDefaults.DefaultCircuitBreaker.GetState("cb-cancel.test") == CircuitBreakerState.HalfOpen,
+                "B3: Caller-canceled probe must remain HalfOpen (not reopen).");
+            cbModes["cb-cancel.test"] = "ok";
+            using (var retryProbe = await cbClientA.GetAsync("https://cb-cancel.test/p2"))
+                Assert(retryProbe.StatusCode == HttpStatusCode.OK, "B3: Next probe after cancellation must succeed immediately.");
+            Assert(HttpClientHeaderDefaults.DefaultCircuitBreaker.GetState("cb-cancel.test") == CircuitBreakerState.Closed,
+                "B3: Recovery probe after cancellation must close circuit.");
+
+            // 11. Exponential backoff (45s -> 90s -> 180s cap) + Retry-After honoring (clamped to MaxCooldown)
+            cbModes["cb-backoff.test"] = "500";
+            for (int i = 0; i < 3; i++)
+                using (await cbClientA.PostAsync("https://cb-backoff.test/f", new StringContent("{}"))) { }
+            Assert(HttpClientHeaderDefaults.DefaultCircuitBreaker.TryGetOpenRemaining("cb-backoff.test") == TimeSpan.FromSeconds(45),
+                "B3: First open cooldown must be 45s.");
+
+            cbClock.Advance(TimeSpan.FromSeconds(45));
+            using (await cbClientA.PostAsync("https://cb-backoff.test/f2", new StringContent("{}"))) { }
+            Assert(HttpClientHeaderDefaults.DefaultCircuitBreaker.TryGetOpenRemaining("cb-backoff.test") == TimeSpan.FromSeconds(90),
+                "B3: Second open cooldown after failed probe must double to 90s.");
+
+            cbClock.Advance(TimeSpan.FromSeconds(90));
+            using (await cbClientA.PostAsync("https://cb-backoff.test/f3", new StringContent("{}"))) { }
+            Assert(HttpClientHeaderDefaults.DefaultCircuitBreaker.TryGetOpenRemaining("cb-backoff.test") == TimeSpan.FromSeconds(180),
+                "B3: Third open cooldown must reach 180s cap.");
+
+            cbClock.Advance(TimeSpan.FromSeconds(180));
+            using (await cbClientA.PostAsync("https://cb-backoff.test/f4", new StringContent("{}"))) { }
+            Assert(HttpClientHeaderDefaults.DefaultCircuitBreaker.TryGetOpenRemaining("cb-backoff.test") == TimeSpan.FromSeconds(180),
+                "B3: Fourth open cooldown must stay capped at 180s.");
+
+            cbModes["cb-ra.test"] = "429-ra-120";
+            for (int i = 0; i < 3; i++)
+                using (await cbClientA.PostAsync("https://cb-ra.test/r", new StringContent("{}"))) { }
+            Assert(HttpClientHeaderDefaults.DefaultCircuitBreaker.TryGetOpenRemaining("cb-ra.test") == TimeSpan.FromSeconds(120),
+                "B3: Retry-After 120s must override shorter 45s base cooldown.");
+
+            cbModes["cb-ra-cap.test"] = "429-ra-600";
+            for (int i = 0; i < 3; i++)
+                using (await cbClientA.PostAsync("https://cb-ra-cap.test/r", new StringContent("{}"))) { }
+            Assert(HttpClientHeaderDefaults.DefaultCircuitBreaker.TryGetOpenRemaining("cb-ra-cap.test") == TimeSpan.FromSeconds(180),
+                "B3: Retry-After 600s must be clamped to MaxCooldown (180s).");
+
+            // 12. Bounded host table eviction (> MaxTrackedHosts)
+            for (int i = 0; i < HostCircuitBreakerRegistry.MaxTrackedHosts + 20; i++)
+            {
+                string h = $"evict-{i}.test";
+                cbModes[h] = "500";
+                using (await cbClientA.PostAsync($"https://{h}/x", new StringContent("{}"))) { }
+                cbClock.Advance(TimeSpan.FromMilliseconds(1));
+            }
+            Assert(HttpClientHeaderDefaults.DefaultCircuitBreaker.TrackedHostCount <= HostCircuitBreakerRegistry.MaxTrackedHosts,
+                $"B3: TrackedHostCount must stay bounded <= {HostCircuitBreakerRegistry.MaxTrackedHosts} (got {HttpClientHeaderDefaults.DefaultCircuitBreaker.TrackedHostCount}).");
+
+            // 13. Self-audit guards: IPv4-mapped IPv6 loopback bypass + stale non-probe responses don't escalate backoff or close an open circuit
+            Assert(!HostCircuitBreakerRegistry.TryGetTrackedHost(new Uri("http://[::ffff:127.0.0.1]:11434/health"), out _),
+                "B3: IPv4-mapped IPv6 loopback must bypass circuit breaker.");
+            var staleReg = new HostCircuitBreakerRegistry(failureThreshold: 2, baseCooldown: TimeSpan.FromSeconds(45), timeProviderAccessor: () => cbClock);
+            staleReg.RecordFailure("stale.test", isProbe: false, retryAfter: null);
+            staleReg.RecordFailure("stale.test", isProbe: false, retryAfter: null);
+            Assert(staleReg.TryGetOpenRemaining("stale.test") == TimeSpan.FromSeconds(45), "B3: Expected initial 45s cooldown.");
+            staleReg.RecordFailure("stale.test", isProbe: false, retryAfter: null);
+            Assert(staleReg.TryGetOpenRemaining("stale.test") == TimeSpan.FromSeconds(45),
+                "B3: Stale non-probe failure while Open must NOT escalate backoff to 90s.");
+            staleReg.RecordSuccess("stale.test", isProbe: false);
+            Assert(staleReg.GetState("stale.test") == CircuitBreakerState.Open,
+                "B3: Stale non-probe success while Open must NOT prematurely close the circuit.");
+
+            // 14. Request timeout trips circuit breaker & hung Half-Open probe re-opens with doubled 90s cooldown
+            cbModes["cb-timeout.test"] = "hold-probe";
+            using (var timeoutClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromMilliseconds(50)))
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    holdProbe = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    probeEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    bool timedOut = false;
+                    try { await timeoutClient.PostAsync("https://cb-timeout.test/hang", new StringContent("{}")); }
+                    catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException) { timedOut = true; }
+                    Assert(timedOut, $"B3: Request #{i + 1} to hung host must throw TaskCanceledException(TimeoutException).");
+                }
+                Assert(HttpClientHeaderDefaults.DefaultCircuitBreaker.GetState("cb-timeout.test") == CircuitBreakerState.Open &&
+                       HttpClientHeaderDefaults.DefaultCircuitBreaker.TryGetOpenRemaining("cb-timeout.test") == TimeSpan.FromSeconds(45),
+                    "B3: 3 consecutive request timeouts must open circuit for 45s.");
+
+                cbClock.Advance(TimeSpan.FromSeconds(45));
+                holdProbe = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+                probeEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                bool probeTimedOut = false;
+                try { await timeoutClient.PostAsync("https://cb-timeout.test/hang-probe", new StringContent("{}")); }
+                catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException) { probeTimedOut = true; }
+                Assert(probeTimedOut &&
+                       HttpClientHeaderDefaults.DefaultCircuitBreaker.GetState("cb-timeout.test") == CircuitBreakerState.Open &&
+                       HttpClientHeaderDefaults.DefaultCircuitBreaker.TryGetOpenRemaining("cb-timeout.test") == TimeSpan.FromSeconds(90),
+                    "B3: Timed-out Half-Open probe must re-open circuit with doubled 90s cooldown.");
+            }
+
+            // 15. Half-Open GET probe executes exactly 1 upstream attempt (no TransientHttpRetryHandler amplification)
+            cbModes["cb-probe-once.test"] = "500";
+            for (int i = 0; i < 3; i++)
+                using (await cbClientA.PostAsync("https://cb-probe-once.test/trip", new StringContent("{}"))) { }
+            cbClock.Advance(TimeSpan.FromSeconds(45));
+            int hitsBeforeProbe = cbHits["cb-probe-once.test"];
+            using (var probeGet = await cbClientA.GetAsync("https://cb-probe-once.test/single-probe"))
+                Assert(probeGet.StatusCode == HttpStatusCode.InternalServerError, "B3: Expected 500 from failed Half-Open GET probe.");
+            Assert(cbHits["cb-probe-once.test"] == hitsBeforeProbe + 1 &&
+                   HttpClientHeaderDefaults.DefaultCircuitBreaker.GetState("cb-probe-once.test") == CircuitBreakerState.Open,
+                $"B3: Half-Open GET probe must send exactly 1 upstream attempt without retrying (expected {hitsBeforeProbe + 1}, got {cbHits["cb-probe-once.test"]}).");
+        }
+
         // Block 6: CommunitySync clients must sanitize exception messages before returning/reporting them
         using (var secretErrScope = new MockHttpScope(_ => throw new HttpRequestException("Connection failed api_key=SUPERSECRET999")))
         {

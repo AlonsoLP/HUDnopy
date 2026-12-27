@@ -7,6 +7,7 @@
 // Description: Registers all Linux/SteamOS OS adapters into HUDnopy.Core PlatformServices.
 // -----------------------------------------------------------------------------
 
+using System;
 using HUDnopy.Abstractions;
 
 namespace HUDnopy.Platform.Linux;
@@ -16,12 +17,14 @@ namespace HUDnopy.Platform.Linux;
 /// </summary>
 public static class LinuxPlatformBootstrap
 {
-    /// <summary>Registers AES-256-GCM keystore, NSS cert store, ydotool/xdotool injector, and Proton path resolver.</summary>
+    /// <summary>Registers AES-256-GCM keystore, NSS cert store, uinput/ydotool/xdotool injector, and Proton path resolver.</summary>
     public static void Register()
     {
         PlatformServices.SecretProtector = new LinuxSecretProtector();
         PlatformServices.CertificateTrustStore = new LinuxCertificateTrustStore();
+        var previousInjector = PlatformServices.InputInjector as IDisposable;
         PlatformServices.InputInjector = new LinuxInputInjector();
+        try { previousInjector?.Dispose(); } catch { }
         PlatformServices.ElitePathResolver = new LinuxElitePathResolver();
     }
 }
