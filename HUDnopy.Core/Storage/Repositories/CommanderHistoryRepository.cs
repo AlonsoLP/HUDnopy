@@ -114,26 +114,6 @@ public sealed class CommanderHistoryRepository
         });
     }
 
-    /// <summary>Inserts or updates a single Buckyball docking personal best.</summary>
-    public void UpsertBuckyballPb(DockingPersonalBest item)
-    {
-        ArgumentNullException.ThrowIfNull(item);
-        if (string.IsNullOrWhiteSpace(item.ShipType) ||
-            string.IsNullOrWhiteSpace(item.StationType) ||
-            !double.IsFinite(item.BestDockingSeconds) ||
-            item.BestDockingSeconds <= 0)
-        {
-            return;
-        }
-
-        _db.Database.WithWrite((conn, tx) =>
-        {
-            using var cmd = CreateBuckyballUpsertCommand(conn, tx);
-            BindBuckyballPb(cmd, item);
-            cmd.ExecuteNonQuery();
-        });
-    }
-
     private static SqliteCommand CreateBuckyballUpsertCommand(SqliteConnection conn, SqliteTransaction tx)
     {
         var cmd = conn.CreateCommand();

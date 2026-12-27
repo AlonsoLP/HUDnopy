@@ -260,11 +260,8 @@ public sealed class RebuyAuditService : IDisposable
         return snap;
     }
 
-    private static long SaturatingAdd(long a, long b, long c, long d, long e)
-    {
-        decimal sum = (decimal)a + b + c + d + e;
-        return sum >= long.MaxValue ? long.MaxValue : (long)sum;
-    }
+    private static long SaturatingAdd(long a, long b, long c, long d, long e) =>
+        JournalEventHelpers.SaturatingAdd(a, b, c, d, e);
 
     private void OnShipStateUpdated(ShipState _)
     {

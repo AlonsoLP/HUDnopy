@@ -11,6 +11,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Xml;
 using System.Xml.Linq;
 using HUDnopy.Models;
@@ -29,7 +30,7 @@ public class BindingsService
         bool UsingDefaultBindings);
 
     private readonly ConfigService _configService;
-    private readonly object _reloadLock = new();
+    private readonly Lock _reloadLock = new();
     private volatile BindingsSnapshot _snapshot = new(
         new List<GameBinding>(),
         "No detectado",

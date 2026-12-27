@@ -5,7 +5,7 @@
 # HUDnopy
 
 [![CI Build & Tests](https://github.com/AlonsoLP/HUDnopy/actions/workflows/ci.yml/badge.svg)](https://github.com/AlonsoLP/HUDnopy/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/Version-1.1.0-blue.svg)](https://github.com/AlonsoLP/HUDnopy/releases/latest)
+[![Version](https://img.shields.io/badge/Version-1.2.0-blue.svg)](https://github.com/AlonsoLP/HUDnopy/releases/latest)
 [![Website](https://img.shields.io/badge/Website-alonsolp.github.io%2FHUDnopy-FF7100.svg)](https://alonsolp.github.io/HUDnopy/)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0%20(Win%20%2B%20Linux)-512BD4)](https://dotnet.microsoft.com/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20WPF%20%C2%B7%20Linux%20Headless%20%C2%B7%20Web%20MFD-0078D6)](#download--quick-start)
@@ -28,21 +28,20 @@ Built natively on a pure cross-platform **`.NET 10`** core (zero WinForms), HUDn
 | :--- | :--- |
 | **Architecture** | 6 Modular `.NET 10` Projects: Pure Core + Windows/Linux Adapters + Linux Headless + WPF Shell + Tests |
 | **Storage & AI Bridge** | Embedded SQLite WAL/FTS5 (`hudnopy-history.db`, `spansh-cache.db`, `JournalIndexStore`) · Opt-In Local MCP Server (`POST /mcp`) |
-| **Voice & Audio** | Warm Piper Neural TTS (14 voices, 6 languages, ~100–150 ms) · Offline Whisper STT · `NAudio 3.4` 4-ch WASAPI Mixer · Bass Shaker Haptics · 21 Radio Stations |
+| **Voice & Audio** | Warm Piper Neural TTS (Windows & Linux, 14 voices, 6 langs) · In-process `Whisper.net` STT (3 models) · `NAudio 3.4` WASAPI + Linux PulseAudio/PipeWire & `ffmpeg` radio · Web MFD voice/TTS mirror |
 | **Web MFD / PWA** | Installable PWA (`hudnopy-shell-v2`) · 19 acyclic ES modules · 7 synchronized tabs · OBS Browser Source Overlay |
 | **Alerts & i18n** | 81 native alerts (81/81 automatic sound rules) · 100% parity across 6 languages (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`) |
 | **Integrations & Security** | Windows DPAPI / Linux AES-256-GCM (`enc:v1:`) secrets · 12 strictly opt-in integrations · Streamer Privacy · E2EE Wing Sync · `SHA256SUMS.txt` |
-| **Verification** | 83 automated CI regression suites · Dual-OS Release builds (`windows-latest` + `ubuntu-latest`, `-warnaserror`) |
+| **Verification** | 85 automated CI regression suites · Dual-OS Release builds (`windows-latest` + `ubuntu-latest`, `-warnaserror`) |
 
 ---
 
-## Highlights in v1.1
+## Highlights in v1.2
 
-- **Nearby Rare Goods Finder (95 Spansh-Verified Stations):** Offline 3D proximity catalog (`RareGoodsFinderCatalog`) with live distance, arrival LS, Large-pad, permit-locked, illegal/restricted, and text filters, 1-click system copy, Sol fallback, `GET /api/trade/rares/nearby` (with anti-trilateration Streamer Privacy redaction), zero-LLM COVAS query, full Desktop WPF ↔ Web HUD touch-safe (`>= 38 px`) parity, and 100% cross-catalog tracking parity with `HUDnopy.Models.RareGoodsCatalog`.
-- **Linux Direct `/dev/uinput` Keyboard Injection (X11 & Wayland):** Pure `net10.0` virtual keyboard backend (`LinuxUinputDevice`) using `[LibraryImport("libc")]` kernel ABI structs and `EINTR`-safe loops, lazy device creation, reverse-order stuck-key release guards, 95-char printable ASCII evdev map, permanent fallback to `ydotool`/`xdotool`, and startup backend status in `HUDnopy.Headless`.
-- **Pre-Serialized Web HUD Snapshots (`32` Sections):** Replaces anonymous payload reflection with strongly-typed DTOs (`WebSnapshotJsonContext`) and `PreSerializedJson` raw UTF-8 byte caching across **32** static/slow-changing sections (`4.57×` speedup over Phase 1 source-gen / `4.17×` vs baseline reflection on warmed `153.7 KiB` frames), plus source-generated `CoreJsonContext` on `/ws/hardware` and 10 Hz UDP hardware broadcasts.
-- **Per-Host HTTP Circuit Breaker & ECDSA P-256 Local TLS:** Adds a zero-dependency `HttpCircuitBreakerHandler` (`Closed`/`Open`/`HalfOpen` single-flight probing, `45s → 90s → 180s` backoff, `Retry-After` honoring, handler-internal timeout enforcement, loopback bypass) and upgrades newly generated local HTTPS certificates to **NIST ECDSA P-256** (`ecdsa-with-SHA256`, `DigitalSignature`-only Key Usage, RFC 5280 SKI) while staying backward-compatible with existing `web-certificate.dat` files.
-- **Dependencies & CI Hardening:** Upgrades `Microsoft.Data.Sqlite`, `System.Speech`, and `System.Security.Cryptography.ProtectedData` to **`11.0.1`** (`SQLite 3.53.4`, `0` outdated/vulnerable/deprecated packages across all 6 projects) and `actions/download-artifact` to `v8`, building on the v1.0 **SQLite WAL/FTS5**, **Local MCP Server**, pure `net10.0` cross-platform Linux Headless, `BannedApiAnalyzers` compile-time rules, and `dotnet-coverage` foundation.
+- **Cross-Platform Voice Pipeline (`Whisper.net 1.9.6`, Vocal-Band VAD, Linux Piper TTS & Web MFD Voice):** Replaces external Windows-only `whisper-server.exe` with in-process `Whisper.net` across Windows and Linux x64, adds quantized **`small`** (`ggml-small-q5_1.bin`, ~190 MB) alongside `tiny`/`base`, adds 6-language localized Elite vocabulary prompts and `170–3400 Hz` vocal-band VAD, enables Linux x64 Piper TTS auto-download via .NET 10 `TarReader` (Tar-Slip/symlink/bomb-safe), and adds Web MFD offline voice (`POST /api/ai/voice` 2 MiB WAV upload + `GET /api/audio/tts-clip/{id}` opt-in `#webLocalTtsToggle` browser mirror + foreign-RID Whisper pruning saving ~20.6 MB).
+- **Native Linux Audio Backend (`PulseAudio` / `PipeWire` & `ffmpeg` Radio Pipe):** Introduces `IAudioOutputBackend` with zero-dependency `PulseSimpleWavePlayer` (`libpulse-simple.so.0`, reusing 100% of managed NAudio DSP chains, alerts, soundboard, deck clicks, and bass shaker haptics with `pactl` enumeration) and SSRF-proof `FfmpegPipeWaveStream` (`pipe:0`, `-protocol_whitelist pipe`, frame-aligned 8-byte PCM reads, and `IAbortableWaveStream` clean teardown).
+- **Velopack Binary Delta Installer & Auto-Updater (`Velopack 1.2.161`):** Replaces Inno Setup with per-user `HUDnopyApp-win-Setup.exe` + `releases.win.json` + binary delta `.nupkg` updates while isolating `config.json`, `web-certificate.dat`, SQLite databases, and models permanently in `%LocalAppData%\HUDnopy\` outside ephemeral `%LocalAppData%\HUDnopyApp\current\` (keeping SHA-256 verified fallback for portable ZIP builds).
+- **12-Block Security, Concurrency, Privacy & Optimization Audit (`85` CI Suites):** Hardens CWE-426 relative `PATH` rejection, repo-wide symlink/reparse-point guards, BOM-free atomic UTF-8 writes, `<think>` tag stripping, unified `StreamerPrivacyService` masking across Desktop/Web/AI/MCP, Multi-CMDR SQLite/corrupt-file isolation, `Inara` API v1 engineer rank shape, `WingSync` fragment caps, centralized `AvionicsBrushHelper.RegisterThemeHooks` reactive Night Mode across all 7 avionics instruments, synchronized Desktop config mutations, and Web HUD backoff/confirmation polish — building on v1.1's Nearby Rare Goods Finder, Linux `/dev/uinput`, 32 pre-serialized Web HUD sections, HTTP Circuit Breaker, and ECDSA P-256 TLS.
 
 ---
 
@@ -73,7 +72,7 @@ Built natively on a pure cross-platform **`.NET 10`** core (zero WinForms), HUDn
 
 ### COVAS AI Copilot & Multi-Channel NAudio 3.4 Suite
 - Supports **Ollama / LM Studio**, **Google Gemini**, and **OpenAI / Groq / OpenRouter** with real-time **SSE streaming**, **Token Optimization** (>20 zero-LLM query categories), **New Commander Cadet Tutor Mode**, **Ship COVAS Profiles**, **Level 3 Config Auditor**, **Mission Board & Pioneer G2/G3 Screen Vision**, Subspace Comms DSP, fuzzy **Voice Macros**, **Visual Timed Macros**, and Wake-Word follow-up.
-- Persistent warm **Piper Neural TTS** daemon (~100–150 ms, **14 voices across 6 languages**), **Resident Offline Whisper STT**, **Subspace Cockpit Radio** (21 stations + 24-band FFT), **Cockpit Acoustic Soundboard** (5 edge cues), **Bass Shaker Haptics** (22–58 Hz secondary WASAPI), and **4-Channel WASAPI Audio Mixer**.
+- Persistent warm **Piper Neural TTS** daemon (~100–150 ms, **14 voices across 6 languages**, Windows & Linux x64), **In-Process Offline `Whisper.net` STT** (3 models: `tiny`/`base`/`small`, 6-language prompts, vocal-band VAD), **Subspace Cockpit Radio** (21 stations + 24-band FFT; `ffmpeg` pipe on Linux), **Cockpit Acoustic Soundboard** (5 edge cues), **Bass Shaker Haptics** (22–58 Hz), **4-Channel Audio Mixer** (Windows WASAPI / Linux PulseAudio & PipeWire), and **Web MFD Offline Voice & TTS Mirror**.
 
 ### Frontier cAPI, 12 Opt-In Integrations, Web MFD & Hardware APIs
 - **DPAPI-encrypted Frontier cAPI** (OAuth 2.0 + PKCE) plus **12 strictly opt-in integrations**:
@@ -81,7 +80,7 @@ Built natively on a pure cross-platform **`.NET 10`** core (zero WinForms), HUDn
 - Self-signed **ECDSA P-256 HTTPS Web MFD & Installable PWA** (`19` acyclic ES modules, `7` synchronized tabs, Fullscreen `⛶`, Wake Lock `☀`, Brotli/GZip pre-compression, source-generated `WebSnapshotJsonContext` with `32` pre-serialized sections, `hudnopy-shell-v2` SW, ISO QR pairing, Connected Devices & IP Blocklist), plus opt-in **Stream Deck / Loupedeck Hardware API** (`/api/hardware/*`, `144×144` SVG icons, `/ws/hardware`) and **LED/SimHub UDP Bridge**.
 
 ### Settings, Accessibility, Extensibility & Installer
-- **Touch-First Unified Settings** (`10` tabs, `51` accordions + `7` dynamic alert groups), **5 Calibrated Accessibility Palettes** (Okabe-Ito colorblind + WCAG AAA High Contrast), **81 native alerts** (`Popup` vs `Top Banner`, 81/81 auto sound rules), **Game HUD XML Sync & Restore**, **Control Deck Editor** (`★ Favorites`, 6 auto-contexts, `.binds` Vault & Game Launcher), **Portable Profile Bundles**, **Flight Recorder & Offline Replay**, **Zero-Code Declarative Plugins**, **1-Click Verified Auto-Updater**, **Diagnostics & Support ZIP**, and per-user Windows x64 Inno Setup installer / portable ZIP.
+- **Touch-First Unified Settings** (`10` tabs, `51` accordions + `7` dynamic alert groups), **5 Calibrated Accessibility Palettes** (Okabe-Ito colorblind + WCAG AAA High Contrast), **81 native alerts** (`Popup` vs `Top Banner`, 81/81 auto sound rules), **Game HUD XML Sync & Restore**, **Control Deck Editor** (`★ Favorites`, 6 auto-contexts, `.binds` Vault & Game Launcher), **Portable Profile Bundles**, **Flight Recorder & Offline Replay**, **Zero-Code Declarative Plugins**, **Velopack Binary Delta Auto-Updater** (+ verified SHA-256 fallback), **Diagnostics & Support ZIP**, and per-user Windows x64 Velopack installer / portable ZIP.
 
 ---
 
@@ -91,9 +90,9 @@ Built natively on a pure cross-platform **`.NET 10`** core (zero WinForms), HUDn
 No .NET SDK required — official release packages are self-contained for **Windows 10 / 11 (x64)** and **Linux (x64)**:
 
 1. Visit the **[Latest GitHub Release](https://github.com/AlonsoLP/HUDnopy/releases/latest)** and download:
-   - **`HUDnopy-v1.1.0-Setup.exe`** — Per-user Windows Inno Setup installer (no admin UAC prompt; preserves existing settings, SQLite databases, and tablet TLS certificates on upgrade).
-   - **`HUDnopy-v1.1.0-win-x64-portable.zip`** — Self-contained Windows archive; extract anywhere and run `HUDnopy.exe`.
-   - **`HUDnopy-v1.1.0-linux-x64-headless.tar.gz`** — Self-contained Linux x64 / SteamOS Proton headless server; extract and run `./HUDnopy.Headless --help` (supports `--port`, `--journals`, `--binds`, `--config`, `--lan`, `--mcp`).
+   - **`HUDnopyApp-win-Setup.exe`** — Per-user Windows Velopack installer (no admin UAC prompt; installs to `%LocalAppData%\HUDnopyApp\current\` with automatic binary delta updates via `releases.win.json`, keeping user config, SQLite databases, and tablet TLS certificates safely isolated in `%LocalAppData%\HUDnopy\`).
+   - **`HUDnopy-v1.2.0-win-x64-portable.zip`** — Self-contained Windows archive; extract anywhere and run `HUDnopy.exe`.
+   - **`HUDnopy-v1.2.0-linux-x64-headless.tar.gz`** — Self-contained Linux x64 / SteamOS Proton headless server; extract and run `./HUDnopy.Headless --help` (supports `--port`, `--journals`, `--binds`, `--config`, `--lan`, `--mcp`).
 2. *(Optional)* Verify your download against **`SHA256SUMS.txt`**.
 3. Launch **Elite Dangerous** and start **HUDnopy**. Enable the HTTPS Web MFD in Settings (or pass `--lan` on Linux) if you want to pair a phone or tablet via QR code.
 
@@ -134,7 +133,7 @@ HUDnopy/
 ├── Directory.Build.props                # Single source of truth for version, copyright, license & assembly metadata
 ├── HUDnopy.slnx                         # Solution coordinating all 6 projects (Core, Platform.{Windows,Linux}, Headless, Desktop, Tests)
 ├── HUDnopy.Core/                        # Pure net10.0 headless core engine (0 WPF/WinForms/System.Drawing dependencies)
-│   ├── Abstractions/                    # PlatformServices, ISecretProtector, IInputInjector, ICertificateTrustStore, IElitePathResolver, ICommanderScopedService, IDiscoveryCardRenderer
+│   ├── Abstractions/                    # PlatformServices, IAudioOutputBackend, ISecretProtector, IInputInjector, ICertificateTrustStore, IElitePathResolver, ICommanderScopedService, IDiscoveryCardRenderer
 │   ├── Storage/                         # Embedded SQLite WAL/FTS5 engine (Sqlite/, Indexing/, Caches/, Repositories/)
 │   ├── Audio/                           # AlertSoundService, Speech/Radio/Piper/Whisper/Soundboard & alert-sound-library.json
 │   ├── Catalogs/                        # Static catalogs (ModuleDisplay, Odyssey, ExobiologyGuide, SurfaceSites, Codex, Lore, RareGoodsFinder)
@@ -158,23 +157,23 @@ HUDnopy/
 │       ├── Telemetry/                   # Immutable TelemetryStateEngine, EliteFileWatcherService, UnifiedDataMerger & FlightRecorder
 │       └── WebServer/                   # Kestrel HTTPS/WebSocket partials (Security, Endpoints, Endpoints.Mcp, Snapshot, WebSnapshotPayload, Certificates, AccessControl)
 ├── HUDnopy.Platform.Windows/            # Windows adapters (net10.0-windows: DPAPI, SendInput, Root Cert Store, Elite paths)
-├── HUDnopy.Platform.Linux/              # Linux/SteamOS adapters (pure net10.0: AES-256-GCM enc:v1:, /dev/uinput/ydotool/xdotool, NSS certutil, Proton 359320 discovery)
+├── HUDnopy.Platform.Linux/              # Linux/SteamOS adapters (pure net10.0: AES-256-GCM enc:v1:, PulseAudio/PipeWire + ffmpeg radio, /dev/uinput/ydotool/xdotool, NSS certutil, Proton 359320 discovery)
 ├── HUDnopy.Headless/                    # Pure net10.0 CLI console host (Web MFD, telemetry, SQLite & optional MCP server)
-├── HUDnopy.Desktop/                     # Desktop WPF application shell (UseWPF, zero WinForms, PublishReadyToRun)
-│   ├── HUDnopy.Desktop.csproj           # Desktop executable project referencing HUDnopy.Core
+├── HUDnopy.Desktop/                     # Desktop WPF application shell (UseWPF, zero WinForms, Velopack, PublishReadyToRun)
+│   ├── HUDnopy.Desktop.csproj           # Desktop executable project referencing HUDnopy.Core & Velopack
+│   ├── Program.cs                       # VelopackApp.Build().Run() bootstrap before WPF startup
 │   ├── App.xaml(.cs)                    # Single-instance Mutex, global exception guard, session cleanup & port wiring
 │   ├── MainWindow.xaml(.cs)             # Main WPF shell hosting Dashboard, Cockpit views, Deck, StatusBar & Overlays
 │   └── UI/
 │       ├── Controls/                    # 13 custom controls (2D Map, Exo Radar, Heatmap, StarMap, SecretInputBox, WpfTrayIcon, etc.)
 │       ├── Converters/                  # WPF DataGrid IValueConverter adapters backed by Core localization catalogs
 │       ├── MainWindow/                  # 16 modular MainWindow partials (COVAS, Radio, DeckEditor, DashboardLayout, Inspector, Integrations, etc.)
-│       ├── Platform/                    # WpfThemeApplier, WpfQrCodeRenderer, ScreenCapture, ScreenshotConverter, WpfDiscoveryCardRenderer
+│       ├── Platform/                    # VelopackUpdateService, WpfThemeApplier, WpfQrCodeRenderer, ScreenCapture, ScreenshotConverter, WpfDiscoveryCardRenderer
 │       ├── Themes/                      # Shared WPF styles (SettingsStyles.xaml & accessibility/Night palettes)
 │       ├── Views/                       # 5 modular IHudView UserControls (SettingsView, NavigationView, OperationsView, InventoryView, ActivityView)
 │       └── Windows/                     # HudOverlayWindow (WS_EX_TRANSPARENT + VR Solo Overlay) & FirstRunWizardWindow
-├── HUDnopy.Tests/                       # Zero-dependency CI runner + 16 domain Suites/*.cs + Suites/TestDoubles.cs (83 suites)
+├── HUDnopy.Tests/                       # Zero-dependency CI runner + 18 domain Suites/*.cs + Suites/TestDoubles.cs (85 suites)
 ├── Web/                                 # 19 acyclic ES modules (app.js, obs-overlay.js & 17 js/*.js), obs-overlay.html, manifest.json, sw.js (hudnopy-shell-v2), icon.svg & PWA PNG icons
-├── installer/                           # Inno Setup 6 Windows x64 per-user installer script (HUDnopy.iss)
 ├── docs/                                # 6-language GitHub Pages site (strict CSP, og-preview.png) & hardened OAuth callback relay (callback.html/js)
 ├── .github/workflows/                   # CI build/test, Release packaging & Wiki sync workflows
 ├── .github/releases/                    # Active versioned GitHub Release notes (v<Version>.md)
@@ -196,7 +195,7 @@ Detailed user manuals, exact settings catalogs, and technical reference pages li
 
 ### Getting Started
 - **[Wiki Home](wiki/Home.md)** — Feature overview, Desktop ↔ Web parity matrix & index
-- **[Installation & Setup](wiki/Installation-and-Setup.md)** — Windows/Linux/Source builds (**83 suites**), Headless CLI, First-Run Wizard, Multi-CMDR (`FID`) isolation, 5 Accessibility Palettes, Game HUD XML Sync, 1-Click Auto-Updater, and SQLite/storage layout
+- **[Installation & Setup](wiki/Installation-and-Setup.md)** — Windows/Linux/Source builds (**85 suites**), Headless CLI, First-Run Wizard, Multi-CMDR (`FID`) isolation, 5 Accessibility Palettes, Game HUD XML Sync, 1-Click Auto-Updater, and SQLite/storage layout
 - **[Cockpit UI & Navigation Guide](wiki/Cockpit-UI-Guide.md)** — All 7 operational views (29 sub-sections), 14 Header Modules, Visual Panel Layout Editors (`Copy PC`), Streamer Privacy, Cockpit Red Shift, Touch Detail Inspector, VR Solo-Overlay & OpenTrack (`Ctrl+Alt+O`), and 10 Settings tabs (51 accordions + 7 alert groups)
 
 ### Flight, Exploration & Operations
@@ -215,14 +214,14 @@ Detailed user manuals, exact settings catalogs, and technical reference pages li
 - **[Web HUD, PWA & Network Security](wiki/Web-HUD-and-Security.md)** — Installable PWA (`hudnopy-shell-v2`), 19 ES modules, Web Visual Layout Editor (`Copy PC`), Streamer Privacy & Night Mode, OBS Browser Source Overlay, WebSocket endpoints (`/ws`, `/ws/hardware`, `/ws/wing`), IP Blocklist, QR pairing, and REST API reference
 - **[Frontier cAPI & 12 Opt-In Integrations](wiki/Frontier-cAPI-and-Integrations.md)** — Simplified Integrations UI, Anti-Spam Cooldowns, OAuth 2.0 + PKCE, EDDN, EDSM, Inara, Spansh, EDCD, EliteBGS Post-Tick, Ardent, EDAstro/Canonn, Raven Colonial, Mobile Push (ntfy/Telegram), Discord, Galpedia, and Replay isolation
 - **[Diagnostics & Troubleshooting](wiki/Diagnostics-and-Troubleshooting.md)** — Monthly Journal ZIP Auto-Archiver, Portable Profile Bundles, Flight Recorder & Replay, Declarative Plugins, Health Monitor, Support ZIP, secret redaction rules, and troubleshooting fixes
-- **[Architecture, Security & Testing](wiki/Architecture-and-Testing.md)** — 6-project modular layout (`Core`, `Platform.{Windows,Linux}`, `Headless`, `Desktop`, `Tests`), SQLite WAL/FTS5, Local MCP Server, security model, and **83** CI test suites
+- **[Architecture, Security & Testing](wiki/Architecture-and-Testing.md)** — 6-project modular layout (`Core`, `Platform.{Windows,Linux}`, `Headless`, `Desktop`, `Tests`), SQLite WAL/FTS5, Local MCP Server, security model, and **85** CI test suites
 
 ---
 
 ## Contributing & Support
 
 - **Bug Reports & Feature Requests:** Open an issue on [GitHub Issues](https://github.com/AlonsoLP/HUDnopy/issues). For runtime bugs, attach the sanitized **Support ZIP** generated under **Settings → Diagnostics** (API keys, webhooks, and tokens are automatically redacted).
-- **Pull Requests:** Contributions are welcome under **GPL-3.0-only**. Please keep changes clean with `-warnaserror`, preserve 6-language parity, and verify all **83** test suites pass before submitting.
+- **Pull Requests:** Contributions are welcome under **GPL-3.0-only**. Please keep changes clean with `-warnaserror`, preserve 6-language parity, and verify all **85** test suites pass before submitting.
 
 ## License & Disclaimer
 

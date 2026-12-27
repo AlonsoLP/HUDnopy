@@ -1711,7 +1711,7 @@ export function renderState(payload) {
   document.getElementById('navEco').textContent = s.Economy || '---';
   document.getElementById('navAll').textContent = s.AllegianceIsFallback ? state.flightTranslations.independent : (s.Allegiance || '---');
   document.getElementById('navBody').textContent = s.StationName || s.BodyName || '---';
-  const surfaceNumber = (value, digits) => value.toLocaleString(state.sectionLanguage, {
+  const surfaceNumber = (value, digits) => Number(value || 0).toLocaleString(state.sectionLanguage, {
     minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false
   });
   document.getElementById('navCoords').textContent = s.HasLatLong
@@ -1851,8 +1851,9 @@ export function renderState(payload) {
   const nrHideLoc = !!(payload.streamerPrivacy?.activeForWeb && payload.streamerPrivacy?.hideLocation);
   if (nrHideLoc) {
     const privSig = `${langKey}|PRIV`;
-    if (state._lastNearbyRareTriggerSig !== privSig) {
-      state._lastNearbyRareTriggerSig = privSig;
+    if (state.lastNearbyRareTriggerSig !== privSig) {
+      state.lastNearbyRareTriggerSig = privSig;
+      state.nearbyRareRetryAfterMs = 0;
       clearWebNearbyRareGoodsForPrivacy(operations.rareFinderPrivacyHidden);
     }
   } else {
@@ -1864,8 +1865,8 @@ export function renderState(payload) {
       ? `${Number(s.StarPos[0]).toFixed(1)},${Number(s.StarPos[1]).toFixed(1)},${Number(s.StarPos[2]).toFixed(1)}`
       : 'SOL';
     const nrSig = `${langKey}|OK|${nrPosKey}|${s.CurrentSystem || ''}`;
-    if (state._lastNearbyRareTriggerSig !== nrSig) {
-      state._lastNearbyRareTriggerSig = nrSig;
+    if (state.lastNearbyRareTriggerSig !== nrSig && Date.now() >= (state.nearbyRareRetryAfterMs || 0)) {
+      state.lastNearbyRareTriggerSig = nrSig;
       refreshWebNearbyRareGoods();
     }
   }

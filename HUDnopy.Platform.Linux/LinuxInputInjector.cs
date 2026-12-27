@@ -9,6 +9,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -158,6 +159,8 @@ public sealed class LinuxInputInjector : IInputInjector, IDisposable
     private readonly Func<string, IReadOnlyList<string>, CancellationToken, Task<bool>> _processRunner;
     private readonly LinuxInputBackend _fallbackBackend;
     private readonly bool _hasX11TextFallback;
+    private readonly string? _xdotoolPath;
+    private readonly string? _ydotoolPath;
     private readonly int _attachSettleDelayMs;
     private readonly int _interKeyDelayMs;
 
@@ -175,7 +178,7 @@ public sealed class LinuxInputInjector : IInputInjector, IDisposable
     public LinuxInputInjector()
     {
         bool hasX11 = OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DISPLAY"));
-        LinuxInputBackend toolFallback = DetectToolBackend(hasX11, out bool hasXdotool);
+        LinuxInputBackend toolFallback = DetectToolBackend(hasX11, out bool hasXdotool, out _xdotoolPath, out _ydotoolPath);
         LinuxInputBackend primary = LinuxUinputDevice.FindWritableDevicePath() is not null
             ? LinuxInputBackend.Uinput
             : toolFallback;
@@ -284,7 +287,7 @@ public sealed class LinuxInputInjector : IInputInjector, IDisposable
 
     private static bool HasLinuxEliteProcessByCmdline()
     {
-        byte[] buf = new byte[4096];
+        byte[] buf = ArrayPool<byte>.Shared.Rent(4096);
         try
         {
             foreach (string dir in Directory.EnumerateDirectories("/proc"))
@@ -299,15 +302,9 @@ public sealed class LinuxInputInjector : IInputInjector, IDisposable
                     if (!File.Exists(cmdlinePath))
                         continue;
                     using var fs = new FileStream(cmdlinePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                    int read = fs.Read(buf, 0, buf.Length);
-                    if (read <= 0)
-                        continue;
-                    string cmd = Encoding.UTF8.GetString(buf, 0, read);
-                    if (cmd.Contains("EliteDangerous64.exe", StringComparison.OrdinalIgnoreCase) ||
-                        cmd.Contains("EliteDangerous32.exe", StringComparison.OrdinalIgnoreCase))
-                    {
+                    int read = fs.Read(buf, 0, Math.Min(buf.Length, 4096));
+                    if (read > 0 && ContainsEliteCmdlineBytes(buf.AsSpan(0, read)))
                         return true;
-                    }
                 }
                 catch
                 {
@@ -319,8 +316,41 @@ public sealed class LinuxInputInjector : IInputInjector, IDisposable
         {
             // Ignore unreadable /proc directory.
         }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buf);
+        }
 
         return false;
+    }
+
+    internal static bool ContainsEliteCmdlineBytes(ReadOnlySpan<byte> rawCmdline) =>
+        ContainsAsciiIgnoreCase(rawCmdline, "EliteDangerous64.exe"u8) ||
+        ContainsAsciiIgnoreCase(rawCmdline, "EliteDangerous32.exe"u8);
+
+    private static bool ContainsAsciiIgnoreCase(ReadOnlySpan<byte> haystack, ReadOnlySpan<byte> needle)
+    {
+        if (needle.IsEmpty || haystack.Length < needle.Length)
+            return false;
+
+        int maxStart = haystack.Length - needle.Length;
+        for (int i = 0; i <= maxStart; i++)
+        {
+            bool match = true;
+            for (int j = 0; j < needle.Length; j++)
+            {
+                if (ToLowerAscii(haystack[i + j]) != ToLowerAscii(needle[j]))
+                {
+                    match = false;
+                    break;
+                }
+            }
+            if (match)
+                return true;
+        }
+        return false;
+
+        static byte ToLowerAscii(byte b) => (byte)(b is >= (byte)'A' and <= (byte)'Z' ? b + 32 : b);
     }
 
     /// <inheritdoc />
@@ -460,7 +490,7 @@ public sealed class LinuxInputInjector : IInputInjector, IDisposable
 
             string combo = string.Join("+", xKeys);
             string[] args = ["key", "--clearmodifiers", "--delay", clampedHoldMs.ToString(CultureInfo.InvariantCulture), combo];
-            return await _processRunner("xdotool", args, ct).ConfigureAwait(false);
+            return await _processRunner(_xdotoolPath ?? "xdotool", args, ct).ConfigureAwait(false);
         }
 
         if (backend == LinuxInputBackend.Ydotool)
@@ -485,7 +515,7 @@ public sealed class LinuxInputInjector : IInputInjector, IDisposable
             for (int i = codes.Count - 1; i >= 0; i--)
                 args.Add($"{codes[i]}:0");
 
-            return await _processRunner("ydotool", args, ct).ConfigureAwait(false);
+            return await _processRunner(_ydotoolPath ?? "ydotool", args, ct).ConfigureAwait(false);
         }
 
         return false;
@@ -522,7 +552,7 @@ public sealed class LinuxInputInjector : IInputInjector, IDisposable
             if (!allAscii)
             {
                 if (_hasX11TextFallback)
-                    return await _processRunner("xdotool", ["type", "--clearmodifiers", "--delay", "12", "--", clean], ct).ConfigureAwait(false);
+                    return await _processRunner(_xdotoolPath ?? "xdotool", ["type", "--clearmodifiers", "--delay", "12", "--", clean], ct).ConfigureAwait(false);
                 return false;
             }
 
@@ -538,8 +568,8 @@ public sealed class LinuxInputInjector : IInputInjector, IDisposable
 
         return backend switch
         {
-            LinuxInputBackend.Xdotool => await _processRunner("xdotool", ["type", "--clearmodifiers", "--delay", "12", "--", clean], ct).ConfigureAwait(false),
-            LinuxInputBackend.Ydotool => await _processRunner("ydotool", ["type", "--", clean], ct).ConfigureAwait(false),
+            LinuxInputBackend.Xdotool => await _processRunner(_xdotoolPath ?? "xdotool", ["type", "--clearmodifiers", "--delay", "12", "--", clean], ct).ConfigureAwait(false),
+            LinuxInputBackend.Ydotool => await _processRunner(_ydotoolPath ?? "ydotool", ["type", "--", clean], ct).ConfigureAwait(false),
             _ => false
         };
     }
@@ -745,6 +775,7 @@ public sealed class LinuxInputInjector : IInputInjector, IDisposable
         {
             if (lockTaken)
                 ReleaseUinputLockSafely();
+            try { _uinputLock.Dispose(); } catch { }
         }
     }
 
@@ -818,29 +849,38 @@ public sealed class LinuxInputInjector : IInputInjector, IDisposable
             : trimmed;
     }
 
-    private static LinuxInputBackend DetectToolBackend(bool hasX11, out bool hasXdotool)
+    private static LinuxInputBackend DetectToolBackend(
+        bool hasX11,
+        out bool hasXdotool,
+        out string? xdotoolPath,
+        out string? ydotoolPath)
     {
         hasXdotool = false;
+        xdotoolPath = null;
+        ydotoolPath = null;
         if (!OperatingSystem.IsLinux())
             return LinuxInputBackend.None;
 
         bool isWayland = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
-        bool? cachedXdotool = null;
-        bool HasXdotool() => cachedXdotool ??= IsExecutableInPath("xdotool");
+        xdotoolPath = ResolveExecutableInPath("xdotool");
+        ydotoolPath = ResolveExecutableInPath("ydotool");
+
+        bool hasX = xdotoolPath is not null;
+        bool hasY = ydotoolPath is not null;
 
         LinuxInputBackend result;
-        if (isWayland && IsExecutableInPath("ydotool"))
+        if (isWayland && hasY)
             result = LinuxInputBackend.Ydotool;
-        else if (hasX11 && HasXdotool())
+        else if (hasX11 && hasX)
             result = LinuxInputBackend.Xdotool;
-        else if (IsExecutableInPath("ydotool"))
+        else if (hasY)
             result = LinuxInputBackend.Ydotool;
-        else if (HasXdotool())
+        else if (hasX)
             result = LinuxInputBackend.Xdotool;
         else
             result = LinuxInputBackend.None;
 
-        hasXdotool = hasX11 && HasXdotool();
+        hasXdotool = hasX11 && hasX;
         return result;
     }
 
@@ -903,40 +943,59 @@ public sealed class LinuxInputInjector : IInputInjector, IDisposable
         return map.ToFrozenDictionary();
     }
 
-    private static bool IsExecutableInPath(string name)
-    {
-        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
-        if (string.IsNullOrWhiteSpace(pathEnv))
-            return false;
+    private const int MaxProcessDrainBytes = 64 * 1024;
 
-        foreach (string dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+    internal static string? ResolveExecutableInPath(string name, string? pathEnvOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(name) ||
+            name.Contains(Path.DirectorySeparatorChar) ||
+            name.Contains(Path.AltDirectorySeparatorChar))
         {
+            return null;
+        }
+
+        string? pathEnv = pathEnvOverride ?? Environment.GetEnvironmentVariable("PATH");
+        if (string.IsNullOrWhiteSpace(pathEnv))
+            return null;
+
+        foreach (string rawDir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string dir = rawDir.Trim();
+            // Reject relative PATH entries (e.g. ".") to prevent CWE-426 untrusted binary execution.
+            if (dir.Length == 0 || !Path.IsPathRooted(dir))
+                continue;
+
             string candidate = Path.Combine(dir, name);
             if (!File.Exists(candidate))
                 continue;
 
             if (OperatingSystem.IsWindows())
-                return true;
+                return candidate;
 
             try
             {
                 var mode = File.GetUnixFileMode(candidate);
                 if ((mode & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0)
-                    return true;
+                    return candidate;
             }
             catch
             {
                 // Ignore unreadable entries in PATH.
             }
         }
-        return false;
+        return null;
     }
 
     private static async Task<bool> DefaultRunProcessAsync(string fileName, IReadOnlyList<string> args, CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(fileName) || !Path.IsPathRooted(fileName))
+            return false;
+
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
         Process? proc = null;
+        Task? stdoutDrain = null;
+        Task? stderrDrain = null;
         try
         {
             var psi = new ProcessStartInfo
@@ -954,25 +1013,64 @@ public sealed class LinuxInputInjector : IInputInjector, IDisposable
             if (proc is null)
                 return false;
 
-            Task stdoutDrain = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-            Task stderrDrain = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
+            stdoutDrain = DrainBoundedAsync(proc.StandardOutput.BaseStream, MaxProcessDrainBytes, timeoutCts.Token);
+            stderrDrain = DrainBoundedAsync(proc.StandardError.BaseStream, MaxProcessDrainBytes, timeoutCts.Token);
             await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
-            try { await Task.WhenAll(stdoutDrain, stderrDrain).ConfigureAwait(false); } catch { }
+            await ObserveDrainTasksAsync(stdoutDrain, stderrDrain).ConfigureAwait(false);
             return proc.ExitCode == 0;
-        }
-        catch (OperationCanceledException)
-        {
-            try { proc?.Kill(entireProcessTree: true); } catch { }
-            return false;
         }
         catch
         {
             try { proc?.Kill(entireProcessTree: true); } catch { }
+            try { proc?.WaitForExit(250); } catch { }
+            await ObserveDrainTasksAsync(stdoutDrain, stderrDrain).ConfigureAwait(false);
             return false;
         }
         finally
         {
             try { proc?.Dispose(); } catch { }
+        }
+    }
+
+    private static async Task DrainBoundedAsync(Stream stream, int maxBytes, CancellationToken ct)
+    {
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(4096);
+        try
+        {
+            int drained = 0;
+            while (true)
+            {
+                int read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
+                if (read == 0)
+                    break;
+                if (drained < maxBytes)
+                    drained += Math.Min(read, maxBytes - drained);
+            }
+        }
+        catch
+        {
+            // Ignore cancellation or closed-pipe exceptions during bounded drain.
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static async Task ObserveDrainTasksAsync(Task? stdoutDrain, Task? stderrDrain)
+    {
+        try
+        {
+            if (stdoutDrain is not null && stderrDrain is not null)
+                await Task.WhenAll(stdoutDrain, stderrDrain).WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+            else if (stdoutDrain is not null)
+                await stdoutDrain.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+            else if (stderrDrain is not null)
+                await stderrDrain.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Observe faults/timeouts so no unobserved task exceptions escape on process teardown.
         }
     }
 }

@@ -755,11 +755,15 @@ internal static partial class Program
                relYml.Contains("Web/sw.js", StringComparison.Ordinal),
             "Both ci.yml and release.yml must verify Web/sw.js JS syntax.");
 
-        string iss = ReadRepoTextCached("installer", "HUDnopy.iss");
-        Assert(iss.Contains("[UninstallDelete]", StringComparison.Ordinal) &&
-               iss.Contains("[InstallDelete]", StringComparison.Ordinal) &&
-               iss.Contains("AppMutex=", StringComparison.Ordinal),
-            "installer/HUDnopy.iss must declare AppMutex, [InstallDelete], and [UninstallDelete].");
+        string desktopCsproj = ReadRepoTextCached("HUDnopy.Desktop", "HUDnopy.Desktop.csproj");
+        string programCs = ReadRepoTextCached("HUDnopy.Desktop", "Program.cs");
+        Assert(!File.Exists(Path.Combine(repoRoot, "installer", "HUDnopy.iss")) &&
+               desktopCsproj.Contains("Velopack", StringComparison.Ordinal) &&
+               desktopCsproj.Contains("<StartupObject>HUDnopy.Program</StartupObject>", StringComparison.Ordinal) &&
+               programCs.Contains("VelopackApp.Build().Run()", StringComparison.Ordinal) &&
+               relYml.Contains("vpk pack", StringComparison.Ordinal) &&
+               relYml.Contains("HUDnopyApp-win-Setup.exe", StringComparison.Ordinal),
+            "Velopack packaging contracts must replace installer/HUDnopy.iss with VelopackApp.Build().Run() and vpk pack in release.yml.");
 
         var wpfXamlFiles = LoadWpfXamlFiles();
         Assert(wpfXamlFiles.First(f => f.RelativeName == "MainWindow.xaml").Content.Contains("x:Name=\"ViewConfigHost\"", StringComparison.Ordinal),
@@ -1050,17 +1054,22 @@ internal static partial class Program
         }, "en-GB");
         Assert(missingArgSum == "missing fallback", $"Expected safe fallback when SummaryArguments short, got '{missingArgSum}'.");
 
-        // 3. Single-instance Mutex + Installer script hardening parity
+        // 3. Single-instance Mutex + Velopack packaging & entry-point contracts
         string repoRoot = FindRepoRoot();
-        string iss = ReadRepoTextCached("installer", "HUDnopy.iss");
+        string desktopCsproj = ReadRepoTextCached("HUDnopy.Desktop", "HUDnopy.Desktop.csproj");
+        string programCs = ReadRepoTextCached("HUDnopy.Desktop", "Program.cs");
+        string relYml = ReadRepoTextCached(".github", "workflows", "release.yml");
+        int vpkHookIdx = programCs.IndexOf("VelopackApp.Build()", StringComparison.Ordinal);
+        int appCtorIdx = programCs.IndexOf("new App()", StringComparison.Ordinal);
         Assert(HUDnopy.App.SingleInstanceMutexName.EndsWith("HUDnopy_8D6B4F39-7E12-4A4E-B7F9-2B9E44C3A108", StringComparison.Ordinal) &&
-               iss.Contains("AppMutex=HUDnopy_8D6B4F39-7E12-4A4E-B7F9-2B9E44C3A108", StringComparison.Ordinal) &&
-               iss.Contains("MinVersion=10.0.14393", StringComparison.Ordinal) &&
-               iss.Contains("VersionInfoVersion=", StringComparison.Ordinal) &&
-               iss.Contains("WorkingDir: \"{app}\"", StringComparison.Ordinal) &&
-               iss.Contains("CurUninstallStepChanged", StringComparison.Ordinal) &&
-               !iss.Contains("unhandled_events.jsonl", StringComparison.Ordinal),
-            "installer/HUDnopy.iss must match App single-instance mutex and include MinVersion, VersionInfoVersion, WorkingDir, [InstallDelete], and post-uninstall prompt.");
+               !File.Exists(Path.Combine(repoRoot, "installer", "HUDnopy.iss")) &&
+               desktopCsproj.Contains("Velopack", StringComparison.Ordinal) &&
+               vpkHookIdx >= 0 && appCtorIdx > vpkHookIdx &&
+               relYml.Contains("vpk download github", StringComparison.Ordinal) &&
+               relYml.Contains("--packId HUDnopyApp", StringComparison.Ordinal) &&
+               relYml.Contains("releases.win.json", StringComparison.Ordinal) &&
+               relYml.Contains("HUDnopyApp-win-Setup.exe", StringComparison.Ordinal),
+            "Velopack packaging must invoke VelopackApp.Build() before new App() and produce delta feeds in release.yml.");
 
         // 4. Docs OAuth callback & README/Wiki factual parity
         string docsIndex = ReadRepoTextCached("docs", "index.html");
@@ -1099,12 +1108,11 @@ internal static partial class Program
         string notesPath = Path.Combine(releasesDir, $"v{propsVersion}.md");
         string[] releaseFiles = Directory.Exists(releasesDir) ? Directory.GetFiles(releasesDir, "*.md") : Array.Empty<string>();
         Assert(!Directory.Exists(legacyReleasesDir) &&
-               iss.Contains($"#define MyAppVersion \"{propsVersion}\"", StringComparison.Ordinal) &&
                docsIndex.Contains($"\"softwareVersion\": \"{propsVersion}\"", StringComparison.Ordinal) &&
                settingsViewXaml.Contains($"x:Name=\"TxtAboutVersion\" Text=\"v{propsVersion}\"", StringComparison.Ordinal) &&
                File.Exists(notesPath) &&
                releaseFiles.Length == 1,
-            $"Release version parity mismatch or stale release notes across Directory.Build.props ({propsVersion}), SettingsView.xaml, installer/HUDnopy.iss, docs/index.html, and {notesPath} (count={releaseFiles.Length}).");
+            $"Release version parity mismatch or stale release notes across Directory.Build.props ({propsVersion}), SettingsView.xaml, docs/index.html, and {notesPath} (count={releaseFiles.Length}).");
 
         // 6. Block 9 localization resilience & v0.8.0 speech previews
         var nullNanBody = new ExplorationBodyItem
@@ -1174,15 +1182,7 @@ internal static partial class Program
                 $"AlertSpeechTranslations.FormatPreview must return a dedicated speech sample for '{alertId}' (got '{spoken}').");
         }
 
-        // 7. Block 9 installer 6-language [CustomMessages] & docs/i18n.js 79-alert parity contracts
-        Assert(iss.Contains("[CustomMessages]", StringComparison.Ordinal),
-            "installer/HUDnopy.iss must define [CustomMessages] for localized uninstall prompts.");
-        foreach (string issLang in new[] { "english", "spanish", "french", "german", "russian", "brazilianportuguese" })
-        {
-            Assert(iss.Contains($"{issLang}.RemoveUserDataPrompt=", StringComparison.Ordinal),
-                $"installer/HUDnopy.iss missing {issLang}.RemoveUserDataPrompt.");
-        }
-
+        // 7. Block 9 docs/i18n.js alert-count parity contracts
         int alertCount = AlertDefinitions.ForLanguage("en-GB").Count;
         string docsI18n = ReadRepoTextCached("docs", "i18n.js");
         Assert(docsIndex.Contains($"{alertCount} Alerts", StringComparison.Ordinal) &&
@@ -1414,5 +1414,46 @@ internal static partial class Program
         string testDoublesCs = ReadRepoTextCached("HUDnopy.Tests", "Suites", "TestDoubles.cs");
         Assert(!testDoublesCs.Contains("catch when (attempt < 3)", StringComparison.Ordinal),
             "TestDoubles.cs must dispose retry resources unconditionally on final failed attempt.");
+
+        // 12. Block 12 pass-3 fixes: docs simulator bugs & i18n, CI/CD fail-fast tool install, .gitignore & wiki Whisper.net parity (B12-P3.1 .. B12-P3.4)
+        Assert(docsJs.Contains("const wasNight = currentTheme === 'night';", StringComparison.Ordinal) &&
+               docsJs.Contains("else if (wasNight) setStatusText(dict.simNightOff", StringComparison.Ordinal) &&
+               docsJs.Contains("dict.simResumeAutoRotate", StringComparison.Ordinal) &&
+               docsJs.Contains("dict.simPauseAutoRotate", StringComparison.Ordinal) &&
+               !docsJs.Contains("'v1.0.1", StringComparison.Ordinal),
+            "B12-P3.1a: docs/app.js must check wasNight before setHudTheme, localize pause/resume labels, and drop stale v1.0.1 fallback.");
+
+        foreach (string lang in new[] { "en", "es", "fr", "de", "ru", "pt" })
+        {
+            var blockMatch = Regex.Match(docsI18n, $@"\b{lang}:\s*\{{(.*?)\n  \}},?", RegexOptions.Singleline);
+            Assert(blockMatch.Success &&
+                   blockMatch.Groups[1].Value.Contains("simPauseAutoRotate:", StringComparison.Ordinal) &&
+                   blockMatch.Groups[1].Value.Contains("simResumeAutoRotate:", StringComparison.Ordinal),
+                $"B12-P3.1b: docs/i18n.js section '{lang}' must define simPauseAutoRotate and simResumeAutoRotate.");
+        }
+
+        string ciYml = ReadRepoTextCached(".github", "workflows", "ci.yml");
+        int vpkInstallIdx = relYml.IndexOf("dotnet tool install -g vpk", StringComparison.Ordinal);
+        int vpkPrefTrueIdx = relYml.IndexOf("$PSNativeCommandUseErrorActionPreference = $true", Math.Max(0, vpkInstallIdx - 320), StringComparison.Ordinal);
+        int vpkDownloadIdx = relYml.IndexOf("vpk download github", StringComparison.Ordinal);
+        int vpkPrefFalseIdx = relYml.IndexOf("$PSNativeCommandUseErrorActionPreference = $false", Math.Max(0, vpkInstallIdx), StringComparison.Ordinal);
+        Assert(vpkInstallIdx > 0 &&
+               vpkPrefTrueIdx >= 0 && vpkPrefTrueIdx < vpkInstallIdx &&
+               vpkPrefFalseIdx > vpkInstallIdx && vpkPrefFalseIdx < vpkDownloadIdx &&
+               !relYml.Contains("83 Automated CI Suites", StringComparison.Ordinal) &&
+               ciYml.Contains("$PSNativeCommandUseErrorActionPreference = $true", StringComparison.Ordinal) &&
+               ciYml.Contains("Get-Command dotnet-coverage -ErrorAction SilentlyContinue", StringComparison.Ordinal),
+            "B12-P3.2: release.yml must fail fast on vpk install (not suppress exit code) and report 85 suites; ci.yml must guard dotnet-coverage install.");
+
+        string gitignore = ReadRepoTextCached(".gitignore");
+        Assert(gitignore.Contains("velopack-out/", StringComparison.Ordinal) &&
+               !gitignore.Contains("installer/Output/", StringComparison.Ordinal),
+            "B12-P3.3: .gitignore must ignore velopack-out/ instead of legacy installer/Output/.");
+
+        string wikiCovas = ReadRepoTextCached("wiki", "COVAS-AI-and-Voice.md");
+        Assert(wikiCovas.Contains("Whisper.net", StringComparison.Ordinal) &&
+               wikiCovas.Contains("ggml-small-q5_1.bin", StringComparison.Ordinal) &&
+               !wikiCovas.Contains("whisper-server.exe", StringComparison.Ordinal),
+            "B12-P3.4: wiki/COVAS-AI-and-Voice.md must document in-process Whisper.net and small-q5_1 model without legacy whisper-server.exe.");
     }
 }

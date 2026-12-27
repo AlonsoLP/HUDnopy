@@ -104,8 +104,14 @@ public sealed class FieldNotesService : ICommanderScopedService, IDisposable
         {
             if (Volatile.Read(ref _disposed) != 0)
                 return;
+            lock (_sync)
+            {
+                if (string.Equals(_filePath, targetPath, pathCmp))
+                    return;
+            }
 
-            var (newDb, newRepo, loaded, targetHasData) = OpenAndLoadRepository(targetPath);
+            (CommanderHistoryDatabase? newDb, CommanderHistoryRepository? newRepo, List<FieldNotePersistedItem> loaded, bool targetHasData) =
+                OpenAndLoadRepositorySafe(targetPath);
             CommanderHistoryDatabase? oldDb = _historyDb;
             _historyDb = newDb;
             _repository = newRepo;
@@ -113,14 +119,6 @@ public sealed class FieldNotesService : ICommanderScopedService, IDisposable
 
             lock (_sync)
             {
-                if (string.Equals(_filePath, targetPath, pathCmp))
-                {
-                    _historyDb = oldDb;
-                    _repository = oldDb is not null ? new CommanderHistoryRepository(oldDb) : null;
-                    newDb.Dispose();
-                    return;
-                }
-
                 _filePath = targetPath;
                 _activeScope = scope;
 
@@ -142,7 +140,7 @@ public sealed class FieldNotesService : ICommanderScopedService, IDisposable
                 Volatile.Write(ref _current, snap);
             }
 
-            if (notesToAdopt is not null)
+            if (notesToAdopt is not null && newRepo is not null)
             {
                 try { newRepo.ReplaceAllFieldNotes(notesToAdopt); }
                 catch (Exception ex) { AppDiagnosticsLogger.Warn("FieldNotes", $"Failed to adopt field notes into SQLite: {ex.Message}"); }
@@ -336,29 +334,55 @@ public sealed class FieldNotesService : ICommanderScopedService, IDisposable
         return _repository;
     }
 
+    private static (CommanderHistoryDatabase? Db, CommanderHistoryRepository? Repo, List<FieldNotePersistedItem> Notes, bool HasData) OpenAndLoadRepositorySafe(string legacyJsonPath)
+    {
+        bool hasLegacyFile = File.Exists(legacyJsonPath);
+        CommanderHistoryDatabase? db = null;
+        try
+        {
+            var res = OpenAndLoadRepository(legacyJsonPath);
+            return (res.Db, res.Repo, res.Notes, res.HasData || hasLegacyFile);
+        }
+        catch (Exception ex)
+        {
+            try { db?.Dispose(); } catch { }
+            AppDiagnosticsLogger.Warn("FieldNotes", $"Failed opening SQLite database for '{legacyJsonPath}': {ex.Message}");
+            return (null, null, new List<FieldNotePersistedItem>(), hasLegacyFile);
+        }
+    }
+
     private static (CommanderHistoryDatabase Db, CommanderHistoryRepository Repo, List<FieldNotePersistedItem> Notes, bool HasData) OpenAndLoadRepository(string legacyJsonPath)
     {
         string dbPath = CommanderHistoryDatabase.ResolveDatabasePath(legacyJsonPath, LegacyFileName);
         var db = new CommanderHistoryDatabase(dbPath);
-        var repo = new CommanderHistoryRepository(db);
+        CommanderHistoryRepository repo;
         bool migratedFromLegacy = false;
-
-        if (File.Exists(legacyJsonPath))
+        try
         {
-            var legacy = ReadNotesFromPath(legacyJsonPath);
-            if (legacy is not null && !repo.HasAnyFieldNotes())
+            repo = new CommanderHistoryRepository(db);
+            bool hasAny = repo.HasAnyFieldNotes();
+            if (!hasAny && File.Exists(legacyJsonPath))
             {
-                try
+                var legacy = ReadNotesFromPath(legacyJsonPath);
+                if (legacy is not null)
                 {
-                    repo.ReplaceAllFieldNotes(legacy, recordLegacyMigrationFromFile: Path.GetFileName(legacyJsonPath));
-                    CommanderHistoryDatabase.BackupMigratedJsonFile(legacyJsonPath);
-                    migratedFromLegacy = true;
-                }
-                catch (Exception ex)
-                {
-                    AppDiagnosticsLogger.Warn("FieldNotes", $"Failed migrating legacy field notes to SQLite: {ex.Message}");
+                    try
+                    {
+                        repo.ReplaceAllFieldNotes(legacy, recordLegacyMigrationFromFile: Path.GetFileName(legacyJsonPath));
+                        CommanderHistoryDatabase.BackupMigratedJsonFile(legacyJsonPath);
+                        migratedFromLegacy = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        AppDiagnosticsLogger.Warn("FieldNotes", $"Failed migrating legacy field notes to SQLite: {ex.Message}");
+                    }
                 }
             }
+        }
+        catch
+        {
+            db.Dispose();
+            throw;
         }
 
         try
@@ -377,7 +401,7 @@ public sealed class FieldNotesService : ICommanderScopedService, IDisposable
     {
         try
         {
-            if (!File.Exists(path))
+            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
                 return null;
 
             var fi = new FileInfo(path);

@@ -23,7 +23,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
 {
     private readonly GalnetService _galnet;
     private readonly AlertSpeechService? _alertSpeech;
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
 
     private bool _isPlaying;
     private bool _isPaused;

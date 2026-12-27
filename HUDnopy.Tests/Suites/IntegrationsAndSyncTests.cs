@@ -2982,5 +2982,203 @@ internal static partial class Program
                !b6EddnCs.Contains("long.TryParse(state.SystemAddress, out ", StringComparison.Ordinal) &&
                !b6EdsmCs.Contains("long.TryParse(state.SystemAddress, out ", StringComparison.Ordinal),
             "Block 6 Pass-4 guards missing in FrontierCapiService, EddnSyncClient, or EdsmSyncClient.");
+
+        // 8. Block 6 (v1.2.0) audit regressions
+        // 8a. Inara setCommanderRankEngineer emits one object event per engineer (never an array in eventData)
+        string b6InaraEngBody = "";
+        using (var b6InaraHttp = new MockHttpScope(req =>
+        {
+            b6InaraEngBody = req.Content?.ReadAsStringAsync().GetAwaiter().GetResult() ?? "";
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"header":{"eventStatus":200},"events":[{"eventStatus":200},{"eventStatus":200}]}""", Encoding.UTF8, "application/json")
+            };
+        }))
+        {
+            cfg.Current.EnableInaraSync = true;
+            cfg.Current.InaraApiKey = "test-inara-key";
+            cfg.Current.InaraCommanderName = "Block6Cmdr";
+            cfg.Current.StreamerPrivacyEnabled = false;
+            watcher.ApplyCapiEnrichment(s =>
+            {
+                s.CommanderName = "Block6Cmdr";
+                s.CurrentSystem = "Sol";
+                s.StarPos = [0, 0, 0];
+            });
+            using var b6InaraClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(5));
+            var b6Inara = new InaraSyncClient(b6InaraClient, cfg, watcher, () => false, () => CancellationToken.None);
+            using var engArrDoc = JsonDocument.Parse("""{"event":"EngineerProgress","Engineers":[{"Engineer":"Felicity Farseer","Rank":5,"Progress":"Unlocked"},{"Engineer":"Elvira Martuuk","Rank":3,"Progress":"Unlocked"}]}""");
+            b6Inara.EnqueueEvents(new GameJournalEvent("EngineerProgress", DateTimeOffset.UtcNow, engArrDoc.RootElement.Clone()), watcher.State);
+            await b6Inara.FlushQueueAsync(cfg.Current, watcher.State, CancellationToken.None);
+            using var parsedInara = JsonDocument.Parse(b6InaraEngBody);
+            var evs = parsedInara.RootElement.GetProperty("events");
+            Assert(evs.GetArrayLength() == 2 &&
+                   evs[0].GetProperty("eventName").GetString() == "setCommanderRankEngineer" &&
+                   evs[0].GetProperty("eventData").ValueKind == JsonValueKind.Object &&
+                   evs[1].GetProperty("eventData").ValueKind == JsonValueKind.Object,
+                $"Inara setCommanderRankEngineer must emit one object event per engineer, got '{b6InaraEngBody}'.");
+            cfg.Current.EnableInaraSync = false;
+            cfg.Current.InaraApiKey = "";
+        }
+
+        // 8b. EDSM QuerySystemSummaryAsync hideLocation omits distance from current system & FetchSystemIntelAsync skips get-comment under Streamer Privacy
+        int b6EdsmCommentCalls = 0;
+        int b6EdsmAnyCalls = 0;
+        int b6InaraAnyCalls = 0;
+        using (var b6PrivHttp = new MockHttpScope(req =>
+        {
+            string url = req.RequestUri?.AbsoluteUri ?? "";
+            if (url.Contains("edsm.net", StringComparison.OrdinalIgnoreCase))
+            {
+                Interlocked.Increment(ref b6EdsmAnyCalls);
+                if (url.Contains("get-comment", StringComparison.OrdinalIgnoreCase))
+                    Interlocked.Increment(ref b6EdsmCommentCalls);
+                if (url.Contains("/api-v1/system", StringComparison.OrdinalIgnoreCase))
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""{"name":"Sol","coords":{"x":0,"y":0,"z":0}}""", Encoding.UTF8, "application/json")
+                    };
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"traffic":{"day":5,"week":20},"deaths":{"day":1,"week":2}}""", Encoding.UTF8, "application/json")
+                };
+            }
+            if (url.Contains("inara.cz", StringComparison.OrdinalIgnoreCase))
+                Interlocked.Increment(ref b6InaraAnyCalls);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }))
+        {
+            cfg.Current.EnableEdsmSync = true;
+            cfg.Current.EdsmApiKey = "test-edsm-key";
+            cfg.Current.EdsmCommanderName = "SecretCmdr";
+            cfg.Current.EnableInaraSync = true;
+            cfg.Current.StreamerPrivacyEnabled = true;
+            cfg.Current.StreamerPrivacyScope = "global";
+            cfg.Current.StreamerPrivacyHideLocation = true;
+            cfg.Current.StreamerPrivacyHideTargetsAndCmdr = true;
+            watcher.ApplyCapiEnrichment(s =>
+            {
+                s.CommanderName = "SecretCmdr";
+                s.CurrentSystem = "SecretOriginSys";
+                s.StarPos = [100, 200, 300];
+            });
+            var b6PrivHub = new GameEventHub();
+            using var b6Comm = new CommunitySyncService(cfg, watcher, b6PrivHub);
+            string maskedSummary = await b6Comm.QueryEdsmSystemSummaryAsync("Sol", hideLocation: true);
+            Assert(!maskedSummary.Contains("SecretOriginSys", StringComparison.OrdinalIgnoreCase) &&
+                   !maskedSummary.Contains("Distancia desde", StringComparison.OrdinalIgnoreCase),
+                $"QueryEdsmSystemSummaryAsync(hideLocation: true) must omit origin system and distance, got '{maskedSummary}'.");
+            _ = await b6Comm.FetchEdsmSystemIntelAsync("Sol");
+            Assert(Volatile.Read(ref b6EdsmCommentCalls) == 0,
+                "EDSM FetchSystemIntelAsync must skip authenticated get-comment under Streamer Privacy.");
+            int preSelfEdsm = Volatile.Read(ref b6EdsmAnyCalls);
+            Assert(await b6Comm.FetchEdsmDiscoveryAndFactionsAsync("SecretOriginSys") is null &&
+                   Volatile.Read(ref b6EdsmAnyCalls) == preSelfEdsm,
+                "CommunitySyncService.FetchEdsmDiscoveryAndFactionsAsync must pause for current system under Streamer Privacy.");
+            var (selfInaraOk, _, _) = await b6Comm.FetchInaraCommanderProfileAsync();
+            Assert(!selfInaraOk && Volatile.Read(ref b6InaraAnyCalls) == 0,
+                "CommunitySyncService.FetchInaraCommanderProfileAsync must pause for own profile under Streamer Privacy.");
+            cfg.Current.EnableEdsmSync = false;
+            cfg.Current.EdsmApiKey = "";
+            cfg.Current.EnableInaraSync = false;
+            cfg.Current.StreamerPrivacyEnabled = false;
+        }
+
+        // 8c. SpanshSystemDataService.HasPlanetaryRing excludes asteroid belts
+        using (var beltJson = JsonDocument.Parse("""[{"name":"Star A Belt","type":"Metallic"}]"""))
+        using (var ringJson = JsonDocument.Parse("""[{"name":"Planet A Ring","type":"Icy"}]"""))
+        {
+            Assert(!SpanshSystemDataService.HasPlanetaryRing([beltJson.RootElement[0]]),
+                "HasPlanetaryRing must return false for asteroid belts.");
+            Assert(SpanshSystemDataService.HasPlanetaryRing([ringJson.RootElement[0]]),
+                "HasPlanetaryRing must return true for planetary rings.");
+        }
+
+        // 8d. EliteBgsWatchlistService & EdastroCanonnService purge stale ShipState on toggle-off
+        {
+            cfg.Current.EnableEliteBgsWatchlist = true;
+            cfg.Current.EnableEdastroDssa = true;
+            cfg.Current.StreamerPrivacyEnabled = false;
+            watcher.ApplyCapiEnrichment(s =>
+            {
+                s.WatchedBgsFactions = [new EliteBgsFactionWatchItem { FactionName = "Test Fac", SystemName = "Sol", InfluencePercent = 50.0, State = "Boom" }];
+                s.NearestDssaCarriers = [new DssaCarrierItem("Q1A-2B3", "Alpha", "Sol", "Inner Orion Spur", "Operational", 0, 0, 0, 0)];
+            });
+            var purgeHub = new GameEventHub();
+            using var b6BgsPurge = new EliteBgsWatchlistService(cfg, watcher, autoStart: false);
+            using var b6DssaPurge = new EdastroCanonnService(cfg, watcher, purgeHub);
+            cfg.Current.EnableEliteBgsWatchlist = false;
+            cfg.Current.EnableEdastroDssa = false;
+            cfg.Save();
+            Assert(watcher.State.WatchedBgsFactions.Count == 0 && watcher.State.NearestDssaCarriers.Count == 0,
+                "Disabling EliteBGS/DSSA must immediately clear stale ShipState entries.");
+        }
+
+        // 8e. MobilePushNotificationService resets low-tritium hysteresis on Carrier.Id change and masks blank system with 'Unknown'
+        var b6PushBodies = new List<string>();
+        using (var b6PushHttp = new MockHttpScope(req =>
+        {
+            b6PushBodies.Add(req.Content?.ReadAsStringAsync().GetAwaiter().GetResult() ?? "");
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }))
+        {
+            cfg.Current.EnableMobilePush = true;
+            cfg.Current.PushOnCarrierLowTritium = true;
+            cfg.Current.PushCarrierTritiumThreshold = 200;
+            cfg.Current.PushNtfyUrl = "https://ntfy.sh/hudnopy_b6_test";
+            cfg.Current.StreamerPrivacyEnabled = false;
+            var pushHub = new GameEventHub();
+            using var b6PushSvc = new MobilePushNotificationService(cfg, watcher, pushHub);
+            watcher.ApplyCapiEnrichment(s => s.Carrier = new CarrierState { Id = 1001, Name = "Carrier One", Callsign = "AAA-111", System = "", Fuel = 100 });
+            await Task.Delay(80);
+            watcher.ApplyCapiEnrichment(s => s.Carrier = new CarrierState { Id = 2002, Name = "Carrier Two", Callsign = "BBB-222", System = "Colonia", Fuel = 100 });
+            await Task.Delay(80);
+            Assert(b6PushBodies.Count == 2 && b6PushBodies[0].Contains("in Unknown:", StringComparison.Ordinal),
+                $"MobilePush must fire again when Carrier.Id changes and format blank system as 'Unknown' (count={b6PushBodies.Count}, first='{b6PushBodies.FirstOrDefault()}').");
+            cfg.Current.EnableMobilePush = false;
+            cfg.Current.PushNtfyUrl = "";
+        }
+
+        // 8f. EdastroCanonnService allows retry after transient HTTP 500
+        int b6CanonnAttempts = 0;
+        using (var b6CanonnRetryHttp = new MockHttpScope(_ =>
+        {
+            int attempt = Interlocked.Increment(ref b6CanonnAttempts);
+            return new HttpResponseMessage(attempt == 1 ? HttpStatusCode.InternalServerError : HttpStatusCode.OK);
+        }))
+        {
+            var retryHub = new GameEventHub();
+            cfg.Current.EnableCanonnUpload = true;
+            cfg.Current.StreamerPrivacyEnabled = false;
+            watcher.ApplyCapiEnrichment(s =>
+            {
+                s.CommanderName = "RetryCmdr";
+                s.CurrentSystem = "Sol";
+                s.SystemAddress = "10477373803";
+                s.StarPos = [0, 0, 0];
+            });
+            using var b6RetrySvc = new EdastroCanonnService(cfg, watcher, retryHub);
+            using var retryDoc = JsonDocument.Parse("""{"timestamp":"2026-12-27T12:00:00Z","event":"ScanOrganic","ScanType":"Analyse","Species":"Stratum Tectonicas"}""");
+            var retryEvt = new GameJournalEvent("ScanOrganic", DateTimeOffset.Parse("2026-12-27T12:00:00Z", System.Globalization.CultureInfo.InvariantCulture), retryDoc.RootElement.Clone(), IsHistorical: false);
+            retryHub.Publish(retryEvt);
+            await Task.Delay(120);
+            retryHub.Publish(retryEvt);
+            await Task.Delay(120);
+            Assert(Volatile.Read(ref b6CanonnAttempts) == 2 && b6RetrySvc.CanonnUploadedCount == 1,
+                $"EdastroCanonnService must release dedup key after HTTP 500 and succeed on retry (attempts={b6CanonnAttempts}, uploaded={b6RetrySvc.CanonnUploadedCount}).");
+            cfg.Current.EnableCanonnUpload = false;
+        }
+
+        // 8g. SpanshFactionsDumpService.BoundedTimeoutStream leaveOpen preserves inner stream
+        using (var innerMs = new MemoryStream([1, 2, 3, 4]))
+        {
+            using (var bounded = new SpanshFactionsDumpService.BoundedTimeoutStream(innerMs, 64, TimeSpan.Zero, CancellationToken.None, leaveOpen: true))
+            {
+                Span<byte> buf = stackalloc byte[2];
+                Assert(bounded.Read(buf) == 2, "BoundedTimeoutStream must read initial bytes.");
+            }
+            Assert(innerMs.CanRead && innerMs.ReadByte() == 3,
+                "BoundedTimeoutStream(leaveOpen: true) must leave inner stream open after disposal.");
+        }
     }
 }

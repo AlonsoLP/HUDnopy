@@ -385,6 +385,73 @@ internal static partial class Program
             webScope.Stack.Watcher.ApplyCapiEnrichment(s => s.FuelMain = 24.0);
         }
 
+        // 6e. Block 8: MCP non-object/non-null params returns -32602 while params:null is tolerated
+        using (var badParamsReq = MakeMcpRequest(mcpUrl, """{"jsonrpc":"2.0","id":"bp1","method":"ping","params":[1,2]}"""))
+        using (var badParamsRes = await webScope.Http.SendAsync(badParamsReq))
+        {
+            string body = await badParamsRes.Content.ReadAsStringAsync();
+            Assert(body.Contains("-32602", StringComparison.Ordinal),
+                $"Expected -32602 for non-object JSON-RPC params, got ({badParamsRes.StatusCode}) {body}");
+        }
+        using (var nullParamsReq = MakeMcpRequest(mcpUrl, """{"jsonrpc":"2.0","id":"bp2","method":"ping","params":null}"""))
+        using (var nullParamsRes = await webScope.Http.SendAsync(nullParamsReq))
+        {
+            string body = await nullParamsRes.Content.ReadAsStringAsync();
+            Assert(nullParamsRes.StatusCode == HttpStatusCode.OK && body.Contains("\"result\":{}", StringComparison.Ordinal),
+                $"Expected 200 OK for params:null on ping, got ({nullParamsRes.StatusCode}) {body}");
+        }
+
+        // 6f. Block 8: MCP get_field_notes must filter after redaction (no search oracle leak)
+        using (var oracleReq = MakeMcpRequest(mcpUrl, """{"jsonrpc":"2.0","id":"fn-oracle","method":"tools/call","params":{"name":"get_field_notes","arguments":{"query":"Raxxla"}}}"""))
+        using (var oracleRes = await webScope.Http.SendAsync(oracleReq))
+        {
+            string oracleBody = await oracleRes.Content.ReadAsStringAsync();
+            using var outer = JsonDocument.Parse(oracleBody);
+            string innerText = outer.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString() ?? "";
+            using var inner = JsonDocument.Parse(innerText);
+            Assert(oracleRes.StatusCode == HttpStatusCode.OK &&
+                   inner.RootElement.GetProperty("returnedCount").GetInt32() == 0,
+                $"MCP get_field_notes must not leak redacted system tokens via query filter: {innerText}");
+        }
+
+        // 6g. Block 8: MCP get_navigation_and_route redacts route.sourceName under HideLocation
+        var routeFeeder = new RouteFeederService(cfg, webScope.Stack.Watcher, webScope.Stack.Hub);
+        try
+        {
+            webScope.Server.RouteFeeder = routeFeeder;
+            routeFeeder.ImportRouteText("Raxxla\nSol", "SecretRoute-Raxxla.csv");
+            using var navReq = MakeMcpRequest(mcpUrl, """{"jsonrpc":"2.0","id":"nav-priv","method":"tools/call","params":{"name":"get_navigation_and_route"}}""");
+            using var navRes = await webScope.Http.SendAsync(navReq);
+            string navBody = await navRes.Content.ReadAsStringAsync();
+            Assert(navRes.StatusCode == HttpStatusCode.OK &&
+                   !navBody.Contains("SecretRoute-Raxxla", StringComparison.OrdinalIgnoreCase) &&
+                   navBody.Contains(StreamerPrivacyService.RedactedTag, StringComparison.Ordinal),
+                $"MCP get_navigation_and_route must redact route.sourceName under HideLocation: {navBody}");
+        }
+        finally
+        {
+            webScope.Server.RouteFeeder = null;
+            routeFeeder.Dispose();
+        }
+
+        // 6h. Block 8: WebServerService.BuildFullPayload() redacts ShipIntegrity.ShipLabel under HideTargetsAndCmdr
+        using (var siSvc = new ShipIntegrityService(webScope.Stack.Watcher, webScope.Stack.Hub, Path.Combine(scope.Path, "b8-ship-integrity.json")))
+        {
+            webScope.Server.ShipIntegrity = siSvc;
+            try
+            {
+                siSvc.SetProtectZeroPaintjob(true);
+                var maskedPayload = webScope.Server.BuildFullPayload();
+                Assert(string.IsNullOrEmpty(maskedPayload.ShipIntegrity.ShipLabel) ||
+                       maskedPayload.ShipIntegrity.ShipLabel == StreamerPrivacyService.RedactedTag,
+                    $"BuildFullPayload must redact ShipIntegrity.ShipLabel under HideTargetsAndCmdr (got '{maskedPayload.ShipIntegrity.ShipLabel}').");
+            }
+            finally
+            {
+                webScope.Server.ShipIntegrity = null;
+            }
+        }
+
         // 7. Write-tool opt-in gate (EnableMcpWriteTools)
         int notesCountBeforeWriteGate = notes.CurrentSnapshot.TotalCount;
         using (var deniedWriteReq = MakeMcpRequest(mcpUrl, """{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"pin_field_note","arguments":{"text":"Should fail"}}}"""))

@@ -107,6 +107,12 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
             if (Volatile.Read(ref _disposed) != 0)
                 return;
 
+            lock (_syncLock)
+            {
+                if (string.Equals(_storagePath, targetPath, PathComparison))
+                    return;
+            }
+
             var (newDb, newRepo, loaded, targetHasData) = OpenAndLoadRepository(targetPath);
             CommanderHistoryDatabase? oldDb = _historyDb;
             _historyDb = newDb;
@@ -119,7 +125,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
                 {
                     _historyDb = oldDb;
                     _repository = oldDb is not null ? new CommanderHistoryRepository(oldDb) : null;
-                    newDb.Dispose();
+                    newDb?.Dispose();
                     return;
                 }
 
@@ -142,7 +148,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
                 ResetLastKnownLocked();
             }
 
-            if (reportsToAdopt is not null)
+            if (reportsToAdopt is not null && newRepo is not null)
             {
                 try { newRepo.ReplaceAllCombatPostMortems(reportsToAdopt); }
                 catch (Exception ex) { AppDiagnosticsLogger.Warn("CombatPostMortem", $"Failed adopting history: {ex.Message}"); }
@@ -600,11 +606,8 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
         _lastKnownShipType = "";
     }
 
-    private static long SaturatingAddLoss(long a, long b, long c, long d)
-    {
-        decimal sum = (decimal)Math.Max(0, a) + Math.Max(0, b) + Math.Max(0, c) + Math.Max(0, d);
-        return sum >= long.MaxValue ? long.MaxValue : (long)sum;
-    }
+    private static long SaturatingAddLoss(long a, long b, long c, long d) =>
+        JournalEventHelpers.SaturatingAdd(a, b, c, d);
 
     private static string ParseKiller(JsonElement data)
     {
@@ -768,40 +771,51 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
         }
     }
 
-    private static (CommanderHistoryDatabase Db, CommanderHistoryRepository Repo, List<CombatPostMortemReport> Reports, bool HasData) OpenAndLoadRepository(string legacyJsonPath)
+    private static (CommanderHistoryDatabase? Db, CommanderHistoryRepository? Repo, List<CombatPostMortemReport> Reports, bool HasData) OpenAndLoadRepository(string legacyJsonPath)
     {
         string dbPath = CommanderHistoryDatabase.ResolveDatabasePath(legacyJsonPath, FileName);
-        var db = new CommanderHistoryDatabase(dbPath);
-        var repo = new CommanderHistoryRepository(db);
-        bool migratedFromLegacy = false;
-
-        if (File.Exists(legacyJsonPath))
-        {
-            var legacy = ReadFromDiskLocked(legacyJsonPath);
-            if (legacy is not null && !repo.HasAnyCombatPostMortems())
-            {
-                try
-                {
-                    repo.ReplaceAllCombatPostMortems(legacy, recordLegacyMigrationFromFile: Path.GetFileName(legacyJsonPath));
-                    CommanderHistoryDatabase.BackupMigratedJsonFile(legacyJsonPath);
-                    migratedFromLegacy = true;
-                }
-                catch (Exception ex)
-                {
-                    AppDiagnosticsLogger.Warn("CombatPostMortem", $"Failed migrating legacy post-mortems to SQLite: {ex.Message}");
-                }
-            }
-        }
-
+        CommanderHistoryDatabase? db = null;
+        bool legacyFileOnDisk = File.Exists(legacyJsonPath);
         try
         {
-            var loaded = repo.LoadCombatPostMortems(MaxStoredReports);
-            return (db, repo, loaded, loaded.Count > 0 || migratedFromLegacy);
+            db = new CommanderHistoryDatabase(dbPath);
+            var repo = new CommanderHistoryRepository(db);
+            bool migratedFromLegacy = false;
+
+            if (legacyFileOnDisk && !JournalEventHelpers.IsReparsePointPath(legacyJsonPath) && !repo.HasAnyCombatPostMortems())
+            {
+                var legacy = ReadFromDiskLocked(legacyJsonPath);
+                if (legacy is not null)
+                {
+                    try
+                    {
+                        repo.ReplaceAllCombatPostMortems(legacy, recordLegacyMigrationFromFile: Path.GetFileName(legacyJsonPath));
+                        CommanderHistoryDatabase.BackupMigratedJsonFile(legacyJsonPath);
+                        migratedFromLegacy = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        AppDiagnosticsLogger.Warn("CombatPostMortem", $"Failed migrating legacy post-mortems to SQLite: {ex.Message}");
+                    }
+                }
+            }
+
+            try
+            {
+                var loaded = repo.LoadCombatPostMortems(MaxStoredReports);
+                return (db, repo, loaded, loaded.Count > 0 || migratedFromLegacy || legacyFileOnDisk);
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("CombatPostMortem", $"Failed loading post-mortems from SQLite: {ex.Message}");
+                return (db, repo, new List<CombatPostMortemReport>(), migratedFromLegacy || legacyFileOnDisk);
+            }
         }
         catch (Exception ex)
         {
-            AppDiagnosticsLogger.Warn("CombatPostMortem", $"Failed loading post-mortems from SQLite: {ex.Message}");
-            return (db, repo, new List<CombatPostMortemReport>(), migratedFromLegacy);
+            db?.Dispose();
+            AppDiagnosticsLogger.Warn("CombatPostMortem", $"Failed opening post-mortems SQLite DB '{dbPath}': {ex.Message}");
+            return (null, null, new List<CombatPostMortemReport>(), legacyFileOnDisk || File.Exists(dbPath));
         }
     }
 
@@ -809,7 +823,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
     {
         try
         {
-            if (!File.Exists(path))
+            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
                 return null;
             var info = new FileInfo(path);
             if (info.Length <= 0 || info.Length > MaxFileBytes)

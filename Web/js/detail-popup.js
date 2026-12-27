@@ -14,6 +14,10 @@ import { refreshWebGalaxyStatus, searchWebArdentMarket } from './operations.js';
 
 let _routeIntelAbort = null;
 
+function isWebCreditsHidden() {
+  return !!(state.lastPayload?.streamerPrivacy?.activeForWeb && state.lastPayload?.streamerPrivacy?.hideCredits);
+}
+
 function getVisibleDashboardCardIds() {
   const nodes = [...document.querySelectorAll('#tab-dashboard .dashboard-overview > .dashboard-tappable[data-dash-card]')];
   const visible = nodes
@@ -642,10 +646,11 @@ export function openWebHeaderModuleDetail(module) {
       break;
     }
     case 'unsold': {
+      const hideCr = isWebCreditsHidden();
       const totalUnsold = (Number(s.UnsoldCartographyCredits) || 0) + (Number(s.UnsoldExobiologyCredits) || 0);
-      title = `${formatNumber(totalUnsold)} CR`;
-      fields.push({ label: dp.unsoldCarto || 'Unsold cartography', value: `${formatNumber(s.UnsoldCartographyCredits || 0)} CR` });
-      fields.push({ label: dp.unsoldExo || 'Unsold exobiology', value: `${formatNumber(s.UnsoldExobiologyCredits || 0)} CR` });
+      title = hideCr ? '[HIDDEN]' : `${formatNumber(totalUnsold)} CR`;
+      fields.push({ label: dp.unsoldCarto || 'Unsold cartography', value: hideCr ? '[HIDDEN]' : `${formatNumber(s.UnsoldCartographyCredits || 0)} CR` });
+      fields.push({ label: dp.unsoldExo || 'Unsold exobiology', value: hideCr ? '[HIDDEN]' : `${formatNumber(s.UnsoldExobiologyCredits || 0)} CR` });
       fields.push({ label: dp.bodiesInSystem || 'Bodies in system', value: String(Array.isArray(s.ExplorationBodies) ? s.ExplorationBodies.length : 0) });
       break;
     }
@@ -687,7 +692,7 @@ function openWebDashboardCardDetail(index) {
       category = (dash.commanderAndShip || 'COMMANDER & SHIP').toUpperCase();
       title = s.CommanderName || 'CMDR';
       fields.push({ label: dp.currentShip || 'Current ship', value: `${s.ShipName || '---'} (${s.ShipType || '---'} · ${s.ShipIdent || '---'})` });
-      fields.push({ label: 'CR', value: `${formatNumber(s.Credits || 0)} CR` });
+      fields.push({ label: 'CR', value: isWebCreditsHidden() ? '[HIDDEN]' : `${formatNumber(s.Credits || 0)} CR` });
       fields.push({ label: dp.legalStatus || 'Legal status', value: s.LegalState || '—' });
       if (s.PowerplaySummary) fields.push({ label: 'Powerplay', value: s.PowerplaySummary });
       if (s.InaraProfile && s.InaraProfile.SquadronName) {
@@ -759,14 +764,15 @@ function openWebDashboardCardDetail(index) {
       break;
     }
     case 'session': {
+      const hideCr = isWebCreditsHidden();
       category = (dash.sessionStatsTitle || 'SESSION SUMMARY').toUpperCase();
       const net = Number(s.SessionStats?.NetCredits) || 0;
-      title = `${net >= 0 ? '+' : ''}${formatNumber(net)} CR`;
+      title = hideCr ? '[HIDDEN]' : `${net >= 0 ? '+' : ''}${formatNumber(net)} CR`;
       const sumEl = document.getElementById('webSessionStatsSummary');
       const galEl = document.getElementById('webGalaxyStatusLine');
       fields.push({ label: dp.summary || 'Summary', value: sumEl?.textContent || '—' });
-      fields.push({ label: dp.unsoldCarto || 'Unsold cartography', value: `${formatNumber(s.UnsoldCartographyCredits || 0)} CR` });
-      fields.push({ label: dp.unsoldExo || 'Unsold exobiology', value: `${formatNumber(s.UnsoldExobiologyCredits || 0)} CR` });
+      fields.push({ label: dp.unsoldCarto || 'Unsold cartography', value: hideCr ? '[HIDDEN]' : `${formatNumber(s.UnsoldCartographyCredits || 0)} CR` });
+      fields.push({ label: dp.unsoldExo || 'Unsold exobiology', value: hideCr ? '[HIDDEN]' : `${formatNumber(s.UnsoldExobiologyCredits || 0)} CR` });
       if (galEl && galEl.textContent) fields.push({ label: 'BGS / Galaxy', value: galEl.textContent });
       actions.push({ label: dp.syncNow || 'Sync now', onClick: () => refreshWebGalaxyStatus() });
       break;

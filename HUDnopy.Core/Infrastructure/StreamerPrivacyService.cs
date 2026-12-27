@@ -676,10 +676,6 @@ public sealed class StreamerPrivacyService
         if (!ShouldRedact(settings, surface))
             return text;
 
-        bool hideLocation = settings.HideLocation;
-        bool hideCarrier = settings.HideCarrier;
-        bool hideTargetsAndCmdr = settings.HideTargetsAndCmdr;
-
         string replacement = string.Equals(surface, "tts", StringComparison.OrdinalIgnoreCase)
             ? "redacted"
             : RedactedTag;
@@ -889,5 +885,83 @@ public sealed class StreamerPrivacyService
                 return false;
         }
         return true;
+    }
+
+    /// <summary>
+    /// Redacts ship-name and free-text details in <see cref="ShipIntegritySnapshot"/> when <paramref name="hideTargetsAndCmdr"/> is active.
+    /// </summary>
+    public static ShipIntegritySnapshot MaskShipIntegrity(
+        ShipIntegritySnapshot snap,
+        ShipState rawState,
+        StreamerPrivacySettings privacy,
+        bool hideTargetsAndCmdr,
+        string surface)
+    {
+        if (!hideTargetsAndCmdr)
+            return snap;
+        string safeLabel = string.IsNullOrWhiteSpace(snap.ShipLabel) ? "" : RedactedTag;
+        string safeSummary = RedactFreeText(snap.StatusSummary ?? "", rawState, privacy, surface);
+        string safeGuard = RedactFreeText(snap.PaintGuardMessage ?? "", rawState, privacy, surface);
+        if (!string.IsNullOrWhiteSpace(snap.ShipLabel))
+        {
+            safeSummary = safeSummary.Replace(snap.ShipLabel, RedactedTag, StringComparison.OrdinalIgnoreCase);
+            safeGuard = safeGuard.Replace(snap.ShipLabel, RedactedTag, StringComparison.OrdinalIgnoreCase);
+        }
+        return snap with
+        {
+            ShipLabel = safeLabel,
+            StatusSummary = safeSummary,
+            PaintGuardMessage = safeGuard
+        };
+    }
+
+    /// <summary>
+    /// Redacts the rebuy balance checklist detail when <paramref name="hideCredits"/> is active.
+    /// </summary>
+    public static FlightChecklistSnapshot MaskFlightChecklist(FlightChecklistSnapshot snap, bool hideCredits)
+    {
+        if (!hideCredits || snap.Items.Count == 0)
+            return snap;
+
+        bool changed = false;
+        var items = new List<FlightChecklistItemSnapshot>(snap.Items.Count);
+        foreach (var item in snap.Items)
+        {
+            if (string.Equals(item.Id, "rebuy_ok", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(item.StatusDetail) &&
+                !string.Equals(item.StatusDetail, "Rebuy pending Loadout", StringComparison.OrdinalIgnoreCase))
+            {
+                items.Add(item with { StatusDetail = RedactedTag });
+                changed = true;
+            }
+            else
+            {
+                items.Add(item);
+            }
+        }
+        return changed ? snap with { Items = items } : snap;
+    }
+
+    /// <summary>
+    /// Redacts active filename and location references in <see cref="FlightRecorderStatus"/> when <paramref name="hideLocation"/> is active.
+    /// </summary>
+    public static FlightRecorderStatus MaskFlightRecorder(
+        FlightRecorderStatus status,
+        ShipState rawState,
+        StreamerPrivacySettings privacy,
+        bool hideLocation,
+        string surface)
+    {
+        if (!hideLocation)
+            return status;
+        string safeStatus = status.StatusText ?? "";
+        if (!string.IsNullOrWhiteSpace(status.ActiveFileName))
+            safeStatus = safeStatus.Replace(status.ActiveFileName, RedactedTag, StringComparison.OrdinalIgnoreCase);
+        safeStatus = RedactFreeText(safeStatus, rawState, privacy, surface);
+        return status with
+        {
+            ActiveFileName = string.IsNullOrWhiteSpace(status.ActiveFileName) ? "" : RedactedTag,
+            StatusText = safeStatus
+        };
     }
 }

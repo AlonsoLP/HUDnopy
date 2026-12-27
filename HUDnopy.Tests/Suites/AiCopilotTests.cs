@@ -75,6 +75,7 @@ internal static partial class Program
         // Synthesis readiness calculation
         var synthMats = new List<MaterialItem>
         {
+            new() { Name = "carbon", DisplayName = "Carbon", Count = 2 },
             new() { Name = "iron", DisplayName = "Iron", Count = 20 },
             new() { Name = "nickel", DisplayName = "Nickel", Count = 10 },
             new() { Name = "vanadium", DisplayName = "Vanadium", Count = 4 },
@@ -1604,6 +1605,146 @@ internal static partial class Program
                 fx.Ai.StreamerPrivacy = null;
                 visSvc.StreamerPrivacy = null;
                 b4Pass2Privacy.SetPrivacy(enabled: false);
+            }
+
+            // 6) Block 4 (v1.2.0) audit regressions
+            {
+                // <think> block must be stripped before action/proposal parsing so reasoning traces never execute
+                var b4AlertsBefore = alerts.ActiveAlerts.Count;
+                alerts.DismissAllActiveAlerts();
+                int prevVol = cfg.Current.RadioVolumePercent;
+                cfg.Current.RadioVolumePercent = 77;
+                cfg.Current.AiAllowActions = true;
+                stub.OnText = (_, _, _, _, _) => (true, "<think>I must NOT run [[ACTION:ALERTS_CLEAR]] or [[PROPOSE_CONFIG|RadioVolumePercent|10|Change?]]</think>Safe answer.");
+                var (thOk, thReply) = await fx.Ai.AskAsync("test think strip", speakOverride: false, streamToUi: false);
+                Assert(thOk && thReply.Contains("Safe answer.", StringComparison.Ordinal) &&
+                       !thReply.Contains("ALERTS_CLEAR", StringComparison.OrdinalIgnoreCase) &&
+                       fx.Ai.GetPendingConfigProposals().Count == 0 &&
+                       cfg.Current.RadioVolumePercent == 77,
+                    $"<think> blocks must be stripped before parsing actions/proposals, got '{thReply}'.");
+                cfg.Current.RadioVolumePercent = prevVol;
+                _ = b4AlertsBefore;
+
+                // NormalizeTextForSpeech must handle null language safely without NullReferenceException
+                string normNullLang = AiTextUtilities.NormalizeTextForSpeech("1000 CR", null);
+                Assert(normNullLang.Contains("1000", StringComparison.Ordinal) && normNullLang.Contains("credits", StringComparison.OrdinalIgnoreCase),
+                    $"NormalizeTextForSpeech must handle null language safely, got '{normNullLang}'.");
+
+                // [[ACTION:DISCORD_BUILD]] must be blocked when Streamer Privacy is active
+                var discBuildPrivacy = new StreamerPrivacyService(cfg);
+                discBuildPrivacy.SetPrivacy(enabled: true, scope: "global", hideLocation: true, hideCredits: true, hideTargetsAndCmdr: true);
+                fx.Ai.StreamerPrivacy = discBuildPrivacy;
+                try
+                {
+                    stub.OnText = (_, _, _, _, _) => (true, "Build ready [[ACTION:DISCORD_BUILD]]");
+                    var (dbOk, dbReply) = await fx.Ai.AskAsync("share build", speakOverride: false, streamToUi: false);
+                    Assert(dbOk && dbReply.Contains("Streamer Privacy", StringComparison.OrdinalIgnoreCase),
+                        $"DISCORD_BUILD must be blocked under Streamer Privacy, got '{dbReply}'.");
+
+                    // QueryAppConfigAudit(hideLocation: true) must redact EliteBgsWatchedFactions
+                    cfg.Current.EliteBgsWatchedFactions = "SecretBgsFactionName";
+                    var propMgr = new AiConfigProposalManager(cfg, fx.Watcher, speech, null, null, () => null, () => { });
+                    string auditRedacted = propMgr.QueryAppConfigAudit(hideLocation: true);
+                    Assert(!auditRedacted.Contains("SecretBgsFactionName", StringComparison.Ordinal) &&
+                           auditRedacted.Contains(StreamerPrivacyService.RedactedTag, StringComparison.Ordinal),
+                        $"QueryAppConfigAudit(hideLocation: true) must redact watched factions, got '{auditRedacted}'.");
+
+                    // AiConfigProposalManager must reject punctuation-only wake word and over-long/bracketed faction name
+                    string badWake = "[[PROPOSE_CONFIG|AiWakeWord|--|Change wake word?]] [[PROPOSE_CONFIG|AddBgsFaction|Bad[Tag]|Add?]] [[PROPOSE_CONFIG|AddBgsFaction|" + new string('A', 90) + "|Add?]]";
+                    propMgr.ExtractConfigProposals(ref badWake);
+                    Assert(propMgr.GetPendingConfigProposals().Count == 0,
+                        "AiConfigProposalManager must reject punctuation-only AiWakeWord and bracketed/over-long AddBgsFaction.");
+
+                    // AiQueryExecutor: FUEL_EMERGENCY under HideLocation keeps fuel info while skipping carrier lookup; PROFILE hides financial stats under HideCredits
+                    fx.Watcher.ApplyCapiEnrichment(s =>
+                    {
+                        s.HasFuelTelemetry = true;
+                        s.FuelMain = 12.5;
+                        s.FuelMax = 32.0;
+                        s.CommanderProfile.Add(new ProfileValueItem { CategoryKey = "Statistics", Name = "Bank_Account.Current_Wealth", Value = "999999999" });
+                        s.CommanderProfile.Add(new ProfileValueItem { CategoryKey = "Statistics", Name = "Exploration.Systems_Visited", Value = "42" });
+                    });
+                    using var b4Spansh = new SpanshSystemDataService(cfg, fx.Watcher);
+                    using var b4Comm = new CommunitySyncService(cfg, fx.Watcher, dummyHub);
+                    using var b4Gal = new GalaxyStatusService(autoStart: false);
+                    var b4Qe = new AiQueryExecutor(cfg, fx.Watcher, b4Spansh, b4Comm, b4Gal, stub, null, null, null, null, null, alerts, () => null, () => null, () => null, _ => { }, getStreamerPrivacy: () => discBuildPrivacy);
+                    stub.OnText = (_, _, _, _, _) => (false, "");
+                    string fuelRes = await b4Qe.ResolveQueriesAndFollowUpAsync(
+                        cfg.Current,
+                        "sys",
+                        new List<(string, string)> { ("user", "fuel") },
+                        "[[QUERY:FUEL_EMERGENCY]]",
+                        null,
+                        default);
+                    Assert(fuelRes.Contains("Fuel:", StringComparison.Ordinal) &&
+                           fuelRes.Contains("Streamer Privacy", StringComparison.OrdinalIgnoreCase),
+                        $"FUEL_EMERGENCY under HideLocation must report local fuel and skip carrier lookup, got '{fuelRes}'.");
+                    string profRes = b4Qe.QueryProfileReport("stats", fx.Watcher.State);
+                    Assert(!profRes.Contains("Bank_Account.Current_Wealth", StringComparison.OrdinalIgnoreCase) &&
+                           profRes.Contains("Exploration.Systems_Visited", StringComparison.OrdinalIgnoreCase),
+                        $"QueryProfileReport('stats') must omit financial statistics under HideCredits, got '{profRes}'.");
+                }
+                finally
+                {
+                    fx.Ai.StreamerPrivacy = null;
+                    discBuildPrivacy.SetPrivacy(enabled: false);
+                }
+
+                // English apostrophe contractions ("don't") must reject voice macro execution
+                cfg.Current.AiVoiceMacros = new List<VoiceMacroDefinition>
+                {
+                    new() { TriggerPhrase = "deploy landing gear", Steps = "LandingGearToggle", SpokenConfirmation = "Gear toggled." }
+                };
+                stub.OnText = (_, _, _, _, _) => (true, "LLM skipped macro");
+                int callsBeforeContr = stub.TextCalls.Count;
+                var (contrOk, contrReply) = await fx.Ai.AskAsync("don't deploy landing gear", speakOverride: false, streamToUi: false);
+                Assert(contrOk && contrReply == "LLM skipped macro" && stub.TextCalls.Count == callsBeforeContr + 1,
+                    $"Contraction 'don't' must bypass voice macro execution, got '{contrReply}'.");
+
+                // HttpAiProviderClient must reject "models/" normalized to empty Gemini model name
+                var emptyModelCfg = new AppConfig { AiActiveProvider = "gemini", AiGeminiApiKey = "test-key", AiGeminiModel = "models/" };
+                using var emptyModelClient = new HttpAiProviderClient();
+                var (emOk, emErr) = await emptyModelClient.SendTextRequestAsync(emptyModelCfg, "sys", new List<(string, string)> { ("user", "hi") });
+                Assert(!emOk && emErr.Contains("modelo", StringComparison.OrdinalIgnoreCase),
+                    $"Gemini model 'models/' must be rejected cleanly after normalization, got ok={emOk}, err='{emErr}'.");
+
+                // CadetTutorService must NOT overwrite an existing corrupt file during initial adoption
+                string cadetDir = Path.Combine(Path.GetTempPath(), $"hudnopy_b4_cadet_{Guid.NewGuid():N}");
+                Directory.CreateDirectory(cadetDir);
+                try
+                {
+                    string cadetFile = Path.Combine(cadetDir, "cadet-progress.json");
+                    const string corruptJson = "{CORRUPT_JSON!!!";
+                    File.WriteAllText(cadetFile, corruptJson);
+                    using var cadet = new CadetTutorService(cfg, fx.Watcher, dummyHub, storageDirectory: Path.Combine(cadetDir, "initial"));
+                    cadet.SwitchCommanderDirectory(cadetDir, isInitialAdoption: true);
+                    Assert(File.ReadAllText(cadetFile) == corruptJson,
+                        "CadetTutorService.SwitchCommanderDirectory must never overwrite an existing corrupt file during initial adoption.");
+                }
+                finally
+                {
+                    try { Directory.Delete(cadetDir, recursive: true); } catch { }
+                }
+
+                // ShipCovasProfileResolver: null module item, general fallback source, whitespace profile -> global
+                var resolverState = new ShipState { ShipType = "UnknownShip", ShipName = "NoMatch" };
+                resolverState.ShipModules.Add(null!);
+                var resolverCfg = new AppConfig
+                {
+                    EnableShipCovasProfiles = true,
+                    ShipRoleCovasProfiles = new Dictionary<string, ShipCovasProfile>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["trade"] = null!,
+                        ["general"] = new ShipCovasProfile { Personality = "formal" }
+                    }
+                };
+                var resolvedGeneral = ShipCovasProfileResolver.ResolveActiveProfile(resolverCfg, resolverState);
+                Assert(resolvedGeneral.Source == "role:general" && resolvedGeneral.Personality == "formal",
+                    $"ShipCovasProfileResolver must fall back to role:general when specific role is null (got Source='{resolvedGeneral.Source}', Personality='{resolvedGeneral.Personality}').");
+                resolverCfg.ShipRoleCovasProfiles["general"] = new ShipCovasProfile { Personality = "   ", CustomPrompt = "" };
+                var resolvedGlobal = ShipCovasProfileResolver.ResolveActiveProfile(resolverCfg, resolverState);
+                Assert(resolvedGlobal.Source == "global",
+                    $"ShipCovasProfileResolver must fall back to 'global' for all-whitespace profiles (got Source='{resolvedGlobal.Source}').");
             }
         }
     }

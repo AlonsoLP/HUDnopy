@@ -144,27 +144,40 @@ public sealed partial class HudOverlayWindow : Window
     public HudOverlayWindow(ConfigService configService)
     {
         _configService = configService;
-        _clickThrough = configService.Current.OverlayClickThrough;
+        bool initialClickThrough;
+        bool initialVrCaptureMode;
+        double initialRawOpacity;
+        double? savedLeft;
+        double? savedTop;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = configService.Current;
+            initialClickThrough = cfg.OverlayClickThrough;
+            initialVrCaptureMode = cfg.OverlayVrCaptureMode;
+            initialRawOpacity = cfg.OverlayOpacity;
+            savedLeft = cfg.OverlayLeft;
+            savedTop = cfg.OverlayTop;
+        }
+        _clickThrough = initialClickThrough;
 
         Title = "HUDnopy Overlay";
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = System.Windows.Media.Brushes.Transparent;
         Topmost = true;
-        ShowInTaskbar = configService.Current.OverlayVrCaptureMode;
+        ShowInTaskbar = initialVrCaptureMode;
         ShowActivated = false;
         ResizeMode = ResizeMode.NoResize;
         SizeToContent = SizeToContent.WidthAndHeight;
-        double rawOpacity = configService.Current.OverlayOpacity;
-        Opacity = double.IsFinite(rawOpacity) ? Math.Clamp(rawOpacity, 0.25, 1.0) : 0.9;
+        Opacity = double.IsFinite(initialRawOpacity) ? Math.Clamp(initialRawOpacity, 0.25, 1.0) : 0.9;
 
         WindowStartupLocation = WindowStartupLocation.Manual;
-        if (configService.Current.OverlayLeft is double savedLeft &&
-            configService.Current.OverlayTop is double savedTop &&
-            IsPointVisibleOnAnyMonitor(savedLeft, savedTop))
+        if (savedLeft is double leftVal &&
+            savedTop is double topVal &&
+            IsPointVisibleOnAnyMonitor(leftVal, topVal))
         {
-            Left = savedLeft;
-            Top = savedTop;
+            Left = leftVal;
+            Top = topVal;
         }
         else
         {

@@ -26,30 +26,37 @@ public static partial class PassengerAdvisorService
     [GeneratedRegex(@"_size(\d+)_class(\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CabinSizeClassRegex();
 
-    public static PassengerMissionAdvisorSnapshot Evaluate(ShipState? state, DateTimeOffset? utcNowOverride = null)
+    public static PassengerMissionAdvisorSnapshot Evaluate(ShipState? state, DateTimeOffset? utcNowOverride = null, bool hideSensitiveLocation = false)
     {
         if (state is null)
             return PassengerMissionAdvisorSnapshot.Empty;
 
         var cabins = ParseInstalledCabins(state.ShipModules);
-        int totalSeats = cabins.Sum(static c => c.Capacity);
+        int totalSeats = 0;
+        foreach (var c in cabins)
+            totalSeats += c.Capacity;
         var manifest = state.PassengerManifest ?? (IReadOnlyList<PassengerItem>)Array.Empty<PassengerItem>();
 
         if (cabins.Count == 0 && manifest.Count == 0)
             return PassengerMissionAdvisorSnapshot.Empty;
 
         DateTimeOffset nowUtc = utcNowOverride ?? DateTimeOffset.UtcNow;
-        int occupiedSeats = manifest.Sum(static p => p is null ? 0 : Math.Max(0, p.Count ?? 0));
-        int freeSeats = Math.Max(0, totalSeats - occupiedSeats);
-        bool anyWanted = manifest.Any(static p => p is not null && p.Wanted);
-        bool anySecretive = manifest.Any(static p => p is not null && p.IsSecretive);
-        int urgentCount = manifest.Count(p => p is not null && p.Expiry.HasValue && (p.Expiry.Value.ToUniversalTime() - nowUtc) <= TimeSpan.FromHours(2));
+        int occupiedSeats = 0;
+        bool anyWanted = false;
+        bool anySecretive = false;
+        int urgentCount = 0;
 
         var bySystem = new Dictionary<string, List<PassengerItem>>(StringComparer.OrdinalIgnoreCase);
         foreach (var pax in manifest)
         {
             if (pax is null)
                 continue;
+            occupiedSeats += Math.Max(0, pax.Count ?? 0);
+            anyWanted |= pax.Wanted;
+            anySecretive |= pax.IsSecretive;
+            if (pax.Expiry.HasValue && (pax.Expiry.Value.ToUniversalTime() - nowUtc) <= TimeSpan.FromHours(2))
+                urgentCount++;
+
             string sys = string.IsNullOrWhiteSpace(pax.DestinationSystem)
                 ? "Local / Multi-Beacon"
                 : pax.DestinationSystem.Trim();
@@ -57,6 +64,7 @@ public static partial class PassengerAdvisorService
                 bySystem[sys] = list = new List<PassengerItem>();
             list.Add(pax);
         }
+        int freeSeats = Math.Max(0, totalSeats - occupiedSeats);
 
         double[]? starPos = state.StarPos is { Length: 3 } sp &&
             double.IsFinite(sp[0]) && double.IsFinite(sp[1]) && double.IsFinite(sp[2])
@@ -124,9 +132,20 @@ public static partial class PassengerAdvisorService
             if (stopVip) riskParts.Add("VIP");
             string riskSummary = riskParts.Count > 0 ? string.Join(" · ", riskParts) : "Standard";
 
+            string displaySystem = hideSensitiveLocation &&
+                                   !string.Equals(kv.Key, "Local / Multi-Beacon", StringComparison.OrdinalIgnoreCase) &&
+                                   !string.Equals(kv.Key, StreamerPrivacyService.RedactedTag, StringComparison.Ordinal)
+                ? StreamerPrivacyService.RedactedTag
+                : kv.Key;
+            string displayStation = hideSensitiveLocation &&
+                                    !string.Equals(station, "Tourist Beacon / Station", StringComparison.OrdinalIgnoreCase) &&
+                                    !string.Equals(station, StreamerPrivacyService.RedactedTag, StringComparison.Ordinal)
+                ? StreamerPrivacyService.RedactedTag
+                : station;
+
             stops.Add(new PassengerTourismStop(
-                DestinationSystem: kv.Key,
-                DestinationStation: station,
+                DestinationSystem: displaySystem,
+                DestinationStation: displayStation,
                 MissionCount: group.Count,
                 PassengerCount: paxCount,
                 HasWanted: stopWanted,

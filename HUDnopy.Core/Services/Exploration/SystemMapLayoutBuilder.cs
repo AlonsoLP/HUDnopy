@@ -166,26 +166,44 @@ public static partial class SystemMapLayoutBuilder
         if (bodies is null || bodies.Count == 0)
             return new SystemMapLayoutResult(nodes, brackets, 420, 150, spineLines, moonBrackets);
 
-        var validBodies = bodies.Where(static b => b is not null).ToList();
+        string sysPrefix = "";
+        var validBodies = new List<ExplorationBodyItem>(bodies.Count);
+        for (int i = 0; i < bodies.Count; i++)
+        {
+            var b = bodies[i];
+            if (b is not null)
+            {
+                validBodies.Add(b);
+                if (sysPrefix.Length == 0 && !string.IsNullOrWhiteSpace(b.SystemName))
+                    sysPrefix = b.SystemName;
+            }
+        }
         if (validBodies.Count == 0)
             return new SystemMapLayoutResult(nodes, brackets, 420, 150, spineLines, moonBrackets);
+        if (!string.IsNullOrWhiteSpace(systemName))
+            sysPrefix = systemName;
 
-        string sysPrefix = string.IsNullOrWhiteSpace(systemName)
-            ? (validBodies[0].SystemName ?? "")
-            : systemName;
+        validBodies.Sort(static (a, b) =>
+        {
+            int idCmp = (a.BodyId ?? int.MaxValue).CompareTo(b.BodyId ?? int.MaxValue);
+            if (idCmp != 0) return idCmp;
+            int starCmp = (!IsStarBody(a)).CompareTo(!IsStarBody(b));
+            if (starCmp != 0) return starCmp;
+            return string.Compare(a.BodyName ?? "", b.BodyName ?? "", StringComparison.OrdinalIgnoreCase);
+        });
 
-        var entries = validBodies
-            .OrderBy(static b => b.BodyId ?? int.MaxValue)
-            .ThenBy(static b => !IsStarBody(b))
-            .ThenBy(static b => b.BodyName ?? "", StringComparer.OrdinalIgnoreCase)
-            .Take(80)
-            .Select(b => new TreeEntry
+        int takeCount = Math.Min(80, validBodies.Count);
+        var entries = new List<TreeEntry>(takeCount);
+        for (int i = 0; i < takeCount; i++)
+        {
+            var b = validBodies[i];
+            entries.Add(new TreeEntry
             {
                 Body = b,
                 RelativeName = StripSystemPrefix(b.BodyName ?? "", sysPrefix),
                 IsStar = IsStarBody(b)
-            })
-            .ToList();
+            });
+        }
 
         var byBodyId = new Dictionary<int, TreeEntry>();
         var byRelName = new Dictionary<string, TreeEntry>(StringComparer.OrdinalIgnoreCase);
@@ -469,7 +487,9 @@ public static partial class SystemMapLayoutBuilder
             }
 
             double colX = FirstPlanetX;
-            double bandMaxBottom = currentBandY + 38;
+            double bandMaxBottom = currentBandY + (band.RootStar is not null
+                ? Math.Max(38.0, (StarColumnX - band.AnchorLeftX - 3.0) + 22.0)
+                : 38.0);
             bool hasBeltOrHorizontals = false;
 
             // Step 3a: If this root star has one or more Stellar Asteroid Belts (in body.Rings with "Belt"),
@@ -531,13 +551,16 @@ public static partial class SystemMapLayoutBuilder
             // Precompute how many horizontal bodies in this band share each direct Null BarycentreId.
             // A top binary bracket (┌───┐) is drawn ONLY when two adjacent bodies share an EXCLUSIVE
             // local binary Null barycentre (count == 2 and NOT the band's own stellar barycentre!).
-            var horizNullCounts = new Dictionary<int, int>();
-            foreach (var h in horiz)
+            var horizNullCounts = horiz.Count >= 2 ? new Dictionary<int, int>() : null;
+            if (horizNullCounts is not null)
             {
-                if (h.Body.BarycentreId.HasValue)
+                foreach (var h in horiz)
                 {
-                    int bid = h.Body.BarycentreId.Value;
-                    horizNullCounts[bid] = horizNullCounts.GetValueOrDefault(bid) + 1;
+                    if (h.Body.BarycentreId.HasValue)
+                    {
+                        int bid = h.Body.BarycentreId.Value;
+                        horizNullCounts[bid] = horizNullCounts.GetValueOrDefault(bid) + 1;
+                    }
                 }
             }
 
@@ -554,7 +577,7 @@ public static partial class SystemMapLayoutBuilder
                     return false;
                 if (nullIdToStarKeys.ContainsKey(sharedNull))
                     return false;
-                return horizNullCounts.GetValueOrDefault(sharedNull) == 2;
+                return horizNullCounts is not null && horizNullCounts.GetValueOrDefault(sharedNull) == 2;
             }
 
             int prevPlanetNodeIdx = -1;
@@ -797,14 +820,17 @@ public static partial class SystemMapLayoutBuilder
         // Count shared Null BarycentreIds among direct sibling moons of this parent
         // so binary moon pairs (e.g., 69 Upsilon Tauri ABC 3 c & 3 d, or ABC 5 a & 5 b, ABC 5 f & 5 g)
         // stay aligned at the same X and get a left-side vertical bracket!
-        var siblingNullCounts = new Dictionary<int, int>();
-        foreach (var c in parent.Children)
+        var siblingNullCounts = parent.Children.Count >= 2 ? new Dictionary<int, int>() : null;
+        if (siblingNullCounts is not null)
         {
-            if (string.Equals(c.Body.DirectParentType, "Null", StringComparison.OrdinalIgnoreCase) &&
-                c.Body.BarycentreId.HasValue)
+            foreach (var c in parent.Children)
             {
-                int bid = c.Body.BarycentreId.Value;
-                siblingNullCounts[bid] = siblingNullCounts.GetValueOrDefault(bid) + 1;
+                if (string.Equals(c.Body.DirectParentType, "Null", StringComparison.OrdinalIgnoreCase) &&
+                    c.Body.BarycentreId.HasValue)
+                {
+                    int bid = c.Body.BarycentreId.Value;
+                    siblingNullCounts[bid] = siblingNullCounts.GetValueOrDefault(bid) + 1;
+                }
             }
         }
 
@@ -842,7 +868,7 @@ public static partial class SystemMapLayoutBuilder
                 string.Equals(parent.Children[cIdx - 1].Body.DirectParentType, "Null", StringComparison.OrdinalIgnoreCase) &&
                 child.Body.BarycentreId.HasValue &&
                 parent.Children[cIdx - 1].Body.BarycentreId == child.Body.BarycentreId &&
-                siblingNullCounts.GetValueOrDefault(child.Body.BarycentreId.Value) == 2)
+                siblingNullCounts is not null && siblingNullCounts.GetValueOrDefault(child.Body.BarycentreId.Value) == 2)
             {
                 var prevMoonNode = nodes[prevChildNodeIdx];
                 double leftBracketX = Math.Min(prevMoonNode.X, childX) - Math.Max(prevMoonNode.RadiusPx, childNode.RadiusPx) - 7;
@@ -1050,20 +1076,26 @@ public static partial class SystemMapLayoutBuilder
             shortLabel = isStar ? (string.IsNullOrWhiteSpace(body.StarType) ? "★" : body.StarType) : (body.BodyName ?? "");
         shortLabel = TruncateLabelSafe(shortLabel, 10);
 
-        List<string>? validStations = null;
+        int stationCount = 0;
+        string? stationsSummary = null;
         if (body.Stations is { Count: > 0 })
         {
-            validStations = new List<string>(body.Stations.Count);
+            System.Text.StringBuilder? sbSt = null;
             foreach (string st in body.Stations)
             {
-                if (!string.IsNullOrWhiteSpace(st))
-                    validStations.Add(st.Trim());
+                if (string.IsNullOrWhiteSpace(st))
+                    continue;
+                stationCount++;
+                if (stationCount <= 4)
+                {
+                    sbSt ??= new System.Text.StringBuilder();
+                    if (sbSt.Length > 0) sbSt.Append(", ");
+                    sbSt.Append(st.Trim());
+                }
             }
+            if (sbSt is not null)
+                stationsSummary = sbSt.ToString();
         }
-        int stationCount = validStations?.Count ?? 0;
-        string? stationsSummary = stationCount > 0
-            ? string.Join(", ", validStations!.Take(4))
-            : null;
 
         return new SystemMapNode(
             Body: body,

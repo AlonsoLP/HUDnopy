@@ -887,6 +887,26 @@ internal static partial class Program
             Assert(nanSplit.ElapsedDisplay == "00:00:00.0" && longSplit.ElapsedDisplay == "25:01:02.3",
                 $"BuckyballJumpSplit.ElapsedDisplay must guard NaN and format >=24h totals (got '{longSplit.ElapsedDisplay}').");
 
+            // Block 2 Audit v1.2.0 regressions: BOM-free AtomicWriteUtf8File & >512-byte Proton cmdline matching
+            string bomTestPath = Path.Combine(Path.GetTempPath(), $"hudnopy-nobom-{Guid.NewGuid():N}.json");
+            try
+            {
+                JournalEventHelpers.AtomicWriteUtf8File(bomTestPath, "{\"ok\":true}");
+                byte[] writtenBytes = File.ReadAllBytes(bomTestPath);
+                bool hasUtf8Bom = writtenBytes.Length >= 3 && writtenBytes[0] == 0xEF && writtenBytes[1] == 0xBB && writtenBytes[2] == 0xBF;
+                Assert(!hasUtf8Bom && writtenBytes.Length > 0 && writtenBytes[0] == (byte)'{',
+                    "JournalEventHelpers.AtomicWriteUtf8File must emit UTF-8 without a BOM.");
+            }
+            finally
+            {
+                try { if (File.Exists(bomTestPath)) File.Delete(bomTestPath); } catch { }
+            }
+
+            string longProtonPrefix = new('a', 700);
+            byte[] longProtonCmdline = Encoding.UTF8.GetBytes($"/usr/bin/proton\0{longProtonPrefix}\0Z:\\steamapps\\common\\Elite Dangerous\\Products\\elite-dangerous-odyssey-64\\EliteDangerous64.exe\0/autorun");
+            Assert(SystemHealthMonitorService.ContainsEliteCmdlineBytes(longProtonCmdline),
+                "ContainsEliteCmdlineBytes must match EliteDangerous64.exe past byte 512 for long Proton command lines.");
+
             // Block 2 Second-Pass Re-Audit regressions
             var renameCarrierState = new ShipState();
             CarrierJournal.Reset();

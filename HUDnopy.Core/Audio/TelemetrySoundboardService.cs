@@ -25,7 +25,7 @@ public sealed class TelemetrySoundboardService : IDisposable
     private readonly EliteFileWatcherService _watcher;
     private readonly IGameEventSource _eventHub;
     private readonly AlertSoundService? _alertSounds;
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
 
     private bool _hasBaselineState;
     private bool _lastReplayMode;

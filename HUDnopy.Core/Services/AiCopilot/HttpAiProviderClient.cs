@@ -38,7 +38,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
     private readonly bool _ownsHttpClient;
     private int _disposed;
 
-    private sealed class BoundedReadStream(Stream inner, long maxBytes) : Stream
+    private sealed class BoundedReadStream(Stream inner, long maxBytes, bool leaveOpen = false) : Stream
     {
         private long _totalRead;
 
@@ -104,14 +104,15 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing)
+            if (disposing && !leaveOpen)
                 inner.Dispose();
             base.Dispose(disposing);
         }
 
         public override async ValueTask DisposeAsync()
         {
-            await inner.DisposeAsync().ConfigureAwait(false);
+            if (!leaveOpen)
+                await inner.DisposeAsync().ConfigureAwait(false);
             await base.DisposeAsync().ConfigureAwait(false);
         }
     }
@@ -210,9 +211,9 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
     private static string NormalizeGeminiModelName(string model)
     {
         string m = (model ?? "").Trim();
-        return m.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
-            ? m["models/".Length..]
-            : m;
+        if (m.StartsWith("models/", StringComparison.OrdinalIgnoreCase))
+            m = m["models/".Length..].Trim();
+        return m;
     }
 
     public async Task<(bool Success, string Reply)> SendTextRequestAsync(
@@ -283,7 +284,8 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
 
         if (string.Equals(provider, "gemini", StringComparison.Ordinal))
         {
-            if (string.IsNullOrWhiteSpace(geminiKey) || string.IsNullOrWhiteSpace(geminiModel))
+            string normalizedGeminiModel = NormalizeGeminiModelName(geminiModel);
+            if (string.IsNullOrWhiteSpace(geminiKey) || string.IsNullOrWhiteSpace(normalizedGeminiModel))
                 return (false, "Configura tu Gemini API Key y modelo en AJUSTES.");
 
             string base64Gemini = Convert.ToBase64String(jpegBytes);
@@ -299,7 +301,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
                     }
                 }
             };
-            return await StreamGeminiInternalAsync(cfg, geminiKey, NormalizeGeminiModelName(geminiModel), systemPrompt, contents, thinkingBudget: 0, streamSpeaker, isAudio: false, maxTokensOverride: maxTokensOverride ?? defaultMaxTokens, ct: ct).ConfigureAwait(false);
+            return await StreamGeminiInternalAsync(cfg, geminiKey, normalizedGeminiModel, systemPrompt, contents, thinkingBudget: 0, streamSpeaker, isAudio: false, maxTokensOverride: maxTokensOverride ?? defaultMaxTokens, ct: ct).ConfigureAwait(false);
         }
 
         // OpenAI / OpenRouter / Ollama vision-capable models (OpenAI multimodal schema)
@@ -380,10 +382,9 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             verbosity = cfg.AiVerbosity;
             defaultMaxTokens = AiTextUtilities.GetVerbosityMaxTokens(cfg);
         }
-        if (string.IsNullOrWhiteSpace(geminiKey) || string.IsNullOrWhiteSpace(geminiModel))
-            return (false, "Configura tu Gemini API Key y modelo en AJUSTES.");
-
         string model = NormalizeGeminiModelName(geminiModel);
+        if (string.IsNullOrWhiteSpace(geminiKey) || string.IsNullOrWhiteSpace(model))
+            return (false, "Configura tu Gemini API Key y modelo en AJUSTES.");
         // Voice audio path defaults to fast thinking budget unless user explicitly forced "yes"
         int thinkingBudget = thinkingBudgetOverride ?? (string.Equals(thinkingMode, "yes", StringComparison.OrdinalIgnoreCase)
             ? (verbosity == "detailed" ? 1024 : 512)
@@ -944,7 +945,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             var full = new StringBuilder(512);
             string? streamError = null;
             await using var rawStream = await finalResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            await using var stream = new BoundedReadStream(rawStream, MaxSseStreamBytes);
+            await using var stream = new BoundedReadStream(rawStream, MaxSseStreamBytes, leaveOpen: true);
             using var totalCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             totalCts.CancelAfter(TimeSpan.FromSeconds(120));
             using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(totalCts.Token);
@@ -1037,10 +1038,9 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         int? maxTokensOverride = null,
         CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(rawGeminiKey) || string.IsNullOrWhiteSpace(rawGeminiModel))
-            return (false, "Configura tu Gemini API Key y modelo en AJUSTES.");
-
         string model = NormalizeGeminiModelName(rawGeminiModel);
+        if (string.IsNullOrWhiteSpace(rawGeminiKey) || string.IsNullOrWhiteSpace(model))
+            return (false, "Configura tu Gemini API Key y modelo en AJUSTES.");
         var contents = messages.Select(m => new
         {
             role = m.Role == "assistant" ? "model" : "user",
@@ -1069,20 +1069,37 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
     {
         if (!TryNormalizeApiKey(rawGeminiKey, out string geminiKey, out string keyErr))
             return (false, keyErr);
+        if (string.IsNullOrWhiteSpace(model))
+            return (false, "Configura tu Gemini API Key y modelo en AJUSTES.");
 
         string url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(model)}:streamGenerateContent?alt=sse";
         string prefix = isAudio ? "Gemini Audio" : "Gemini";
+        byte[]? cachedBytesWithThinking = null;
+        int cachedBudget = int.MinValue;
 
         async Task<(bool Ok, int StatusCode, TimeSpan? RetryAfter, string TextOrErr)> ExecuteOnceAsync(bool includeThinking, int currentBudget)
         {
-            var payload = new
+            byte[] payloadBytes;
+            if (includeThinking && cachedBytesWithThinking is not null && cachedBudget == currentBudget)
             {
-                system_instruction = new { parts = new[] { new { text = systemPrompt } } },
-                contents,
-                generationConfig = AiTextUtilities.BuildGeminiGenerationConfig(cfg, model, includeThinking ? currentBudget : 0, includeThinking, maxTokensOverride)
-            };
+                payloadBytes = cachedBytesWithThinking;
+            }
+            else
+            {
+                var payload = new
+                {
+                    system_instruction = new { parts = new[] { new { text = systemPrompt } } },
+                    contents,
+                    generationConfig = AiTextUtilities.BuildGeminiGenerationConfig(cfg, model, includeThinking ? currentBudget : 0, includeThinking, maxTokensOverride)
+                };
+                payloadBytes = JsonSerializer.SerializeToUtf8Bytes(payload);
+                if (includeThinking)
+                {
+                    cachedBytesWithThinking = payloadBytes;
+                    cachedBudget = currentBudget;
+                }
+            }
 
-            byte[] payloadBytes = JsonSerializer.SerializeToUtf8Bytes(payload);
             using var req = new HttpRequestMessage(HttpMethod.Post, url)
             {
                 Content = new ByteArrayContent(payloadBytes)
@@ -1103,7 +1120,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             var full = new StringBuilder(512);
             string? streamErr = null;
             await using var rawStream = await resp.Content.ReadAsStreamAsync(headerCts.Token).ConfigureAwait(false);
-            await using var stream = new BoundedReadStream(rawStream, MaxSseStreamBytes);
+            await using var stream = new BoundedReadStream(rawStream, MaxSseStreamBytes, leaveOpen: true);
             using var totalCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             totalCts.CancelAfter(TimeSpan.FromSeconds(120));
             using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(totalCts.Token);

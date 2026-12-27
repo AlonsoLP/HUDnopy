@@ -71,6 +71,7 @@ public sealed partial class AlertService : IDisposable
     private bool _wasSupercruiseAssistActive;
     private bool _wasOdysseySuitShieldsUp;
     private DateTimeOffset _lastThargoidAlertUtc = DateTimeOffset.MinValue;
+    private readonly Lock _reportedServiceErrorsLock = new();
     private readonly Dictionary<string, string> _reportedServiceErrors = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<string> _reportedServiceOrder = new();
     private readonly HashSet<string> _seenGalnetArticleIds = new(StringComparer.OrdinalIgnoreCase);
@@ -666,7 +667,7 @@ public sealed partial class AlertService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(serviceName))
             return;
 
-        lock (_reportedServiceErrors)
+        lock (_reportedServiceErrorsLock)
         {
             if (_reportedServiceErrors.TryGetValue(serviceName, out string? existingReason) &&
                 string.Equals(existingReason, reason, StringComparison.Ordinal))
@@ -856,7 +857,7 @@ public sealed partial class AlertService : IDisposable
     {
         if (string.IsNullOrWhiteSpace(serviceName))
             return;
-        lock (_reportedServiceErrors)
+        lock (_reportedServiceErrorsLock)
         {
             if (_reportedServiceErrors.Remove(serviceName) && _reportedServiceOrder.Count > 0)
             {

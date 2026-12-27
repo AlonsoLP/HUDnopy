@@ -93,6 +93,12 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
             try { _saveTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch (ObjectDisposedException) { }
             FlushPendingSaveLocked();
 
+            lock (_syncLock)
+            {
+                if (string.Equals(_storagePath, targetPath, PathComparison))
+                    return;
+            }
+
             var (newDb, newRepo, loaded, targetHasData) = OpenAndLoadRepository(targetPath, preferLegacyFile: false);
             CommanderHistoryDatabase? oldDb = _historyDb;
             _historyDb = newDb;
@@ -105,7 +111,7 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
                 {
                     _historyDb = oldDb;
                     _repository = oldDb is not null ? new TacticalEncounterRepository(oldDb) : null;
-                    newDb.Dispose();
+                    newDb?.Dispose();
                     return;
                 }
 
@@ -130,7 +136,7 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
                 }
             }
 
-            if (recordsToAdopt is not null)
+            if (recordsToAdopt is not null && newRepo is not null)
             {
                 try
                 {
@@ -582,15 +588,25 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
         return MigrateAndLoadFromRepository(_repository!, legacyJsonPath, preferLegacyFile, out hasData);
     }
 
-    private static (CommanderHistoryDatabase Db, TacticalEncounterRepository Repo, List<TacticalEncounterRecord> Records, bool HasData) OpenAndLoadRepository(
+    private static (CommanderHistoryDatabase? Db, TacticalEncounterRepository? Repo, List<TacticalEncounterRecord> Records, bool HasData) OpenAndLoadRepository(
         string legacyJsonPath,
         bool preferLegacyFile)
     {
         string dbPath = CommanderHistoryDatabase.ResolveDatabasePath(legacyJsonPath, LegacyFileName);
-        var db = new CommanderHistoryDatabase(dbPath);
-        var repo = new TacticalEncounterRepository(db);
-        var records = MigrateAndLoadFromRepository(repo, legacyJsonPath, preferLegacyFile, out bool hasData);
-        return (db, repo, records, hasData);
+        CommanderHistoryDatabase? db = null;
+        try
+        {
+            db = new CommanderHistoryDatabase(dbPath);
+            var repo = new TacticalEncounterRepository(db);
+            var records = MigrateAndLoadFromRepository(repo, legacyJsonPath, preferLegacyFile, out bool hasData);
+            return (db, repo, records, hasData);
+        }
+        catch (Exception ex)
+        {
+            db?.Dispose();
+            AppDiagnosticsLogger.Warn("TacticalEncounters", $"Failed opening encounter SQLite DB '{dbPath}': {ex.Message}");
+            return (null, null, new List<TacticalEncounterRecord>(), File.Exists(legacyJsonPath) || File.Exists(dbPath));
+        }
     }
 
     private static List<TacticalEncounterRecord> MigrateAndLoadFromRepository(
@@ -600,10 +616,11 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
         out bool hasData)
     {
         bool migratedFromLegacy = false;
-        if (File.Exists(legacyJsonPath))
+        bool legacyFileOnDisk = File.Exists(legacyJsonPath);
+        if (legacyFileOnDisk && !JournalEventHelpers.IsReparsePointPath(legacyJsonPath) && (preferLegacyFile || !repo.HasAnyRows()))
         {
             var legacyRecords = ReadFromDiskFile(legacyJsonPath);
-            if (legacyRecords is not null && (preferLegacyFile || !repo.HasAnyRows()))
+            if (legacyRecords is not null)
             {
                 var sanitized = legacyRecords
                     .Where(static r => r is not null && !string.IsNullOrWhiteSpace(r.PilotName))
@@ -640,13 +657,13 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
         try
         {
             var loaded = repo.LoadAll(MaxEntries);
-            hasData = loaded.Count > 0 || migratedFromLegacy;
+            hasData = loaded.Count > 0 || migratedFromLegacy || legacyFileOnDisk;
             return loaded;
         }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("TacticalEncounters", $"Failed loading encounter store from SQLite: {ex.Message}");
-            hasData = migratedFromLegacy;
+            hasData = migratedFromLegacy || legacyFileOnDisk;
             return new List<TacticalEncounterRecord>();
         }
     }
@@ -655,7 +672,7 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
     {
         try
         {
-            if (!File.Exists(path))
+            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
                 return null;
             var info = new FileInfo(path);
             if (info.Length <= 0 || info.Length > MaxFileBytes)
@@ -742,18 +759,8 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
         (!string.IsNullOrWhiteSpace(rawName) && rawName.StartsWith("CMDR ", StringComparison.OrdinalIgnoreCase)) ||
         (!string.IsNullOrWhiteSpace(localisedName) && localisedName.StartsWith("CMDR ", StringComparison.OrdinalIgnoreCase));
 
-    private static string TrimBounded(string? text, int maxLen)
-    {
-        if (string.IsNullOrWhiteSpace(text))
-            return "";
-        string t = text.Trim();
-        if (t.Length <= maxLen)
-            return t;
-        int end = maxLen;
-        if (end > 0 && char.IsHighSurrogate(t[end - 1]))
-            end--;
-        return end > 0 ? t[..end] : "";
-    }
+    private static string TrimBounded(string? text, int maxLen) =>
+        JournalEventHelpers.TruncateSafe(text, maxLen);
 
     public void Dispose()
     {

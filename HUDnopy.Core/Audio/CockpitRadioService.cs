@@ -22,6 +22,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Abstractions;
 using HUDnopy.Models;
 using NAudio.Dsp;
 using NAudio.Wave;
@@ -252,7 +253,7 @@ public sealed partial class CockpitRadioService : IDisposable
 
     private readonly ConfigService _configService;
     private readonly Lock _sync = new();
-    private MediaFoundationReader? _reader;
+    private WaveStream? _reader;
     private RadioDspSampleProvider? _dspProvider;
     private IWavePlayer? _output;
     private CancellationTokenSource? _connectCts;
@@ -643,8 +644,10 @@ public sealed partial class CockpitRadioService : IDisposable
     {
         if (_disposed)
             return (false, "Radio service disposed.");
-        if (!OperatingSystem.IsWindows())
-            return (false, "Cockpit radio playback is currently supported on Windows only.");
+        if (!AudioPlaybackHelper.IsLocalOutputSupported)
+            return (false, "Local audio output is not available on this host (use Web MFD browser radio mirror).");
+        if (!AudioPlaybackHelper.IsRadioStreamDecoderSupported)
+            return (false, "Local radio playback requires Windows Media Foundation or ffmpeg on Linux (use Web MFD browser radio mirror).");
 
         var stations = GetAllStations();
         string curId;
@@ -700,98 +703,197 @@ public sealed partial class CockpitRadioService : IDisposable
             float initialGain = ComputeEffectiveGain(cfgSnap.BaseChannelGain, IsEffectivelyDuckedSnapshot(cfgSnap));
 
             // Pre-flight async HTTP reachability & redirect validation so unresponsive hosts fail cleanly without pinning MediaFoundationReader.
+            // On non-Windows hosts (e.g. Linux ffmpeg pipe:0), keep the validated response stream open so the decoder never touches the network.
             string resolvedStreamUrl = trimmedUrl;
-            using (var preflightCts = CancellationTokenSource.CreateLinkedTokenSource(connectToken))
-            {
-                preflightCts.CancelAfter(TimeSpan.FromSeconds(8));
-                var (preflightResp, finalUrl) = await SendWithValidatedRedirectsAsync(trimmedUrl, requestIcyMeta: false, preflightCts.Token).ConfigureAwait(false);
-                using (preflightResp)
-                {
-                    if (preflightResp is null || !preflightResp.IsSuccessStatusCode)
-                        throw new HttpRequestException($"Stream unavailable (HTTP {(int?)preflightResp?.StatusCode ?? 0}).");
-                    resolvedStreamUrl = finalUrl;
-                }
-            }
-
-            var (reader, dsp, output) = await Task.Run(() =>
-            {
-                connectToken.ThrowIfCancellationRequested();
-                return CreateRadioPipeline(resolvedStreamUrl, dspMode, initialGain, squelch, outDeviceId);
-            }, connectToken).ConfigureAwait(false);
-
-            var postConnectCfg = ReadRadioConfigSnapshot();
-            CancellationTokenSource? newIcyCts = null;
-            CancellationTokenSource? prevIcyCts = null;
-            bool aborted = false;
-            lock (_sync)
-            {
-                if (_disposed || connectToken.IsCancellationRequested || !ReferenceEquals(_connectCts, cts))
-                {
-                    aborted = true;
-                }
-                else
-                {
-                    _reader = OperatingSystem.IsWindows() ? reader as MediaFoundationReader : null;
-                    _dspProvider = dsp;
-                    _output = output;
-                    _isPlaying = true;
-                    _reconnectAttempts = 0;
-                    _signalState = "locked";
-                    _statusMessage = string.IsNullOrWhiteSpace(station.Genre)
-                        ? $"♪ {station.Name}"
-                        : $"♪ {station.Name} — {station.Genre}";
-                    ApplyEffectiveVolumeLocked(postConnectCfg);
-                    output.PlaybackStopped += (_, args) => OnOutputPlaybackStopped(output, station.Id, station.Name, args.Exception);
-
-                    prevIcyCts = _icyCts;
-                    newIcyCts = new CancellationTokenSource();
-                    _icyCts = newIcyCts;
-                }
-            }
-
-            if (prevIcyCts is not null)
-            {
-                try { prevIcyCts.Cancel(); } catch { }
-            }
-
-            if (aborted)
-            {
-                try { output.Dispose(); } catch { }
-                try { reader.Dispose(); } catch { }
-                return (false, "Cancelled.");
-            }
-
+            HttpResponseMessage? streamResponse = null;
+            Stream? validatedHttpStream = null;
+            bool ownershipTransferred = false;
             try
             {
-                output.Play();
-            }
-            catch
-            {
-                bool concurrentCancel = _disposed || connectToken.IsCancellationRequested;
+                using (var preflightCts = CancellationTokenSource.CreateLinkedTokenSource(connectToken))
+                {
+                    preflightCts.CancelAfter(TimeSpan.FromSeconds(8));
+                    var (preflightResp, finalUrl) = await SendWithValidatedRedirectsAsync(trimmedUrl, requestIcyMeta: false, preflightCts.Token).ConfigureAwait(false);
+                    if (preflightResp is null || !preflightResp.IsSuccessStatusCode)
+                    {
+                        int statusCode = (int?)preflightResp?.StatusCode ?? 0;
+                        preflightResp?.Dispose();
+                        throw new HttpRequestException($"Stream unavailable (HTTP {statusCode}).");
+                    }
+
+                    resolvedStreamUrl = finalUrl;
+                    if (OperatingSystem.IsWindows())
+                    {
+                        preflightResp.Dispose();
+                    }
+                    else
+                    {
+                        streamResponse = preflightResp;
+                        validatedHttpStream = await streamResponse.Content.ReadAsStreamAsync(connectToken).ConfigureAwait(false);
+                    }
+                }
+
+                var (reader, dsp, output) = await Task.Run(() =>
+                {
+                    connectToken.ThrowIfCancellationRequested();
+                    return CreateRadioPipeline(resolvedStreamUrl, dspMode, initialGain, squelch, outDeviceId, validatedHttpStream, streamResponse);
+                }, connectToken).ConfigureAwait(false);
+                ownershipTransferred = true;
+
+                var postConnectCfg = ReadRadioConfigSnapshot();
+                CancellationTokenSource? newIcyCts = null;
+                CancellationTokenSource? prevIcyCts = null;
+                bool aborted = false;
+                bool startingPlayback = true;
+                bool earlyStopped = false;
+                Exception? earlyStopEx = null;
                 lock (_sync)
                 {
-                    if (ReferenceEquals(_output, output))
+                    if (_disposed || connectToken.IsCancellationRequested || !ReferenceEquals(_connectCts, cts))
                     {
-                        _output = null;
-                        _dspProvider = null;
-                        _reader = null;
-                        _isPlaying = false;
+                        aborted = true;
                     }
-                    if (newIcyCts is not null && ReferenceEquals(_icyCts, newIcyCts))
-                        _icyCts = null;
-                }
-                try { newIcyCts?.Cancel(); } catch { }
-                newIcyCts?.Dispose();
-                try { output.Dispose(); } catch { }
-                try { reader.Dispose(); } catch { }
-                if (concurrentCancel)
-                    return (false, "Cancelled.");
-                throw;
-            }
+                    else
+                    {
+                        _reader = reader;
+                        _dspProvider = dsp;
+                        _output = output;
+                        _isPlaying = false;
+                        _reconnectAttempts = 0;
+                        _signalState = "locked";
+                        _statusMessage = string.IsNullOrWhiteSpace(station.Genre)
+                            ? $"♪ {station.Name}"
+                            : $"♪ {station.Name} — {station.Genre}";
+                        ApplyEffectiveVolumeLocked(postConnectCfg);
+                        output.PlaybackStopped += (_, args) =>
+                        {
+                            lock (_sync)
+                            {
+                                if (startingPlayback && ReferenceEquals(_output, output))
+                                {
+                                    earlyStopped = true;
+                                    earlyStopEx = args.Exception;
+                                    return;
+                                }
+                            }
+                            OnOutputPlaybackStopped(output, station.Id, station.Name, args.Exception);
+                        };
 
-            StartIcyMetadataLoop(station.Id, resolvedStreamUrl, newIcyCts!);
-            NotifyStatus();
-            return (true, $"Playing {station.Name}");
+                        prevIcyCts = _icyCts;
+                        newIcyCts = new CancellationTokenSource();
+                        _icyCts = newIcyCts;
+                    }
+                }
+
+                if (prevIcyCts is not null)
+                {
+                    try { prevIcyCts.Cancel(); } catch { }
+                }
+
+                if (aborted)
+                {
+                    try { (reader as IAbortableWaveStream)?.Abort(); } catch { }
+                    try { output.Dispose(); } catch { }
+                    try { reader.Dispose(); } catch { }
+                    return (false, "Cancelled.");
+                }
+
+                try
+                {
+                    output.Play();
+                }
+                catch
+                {
+                    bool concurrentCancel = _disposed || connectToken.IsCancellationRequested;
+                    lock (_sync)
+                    {
+                        startingPlayback = false;
+                        if (ReferenceEquals(_output, output))
+                        {
+                            _output = null;
+                            _dspProvider = null;
+                            _reader = null;
+                            _isPlaying = false;
+                        }
+                        if (newIcyCts is not null && ReferenceEquals(_icyCts, newIcyCts))
+                            _icyCts = null;
+                    }
+                    try { newIcyCts?.Cancel(); } catch { }
+                    newIcyCts?.Dispose();
+                    try { (reader as IAbortableWaveStream)?.Abort(); } catch { }
+                    try { output.Dispose(); } catch { }
+                    try { reader.Dispose(); } catch { }
+                    if (concurrentCancel)
+                        return (false, "Cancelled.");
+                    throw;
+                }
+
+                bool handleEarlyStop = false;
+                Exception? capturedEarlyStopEx = null;
+                bool stillActive;
+                bool ownedCleanup = false;
+                lock (_sync)
+                {
+                    startingPlayback = false;
+                    stillActive = ReferenceEquals(_output, output) && !_disposed && !connectToken.IsCancellationRequested;
+                    if (stillActive)
+                    {
+                        _isPlaying = true;
+                        if (earlyStopped)
+                        {
+                            handleEarlyStop = true;
+                            capturedEarlyStopEx = earlyStopEx;
+                        }
+                    }
+                    else
+                    {
+                        if (ReferenceEquals(_output, output))
+                        {
+                            _output = null;
+                            _dspProvider = null;
+                            _reader = null;
+                            _isPlaying = false;
+                            ownedCleanup = true;
+                        }
+                        if (newIcyCts is not null && ReferenceEquals(_icyCts, newIcyCts))
+                            _icyCts = null;
+                    }
+                }
+
+                if (!stillActive)
+                {
+                    try { newIcyCts?.Cancel(); } catch { }
+                    try { newIcyCts?.Dispose(); } catch { }
+                    if (ownedCleanup)
+                    {
+                        try { (reader as IAbortableWaveStream)?.Abort(); } catch { }
+                        try { output.Dispose(); } catch { }
+                        try { reader.Dispose(); } catch { }
+                    }
+                    return (false, "Cancelled.");
+                }
+
+                if (handleEarlyStop)
+                {
+                    OnOutputPlaybackStopped(output, station.Id, station.Name, capturedEarlyStopEx);
+                    try { newIcyCts?.Dispose(); } catch { }
+                    return (false, capturedEarlyStopEx is not null
+                        ? $"Could not connect to {station.Name}: {capturedEarlyStopEx.Message}"
+                        : $"Stream ended: {station.Name}");
+                }
+
+                StartIcyMetadataLoop(station.Id, resolvedStreamUrl, newIcyCts!);
+                NotifyStatus();
+                return (true, $"Playing {station.Name}");
+            }
+            finally
+            {
+                if (!ownershipTransferred)
+                {
+                    try { validatedHttpStream?.Dispose(); } catch { }
+                    try { streamResponse?.Dispose(); } catch { }
+                }
+            }
         }
         catch (OperationCanceledException) when (connectToken.IsCancellationRequested)
         {
@@ -1222,24 +1324,32 @@ public sealed partial class CockpitRadioService : IDisposable
         string dspMode,
         float initialGain,
         bool squelch,
-        string outDeviceId)
+        string outDeviceId,
+        Stream? validatedHttpStream = null,
+        IDisposable? ownedHttpResource = null)
     {
-        if (!OperatingSystem.IsWindows())
-            throw new PlatformNotSupportedException("Cockpit radio MediaFoundation playback is currently supported on Windows only.");
-
-        MediaFoundationReader? mf = null;
+        WaveStream? reader = null;
         IWavePlayer? wo = null;
         try
         {
-            mf = new MediaFoundationReader(resolvedStreamUrl);
-            var sp = new RadioDspSampleProvider(mf.ToSampleProvider(), dspMode, initialGain, squelch ? 300 : 0);
+            reader = PlatformServices.AudioOutput.CreateRadioStreamReader(resolvedStreamUrl, validatedHttpStream, ownedHttpResource);
+            var sp = new RadioDspSampleProvider(reader.ToSampleProvider(), dspMode, initialGain, squelch ? 300 : 0);
             wo = AudioPlaybackHelper.CreateAndInitOutputPlayer(sp, latencyMs: 90, deviceId: outDeviceId);
-            return (mf, sp, wo);
+            return (reader, sp, wo);
         }
         catch
         {
+            try { (reader as IAbortableWaveStream)?.Abort(); } catch { }
             try { wo?.Dispose(); } catch { }
-            try { mf?.Dispose(); } catch { }
+            if (reader is not null)
+            {
+                try { reader.Dispose(); } catch { }
+            }
+            else
+            {
+                try { validatedHttpStream?.Dispose(); } catch { }
+                try { ownedHttpResource?.Dispose(); } catch { }
+            }
             throw;
         }
     }
@@ -1250,7 +1360,7 @@ public sealed partial class CockpitRadioService : IDisposable
         CancellationTokenSource? icyCts;
         System.Threading.Timer? sleepTimer = null;
         IWavePlayer? output;
-        MediaFoundationReader? reader;
+        WaveStream? reader;
 
         lock (_sync)
         {
@@ -1285,6 +1395,8 @@ public sealed partial class CockpitRadioService : IDisposable
         try { connectCts?.Cancel(); } catch { }
         try { icyCts?.Cancel(); } catch { }
         try { sleepTimer?.Dispose(); } catch { }
+        // Abort blocking stream decoders (e.g. Linux ffmpeg pipe) before stopping output to prevent join stalls.
+        try { (reader as IAbortableWaveStream)?.Abort(); } catch { }
         try { output?.Stop(); } catch { }
         try { output?.Dispose(); } catch { }
         try { reader?.Dispose(); } catch { }
@@ -1300,7 +1412,7 @@ public sealed partial class CockpitRadioService : IDisposable
         long reconnectGen = 0;
         CancellationTokenSource? deadIcyCts = null;
         IWavePlayer? deadOutput = null;
-        MediaFoundationReader? deadReader = null;
+        WaveStream? deadReader = null;
 
         lock (_sync)
         {
@@ -1339,9 +1451,12 @@ public sealed partial class CockpitRadioService : IDisposable
 
         if (deadOutput is not null || deadReader is not null)
         {
-            // Offload NAudio output/reader disposal off the PlaybackStopped thread to avoid self-joining
+            // Offload disposal off the PlaybackStopped thread to avoid self-joining;
+            // abort blocking decoders (e.g. Linux ffmpeg pipe) before disposing output.
             _ = Task.Run(() =>
             {
+                if (deadReader is not null)
+                    try { (deadReader as IAbortableWaveStream)?.Abort(); } catch { }
                 if (deadOutput is not null)
                     try { deadOutput.Dispose(); } catch { }
                 if (deadReader is not null)

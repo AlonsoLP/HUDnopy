@@ -14,6 +14,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -78,16 +79,31 @@ public sealed class EdastroCanonnService : IDisposable
         _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(15), allowAutoRedirect: false);
 
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
+        _configService.ConfigChanged += OnConfigChanged;
+    }
+
+    private void OnConfigChanged(AppConfig cfg)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || cfg.EnableEdastroDssa)
+            return;
+
+        Volatile.Write(ref _cachedDssa, new List<DssaCarrierItem>());
+        Interlocked.Exchange(ref _dssaFetchedAtUtcTicks, 0L);
+        if (!_fileWatcher.IsReplayMode && _fileWatcher.State.NearestDssaCarriers.Count > 0)
+        {
+            _fileWatcher.ApplyCapiEnrichment(s =>
+            {
+                if (!_fileWatcher.IsReplayMode && !_configService.Current.EnableEdastroDssa)
+                    s.NearestDssaCarriers = new List<DssaCarrierItem>();
+            });
+        }
+        RaiseStatusChanged();
     }
 
     private bool IsCanonnUploadPausedByPrivacy()
     {
-        lock (ConfigService.StateSyncRoot)
-        {
-            var privacy = StreamerPrivacyService.CaptureSettings(_configService.Current);
-            return StreamerPrivacyService.ShouldRedact(privacy, "desktop") &&
-                   (privacy.HideLocation || privacy.HideTargetsAndCmdr);
-        }
+        var (hideLoc, _, hideCmdr, _) = CommunitySyncHelpers.CaptureGlobalPrivacyFlags(_configService);
+        return hideLoc || hideCmdr;
     }
 
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
@@ -133,7 +149,7 @@ public sealed class EdastroCanonnService : IDisposable
                 _uploadedCanonnKeys.Remove(_uploadedCanonnQueue.Dequeue());
         }
 
-        _ = Task.Run(() => UploadCanonnEventAsync(gameEvent, state));
+        _ = Task.Run(() => UploadCanonnEventAsync(gameEvent, state, dedupKey));
     }
 
     private static bool IsScientificFssSignal(JsonElement data)
@@ -560,10 +576,11 @@ public sealed class EdastroCanonnService : IDisposable
         return list;
     }
 
-    private async Task UploadCanonnEventAsync(GameJournalEvent gameEvent, ShipState state)
+    private async Task UploadCanonnEventAsync(GameJournalEvent gameEvent, ShipState state, string dedupKey)
     {
         bool gateAcquired = false;
         bool notifyStatus = false;
+        bool succeeded = false;
         try
         {
             await _canonnGate.WaitAsync(_lifetimeToken).ConfigureAwait(false);
@@ -598,18 +615,17 @@ public sealed class EdastroCanonnService : IDisposable
                 cmdrName = cmdr
             };
 
-            string json = JsonSerializer.Serialize(payload);
-            using var content = new StringContent(json, Encoding.UTF8, "application/json");
+            using var content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(payload));
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             using var resp = await HttpClientHeaderDefaults.PostHeadersReadAsync(_httpClient, CanonnPostEventUrl, content, _lifetimeToken).ConfigureAwait(false);
             if (CommunitySyncHelpers.IsRetryableHttpStatus(resp.StatusCode))
             {
-                TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2))
-                    ?? TimeSpan.FromSeconds(15);
-                CommunitySyncHelpers.ExtendCooldownUntil(ref _canonnCooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+                CommunitySyncHelpers.ApplyRetryAfterCooldown(resp, ref _canonnCooldownUntilTicks, TimeSpan.FromSeconds(15));
                 return;
             }
             if (resp.IsSuccessStatusCode)
             {
+                succeeded = true;
                 int count = Interlocked.Increment(ref _canonnUploadedCount);
                 LastStatus = $"Canonn: uploaded {gameEvent.EventType} (#{count})";
                 notifyStatus = true;
@@ -628,6 +644,11 @@ public sealed class EdastroCanonnService : IDisposable
         }
         finally
         {
+            if (!succeeded)
+            {
+                lock (_dedupLock)
+                    _uploadedCanonnKeys.Remove(dedupKey);
+            }
             if (gateAcquired)
             {
                 try { _canonnGate.Release(); } catch (ObjectDisposedException) { }
@@ -661,6 +682,7 @@ public sealed class EdastroCanonnService : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
+        _configService.ConfigChanged -= OnConfigChanged;
         try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { }
         try { _disposeCts.Dispose(); } catch { }
         _httpClient.Dispose();

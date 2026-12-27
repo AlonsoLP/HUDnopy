@@ -142,7 +142,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
                 {
                     jsonToAdopt = SerializeLocked();
                 }
-                else if (!isInitialAdoption && !exists)
+                else if (!isInitialAdoption)
                 {
                     ResetAllLocked();
                 }
@@ -230,7 +230,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
             foreach (var jref in refs)
             {
                 ct.ThrowIfCancellationRequested();
-                string sessionPrefix = GetJournalSessionPrefix(jref.FileName);
+                string sessionPrefix = JournalArchiverService.GetJournalSessionPrefix(jref.FileName);
                 bool fidChecked = string.IsNullOrEmpty(fidNorm);
                 bool fidMatches = fidChecked;
                 bool counted = false;
@@ -362,14 +362,6 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
         if (committed)
             PublishChanged();
         return GetSnapshot();
-    }
-
-    private static string GetJournalSessionPrefix(string fileName)
-    {
-        int dotIdx = fileName.LastIndexOf('.');
-        if (dotIdx <= 0) return fileName;
-        int prevDot = fileName.LastIndexOf('.', dotIdx - 1);
-        return prevDot > 0 ? fileName[..prevDot] : fileName;
     }
 
     public CqcTrackerSnapshot GetSnapshot(string? language = null, bool hideCredits = false)
@@ -667,7 +659,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
     {
         try
         {
-            if (!File.Exists(path)) return null;
+            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path)) return null;
             var info = new FileInfo(path);
             if (info.Length <= 0 || info.Length > MaxFileBytes) return null;
             return JsonSerializer.Deserialize<CqcPersistedState>(File.ReadAllText(path), JsonOptions);

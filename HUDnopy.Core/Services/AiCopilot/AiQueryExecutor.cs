@@ -14,7 +14,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using HUDnopy.Models;
@@ -48,6 +47,7 @@ internal sealed class AiQueryExecutor
     private readonly Action? _onLlmTurn;
     private readonly Func<StreamerPrivacyService?>? _getStreamerPrivacy;
 
+    private readonly Lock _queryCacheLock = new();
     private readonly Dictionary<string, (DateTimeOffset ExpiresUtc, string Result)> _queryCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _externalQueryLock = new();
     private string _lastExternalQuerySummary = "";
@@ -253,7 +253,7 @@ internal sealed class AiQueryExecutor
                 _ => ""
             };
             cacheKey = $"{upperKind}|{param.Trim()}|{stSnap.CurrentSystem}{extraScope}";
-            lock (_queryCache)
+            lock (_queryCacheLock)
             {
                 if (_queryCache.TryGetValue(cacheKey, out var cached) && cached.ExpiresUtc > DateTimeOffset.UtcNow)
                     return cached.Result;
@@ -272,7 +272,7 @@ internal sealed class AiQueryExecutor
             ct.ThrowIfCancellationRequested();
             if (hideLocation &&
                 (upperKind is "SPANSH" or "SPANSH_BODIES" or "SPANSH_CARRIERS" or "SPANSH_TRADE" or "SPANSH_MINING" or
-                              "DSSA" or "ARDENT" or "CARGO_BEST_SELL" or "BGS" or "SPANSH_SYSTEM" or "FUEL_EMERGENCY" ||
+                              "DSSA" or "ARDENT" or "CARGO_BEST_SELL" or "BGS" or "SPANSH_SYSTEM" ||
                  isEdsmDistanceImplicitOrigin ||
                  isEdsmNearbyImplicitOrigin ||
                  (upperKind is "SYSTEM" or "EDSM_TRAFFIC" or "EDSM_DISTANCE" or "EDSM_DISCOVERY" or "EDSM_STATIONS" or "EDSM_NEARBY" or "GALPEDIA" &&
@@ -307,7 +307,7 @@ internal sealed class AiQueryExecutor
                 "WEB_HUD" => (false, QueryWebHudStatus()),
                 "COMMUNITY_GOALS" => await QueryCommunityGoalsAsync(ct).ConfigureAwait(false),
                 "SPANSH_SYSTEM" => (false, QuerySpanshSystemDump()),
-                "SYSTEM" => await QueryEdsmSystemOutcomeAsync(param, ct).ConfigureAwait(false),
+                "SYSTEM" => await QueryEdsmSystemOutcomeAsync(param, hideLocation, ct).ConfigureAwait(false),
                 "EDSM_TRAFFIC" => await QueryEdsmTrafficAsync(param, ct).ConfigureAwait(false),
                 "EDSM_DISTANCE" => await QueryEdsmDistanceAsync(param, ct).ConfigureAwait(false),
                 "EDSM_DISCOVERY" => await QueryEdsmDiscoveryAsync(param, ct).ConfigureAwait(false),
@@ -326,10 +326,18 @@ internal sealed class AiQueryExecutor
                 "INARA" => await QueryInaraReadAsync(param, ct).ConfigureAwait(false),
                 "LOGBOOK" => (hideLocation || hideCredits)
                     ? (false, "Bitácora ocultada por Modo Streamer Privacy.")
-                    : (false, SanitizeExternalText(await ExpeditionAnalyticsService.QueryLogbookAsync(_configService.Current.JournalFolderPath, param, commanderFidFilter: rawState.CommanderFid, ct: ct).ConfigureAwait(false))),
+                    : (false, privacyActive
+                        ? StreamerPrivacyService.RedactFreeText(
+                            SanitizeExternalText(await ExpeditionAnalyticsService.QueryLogbookAsync(_configService.Current.JournalFolderPath, param, commanderFidFilter: rawState.CommanderFid, ct: ct).ConfigureAwait(false)),
+                            rawState, privacy, "desktop")
+                        : SanitizeExternalText(await ExpeditionAnalyticsService.QueryLogbookAsync(_configService.Current.JournalFolderPath, param, commanderFidFilter: rawState.CommanderFid, ct: ct).ConfigureAwait(false))),
                 "CAPI_JOURNAL" => (hideLocation || hideCredits)
                     ? (false, "Historial cAPI ocultado por Modo Streamer Privacy.")
-                    : (false, SanitizeExternalText(await QueryCapiJournalHistoryAsync(param, ct).ConfigureAwait(false))),
+                    : (false, privacyActive
+                        ? StreamerPrivacyService.RedactFreeText(
+                            SanitizeExternalText(await QueryCapiJournalHistoryAsync(param, ct).ConfigureAwait(false)),
+                            rawState, privacy, "desktop")
+                        : SanitizeExternalText(await QueryCapiJournalHistoryAsync(param, ct).ConfigureAwait(false))),
                 "STATION" => (false, SanitizeExternalText(await QueryStationSnapshotAsync(param, stSnap, allowEdsmFallback: !hideLocation, ct: ct).ConfigureAwait(false))),
                 "SYNTHESIS" => (false, QuerySynthesisReadiness()),
                 "ODYSSEY_GEAR" => (false, QueryOdysseyGearReport(stSnap)),
@@ -338,7 +346,7 @@ internal sealed class AiQueryExecutor
                 "GALPEDIA" => (false, await QueryGalpediaAsync(param, ct).ConfigureAwait(false)),
                 "LOADOUT" => (false, QueryShipLoadoutModules(param, stSnap)),
                 "TARGET" => (false, QueryCurrentTargetReport(stSnap)),
-                "SERVICES_HEALTH" => (false, QueryServicesHealthReport()),
+                "SERVICES_HEALTH" => (false, QueryServicesHealthReport(stSnap)),
                 "RADIO" => (false, QueryRadioStatusReport()),
                 "BOOKMARKS" => (false, QueryBookmarksAndNotesReport(stSnap)),
                 _ => (false, $"Consulta no soportada: {kind}")
@@ -348,12 +356,15 @@ internal sealed class AiQueryExecutor
             if (isRemote && !privacyActive && outcome.Cacheable && !IsNonCacheableResult(result))
             {
                 var now = DateTimeOffset.UtcNow;
-                lock (_queryCache)
+                lock (_queryCacheLock)
                 {
                     if (_queryCache.Count > 40)
                     {
-                        foreach (string expiredKey in _queryCache.Where(kv => kv.Value.ExpiresUtc <= now).Select(kv => kv.Key).ToList())
-                            _queryCache.Remove(expiredKey);
+                        foreach (var kv in _queryCache)
+                        {
+                            if (kv.Value.ExpiresUtc <= now)
+                                _queryCache.Remove(kv.Key);
+                        }
                         if (_queryCache.Count > 40)
                             _queryCache.Clear();
                     }
@@ -401,7 +412,7 @@ internal sealed class AiQueryExecutor
             return min == int.MaxValue ? 0 : min;
         }
 
-        int fsdBasic = Craftable(("vanadium", 2), ("germanium", 1));
+        int fsdBasic = Craftable(("carbon", 1), ("vanadium", 1), ("germanium", 1));
         int fsdStd = Craftable(("vanadium", 1), ("germanium", 1), ("cadmium", 2), ("niobium", 1));
         int fsdPrem = Craftable(("carbon", 1), ("germanium", 1), ("arsenic", 1), ("niobium", 3), ("yttrium", 1), ("polonium", 1));
         int lifeSupport = Craftable(("iron", 2), ("nickel", 1));
@@ -1373,6 +1384,11 @@ internal sealed class AiQueryExecutor
             var statsSource = hasCategoryKeys
                 ? s.CommanderProfile.Where(static p => string.Equals(p.CategoryKey, "Statistics", StringComparison.OrdinalIgnoreCase))
                 : s.CommanderProfile.Skip(12);
+            bool hideStatCredits = IsPrivacyDesktopActive(out var statsPrivacy) && statsPrivacy.HideCredits;
+            if (hideStatCredits)
+            {
+                statsSource = statsSource.Where(static p => !IsFinancialStatisticName(p.Name));
+            }
             var statsItems = statsSource.Take(20).Select(static p => $"{p.Name}: {p.Value}").ToList();
             if (statsItems.Count > 0)
                 sections.Add($"Estadísticas del Comandante: {string.Join(" | ", statsItems)}");
@@ -1467,22 +1483,44 @@ internal sealed class AiQueryExecutor
         return $"Objetivo: {pilotLabel} ({shipLabel}, {rankLabel}) · {legal} · Escudos {shd} · Casco {hull}{sub}{fac}";
     }
 
+    private static bool IsFinancialStatisticName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return false;
+        return name.Contains("Bank_Account", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("Profit", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("Credit", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("Spent", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("Earnings", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("Balance", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("Wealth", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("Bounties", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("Bonds", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("Fine", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("Rebuy", StringComparison.OrdinalIgnoreCase);
+    }
+
     internal string QueryServicesHealthReport(ShipState? stateOverride = null)
     {
+        bool privacyActive = IsPrivacyDesktopActive(out var ps);
+        bool hideLocation = privacyActive && ps.HideLocation;
         var items = ExternalServiceHealthEvaluator.Build(
             _configService.Current,
             stateOverride ?? _fileWatcher.State,
-            _spanshService,
+            hideLocation ? null : _spanshService,
             _communitySync,
             _frontierCapi,
             _eliteBgsWatchlist,
             _ardentMarket,
             _edastroCanonn,
             _discord,
-            _getGalpedia(),
+            hideLocation ? null : _getGalpedia(),
             _configService.Current.InterfaceLanguage);
         var lines = items.Select(static i => $"{i.Name}: [{(i.Enabled ? i.Status.ToUpperInvariant() : "OFF")}] {i.Detail}");
-        return $"Salud de servicios externos ({items.Count(static i => i.Enabled)}/{items.Count} activos): {string.Join(" | ", lines)}";
+        string report = $"Salud de servicios externos ({items.Count(static i => i.Enabled)}/{items.Count} activos): {string.Join(" | ", lines)}";
+        return privacyActive
+            ? StreamerPrivacyService.RedactFreeText(report, _fileWatcher.State, ps, "desktop")
+            : report;
     }
 
     internal string QueryRadioStatusReport()
@@ -1637,9 +1675,9 @@ internal sealed class AiQueryExecutor
         return $"Portanaves {fc.Name} [{fc.Callsign}] en {fc.System}: Tritio {fc.Fuel?.ToString() ?? "?"} t (salto máx. {fc.JumpRange?.ToString("0") ?? "500"} AL), espacio libre {fc.FreeSpace?.ToString("N0") ?? "?"}/{fc.Capacity?.ToString("N0") ?? "?"} t, saldo {balance:N0} CR (disponible {fc.Available?.ToString("N0") ?? "?"} CR, reserva {fc.Reserve?.ToString("N0") ?? "?"} CR, autonomía ~{estWeeks:0} semanas a {upkeepLabel}).";
     }
 
-    private async Task<(bool Cacheable, string Result)> QueryEdsmSystemOutcomeAsync(string systemName, CancellationToken ct = default)
+    private async Task<(bool Cacheable, string Result)> QueryEdsmSystemOutcomeAsync(string systemName, bool hideLocation = false, CancellationToken ct = default)
     {
-        string raw = await _communitySync.QueryEdsmSystemSummaryAsync(systemName, ct).ConfigureAwait(false);
+        string raw = await _communitySync.QueryEdsmSystemSummaryAsync(systemName, ct, hideLocation).ConfigureAwait(false);
         string clean = SanitizeExternalText(raw);
         return (!IsNonCacheableResult(clean), clean);
     }

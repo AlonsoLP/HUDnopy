@@ -8,6 +8,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -101,6 +102,7 @@ public partial class EliteFileWatcherService : IDisposable
     private int _cachedGameProcessId;
     private long _lastProcessCheckTick;
     private long _lastProcessScanTick;
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly HttpClient EdsmShipyardHttp = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(10), allowAutoRedirect: false);
     private string _lastEdsmShipyardLookupKey = "";
     private DateTime _lastHeartbeatPublishUtc = DateTime.MinValue;
@@ -231,7 +233,8 @@ public partial class EliteFileWatcherService : IDisposable
             if (Volatile.Read(ref _disposed) != 0)
                 return;
 
-            bool folderChanged = !string.Equals(_watchedJournalFolder, cfg.JournalFolderPath, StringComparison.OrdinalIgnoreCase);
+            var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            bool folderChanged = !string.Equals(_watchedJournalFolder, cfg.JournalFolderPath, pathComparison);
             if (folderChanged)
             {
                 _currentJournalFile = "";
@@ -824,31 +827,34 @@ public partial class EliteFileWatcherService : IDisposable
         return false;
     }
 
-    private static bool LinuxProcMatchesElite(int pid)
+    private static bool LinuxProcMatchesElite(int pid, byte[]? sharedBuffer = null)
     {
+        byte[]? rented = null;
         try
         {
             string cmdlinePath = $"/proc/{pid}/cmdline";
             if (!File.Exists(cmdlinePath))
                 return false;
             using var fs = new FileStream(cmdlinePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            byte[] buf = new byte[512];
-            int read = fs.Read(buf, 0, buf.Length);
-            if (read <= 0)
-                return false;
-            string cmd = Encoding.UTF8.GetString(buf, 0, read);
-            return cmd.Contains("EliteDangerous64.exe", StringComparison.OrdinalIgnoreCase) ||
-                   cmd.Contains("EliteDangerous32.exe", StringComparison.OrdinalIgnoreCase);
+            byte[] buf = sharedBuffer ?? (rented = ArrayPool<byte>.Shared.Rent(4096));
+            int read = fs.Read(buf, 0, Math.Min(buf.Length, 4096));
+            return read > 0 && SystemHealthMonitorService.ContainsEliteCmdlineBytes(buf.AsSpan(0, read));
         }
         catch
         {
             return false;
+        }
+        finally
+        {
+            if (rented is not null)
+                ArrayPool<byte>.Shared.Return(rented);
         }
     }
 
     private static bool TryFindLinuxEliteProcessByCmdline(out int matchedPid)
     {
         matchedPid = 0;
+        byte[] sharedBuffer = ArrayPool<byte>.Shared.Rent(4096);
         try
         {
             foreach (string dir in Directory.EnumerateDirectories("/proc"))
@@ -856,7 +862,7 @@ public partial class EliteFileWatcherService : IDisposable
                 string name = Path.GetFileName(dir);
                 if (!int.TryParse(name, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int pid))
                     continue;
-                if (LinuxProcMatchesElite(pid))
+                if (LinuxProcMatchesElite(pid, sharedBuffer))
                 {
                     matchedPid = pid;
                     return true;
@@ -866,6 +872,10 @@ public partial class EliteFileWatcherService : IDisposable
         catch
         {
             // Ignore unreadable /proc directory.
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(sharedBuffer);
         }
         return false;
     }
@@ -1129,6 +1139,8 @@ public partial class EliteFileWatcherService : IDisposable
 
             foreach (var info in new DirectoryInfo(folder).EnumerateFiles("*.json"))
             {
+                if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+                    continue;
                 if (IsHandledSnapshotFileName(info.Name))
                     continue;
 
@@ -1320,7 +1332,7 @@ public partial class EliteFileWatcherService : IDisposable
             string? dir = Path.GetDirectoryName(target);
             if (!string.IsNullOrWhiteSpace(dir))
                 Directory.CreateDirectory(dir);
-            File.WriteAllLines(tmp, lines, Encoding.UTF8);
+            File.WriteAllLines(tmp, lines, Utf8NoBom);
             File.Move(tmp, target, overwrite: true);
         }
         catch

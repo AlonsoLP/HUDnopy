@@ -398,12 +398,21 @@ internal sealed class EdsmSyncClient
         if (_isDisposed() || Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
             return false;
 
-        var cfg = _configService.Current;
+        bool enableEdsm;
+        string rawApiKey;
+        string configuredCmdr;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            enableEdsm = cfg.EnableEdsmSync;
+            rawApiKey = cfg.EdsmApiKey;
+            configuredCmdr = cfg.EdsmCommanderName;
+        }
         string cleanSys = (systemName ?? "").Trim();
-        if (!cfg.EnableEdsmSync || string.IsNullOrWhiteSpace(cfg.EdsmApiKey) || !HttpClientHeaderDefaults.IsValidSystemName(cleanSys))
+        if (!enableEdsm || string.IsNullOrWhiteSpace(rawApiKey) || !HttpClientHeaderDefaults.IsValidSystemName(cleanSys))
             return false;
 
-        string cmdr = CommunitySyncHelpers.CleanCommanderName(cfg.EdsmCommanderName, _fileWatcher.State.CommanderName);
+        string cmdr = CommunitySyncHelpers.CleanCommanderName(configuredCmdr, _fileWatcher.State.CommanderName);
         if (string.IsNullOrWhiteSpace(cmdr))
             return false;
 
@@ -413,7 +422,7 @@ internal sealed class EdsmSyncClient
             using var form = new FormUrlEncodedContent(new[]
             {
                 new KeyValuePair<string, string>("commanderName", cmdr),
-                new KeyValuePair<string, string>("apiKey", cfg.EdsmApiKey.Trim()),
+                new KeyValuePair<string, string>("apiKey", rawApiKey.Trim()),
                 new KeyValuePair<string, string>("systemName", cleanSys),
                 new KeyValuePair<string, string>("comment", comment ?? "")
             });
@@ -445,8 +454,18 @@ internal sealed class EdsmSyncClient
 
     public async Task<EdsmSystemIntel?> FetchSystemIntelAsync(string systemName, CancellationToken ct = default)
     {
+        bool enableEdsm;
+        string rawApiKey;
+        string configuredCmdr;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            enableEdsm = cfg.EnableEdsmSync;
+            rawApiKey = cfg.EdsmApiKey;
+            configuredCmdr = cfg.EdsmCommanderName;
+        }
         if (_isDisposed() ||
-            !_configService.Current.EnableEdsmSync ||
+            !enableEdsm ||
             !HttpClientHeaderDefaults.IsValidSystemName(systemName) ||
             Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
             return null;
@@ -468,16 +487,16 @@ internal sealed class EdsmSyncClient
             var deathsTask = _httpClient.GetAsync($"{EdsmDeathsEndpoint}?systemName={encSys}", HttpCompletionOption.ResponseHeadersRead, effectiveCt);
 
             Task<HttpResponseMessage>? commentTask = null;
-            var cfg = _configService.Current;
-            if (cfg.EnableEdsmSync && !string.IsNullOrWhiteSpace(cfg.EdsmApiKey))
+            var (hideLoc, _, hideCmdr, _) = CommunitySyncHelpers.CaptureGlobalPrivacyFlags(_configService);
+            if (!hideLoc && !hideCmdr && enableEdsm && !string.IsNullOrWhiteSpace(rawApiKey))
             {
-                string cmdr = CommunitySyncHelpers.CleanCommanderName(cfg.EdsmCommanderName, _fileWatcher.State.CommanderName);
+                string cmdr = CommunitySyncHelpers.CleanCommanderName(configuredCmdr, _fileWatcher.State.CommanderName);
                 if (!string.IsNullOrWhiteSpace(cmdr))
                 {
                     var form = new FormUrlEncodedContent(new[]
                     {
                         new KeyValuePair<string, string>("commanderName", cmdr),
-                        new KeyValuePair<string, string>("apiKey", cfg.EdsmApiKey.Trim()),
+                        new KeyValuePair<string, string>("apiKey", rawApiKey.Trim()),
                         new KeyValuePair<string, string>("systemName", cleanSys)
                     });
                     commentTask = PostAndDisposeFormAsync(EdsmGetCommentEndpoint, form, effectiveCt);
@@ -563,8 +582,11 @@ internal sealed class EdsmSyncClient
 
     public async Task<EdsmSystemDiscoveryIntel?> FetchDiscoveryAndFactionsAsync(string systemName, CancellationToken ct = default)
     {
+        bool enableEdsm;
+        lock (ConfigService.StateSyncRoot)
+            enableEdsm = _configService.Current.EnableEdsmSync;
         if (_isDisposed() ||
-            !_configService.Current.EnableEdsmSync ||
+            !enableEdsm ||
             !HttpClientHeaderDefaults.IsValidSystemName(systemName) ||
             Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
             return null;
@@ -736,8 +758,11 @@ internal sealed class EdsmSyncClient
 
     public async Task<RouteSystemEdsmSummary?> LookupRouteSystemAsync(string systemName, CancellationToken ct = default)
     {
+        bool enableEdsm;
+        lock (ConfigService.StateSyncRoot)
+            enableEdsm = _configService.Current.EnableEdsmSync;
         if (_isDisposed() ||
-            !_configService.Current.EnableEdsmSync ||
+            !enableEdsm ||
             !HttpClientHeaderDefaults.IsValidSystemName(systemName) ||
             Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
             return null;
@@ -750,12 +775,21 @@ internal sealed class EdsmSyncClient
         {
             try
             {
-                foreach (string k in _routeCache.Where(kv => now - kv.Value.CachedAtUtc >= RouteCacheTtl).Select(static kv => kv.Key).ToList())
-                    _routeCache.TryRemove(k, out _);
+                foreach (var kv in _routeCache)
+                {
+                    if (now - kv.Value.CachedAtUtc >= RouteCacheTtl)
+                        _routeCache.TryRemove(kv);
+                }
                 if (_routeCache.Count >= 250)
                 {
-                    foreach (string k in _routeCache.OrderBy(static kv => kv.Value.CachedAtUtc).Take(50).Select(static kv => kv.Key).ToList())
-                        _routeCache.TryRemove(k, out _);
+                    int removed = 0;
+                    foreach (var kv in _routeCache)
+                    {
+                        if (removed >= 50)
+                            break;
+                        if (_routeCache.TryRemove(kv))
+                            removed++;
+                    }
                 }
             }
             finally
@@ -895,7 +929,10 @@ internal sealed class EdsmSyncClient
     {
         if (_isDisposed())
             return "CommunitySync disposed.";
-        if (!_configService.Current.EnableEdsmSync)
+        bool enableEdsm;
+        lock (ConfigService.StateSyncRoot)
+            enableEdsm = _configService.Current.EnableEdsmSync;
+        if (!enableEdsm)
             return "EDSM integration is disabled in Settings -> Integrations.";
         if (Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
             return "EDSM is temporarily cooling down due to rate limits.";
@@ -964,7 +1001,10 @@ internal sealed class EdsmSyncClient
     {
         if (_isDisposed())
             return "CommunitySync disposed.";
-        if (!_configService.Current.EnableEdsmSync)
+        bool enableEdsm;
+        lock (ConfigService.StateSyncRoot)
+            enableEdsm = _configService.Current.EnableEdsmSync;
+        if (!enableEdsm)
             return "EDSM integration is disabled in Settings -> Integrations.";
         if (Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
             return "EDSM is temporarily cooling down due to rate limits.";
@@ -1033,7 +1073,10 @@ internal sealed class EdsmSyncClient
 
     public async Task<(double X, double Y, double Z)?> FetchSystemCoordinatesAsync(string systemName, CancellationToken ct = default)
     {
-        if (_isDisposed() || !_configService.Current.EnableEdsmSync || !HttpClientHeaderDefaults.IsValidSystemName(systemName))
+        bool enableEdsm;
+        lock (ConfigService.StateSyncRoot)
+            enableEdsm = _configService.Current.EnableEdsmSync;
+        if (_isDisposed() || !enableEdsm || !HttpClientHeaderDefaults.IsValidSystemName(systemName))
             return null;
 
         string cleanSys = systemName.Trim();
@@ -1077,11 +1120,14 @@ internal sealed class EdsmSyncClient
         return null;
     }
 
-    public async Task<string> QuerySystemSummaryAsync(string systemName, CancellationToken ct = default)
+    public async Task<string> QuerySystemSummaryAsync(string systemName, CancellationToken ct = default, bool hideLocation = false)
     {
         if (_isDisposed())
             return "CommunitySync disposed.";
-        if (!_configService.Current.EnableEdsmSync)
+        bool enableEdsm;
+        lock (ConfigService.StateSyncRoot)
+            enableEdsm = _configService.Current.EnableEdsmSync;
+        if (!enableEdsm)
             return "EDSM integration is disabled in Settings -> Integrations.";
         if (Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
             return "EDSM is temporarily cooling down due to rate limits.";
@@ -1114,7 +1160,8 @@ internal sealed class EdsmSyncClient
 
             string distText = "";
             var curState = _fileWatcher.State;
-            if (root.TryGetProperty("coords", out var c) && c.ValueKind == JsonValueKind.Object &&
+            if (!hideLocation &&
+                root.TryGetProperty("coords", out var c) && c.ValueKind == JsonValueKind.Object &&
                 CommunitySyncHelpers.HasFiniteStarPos(curState.StarPos) &&
                 c.TryGetProperty("x", out var xp) && xp.ValueKind == JsonValueKind.Number && xp.TryGetDouble(out double cx) && double.IsFinite(cx) &&
                 c.TryGetProperty("y", out var yp) && yp.ValueKind == JsonValueKind.Number && yp.TryGetDouble(out double cy) && double.IsFinite(cy) &&

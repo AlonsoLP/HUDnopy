@@ -53,6 +53,27 @@ public sealed class FirstRunWizardWindow : Window
         _webServer = webServer;
         if (owner is not null) Owner = owner;
 
+        string initialLanguage;
+        string initialJournalPath;
+        string initialBindingsPath;
+        string initialAccentHex;
+        string initialSecondaryHex;
+        bool initialAutoStartWeb;
+        bool initialAiCopilot;
+        bool initialAutoUpdateCheck;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            initialLanguage = cfg.InterfaceLanguage;
+            initialJournalPath = cfg.JournalFolderPath;
+            initialBindingsPath = cfg.BindingsFolderPath;
+            initialAccentHex = cfg.ThemeAccentHex;
+            initialSecondaryHex = cfg.ThemeSecondaryHex;
+            initialAutoStartWeb = cfg.AutoStartWebServer;
+            initialAiCopilot = cfg.EnableAiCopilot;
+            initialAutoUpdateCheck = cfg.EnableAutoUpdateCheck;
+        }
+
         Title = $"HUDnopy v{HttpClientHeaderDefaults.ProductVersion} — Setup Wizard";
         Width = 620;
         Height = 500;
@@ -110,7 +131,7 @@ public sealed class FirstRunWizardWindow : Window
         ];
         foreach (var (code, label) in languages)
             _cmbLang.Items.Add(new ComboBoxItem { Content = label, Tag = code });
-        _cmbLang.SelectedValue = _configService.Current.InterfaceLanguage;
+        _cmbLang.SelectedValue = initialLanguage;
         if (_cmbLang.SelectedIndex < 0)
             _cmbLang.SelectedIndex = 1;
         var step1 = BuildStepPanel(
@@ -118,8 +139,8 @@ public sealed class FirstRunWizardWindow : Window
             _cmbLang);
 
         // Step 2: Elite Dangerous paths with native FolderBrowserDialog pickers
-        _txtJournal = MakeTextBox(_configService.Current.JournalFolderPath);
-        _txtBinds = MakeTextBox(_configService.Current.BindingsFolderPath);
+        _txtJournal = MakeTextBox(initialJournalPath);
+        _txtBinds = MakeTextBox(initialBindingsPath);
         var lblJournal = MakeMutedLabel("Elite Dangerous Journal folder (Checking...):");
         var lblBinds = MakeMutedLabel("Bindings folder (Checking...):");
         async Task RefreshPathStatusAsync()
@@ -182,8 +203,8 @@ public sealed class FirstRunWizardWindow : Window
         for (int i = 0; i < ConfigService.Presets.Count; i++)
         {
             var preset = ConfigService.Presets[i];
-            if (string.Equals(preset.AccentHex, _configService.Current.ThemeAccentHex, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(preset.SecondaryHex, _configService.Current.ThemeSecondaryHex, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(preset.AccentHex, initialAccentHex, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(preset.SecondaryHex, initialSecondaryHex, StringComparison.OrdinalIgnoreCase))
             {
                 matchedPresetIdx = i;
                 break;
@@ -193,7 +214,7 @@ public sealed class FirstRunWizardWindow : Window
         {
             _cmbTheme.Items.Add(new ComboBoxItem
             {
-                Content = $"Custom ({_configService.Current.ThemeAccentHex} / {_configService.Current.ThemeSecondaryHex})",
+                Content = $"Custom ({initialAccentHex} / {initialSecondaryHex})",
                 Tag = null
             });
             matchedPresetIdx = 0;
@@ -232,7 +253,7 @@ public sealed class FirstRunWizardWindow : Window
         _importedThemeGetter = () => (importedAccentHex, importedSecondaryHex);
         _chkWebHud = MakeCheckBox(
             "Auto-start embedded Web HUD server (for tablet / second monitor)",
-            _configService.Current.AutoStartWebServer,
+            initialAutoStartWeb,
             new Thickness(0, 12, 0, 0));
 
         var txtCertStatus = MakeMutedLabel("");
@@ -310,11 +331,11 @@ public sealed class FirstRunWizardWindow : Window
         // Step 4: Optional AI & Updates (100% opt-in)
         _chkAiCopilot = MakeCheckBox(
             "Enable COVAS AI Copilot (configure Ollama/Gemini/OpenAI later in Settings)",
-            _configService.Current.EnableAiCopilot,
+            initialAiCopilot,
             new Thickness(0, 8, 0, 8));
         _chkUpdateCheck = MakeCheckBox(
             "Check GitHub Releases on startup for new HUDnopy versions (opt-in)",
-            _configService.Current.EnableAutoUpdateCheck,
+            initialAutoUpdateCheck,
             new Thickness(0, 4, 0, 0));
         var step4 = BuildStepPanel(
             "All external integrations (Spansh, EDSM, Inara, Frontier cAPI, Discord, AI) are strictly opt-in and can be toggled anytime in Settings:",

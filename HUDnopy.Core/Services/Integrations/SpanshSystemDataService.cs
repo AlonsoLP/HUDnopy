@@ -61,6 +61,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
     private readonly ConcurrentDictionary<string, CachedSearchEntry> _searchCache = new(StringComparer.Ordinal);
     private int _searchCachePruneLock;
     private int _cacheGeneration;
+    private long _rateLimitCooldownUntilTicks;
     private bool _isPublishing;
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly CancellationToken _lifetimeToken;
@@ -553,6 +554,13 @@ public sealed partial class SpanshSystemDataService : IDisposable
                 throw new InvalidDataException($"Spansh cache exceeded max allowed size ({maxBytes} bytes).");
             return read;
         }
+        public override int Read(Span<byte> buffer)
+        {
+            int read = inner.Read(buffer);
+            if (read > 0 && (_bytesRead += read) > maxBytes)
+                throw new InvalidDataException($"Spansh cache exceeded max allowed size ({maxBytes} bytes).");
+            return read;
+        }
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
             int read = await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
@@ -603,13 +611,16 @@ public sealed partial class SpanshSystemDataService : IDisposable
 
         // Legacy .json.gz fallback with transparent migration into SQLite
         string path = GetSystemCachePath(id64);
-        if (File.Exists(path))
+        if (!JournalEventHelpers.IsReparsePointPath(_systemsCacheDir) &&
+            !JournalEventHelpers.IsReparsePointPath(path) &&
+            File.Exists(path))
         {
             try
             {
-                byte[] gzBytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
-                if (gzBytes.Length <= MaxDiskCacheBytes)
+                var fi = new FileInfo(path);
+                if (fi.Exists && fi.Length > 0 && fi.Length <= MaxDiskCacheBytes)
                 {
+                    byte[] gzBytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
                     await using var ms = new MemoryStream(gzBytes, writable: false);
                     await using var gzipStream = new GZipStream(ms, CompressionMode.Decompress);
                     await using var boundedStream = new BoundedCacheReadStream(gzipStream, MaxCachedSnapshotBytes);
@@ -639,7 +650,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
             }
         }
 
-        if (File.Exists(_legacyCachePath))
+        if (!JournalEventHelpers.IsReparsePointPath(_legacyCachePath) && File.Exists(_legacyCachePath))
         {
             try
             {
@@ -741,6 +752,11 @@ public sealed partial class SpanshSystemDataService : IDisposable
                 Volatile.Read(ref _disposed) != 0 ||
                 !_configService.Current.EnableSpanshSystemData ||
                 Volatile.Read(ref _cacheGeneration) != expectedCacheGen)
+            {
+                return;
+            }
+            if (JournalEventHelpers.IsReparsePointPath(_systemsCacheDir) ||
+                JournalEventHelpers.IsReparsePointPath(targetPath))
             {
                 return;
             }
@@ -998,7 +1014,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
                     body.Gravity.HasValue ? body.Gravity.Value * 9.80665 : null,
                     body.SurfaceTemperature,
                     body.AtmosphereType,
-                    HasRings: body.Rings is { Count: > 0 } && body.Rings.Any(static r => r.ValueKind == JsonValueKind.Object),
+                    HasRings: HasPlanetaryRing(body.Rings),
                     Parents: ExtractSpanshParents(body.Parents),
                     BeltNames: ExtractSpanshBeltNames(body.Belts, body.Rings),
                     StationNames: GetStationsForBody(body)))
@@ -1023,7 +1039,9 @@ public sealed partial class SpanshSystemDataService : IDisposable
     /// </summary>
     private async Task EnrichSnapshotWithEdsmStationsAsync(SpanshSystemSnapshot snapshot, CancellationToken ct)
     {
-        if (!_configService.Current.EnableEdsmSync || string.IsNullOrWhiteSpace(snapshot.Name))
+        if (!_configService.Current.EnableEdsmSync ||
+            CommunitySyncHelpers.IsGlobalEddnOrEdsmPaused(_configService) ||
+            string.IsNullOrWhiteSpace(snapshot.Name))
             return;
 
         using var edsmTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -1132,7 +1150,23 @@ public sealed partial class SpanshSystemDataService : IDisposable
                 if (targetBody is not null)
                 {
                     string formatted = string.IsNullOrWhiteSpace(stType) ? stName : $"{stName} ({stType})";
-                    var list = targetBody.StationNames ?? new List<string>();
+                    var list = targetBody.StationNames;
+                    if (list is null)
+                    {
+                        list = new List<string>();
+                        int idx = snapshot.Bodies.IndexOf(targetBody);
+                        if (idx >= 0)
+                        {
+                            var replaced = targetBody with { StationNames = list };
+                            snapshot.Bodies[idx] = replaced;
+                            if (replaced.BodyId.HasValue)
+                                bodyById[replaced.BodyId.Value] = replaced;
+                            if (!string.IsNullOrWhiteSpace(replaced.Name))
+                                bodyByName[replaced.Name] = replaced;
+                            if (ReferenceEquals(primaryStar, targetBody))
+                                primaryStar = replaced;
+                        }
+                    }
                     bool exists = false;
                     for (int i = 0; i < list.Count; i++)
                     {
@@ -1322,6 +1356,29 @@ public sealed partial class SpanshSystemDataService : IDisposable
             }
         }
         return list.Count > 0 ? list : null;
+    }
+
+    internal static bool HasPlanetaryRing(List<JsonElement>? rings)
+    {
+        if (rings is null || rings.Count == 0)
+            return false;
+        foreach (var el in rings)
+        {
+            if (el.ValueKind != JsonValueKind.Object)
+                continue;
+            string name = el.TryGetProperty("name", out var np) && np.ValueKind == JsonValueKind.String
+                ? (np.GetString() ?? "")
+                : "";
+            string type = el.TryGetProperty("type", out var tp) && tp.ValueKind == JsonValueKind.String
+                ? (tp.GetString() ?? "")
+                : "";
+            if (!name.Contains("Belt", StringComparison.OrdinalIgnoreCase) &&
+                !type.Contains("Belt", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static List<string>? ExtractSpanshBeltNames(List<JsonElement>? belts, List<JsonElement>? rings)

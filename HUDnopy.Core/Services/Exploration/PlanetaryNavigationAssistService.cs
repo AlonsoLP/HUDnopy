@@ -120,6 +120,17 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
 
     public string BuildVoiceStatusSummary()
     {
+        bool hideLocation;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var privacy = StreamerPrivacyService.CaptureSettings(_configService.Current);
+            hideLocation = privacy.HideLocation &&
+                                (StreamerPrivacyService.ShouldRedact(privacy, "tts") ||
+                                 StreamerPrivacyService.ShouldRedact(privacy, "desktop"));
+        }
+        if (hideLocation)
+            return "Surface navigation telemetry hidden by Streamer Privacy.";
+
         var snap = _current;
         if (!snap.HasSurfaceTelemetry)
             return "No surface telemetry active right now.";
@@ -131,7 +142,7 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
                 : delta > 0
                     ? $"turn right {Math.Round(delta).ToString("0", CultureInfo.InvariantCulture)} degrees"
                     : $"turn left {Math.Round(Math.Abs(delta)).ToString("0", CultureInfo.InvariantCulture)} degrees";
-            return $"Target bearing {WrapHeadingDegrees(brg).ToString(CultureInfo.InvariantCulture)} degrees, distance {snap.DistanceDisplay}, {turnCue}. {snap.GlideAdvice}";
+            return $"Target bearing {SurfaceNavigationService.WrapHeadingDegrees(brg).ToString(CultureInfo.InvariantCulture)} degrees, distance {snap.DistanceDisplay}, {turnCue}. {snap.GlideAdvice}";
         }
 
         return $"{snap.GlideAdvice} Vertical speed {Math.Round(snap.VerticalSpeedMps).ToString(CultureInfo.InvariantCulture)} meters per second.";
@@ -144,23 +155,36 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
 
         bool voiceEnabled;
         bool glideAudioEnabled;
+        bool hideTtsLoc;
         lock (ConfigService.StateSyncRoot)
         {
             voiceEnabled = _configService.Current.EnableSurfaceVoiceGuidance;
             glideAudioEnabled = _configService.Current.EnableGlideHelperAudio;
+            var privacy = StreamerPrivacyService.CaptureSettings(_configService.Current);
+            hideTtsLoc = StreamerPrivacyService.ShouldRedact(privacy, "tts") && privacy.HideLocation;
         }
 
         bool isReplay = _fileWatcher.IsReplayMode;
-        DateTimeOffset now = _utcNow();
-        PlanetaryNavigationSnapshot prevSnapshot = _current;
+        PlanetaryNavigationSnapshot prevSnapshot;
         PlanetaryNavigationSnapshot published;
         string? voiceMessage = null;
         (double Freq, int Ms)? toneCue = null;
 
         lock (_sync)
         {
+            prevSnapshot = _current;
             bool hasTarget = _targetLat is double tLat && _targetLon is double tLon;
             bool hasSurface = state.HasLatLong && double.IsFinite(state.Latitude) && double.IsFinite(state.Longitude);
+
+            if (!hasSurface && !hasTarget &&
+                !prevSnapshot.HasSurfaceTelemetry && !prevSnapshot.HasTarget &&
+                prevSnapshot.VoiceGuidanceEnabled == voiceEnabled &&
+                prevSnapshot.GlideAudioEnabled == glideAudioEnabled)
+            {
+                return prevSnapshot;
+            }
+
+            DateTimeOffset now = _utcNow();
 
             double vertMps = 0;
             double horizMps = 0;
@@ -208,7 +232,7 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
                         reqAngleDeg = Math.Round(Math.Clamp(req, 0.0, 89.0), 1);
                 }
 
-                if (!isReplay && voiceEnabled && !state.Landed && !state.Docked)
+                if (!isReplay && voiceEnabled && !hideTtsLoc && !state.Landed && !state.Docked)
                     voiceMessage = TryBuildVoiceCalloutLocked(sol, distDisplay, now);
             }
 
@@ -227,7 +251,7 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
                     reqAngleDeg)
                 : ("idle", "off", "No surface telemetry");
 
-            if (!isReplay && glideAudioEnabled && hasSurface && !state.Docked)
+            if (!isReplay && glideAudioEnabled && !hideTtsLoc && hasSurface && !state.Docked)
                 toneCue = TrySelectGlideToneLocked(glideStatus, state.GlideMode, now);
             else
                 _wasGliding = state.GlideMode;
@@ -238,7 +262,7 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
 
             string summary = hasTarget
                 ? (bearing.HasValue
-                    ? $"{targetName}: BRG {WrapHeadingDegrees(bearing.Value).ToString(CultureInfo.InvariantCulture)}° · {distDisplay}"
+                    ? $"{targetName}: BRG {SurfaceNavigationService.WrapHeadingDegrees(bearing.Value).ToString(CultureInfo.InvariantCulture)}° · {distDisplay}"
                     : $"Target locked: {targetName}")
                 : (hasSurface ? glideAdvice : "No surface target");
 
@@ -428,18 +452,8 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
         _emaVerticalMps = 0;
     }
 
-    private static int WrapHeadingDegrees(double degrees) =>
-        double.IsFinite(degrees) ? (((int)Math.Round(degrees) % 360) + 360) % 360 : 0;
-
     private string? TryBuildVoiceCalloutLocked(SurfaceNavigationSolution sol, string distDisplay, DateTimeOffset now)
     {
-        int brg = WrapHeadingDegrees(sol.BearingDegrees);
-        string steer = Math.Abs(sol.TurnDeltaDegrees) <= 6
-            ? "on bearing"
-            : sol.TurnDeltaDegrees > 0
-                ? $"right {Math.Round(sol.TurnDeltaDegrees).ToString(CultureInfo.InvariantCulture)}"
-                : $"left {Math.Round(Math.Abs(sol.TurnDeltaDegrees)).ToString(CultureInfo.InvariantCulture)}";
-
         if (sol.DistanceMeters <= 150.0)
         {
             if (!_announcedArrival)
@@ -466,17 +480,30 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
         if (crossedMilestone)
         {
             _lastVoiceCalloutUtc = now;
-            return string.Create(CultureInfo.InvariantCulture, $"{distDisplay} to target. Heading {brg} degrees, {steer}.");
+            return FormatVoiceCallout(sol, distDisplay);
         }
 
         if (_lastVoiceCalloutUtc == default ||
             (Math.Abs(sol.TurnDeltaDegrees) >= 18.0 && (now - _lastVoiceCalloutUtc) >= VoiceCalloutCooldown))
         {
             _lastVoiceCalloutUtc = now;
-            return string.Create(CultureInfo.InvariantCulture, $"Target {distDisplay}, bearing {brg}, {steer}.");
+            return FormatVoiceCallout(sol, distDisplay, shortForm: true);
         }
 
         return null;
+    }
+
+    private static string FormatVoiceCallout(SurfaceNavigationSolution sol, string distDisplay, bool shortForm = false)
+    {
+        int brg = SurfaceNavigationService.WrapHeadingDegrees(sol.BearingDegrees);
+        string steer = Math.Abs(sol.TurnDeltaDegrees) <= 6
+            ? "on bearing"
+            : sol.TurnDeltaDegrees > 0
+                ? $"right {Math.Round(sol.TurnDeltaDegrees).ToString(CultureInfo.InvariantCulture)}"
+                : $"left {Math.Round(Math.Abs(sol.TurnDeltaDegrees)).ToString(CultureInfo.InvariantCulture)}";
+        return shortForm
+            ? string.Create(CultureInfo.InvariantCulture, $"Target {distDisplay}, bearing {brg}, {steer}.")
+            : string.Create(CultureInfo.InvariantCulture, $"{distDisplay} to target. Heading {brg} degrees, {steer}.");
     }
 
     private (double Freq, int Ms)? TrySelectGlideToneLocked(string glideStatus, bool glideMode, DateTimeOffset now)

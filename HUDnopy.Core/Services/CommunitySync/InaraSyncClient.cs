@@ -129,10 +129,14 @@ internal sealed class InaraSyncClient
         Interlocked.Exchange(ref _lastFlushTicks, 0);
         Interlocked.Exchange(ref _lastProfileFetchTicks, 0);
         Interlocked.Exchange(ref _lastCgFetchTicks, 0);
-        Interlocked.Exchange(ref _cooldownUntilTicks, 0);
     }
 
-    private bool TryClaimInterval(ref long lastTicksField, TimeSpan minInterval, out int waitSeconds)
+    private bool TryClaimInterval(
+        ref long lastTicksField,
+        TimeSpan minInterval,
+        out int waitSeconds,
+        out long previousTicks,
+        out long claimedTicks)
     {
         while (true)
         {
@@ -143,14 +147,24 @@ internal sealed class InaraSyncClient
             if (remaining > 0)
             {
                 waitSeconds = (int)Math.Ceiling(TimeSpan.FromTicks(remaining).TotalSeconds);
+                previousTicks = lastTicks;
+                claimedTicks = 0;
                 return false;
             }
             if (Interlocked.CompareExchange(ref lastTicksField, nowTicks, lastTicks) == lastTicks)
             {
                 waitSeconds = 0;
+                previousTicks = lastTicks;
+                claimedTicks = nowTicks;
                 return true;
             }
         }
+    }
+
+    private static void RestoreIntervalIfUnchanged(ref long lastTicksField, long claimedTicks, long previousTicks)
+    {
+        if (claimedTicks > 0)
+            Interlocked.CompareExchange(ref lastTicksField, previousTicks, claimedTicks);
     }
 
     public static string BuildDeepLink(string? kind, string? target)
@@ -189,22 +203,31 @@ internal sealed class InaraSyncClient
         if (_isDisposed())
             return (false, null, "CommunitySync disposed.");
 
-        var cfg = _configService.Current;
-        if (!cfg.EnableInaraSync)
+        bool enableInara;
+        string configuredCmdr;
+        string rawApiKey;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            enableInara = cfg.EnableInaraSync;
+            configuredCmdr = cfg.InaraCommanderName;
+            rawApiKey = cfg.InaraApiKey;
+        }
+        if (!enableInara)
             return (false, null, "Inara integration is disabled.");
 
-        string activeCmdr = CommunitySyncHelpers.CleanCommanderName(cfg.InaraCommanderName, _fileWatcher.State.CommanderName);
+        string activeCmdr = CommunitySyncHelpers.CleanCommanderName(configuredCmdr, _fileWatcher.State.CommanderName);
         string targetCmdr = !string.IsNullOrWhiteSpace(commanderName)
             ? HttpClientHeaderDefaults.CleanCommanderName(commanderName)
             : activeCmdr;
         if (!HttpClientHeaderDefaults.IsValidCommanderName(targetCmdr))
             return (false, null, "Commander name is required.");
 
-        if (!TryClaimInterval(ref _lastProfileFetchTicks, ProfileFetchCooldown, out int waitSeconds))
+        if (!TryClaimInterval(ref _lastProfileFetchTicks, ProfileFetchCooldown, out int waitSeconds, out long prevTicks, out long claimedTicks))
             return (false, null, $"Inara: espera {waitSeconds} s antes de consultar el perfil.");
 
         string authCmdr = string.IsNullOrWhiteSpace(activeCmdr) ? targetCmdr : activeCmdr;
-        string apiKey = string.IsNullOrWhiteSpace(cfg.InaraApiKey) ? "anonymous" : cfg.InaraApiKey.Trim();
+        string apiKey = string.IsNullOrWhiteSpace(rawApiKey) ? "anonymous" : rawApiKey.Trim();
         var payload = new
         {
             header = new
@@ -307,10 +330,12 @@ internal sealed class InaraSyncClient
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            RestoreIntervalIfUnchanged(ref _lastProfileFetchTicks, claimedTicks, prevTicks);
             throw;
         }
         catch (OperationCanceledException)
         {
+            RestoreIntervalIfUnchanged(ref _lastProfileFetchTicks, claimedTicks, prevTicks);
             return (false, null, "CommunitySync cancelled.");
         }
         catch (ObjectDisposedException)
@@ -328,15 +353,24 @@ internal sealed class InaraSyncClient
         if (_isDisposed())
             return (false, new List<CommunityGoalItem>(), "CommunitySync disposed.");
 
-        var cfg = _configService.Current;
-        if (!cfg.EnableInaraSync)
+        bool enableInara;
+        string configuredCmdr;
+        string rawApiKey;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            enableInara = cfg.EnableInaraSync;
+            configuredCmdr = cfg.InaraCommanderName;
+            rawApiKey = cfg.InaraApiKey;
+        }
+        if (!enableInara)
             return (false, new List<CommunityGoalItem>(), "Inara integration is disabled.");
 
-        if (!TryClaimInterval(ref _lastCgFetchTicks, CgFetchCooldown, out int waitSeconds))
+        if (!TryClaimInterval(ref _lastCgFetchTicks, CgFetchCooldown, out int waitSeconds, out long prevTicks, out long claimedTicks))
             return (false, new List<CommunityGoalItem>(), $"Inara: espera {waitSeconds} s antes de consultar los CGs.");
 
-        string cmdr = CommunitySyncHelpers.CleanCommanderName(cfg.InaraCommanderName, _fileWatcher.State.CommanderName);
-        string apiKey = string.IsNullOrWhiteSpace(cfg.InaraApiKey) ? "anonymous" : cfg.InaraApiKey.Trim();
+        string cmdr = CommunitySyncHelpers.CleanCommanderName(configuredCmdr, _fileWatcher.State.CommanderName);
+        string apiKey = string.IsNullOrWhiteSpace(rawApiKey) ? "anonymous" : rawApiKey.Trim();
 
         var payload = new
         {
@@ -435,10 +469,12 @@ internal sealed class InaraSyncClient
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            RestoreIntervalIfUnchanged(ref _lastCgFetchTicks, claimedTicks, prevTicks);
             throw;
         }
         catch (OperationCanceledException)
         {
+            RestoreIntervalIfUnchanged(ref _lastCgFetchTicks, claimedTicks, prevTicks);
             return (false, new List<CommunityGoalItem>(), "CommunitySync cancelled.");
         }
         catch (ObjectDisposedException)
@@ -965,7 +1001,6 @@ internal sealed class InaraSyncClient
 
             case "EngineerProgress":
                 {
-                    var engList = new List<object>();
                     static Dictionary<string, object>? BuildEngineerEntry(JsonElement eng)
                     {
                         string? name = GetStr(eng, "Engineer");
@@ -984,16 +1019,13 @@ internal sealed class InaraSyncClient
                         foreach (var eng in engArr.EnumerateArray())
                         {
                             if (BuildEngineerEntry(eng) is { } entry)
-                                engList.Add(entry);
+                                Add("setCommanderRankEngineer", entry);
                         }
                     }
                     else if (BuildEngineerEntry(data) is { } liveEntry)
                     {
-                        engList.Add(liveEntry);
+                        Add("setCommanderRankEngineer", liveEntry);
                     }
-
-                    if (engList.Count > 0)
-                        Add("setCommanderRankEngineer", engList);
                 }
                 break;
 

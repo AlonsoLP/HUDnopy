@@ -119,7 +119,7 @@ public static class ShipLoadoutExportService
         writer.WriteEndObject();
     }
 
-    private static bool IsCosmeticSlot(string? slot)
+    internal static bool IsCosmeticSlot(string? slot)
     {
         if (string.IsNullOrWhiteSpace(slot))
             return false;

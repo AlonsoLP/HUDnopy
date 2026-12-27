@@ -1413,9 +1413,10 @@
                                                         <ComboBoxItem Content="Auto (Cloud / Windows)" local:UiText.Key="whisperEngineAuto" Tag="auto" />
                                                         <ComboBoxItem Content="Whisper Offline (Local)" local:UiText.Key="whisperEngineLocal" Tag="whisper_local" />
                                                     </ComboBox>
-                                                    <ComboBox x:Name="CmbWhisperModel" Width="155" MinHeight="38" SelectedValuePath="Tag" Margin="0,0,8,4" SelectionChanged="CmbWhisperModel_SelectionChanged">
+                                                    <ComboBox x:Name="CmbWhisperModel" Width="175" MinHeight="38" SelectedValuePath="Tag" Margin="0,0,8,4" SelectionChanged="CmbWhisperModel_SelectionChanged">
                                                         <ComboBoxItem Content="Tiny (~75 MB)" local:UiText.Key="whisperModelTiny" Tag="tiny" />
                                                         <ComboBoxItem Content="Base (~142 MB)" local:UiText.Key="whisperModelBase" Tag="base" />
+                                                        <ComboBoxItem Content="Small Q5 (~190 MB)" local:UiText.Key="whisperModelSmall" Tag="small" />
                                                     </ComboBox>
                                                     <Button x:Name="BtnInstallWhisper" Content="⬇ Install Whisper" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="12,6" Margin="0,0,0,4" Click="BtnInstallWhisper_Click" />
                                                 </WrapPanel>
@@ -2391,7 +2392,7 @@
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <TextBlock Text="HUDnopy" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="22" VerticalAlignment="Center" Margin="0,0,10,0" />
                                     <Button x:Name="BtnAboutVersion" Style="{StaticResource HudButtonStyle}" Background="{DynamicResource HudAccentDimBrush}" BorderBrush="{DynamicResource HudAccentBrush}" MinHeight="38" Padding="12,4" VerticalAlignment="Center" Click="BtnOpenExternalUrl_Click">
-                                        <TextBlock x:Name="TxtAboutVersion" Text="v1.1.0" Foreground="{DynamicResource HudAccentBrush}" FontFamily="Consolas" FontWeight="Bold" FontSize="12.5" />
+                                        <TextBlock x:Name="TxtAboutVersion" Text="v1.2.0" Foreground="{DynamicResource HudAccentBrush}" FontFamily="Consolas" FontWeight="Bold" FontSize="12.5" />
                                     </Button>
                                 </StackPanel>
                             </DockPanel>

@@ -221,6 +221,201 @@ export function toggleWebLocalSfx(enabled) {
 }
 
 let _radioVolumeSyncTimer = null;
+let _ttsCurrentObjectUrl = '';
+let _ttsPlaybackEpoch = 0;
+let _ttsFetchAbort = null;
+let _ttsCancelPlay = null;
+let _ttsAutoplayToastShown = false;
+
+function syncWebLocalTtsVolume() {
+  const audioEl = document.getElementById('webLocalTtsAudio');
+  if (!audioEl) return;
+  const mix = state.webAudioMixerState || {};
+  const masterVol = Number.isFinite(Number(mix.masterVolume)) ? Number(mix.masterVolume) : 100;
+  const voiceVol = Number.isFinite(Number(mix.voiceVolume)) ? Number(mix.voiceVolume) : 100;
+  const isMuted = !!(mix.masterMuted || mix.voiceMuted);
+  audioEl.muted = isMuted;
+  audioEl.volume = isMuted ? 0 : Math.max(0, Math.min(1, (masterVol / 100) * (voiceVol / 100)));
+}
+
+function stopAndClearWebTtsQueue() {
+  _ttsPlaybackEpoch++;
+  state.webLocalTtsQueue.length = 0;
+  state.webLocalTtsPlaying = false;
+  if (_ttsFetchAbort) {
+    try { _ttsFetchAbort.abort(); } catch { }
+    _ttsFetchAbort = null;
+  }
+  const cancelPlay = _ttsCancelPlay;
+  _ttsCancelPlay = null;
+  if (cancelPlay) cancelPlay();
+  const audioEl = document.getElementById('webLocalTtsAudio');
+  if (audioEl) {
+    audioEl.onended = null;
+    audioEl.onerror = null;
+    try { audioEl.pause(); } catch { }
+    if (audioEl.src) { audioEl.removeAttribute('src'); audioEl.load(); }
+  }
+  if (_ttsCurrentObjectUrl) {
+    try { URL.revokeObjectURL(_ttsCurrentObjectUrl); } catch { }
+    _ttsCurrentObjectUrl = '';
+  }
+}
+
+export function toggleWebLocalTtsMirror(enabled) {
+  state.webLocalTtsMirror = !!enabled;
+  _ttsAutoplayToastShown = false;
+  safeStorageSet('hudnopy_web_local_tts', state.webLocalTtsMirror ? '1' : '0');
+  if (!state.webLocalTtsMirror) {
+    stopAndClearWebTtsQueue();
+  } else {
+    // Prime #webLocalTtsAudio inside the user gesture with a tiny muted silent WAV Blob (allowed under media-src 'self' https: blob:).
+    const audioEl = document.getElementById('webLocalTtsAudio');
+    if (audioEl && !state.webLocalTtsPlaying) {
+      const unlockEpoch = _ttsPlaybackEpoch;
+      try {
+        const silentWav = new Uint8Array([
+          0x52,0x49,0x46,0x46, 0x26,0x00,0x00,0x00, 0x57,0x41,0x56,0x45,
+          0x66,0x6d,0x74,0x20, 0x10,0x00,0x00,0x00, 0x01,0x00, 0x01,0x00,
+          0x80,0x3e,0x00,0x00, 0x00,0x7d,0x00,0x00, 0x02,0x00, 0x10,0x00,
+          0x64,0x61,0x74,0x61, 0x02,0x00,0x00,0x00, 0x00,0x00
+        ]);
+        const unlockUrl = URL.createObjectURL(new Blob([silentWav], { type: 'audio/wav' }));
+        audioEl.muted = true;
+        audioEl.src = unlockUrl;
+        const cleanupUnlock = () => {
+          if (unlockEpoch === _ttsPlaybackEpoch && audioEl.src === unlockUrl) {
+            audioEl.removeAttribute('src');
+          }
+          try { URL.revokeObjectURL(unlockUrl); } catch { }
+        };
+        const p = audioEl.play();
+        if (p && typeof p.then === 'function') p.then(cleanupUnlock, cleanupUnlock);
+        else cleanupUnlock();
+      } catch { }
+    }
+  }
+}
+
+export function enqueueWebTtsClip(clipId) {
+  if (!state.webLocalTtsMirror || !clipId)
+    return;
+  if (state.webLocalTtsQueue.length >= 4)
+    state.webLocalTtsQueue.shift();
+  state.webLocalTtsQueue.push(String(clipId));
+  if (!state.webLocalTtsPlaying)
+    void playNextWebTtsClip();
+}
+
+async function playNextWebTtsClip() {
+  if (!state.webLocalTtsMirror || state.webLocalTtsPlaying)
+    return;
+  const nextId = state.webLocalTtsQueue.shift();
+  if (!nextId)
+    return;
+  const audioEl = document.getElementById('webLocalTtsAudio');
+  if (!audioEl) {
+    state.webLocalTtsQueue.length = 0;
+    return;
+  }
+  const epoch = _ttsPlaybackEpoch;
+  state.webLocalTtsPlaying = true;
+  const abortCtrl = new AbortController();
+  _ttsFetchAbort = abortCtrl;
+  const timeoutId = setTimeout(() => { try { abortCtrl.abort(); } catch { } }, 15000);
+  let objUrl = '';
+  try {
+    const res = await fetch(`/api/audio/tts-clip/${encodeURIComponent(nextId)}`, {
+      cache: 'no-store',
+      signal: abortCtrl.signal
+    });
+    if (epoch !== _ttsPlaybackEpoch || !state.webLocalTtsMirror)
+      return;
+    if (res.status === 401) {
+      stopAndClearWebTtsQueue();
+      location.replace('/login');
+      return;
+    }
+    if (!res.ok)
+      return;
+
+    const blob = await res.blob();
+    clearTimeout(timeoutId);
+    if (_ttsFetchAbort === abortCtrl) _ttsFetchAbort = null;
+    if (epoch !== _ttsPlaybackEpoch || !state.webLocalTtsMirror)
+      return;
+
+    objUrl = URL.createObjectURL(blob);
+    if (_ttsCurrentObjectUrl) {
+      try { URL.revokeObjectURL(_ttsCurrentObjectUrl); } catch { }
+    }
+    _ttsCurrentObjectUrl = objUrl;
+    syncWebLocalTtsVolume();
+    audioEl.src = objUrl;
+
+    await new Promise(resolve => {
+      let finished = false;
+      let playWatchdog = setTimeout(() => done(), 120000);
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(playWatchdog);
+        if (_ttsCancelPlay === done) _ttsCancelPlay = null;
+        audioEl.onended = null;
+        audioEl.onerror = null;
+        audioEl.onabort = null;
+        audioEl.onloadedmetadata = null;
+        if (audioEl.src === objUrl) {
+          const wasUnfinished = !audioEl.ended;
+          if (!audioEl.paused) {
+            try { audioEl.pause(); } catch { }
+          }
+          audioEl.removeAttribute('src');
+          if (wasUnfinished) audioEl.load();
+        }
+        if (_ttsCurrentObjectUrl === objUrl) {
+          try { URL.revokeObjectURL(objUrl); } catch { }
+          _ttsCurrentObjectUrl = '';
+        }
+        resolve();
+      };
+      _ttsCancelPlay = done;
+      audioEl.onended = done;
+      audioEl.onerror = done;
+      audioEl.onabort = done;
+      audioEl.onloadedmetadata = () => {
+        if (finished) return;
+        if (Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
+          clearTimeout(playWatchdog);
+          playWatchdog = setTimeout(() => done(), Math.min(120000, Math.max(5000, Math.ceil((audioEl.duration + 5) * 1000))));
+        }
+      };
+      const p = audioEl.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(err => {
+          if (err && err.name === 'NotAllowedError' && !_ttsAutoplayToastShown) {
+            _ttsAutoplayToastShown = true;
+            showToast('🔊 Tap voice mirror toggle to allow browser audio');
+          }
+          done();
+        });
+      }
+    });
+  } catch {
+    if (objUrl) {
+      try { URL.revokeObjectURL(objUrl); } catch { }
+      if (_ttsCurrentObjectUrl === objUrl) _ttsCurrentObjectUrl = '';
+    }
+  } finally {
+    clearTimeout(timeoutId);
+    if (_ttsFetchAbort === abortCtrl) _ttsFetchAbort = null;
+    if (epoch === _ttsPlaybackEpoch) {
+      state.webLocalTtsPlaying = false;
+      if (state.webLocalTtsMirror && state.webLocalTtsQueue.length > 0)
+        void playNextWebTtsClip();
+    }
+  }
+}
 
 export function toggleWebLocalRadioMirror(enabled) {
   state.webLocalRadioMirror = !!enabled;
@@ -277,8 +472,10 @@ function syncWebLocalRadioMirror(status, stations, userInitiated = false) {
 export function renderWebAudioMixer(mixer, radioStatus, radioStations) {
   const sfxCb = document.getElementById('webLocalSfxToggle');
   const radCb = document.getElementById('webLocalRadioToggle');
+  const ttsCb = document.getElementById('webLocalTtsToggle');
   if (sfxCb) sfxCb.checked = state.webLocalSfxEnabled;
   if (radCb) radCb.checked = state.webLocalRadioMirror;
+  if (ttsCb) ttsCb.checked = state.webLocalTtsMirror;
   if (mixer) {
     const merged = { ...mixer };
     if ((state.webAudioLocalLockUntil.get('radioMuted') || 0) > Date.now() && state.webAudioMixerState.radioMuted !== undefined)
@@ -289,6 +486,7 @@ export function renderWebAudioMixer(mixer, radioStatus, radioStations) {
     mixer = merged;
   }
   syncWebLocalRadioMirror(radioStatus, radioStations);
+  syncWebLocalTtsVolume();
   if (!mixer) return;
   const applyMuteSlider = (sliderId, minusId, plusId, valId, muteBtnId, savedVal, muted) => {
     const s = document.getElementById(sliderId);
@@ -597,6 +795,9 @@ export async function promptWebPwaInstall() {
 export function initWebPwaTools() {
   state.webLocalSfxEnabled = safeStorageGet('hudnopy_web_local_sfx') === '1';
   state.webLocalRadioMirror = safeStorageGet('hudnopy_web_local_radio') === '1';
+  state.webLocalTtsMirror = safeStorageGet('hudnopy_web_local_tts') === '1';
+  const ttsCb = document.getElementById('webLocalTtsToggle');
+  if (ttsCb) ttsCb.checked = state.webLocalTtsMirror;
   state.webHapticsEnabled = safeStorageGet('hudnopy_web_haptics') !== '0';
   state.webWakeLockDesired = safeStorageGet('hudnopy_web_wakelock') === '1';
   const hapWrap = document.getElementById('webHapticsToggleWrap');
@@ -629,6 +830,7 @@ export function initWebPwaTools() {
       clearTimeout(_radioVolumeSyncTimer);
       _radioVolumeSyncTimer = null;
     }
+    stopAndClearWebTtsQueue();
     if (state.webLocalAudioCtx && typeof state.webLocalAudioCtx.close === 'function') {
       try { state.webLocalAudioCtx.close(); } catch { }
       state.webLocalAudioCtx = null;

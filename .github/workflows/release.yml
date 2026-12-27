@@ -4,9 +4,9 @@
 # Author:      AlonsoLP
 # Copyright:   Copyright (c) 2026 AlonsoLP
 # License:     GPL-3.0-only (see LICENSE file in the repository root)
-# Description: Automated Windows x64 Desktop (Inno Setup installer + portable
-#              ZIP) and Linux x64 Headless (tar.gz) build, unified SHA-256
-#              checksums, and GitHub Release workflow.
+# Description: Automated Windows x64 Desktop (Velopack installer + delta .nupkg
+#              + portable ZIP) and Linux x64 Headless (tar.gz) build, unified
+#              SHA-256 checksums, and GitHub Release workflow.
 # -----------------------------------------------------------------------------
 
 name: Build and Release HUDnopy
@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build and publish (e.g. v1.1.0)'
+        description: 'Release tag to build and publish (e.g. v1.2.0)'
         required: true
       allow_overwrite:
         description: 'Allow updating an existing GitHub Release for this tag'
@@ -171,6 +171,18 @@ jobs:
           if (-not ((Test-Path 'publish/win-x64/e_sqlite3.dll') -or (Test-Path 'publish/win-x64/runtimes/win-x64/native/e_sqlite3.dll'))) {
             throw "Missing required native SQLite library: e_sqlite3.dll"
           }
+          foreach ($wReq in @(
+            'publish/win-x64/Whisper.net.dll',
+            'publish/win-x64/runtimes/win-x64/whisper.dll',
+            'publish/win-x64/runtimes/win-x64/ggml-whisper.dll',
+            'publish/win-x64/runtimes/win-x64/ggml-base-whisper.dll',
+            'publish/win-x64/runtimes/win-x64/ggml-cpu-whisper.dll'
+          )) {
+            if (-not (Test-Path $wReq)) { throw "Missing required Whisper.net artifact: $wReq" }
+          }
+          if (Test-Path 'publish/win-x64/runtimes/macos-arm64') {
+            throw "Foreign-RID Whisper runtime was not pruned from win-x64 publish."
+          }
 
       - name: Package portable ZIP
         shell: pwsh
@@ -182,33 +194,64 @@ jobs:
           $zipPath = "dist/HUDnopy-$($env:RELEASE_TAG)-win-x64-portable.zip"
           Compress-Archive -Path "publish/win-x64/*" -DestinationPath $zipPath -Force
 
-      - name: Ensure Inno Setup 6 is available and build installer
+      - name: Package Velopack installer & delta updates (vpk 1.2.161)
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ needs.validate-metadata.outputs.version }}
-          RELEASE_TAG: ${{ needs.validate-metadata.outputs.tag }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $isccCmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
-          $iscc = if ($isccCmd) { $isccCmd.Source } else {
-            @("C:\Program Files (x86)\Inno Setup 6\ISCC.exe", "C:\Program Files\Inno Setup 6\ISCC.exe") |
-              Where-Object { Test-Path $_ } | Select-Object -First 1
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          if (-not (Get-Command vpk -ErrorAction SilentlyContinue)) {
+            dotnet tool install -g vpk --version 1.2.161
+          } else {
+            dotnet tool update -g vpk --version 1.2.161
           }
-          if (-not $iscc) {
-            choco install innosetup --version=6.4.3 -y --no-progress
-            $iscc = @("C:\Program Files (x86)\Inno Setup 6\ISCC.exe", "C:\Program Files\Inno Setup 6\ISCC.exe") |
-              Where-Object { Test-Path $_ } | Select-Object -First 1
+          New-Item -ItemType Directory -Force -Path velopack-out | Out-Null
+
+          # Download previous release feed when available so vpk generates a binary delta package.
+          $PSNativeCommandUseErrorActionPreference = $false
+          vpk download github `
+            --repoUrl "https://github.com/$($env:GITHUB_REPOSITORY)" `
+            --channel win `
+            --outputDir velopack-out `
+            --token "$($env:GITHUB_TOKEN)"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "No previous Velopack release feed found (expected for first Velopack release); building full package only."
           }
-          if (-not $iscc -or -not (Test-Path $iscc)) {
-            throw "Inno Setup 6 (ISCC.exe) could not be located."
+
+          $PSNativeCommandUseErrorActionPreference = $true
+          vpk pack `
+            --packId HUDnopyApp `
+            --packVersion "$($env:RELEASE_VERSION)" `
+            --channel win `
+            --packDir publish/win-x64 `
+            --mainExe HUDnopy.exe `
+            --packTitle HUDnopy `
+            --packAuthors AlonsoLP `
+            --icon HUDnopy.ico `
+            --shortcuts Desktop,StartMenuRoot `
+            --delta BestSize `
+            --outputDir velopack-out
+
+          $requiredVpk = @(
+            'velopack-out/releases.win.json',
+            'velopack-out/HUDnopyApp-win-Setup.exe',
+            "velopack-out/HUDnopyApp-$($env:RELEASE_VERSION)-full.nupkg"
+          )
+          foreach ($f in $requiredVpk) {
+            if (-not (Test-Path $f)) {
+              throw "Missing required Velopack output artifact: $f"
+            }
+            Copy-Item $f "dist\" -Force
           }
-          & $iscc `
-            "/DMyAppVersion=$($env:RELEASE_VERSION)" `
-            "/DMyAppTag=$($env:RELEASE_TAG)" `
-            "/DPublishDir=..\publish\win-x64" `
-            "installer\HUDnopy.iss"
-          Copy-Item "installer\Output\HUDnopy-$($env:RELEASE_TAG)-Setup.exe" "dist\" -Force
+          $deltaPkg = "velopack-out/HUDnopyApp-$($env:RELEASE_VERSION)-delta.nupkg"
+          if (Test-Path $deltaPkg) {
+            Copy-Item $deltaPkg "dist\" -Force
+            Write-Host "Packaged delta update: $deltaPkg"
+          }
 
       - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v7
@@ -285,6 +328,21 @@ jobs:
             echo "Missing required native SQLite library: libe_sqlite3.so" >&2
             exit 1
           fi
+          for wreq in \
+            publish/linux-x64/Whisper.net.dll \
+            publish/linux-x64/runtimes/linux-x64/libwhisper.so \
+            publish/linux-x64/runtimes/linux-x64/libggml-whisper.so \
+            publish/linux-x64/runtimes/linux-x64/libggml-base-whisper.so \
+            publish/linux-x64/runtimes/linux-x64/libggml-cpu-whisper.so; do
+            if [ ! -f "$wreq" ]; then
+              echo "Missing required Whisper.net artifact: $wreq" >&2
+              exit 1
+            fi
+          done
+          if [ -d publish/linux-x64/runtimes/win-x64 ]; then
+            echo "Foreign-RID Whisper runtime was not pruned from linux-x64 publish." >&2
+            exit 1
+          fi
           chmod +x publish/linux-x64/HUDnopy.Headless
           ./publish/linux-x64/HUDnopy.Headless --version
           ./publish/linux-x64/HUDnopy.Headless --help
@@ -331,10 +389,13 @@ jobs:
       - name: Generate unified SHA-256 checksums
         env:
           RELEASE_TAG: ${{ needs.validate-metadata.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.validate-metadata.outputs.version }}
         run: |
           set -euo pipefail
           for req in \
-            "dist/HUDnopy-${RELEASE_TAG}-Setup.exe" \
+            "dist/HUDnopyApp-win-Setup.exe" \
+            "dist/HUDnopyApp-${RELEASE_VERSION}-full.nupkg" \
+            "dist/releases.win.json" \
             "dist/HUDnopy-${RELEASE_TAG}-win-x64-portable.zip" \
             "dist/HUDnopy-${RELEASE_TAG}-linux-x64-headless.tar.gz"; do
             if [ ! -f "$req" ]; then
@@ -384,11 +445,11 @@ jobs:
           - **Embedded SQLite WAL/FTS5 Storage & Opt-In Local MCP Server:**
             - Unified `hudnopy-history.db`, `spansh-cache.db` (GZip L2 cache + FTS5 faction search), and incremental `JournalIndexStore` with non-destructive legacy JSON migration.
             - Opt-in loopback-only MCP JSON-RPC 2.0 server (`POST /mcp`, read-only by default, Streamer Privacy enforced, CSRF/size guards) and WPF Control Deck `Focusable="False"` isolation.
-          - **Deep Security, Reliability & Installer Hardening (83 Automated CI Suites):**
-            - Verified end-to-end across 83 automated regression suites with `-warnaserror` on both Windows x64 and Linux x64 headless builds.
+          - **Deep Security, Reliability & Installer Hardening (85 Automated CI Suites):**
+            - Verified end-to-end across 85 automated regression suites with `-warnaserror` on both Windows x64 and Linux x64 headless builds.
 
           ### Downloads
-          - **Windows Installer (`HUDnopy-__TAG__-Setup.exe`):** Per-user installer (no admin prompt required, Windows 10/11 x64) with Start Menu and optional Desktop shortcuts.
+          - **Windows Installer (`HUDnopyApp-win-Setup.exe`):** Per-user Velopack installer (no admin prompt required, Windows 10/11 x64) with automatic binary delta updates (`releases.win.json` + `.nupkg`), Start Menu, and Desktop shortcuts.
           - **Windows Portable Archive (`HUDnopy-__TAG__-win-x64-portable.zip`):** Self-contained archive; extract anywhere and run `HUDnopy.exe` (no separate .NET runtime required).
           - **Linux x64 Headless Server (`HUDnopy-__TAG__-linux-x64-headless.tar.gz`):** Self-contained headless binary hosting the Web MFD, telemetry engine, SQLite stores, and optional MCP server. Extract and run `./HUDnopy.Headless --help`.
           - **Checksums (`SHA256SUMS.txt`):** SHA-256 verification hashes for all release binaries.
@@ -409,7 +470,4 @@ jobs:
           body_path: release-notes.md
           fail_on_unmatched_files: true
           files: |
-            dist/HUDnopy-${{ needs.validate-metadata.outputs.tag }}-Setup.exe
-            dist/HUDnopy-${{ needs.validate-metadata.outputs.tag }}-win-x64-portable.zip
-            dist/HUDnopy-${{ needs.validate-metadata.outputs.tag }}-linux-x64-headless.tar.gz
-            dist/SHA256SUMS.txt
+            dist/*

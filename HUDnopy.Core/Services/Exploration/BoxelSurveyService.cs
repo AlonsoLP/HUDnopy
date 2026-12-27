@@ -13,7 +13,6 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -123,14 +122,14 @@ public static partial class BoxelSurveyService
                         char.IsAsciiLetter(code3[3]))
                     {
                         char mass = char.ToLowerInvariant(tail[0]);
-                        string prefix = $"{sector} {code3.ToUpperInvariant()} {mass}{soloNum}-";
+                        string prefix = $"{sector} {code3.ToUpperInvariant()} {mass}";
                         info = new BoxelInfo(
                             SectorName: sector,
                             BoxelPrefix: prefix,
                             MassCode: mass,
                             CubeSizeLy: GetCubeSizeLy(mass),
-                            BoxelId: soloNum,
-                            CurrentIndex: 0,
+                            BoxelId: 0,
+                            CurrentIndex: soloNum,
                             ExpectedProfileKey: GetExpectedProfileKey(mass),
                             OriginalSystemName: clean);
                         return true;
@@ -178,17 +177,36 @@ public static partial class BoxelSurveyService
         if (string.IsNullOrWhiteSpace(boxelPrefix))
             return visited;
 
+        static bool MatchesBoxelPrefix(string? candidate, string prefix)
+        {
+            if (string.IsNullOrWhiteSpace(candidate) || !candidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return false;
+            // For hyphenless prefixes (e.g. "Dryau Ausms KG-Y e"), accept only exact trailing digits (not sub-boxels like "e1-0").
+            if (!prefix.EndsWith('-'))
+            {
+                ReadOnlySpan<char> suffix = candidate.AsSpan(prefix.Length).TrimEnd();
+                if (suffix.IsEmpty)
+                    return false;
+                for (int i = 0; i < suffix.Length; i++)
+                {
+                    if (!char.IsAsciiDigit(suffix[i]))
+                        return false;
+                }
+            }
+            return true;
+        }
+
         if (state is not null)
         {
-            if (!string.IsNullOrWhiteSpace(state.CurrentSystem) &&
-                state.CurrentSystem.StartsWith(boxelPrefix, StringComparison.OrdinalIgnoreCase))
-            {
+            if (MatchesBoxelPrefix(state.CurrentSystem, boxelPrefix))
                 visited.Add(state.CurrentSystem);
-            }
-            foreach (var p in state.RecentVisitedSystems)
+            if (state.RecentVisitedSystems is not null)
             {
-                if (p.SystemName.StartsWith(boxelPrefix, StringComparison.OrdinalIgnoreCase))
-                    visited.Add(p.SystemName);
+                foreach (var p in state.RecentVisitedSystems)
+                {
+                    if (p is not null && MatchesBoxelPrefix(p.SystemName, boxelPrefix))
+                        visited.Add(p.SystemName);
+                }
             }
         }
 
@@ -277,6 +295,8 @@ public static partial class BoxelSurveyService
         int count = 12,
         IReadOnlyDictionary<string, bool>? externalKnown = null)
     {
+        if (info is null)
+            return (new List<BoxelCandidateItem>(), null);
         int clamped = Math.Clamp(count, 4, 30);
         int start = Math.Max(0, info.CurrentIndex - 1);
         var list = new List<BoxelCandidateItem>(clamped);
@@ -289,7 +309,7 @@ public static partial class BoxelSurveyService
             int idx = start + offset;
             string name = $"{info.BoxelPrefix}{idx}";
             bool isCur = string.Equals(name, info.OriginalSystemName, StringComparison.OrdinalIgnoreCase) || idx == info.CurrentIndex;
-            bool isVisited = visitedSystems.Contains(name);
+            bool isVisited = visitedSystems is not null && visitedSystems.Contains(name);
             bool? ext = externalKnown is not null && externalKnown.TryGetValue(name, out bool known) ? known : null;
             list.Add(new BoxelCandidateItem(name, idx, isCur, isVisited, ext));
 

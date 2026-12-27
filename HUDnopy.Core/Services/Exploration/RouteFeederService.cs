@@ -26,7 +26,7 @@ namespace HUDnopy.Services;
 /// Manages persistent multi-hop exploration/trade routes (from Spansh, CSV, or pasted text lists),
 /// advancing automatically on FSDJump and emitting clipboard copy & voice announcement events.
 /// </summary>
-public sealed partial class RouteFeederService : IDisposable
+public sealed partial class RouteFeederService : ICommanderScopedService, IDisposable
 {
     public const int MaxRouteWaypoints = 2000;
     private const long MaxPersistedBytes = 8 * 1024 * 1024;
@@ -59,7 +59,7 @@ public sealed partial class RouteFeederService : IDisposable
     private readonly ConfigService _configService;
     private readonly EliteFileWatcherService _fileWatcher;
     private readonly GameEventHub _gameEvents;
-    private readonly string _persistencePath;
+    private string _persistencePath;
     private readonly Lock _sync = new();
     private readonly Lock _ioSync = new();
 
@@ -100,6 +100,63 @@ public sealed partial class RouteFeederService : IDisposable
 
         LoadPersistedState();
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
+    }
+
+    public void SwitchCommanderDirectory(string? commanderDirectory, bool isInitialAdoption = false)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(commanderDirectory))
+            return;
+
+        string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), "route-feeder.json");
+        var pathCmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        lock (_sync)
+        {
+            if (string.Equals(_persistencePath, targetPath, pathCmp))
+                return;
+        }
+
+        var (autoCopy, voiceAnnounce, _) = GetConfigFlags();
+        RouteFeederSnapshot snap;
+        lock (_ioSync)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+            lock (_sync)
+            {
+                if (string.Equals(_persistencePath, targetPath, pathCmp))
+                    return;
+            }
+
+            bool exists = File.Exists(targetPath);
+            RouteFeederPersistenceDto? dto = exists ? ReadPersistedDtoFromPath(targetPath) : null;
+            string? adoptJson = null;
+            lock (_sync)
+            {
+                _persistencePath = targetPath;
+                if (dto is not null)
+                {
+                    ApplyLoadedDtoLocked(dto, autoCopy, voiceAnnounce);
+                }
+                else if (!exists && isInitialAdoption && _items.Count > 0)
+                {
+                    adoptJson = SerializePersistedStateLocked();
+                }
+                else
+                {
+                    _sourceName = "";
+                    _lastCopiedSystem = "";
+                    _items.Clear();
+                    _statusMessage = "No active route loaded.";
+                    _current = BuildSnapshotLocked(autoCopy, voiceAnnounce);
+                }
+                snap = _current;
+            }
+
+            if (adoptJson is not null)
+                SavePersistedStateJsonLocked(targetPath, adoptJson);
+        }
+
+        PublishSnapshot(snap);
     }
 
     /// <summary>
@@ -707,30 +764,9 @@ public sealed partial class RouteFeederService : IDisposable
     private void LoadPersistedState()
     {
         var (autoCopy, voiceAnnounce, _) = GetConfigFlags();
-        RouteFeederPersistenceDto? dto = null;
+        RouteFeederPersistenceDto? dto;
         lock (_ioSync)
-        {
-            if (File.Exists(_persistencePath))
-            {
-                try
-                {
-                    var fi = new FileInfo(_persistencePath);
-                    if (fi.Length > MaxPersistedBytes)
-                    {
-                        AppDiagnosticsLogger.Warn("RouteFeeder", $"Skipping oversized persisted route ({fi.Length} bytes).");
-                    }
-                    else
-                    {
-                        string json = File.ReadAllText(_persistencePath, Encoding.UTF8);
-                        dto = JsonSerializer.Deserialize(json, CoreJsonContext.Default.RouteFeederPersistenceDto);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    AppDiagnosticsLogger.Warn("RouteFeeder", $"Failed to load persisted route: {ex.Message}");
-                }
-            }
-        }
+            dto = ReadPersistedDtoFromPath(_persistencePath);
 
         if (dto is null)
         {
@@ -740,41 +776,71 @@ public sealed partial class RouteFeederService : IDisposable
         }
 
         lock (_sync)
-        {
-            _sourceName = dto.SourceName ?? "";
-            _lastCopiedSystem = dto.LastCopiedSystem ?? "";
-            _items.Clear();
-            if (dto.Items is not null)
-            {
-                foreach (var row in dto.Items)
-                {
-                    if (_items.Count >= MaxRouteWaypoints)
-                        break;
-                    if (row is null || string.IsNullOrWhiteSpace(row.SystemName))
-                        continue;
+            ApplyLoadedDtoLocked(dto, autoCopy, voiceAnnounce);
+    }
 
-                    double? x = row.X is double xv && double.IsFinite(xv) ? xv : null;
-                    double? y = row.Y is double yv && double.IsFinite(yv) ? yv : null;
-                    double? z = row.Z is double zv && double.IsFinite(zv) ? zv : null;
-                    _items.Add(new RouteFeederItem(
-                        row.Index > 0 ? row.Index : _items.Count + 1,
-                        row.SystemName.Trim(),
-                        double.IsFinite(row.DistanceLy) && row.DistanceLy > 0 ? row.DistanceLy : 0,
-                        row.Details ?? "",
-                        row.Completed,
-                        row.TargetBodies ?? "",
-                        row.IsNeutron,
-                        x,
-                        y,
-                        z,
-                        row.StarClass));
-                }
-            }
-            _statusMessage = _items.Count > 0
-                ? $"Restored {_items.Count} waypoint(s) ({_items.Count(static x => !x.Completed)} left)."
-                : "No active route loaded.";
-            _current = BuildSnapshotLocked(autoCopy, voiceAnnounce);
+    private static RouteFeederPersistenceDto? ReadPersistedDtoFromPath(string path)
+    {
+        if (!File.Exists(path))
+            return null;
+        if (JournalEventHelpers.IsReparsePointPath(path))
+        {
+            AppDiagnosticsLogger.Warn("RouteFeeder", $"Refusing to read reparse-point persisted route '{path}'.");
+            return null;
         }
+        try
+        {
+            var fi = new FileInfo(path);
+            if (fi.Length > MaxPersistedBytes)
+            {
+                AppDiagnosticsLogger.Warn("RouteFeeder", $"Skipping oversized persisted route ({fi.Length} bytes).");
+                return null;
+            }
+            string json = File.ReadAllText(path, Encoding.UTF8);
+            return JsonSerializer.Deserialize(json, CoreJsonContext.Default.RouteFeederPersistenceDto);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("RouteFeeder", $"Failed to load persisted route: {ex.Message}");
+            return null;
+        }
+    }
+
+    private void ApplyLoadedDtoLocked(RouteFeederPersistenceDto dto, bool autoCopy, bool voiceAnnounce)
+    {
+        _sourceName = dto.SourceName ?? "";
+        _lastCopiedSystem = dto.LastCopiedSystem ?? "";
+        _items.Clear();
+        if (dto.Items is not null)
+        {
+            foreach (var row in dto.Items)
+            {
+                if (_items.Count >= MaxRouteWaypoints)
+                    break;
+                if (row is null || string.IsNullOrWhiteSpace(row.SystemName))
+                    continue;
+
+                double? x = row.X is double xv && double.IsFinite(xv) ? xv : null;
+                double? y = row.Y is double yv && double.IsFinite(yv) ? yv : null;
+                double? z = row.Z is double zv && double.IsFinite(zv) ? zv : null;
+                _items.Add(new RouteFeederItem(
+                    row.Index > 0 ? row.Index : _items.Count + 1,
+                    row.SystemName.Trim(),
+                    double.IsFinite(row.DistanceLy) && row.DistanceLy > 0 ? row.DistanceLy : 0,
+                    row.Details ?? "",
+                    row.Completed,
+                    row.TargetBodies ?? "",
+                    row.IsNeutron,
+                    x,
+                    y,
+                    z,
+                    row.StarClass));
+            }
+        }
+        _statusMessage = _items.Count > 0
+            ? $"Restored {_items.Count} waypoint(s) ({_items.Count(static x => !x.Completed)} left)."
+            : "No active route loaded.";
+        _current = BuildSnapshotLocked(autoCopy, voiceAnnounce);
     }
 
     private string SerializePersistedStateLocked()
@@ -978,5 +1044,6 @@ public sealed partial class RouteFeederService : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
+        lock (_ioSync) { }
     }
 }

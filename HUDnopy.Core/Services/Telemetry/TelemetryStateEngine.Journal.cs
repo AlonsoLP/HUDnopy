@@ -1218,15 +1218,18 @@ internal sealed partial class TelemetryStateEngine
 
                         _state.ApproachBodyName = approachBody;
                         _state.ApproachBodyGravityG = null;
-                        var matched = _explorationBodies.Values.FirstOrDefault(item =>
-                            string.Equals(item.SystemName, approachSys, StringComparison.OrdinalIgnoreCase) &&
-                            string.Equals(item.BodyName, approachBody, StringComparison.OrdinalIgnoreCase) &&
-                            item.SurfaceGravity.HasValue);
-                        if (matched is null &&
-                            TryFindExplorationBodyByName(approachSys, approachBody, out _, out var normMatched) &&
+                        ExplorationBodyItem? matched = null;
+                        if (TryFindExplorationBodyByName(approachSys, approachBody, out _, out var normMatched) &&
                             normMatched?.SurfaceGravity is not null)
                         {
                             matched = normMatched;
+                        }
+                        if (matched is null)
+                        {
+                            matched = _explorationBodies.Values.FirstOrDefault(item =>
+                                string.Equals(item.SystemName, approachSys, StringComparison.OrdinalIgnoreCase) &&
+                                string.Equals(item.BodyName, approachBody, StringComparison.OrdinalIgnoreCase) &&
+                                item.SurfaceGravity.HasValue);
                         }
                         if (matched?.SurfaceGravity is double gravMs2)
                             _state.ApproachBodyGravityG = Math.Round(gravMs2 / 9.80665, 2);

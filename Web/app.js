@@ -32,6 +32,7 @@ import {
   toggleWebHaptics,
   toggleWebLocalRadioMirror,
   toggleWebLocalSfx,
+  toggleWebLocalTtsMirror,
   toggleWebRadio,
   toggleWebRadioFavorite,
   toggleWebWakeLock,
@@ -461,6 +462,7 @@ const CHANGE_ACTIONS = {
   'set-radio-sleep': el => setWebRadioSleep(el.value),
   'update-radio-options': () => updateWebRadioOptions(),
   'toggle-local-radio-mirror': el => toggleWebLocalRadioMirror(!!el.checked),
+  'toggle-local-tts-mirror': el => toggleWebLocalTtsMirror(!!el.checked),
   'journal-history-change': () => onWebJournalHistoryChange(),
   'select-logbook-entry': () => onWebLogbookEntrySelected(),
   'surface-site-change': el => selectWebSurfaceSite(el.value),
@@ -589,7 +591,6 @@ function bootstrap() {
   initDetailPopupListeners();
   initOperationsListeners();
   refreshWebMaterialCheatsheet();
-  refreshWebNearbyRareGoods();
   initMicrophoneDeviceListener();
   bindDelegatedEvents();
   bindFilterListeners();

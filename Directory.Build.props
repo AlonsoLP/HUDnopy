@@ -6,7 +6,7 @@
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
     <Product>HUDnopy</Product>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Authors>AlonsoLP</Authors>
     <Copyright>Copyright (c) 2026 AlonsoLP</Copyright>
@@ -35,5 +35,15 @@
     <AssemblyMetadata Include="WebsiteUrl" Value="$(PackageProjectUrl)" />
     <AssemblyMetadata Include="RepositoryUrl" Value="$(RepositoryUrl)" />
   </ItemGroup>
+
+  <!-- Whisper.net.Runtime copies all 8 native RIDs into net10.0 outputs; prune foreign-RID Whisper binaries on RID-specific publish (~20 MB saved). -->
+  <Target Name="PruneForeignWhisperRuntimesOnPublish" AfterTargets="ComputeFilesToPublish" Condition="'$(RuntimeIdentifier)' != ''">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+        Condition="$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Replace('\', '/').StartsWith('runtimes/'))
+                   And !$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Replace('\', '/').StartsWith('runtimes/$(RuntimeIdentifier)/'))
+                   And $([System.String]::Copy('%(ResolvedFileToPublish.Filename)').Contains('whisper'))" />
+    </ItemGroup>
+  </Target>
 
 </Project>

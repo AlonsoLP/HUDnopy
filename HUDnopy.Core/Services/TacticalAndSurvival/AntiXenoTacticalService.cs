@@ -140,7 +140,7 @@ public sealed class AntiXenoTacticalService : IDisposable
     /// <summary>
     /// Builds a concise tactical status report suitable for COVAS voice readback without LLM inference.
     /// </summary>
-    public string BuildVoiceSummary()
+    public string BuildVoiceSummary(bool forceHideCredits = false)
     {
         var snap = CurrentSnapshot;
         var alerts = new List<string>();
@@ -165,7 +165,7 @@ public sealed class AntiXenoTacticalService : IDisposable
         StreamerPrivacySettings privacy;
         lock (ConfigService.StateSyncRoot)
             privacy = StreamerPrivacyService.CaptureSettings(_configService.Current);
-        bool hideCredits = StreamerPrivacyService.ShouldRedact(privacy, "tts") && privacy.HideCredits;
+        bool hideCredits = forceHideCredits || (StreamerPrivacyService.ShouldRedact(privacy, "tts") && privacy.HideCredits);
 
         string bondsPart = hideCredits
             ? ""

@@ -9,6 +9,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -17,6 +18,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using HUDnopy.Services;
+using NAudio.Wave;
 
 namespace HUDnopy.Abstractions;
 
@@ -31,6 +33,7 @@ public static class PlatformServices
     private static IInputInjector _inputInjector = new DefaultInputInjector();
     private static ICertificateTrustStore _certificateTrustStore = new DefaultCertificateTrustStore();
     private static IElitePathResolver _elitePathResolver = new DefaultElitePathResolver();
+    private static IAudioOutputBackend _audioOutput = new DefaultAudioOutputBackend();
 
     /// <summary>Gets or sets the active secret encryption adapter.</summary>
     public static ISecretProtector SecretProtector
@@ -58,6 +61,13 @@ public static class PlatformServices
     {
         get => Volatile.Read(ref _elitePathResolver);
         set => Volatile.Write(ref _elitePathResolver, value ?? throw new ArgumentNullException(nameof(value)));
+    }
+
+    /// <summary>Gets or sets the active local audio output and radio stream decoder backend.</summary>
+    public static IAudioOutputBackend AudioOutput
+    {
+        get => Volatile.Read(ref _audioOutput);
+        set => Volatile.Write(ref _audioOutput, value ?? throw new ArgumentNullException(nameof(value)));
     }
 
     private sealed class DefaultSecretProtector : ISecretProtector
@@ -297,6 +307,40 @@ public static class PlatformServices
         {
             string pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
             return Path.Combine(pictures, "Frontier Developments", "Elite Dangerous");
+        }
+    }
+
+    private sealed class DefaultAudioOutputBackend : IAudioOutputBackend
+    {
+        public bool IsSupported => OperatingSystem.IsWindows();
+        public bool IsStreamDecoderSupported => OperatingSystem.IsWindows();
+
+        public IReadOnlyList<AudioDeviceOption> GetOutputDevices(string defaultLabel = "System Default") =>
+            AudioPlaybackHelper.GetWindowsOutputDevices(defaultLabel);
+
+        public IWavePlayer CreateAndInitOutputPlayer(
+            ISampleProvider source,
+            int latencyMs = 80,
+            string? deviceId = null,
+            bool allowDefaultFallback = true) =>
+            AudioPlaybackHelper.CreateWindowsOutputPlayer(source, latencyMs, deviceId, allowDefaultFallback);
+
+        public WaveStream CreateRadioStreamReader(
+            string resolvedStreamUrl,
+            Stream? validatedHttpStream = null,
+            IDisposable? ownedHttpResource = null)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                try { validatedHttpStream?.Dispose(); } catch { }
+                try { ownedHttpResource?.Dispose(); } catch { }
+                return new MediaFoundationReader(resolvedStreamUrl);
+            }
+
+            try { validatedHttpStream?.Dispose(); } catch { }
+            try { ownedHttpResource?.Dispose(); } catch { }
+            throw new PlatformNotSupportedException(
+                "Radio stream decoding requires a platform audio decoder backend (e.g. MediaFoundation on Windows or ffmpeg on Linux).");
         }
     }
 }

@@ -26,6 +26,18 @@ namespace HUDnopy.UI;
 /// </summary>
 public sealed class WpfDiscoveryCardRenderer : IDiscoveryCardRenderer
 {
+    private static readonly SolidColorBrush BannerBgBrush = CreateFrozenBrush(Color.FromArgb(212, 8, 12, 18));
+    private static readonly SolidColorBrush BannerTextBrush = CreateFrozenBrush(Color.FromRgb(236, 241, 248));
+    private static readonly Typeface TitleTypeface = new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
+    private static readonly Typeface SubtitleTypeface = new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+
+    private static SolidColorBrush CreateFrozenBrush(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
+
     /// <inheritdoc/>
     public bool RenderDiscoveryCard(
         string sourceImagePath,
@@ -73,6 +85,23 @@ public sealed class WpfDiscoveryCardRenderer : IDiscoveryCardRenderer
                 errorMessage = "Source screenshot file not found.";
                 return false;
             }
+            if (string.IsNullOrWhiteSpace(outputPngPath))
+            {
+                errorMessage = "Output discovery card path is empty.";
+                return false;
+            }
+            if (JournalEventHelpers.IsReparsePointPath(sourceImagePath))
+            {
+                errorMessage = "Source screenshot path cannot be a symbolic link or reparse point.";
+                return false;
+            }
+            string? outputDirCheck = Path.GetDirectoryName(outputPngPath);
+            if (JournalEventHelpers.IsReparsePointPath(outputPngPath) ||
+                (!string.IsNullOrEmpty(outputDirCheck) && JournalEventHelpers.IsReparsePointPath(outputDirCheck)))
+            {
+                errorMessage = "Output discovery card path cannot traverse a symbolic link or reparse point.";
+                return false;
+            }
 
             BitmapSource src;
             using (var fs = new FileStream(sourceImagePath, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -100,25 +129,18 @@ public sealed class WpfDiscoveryCardRenderer : IDiscoveryCardRenderer
             double footerHeight = Math.Max(78.0, Math.Round(height * 0.14));
 
             Color accent = ParseAccentColor(overlay.AccentHex);
-            var accentBrush = new SolidColorBrush(accent);
-            accentBrush.Freeze();
-            var bgBrush = new SolidColorBrush(Color.FromArgb(212, 8, 12, 18));
-            bgBrush.Freeze();
-            var textBrush = new SolidColorBrush(Color.FromRgb(236, 241, 248));
-            textBrush.Freeze();
+            var accentBrush = CreateFrozenBrush(accent);
 
             var dv = new DrawingVisual();
             using (var dc = dv.RenderOpen())
             {
                 dc.DrawImage(src, new Rect(0, 0, width, height));
                 double bannerY = height - footerHeight;
-                dc.DrawRectangle(bgBrush, null, new Rect(0, bannerY, width, footerHeight));
+                dc.DrawRectangle(BannerBgBrush, null, new Rect(0, bannerY, width, footerHeight));
                 dc.DrawRectangle(accentBrush, null, new Rect(0, bannerY, width, 3.5));
 
                 double titleSize = Math.Max(15.0, Math.Round(footerHeight * 0.25));
                 double subSize = Math.Max(11.5, Math.Round(footerHeight * 0.175));
-                var tfBold = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
-                var tfNorm = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
 
                 string headline = string.IsNullOrWhiteSpace(overlay.BodyName)
                     ? overlay.SystemName
@@ -127,7 +149,7 @@ public sealed class WpfDiscoveryCardRenderer : IDiscoveryCardRenderer
                     headline,
                     CultureInfo.InvariantCulture,
                     FlowDirection.LeftToRight,
-                    tfBold,
+                    TitleTypeface,
                     titleSize,
                     accentBrush,
                     1.0);
@@ -150,9 +172,9 @@ public sealed class WpfDiscoveryCardRenderer : IDiscoveryCardRenderer
                     metaLine,
                     CultureInfo.InvariantCulture,
                     FlowDirection.LeftToRight,
-                    tfNorm,
+                    SubtitleTypeface,
                     subSize,
-                    textBrush,
+                    BannerTextBrush,
                     1.0);
                 subFt.MaxTextWidth = Math.Max(100.0, width - 48.0);
                 subFt.MaxLineCount = 2;

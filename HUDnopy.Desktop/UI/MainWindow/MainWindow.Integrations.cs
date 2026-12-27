@@ -551,7 +551,9 @@ public partial class MainWindow
         if (_settingsView is not { } sv) return;
         if (_suppressEvents)
             return;
-        _configService.Current.EnableEddnUpload = sv.ChkEnableEddnUpload.IsChecked == true;
+        bool eddnEnabled = sv.ChkEnableEddnUpload.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableEddnUpload = eddnEnabled;
         TrySaveConfig("EDDN Toggle");
         UpdateCommunitySyncVisibility();
         RefreshCommunitySyncStatus();
@@ -562,7 +564,9 @@ public partial class MainWindow
         if (_settingsView is not { } sv) return;
         if (_suppressEvents)
             return;
-        _configService.Current.EnableEdsmSync = sv.ChkEnableEdsmSync.IsChecked == true;
+        bool edsmEnabled = sv.ChkEnableEdsmSync.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableEdsmSync = edsmEnabled;
         TrySaveConfig("EDSM Toggle");
         UpdateCommunitySyncVisibility();
         RefreshCommunitySyncStatus();
@@ -715,7 +719,9 @@ public partial class MainWindow
     private void SaveFrontierCapiConfig()
     {
         if (_settingsView is not { } sv) return;
-        _configService.Current.EnableFrontierCapi = sv.ChkEnableFrontierCapi.IsChecked == true;
+        bool capiEnabled = sv.ChkEnableFrontierCapi.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableFrontierCapi = capiEnabled;
         TrySaveConfig("Frontier cAPI Config");
     }
 
@@ -1093,7 +1099,9 @@ public partial class MainWindow
     {
         if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
-        _configService.Current.EdsmAnnounceFirstDiscovery = sv.ChkEdsmAnnounceFirstDiscovery.IsChecked == true;
+        bool announceFirst = sv.ChkEdsmAnnounceFirstDiscovery.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EdsmAnnounceFirstDiscovery = announceFirst;
         TrySaveConfig("EDSM First Discovery");
     }
 
@@ -1249,10 +1257,12 @@ public partial class MainWindow
     {
         if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
-        _configService.Current.EnableEliteBgsWatchlist = sv.ChkEnableEliteBgsWatchlist.IsChecked == true;
+        bool bgsEnabled = sv.ChkEnableEliteBgsWatchlist.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableEliteBgsWatchlist = bgsEnabled;
         TrySaveConfig("EliteBGS Toggle");
         UpdateV3IntegrationsVisibility();
-        if (_configService.Current.EnableEliteBgsWatchlist)
+        if (bgsEnabled)
         {
             ObserveBackgroundTask("EliteBGS Refresh", _eliteBgsWatchlist.RefreshAsync());
             ObserveBackgroundTask("Galaxy Status Refresh", _galaxyStatus.RefreshAsync());
@@ -1501,7 +1511,9 @@ public partial class MainWindow
     {
         if (_suppressEvents || _settingsView is not { } sv)
             return;
-        _configService.Current.EnableSpanshFactionsDump = sv.ChkEnableSpanshFactionsDump.IsChecked == true;
+        bool spanshFactions = sv.ChkEnableSpanshFactionsDump.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableSpanshFactionsDump = spanshFactions;
         TrySaveConfig("Spansh Factions Dump Toggle");
         UpdateV3IntegrationsVisibility();
     }
@@ -1510,7 +1522,9 @@ public partial class MainWindow
     {
         if (_suppressEvents || _settingsView is not { } sv)
             return;
-        _configService.Current.SpanshFactionsAutoUpdate = sv.ChkSpanshFactionsAutoUpdate.IsChecked == true;
+        bool spanshAutoUpdate = sv.ChkSpanshFactionsAutoUpdate.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.SpanshFactionsAutoUpdate = spanshAutoUpdate;
         TrySaveConfig("Spansh Factions Auto-Update Toggle");
     }
 
@@ -1631,7 +1645,11 @@ public partial class MainWindow
         if (ViewNavigation.GalpediaCard is not null)
             ViewNavigation.GalpediaCard.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
         if (enabled && _fileWatcher.State.Docked && !string.IsNullOrWhiteSpace(_fileWatcher.State.StationName))
-            _galpedia.RequestAutoLookup(_fileWatcher.State.StationName, _uiLanguage);
+        {
+            var (_, hideLocGal, hideCarrierGal, _, _, _) = GetDesktopPrivacyFlags();
+            if (!hideLocGal && !(hideCarrierGal && GalpediaService.IsFleetCarrierName(_fileWatcher.State.StationName)))
+                _galpedia.RequestAutoLookup(_fileWatcher.State.StationName, _uiLanguage);
+        }
         RefreshGalpediaUi();
         RefreshIntegrationHeaderBadges();
         RefreshServiceHealthUi();
@@ -1824,7 +1842,8 @@ public partial class MainWindow
         if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
         bool enabled = sv.ChkEnableDiscord.IsChecked == true;
-        _configService.Current.EnableDiscord = enabled;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableDiscord = enabled;
         TrySaveConfig("Discord Toggle");
         UpdateV3IntegrationsVisibility();
         long seq = Interlocked.Increment(ref _discordToggleSeq);
@@ -2371,7 +2390,9 @@ public partial class MainWindow
     internal void ObsOverlayOption_Changed(object sender, RoutedEventArgs e)
     {
         if (_settingsView is not { } sv || _suppressEvents || _configService is null) return;
-        _configService.Current.EnableObsOverlay = sv.ChkEnableObsOverlay?.IsChecked == true;
+        bool obsEnabled = sv.ChkEnableObsOverlay?.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableObsOverlay = obsEnabled;
         TrySaveConfig("OBS Overlay Options");
         RefreshObsOverlayUrlUi();
     }
@@ -2478,7 +2499,8 @@ public partial class MainWindow
     {
         if (_settingsView is not { } sv || _suppressEvents || _configService is null) return;
         bool enabled = sv.ChkEnableMobilePush?.IsChecked == true;
-        _configService.Current.EnableMobilePush = enabled;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableMobilePush = enabled;
         if (sv.MobilePushOptionsPanel is not null)
             sv.MobilePushOptionsPanel.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
         TrySaveConfig("Toggle Mobile Push");
@@ -2581,7 +2603,8 @@ public partial class MainWindow
     {
         if (_settingsView is not { } sv || _suppressEvents || _configService is null) return;
         bool enabled = sv.ChkEnableRavenColonial.IsChecked == true;
-        _configService.Current.EnableRavenColonial = enabled;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableRavenColonial = enabled;
         sv.RavenColonialOptionsPanel.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
         TrySaveConfig("Enable Raven Colonial");
         RefreshIntegrationHeaderBadges();
@@ -2590,7 +2613,9 @@ public partial class MainWindow
     internal void ChkRavenAutoContribute_Click(object sender, RoutedEventArgs e)
     {
         if (_settingsView is not { } sv || _suppressEvents || _configService is null) return;
-        _configService.Current.RavenColonialAutoContribute = sv.ChkRavenAutoContribute.IsChecked == true;
+        bool autoContrib = sv.ChkRavenAutoContribute.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.RavenColonialAutoContribute = autoContrib;
         TrySaveConfig("Raven Auto Contribute");
     }
 

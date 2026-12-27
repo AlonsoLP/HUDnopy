@@ -38,7 +38,7 @@ internal sealed class AiConfigProposalManager
     private readonly Action _clearWakeWordFollowUpWindow;
     private readonly Action<string>? _onProposalSpokenReply;
 
-    private readonly object _proposalLock = new();
+    private readonly Lock _proposalLock = new();
     private readonly List<(AiConfigProposal Proposal, long CreatedTickMs)> _pendingConfigProposals = new();
 
     public event Action<AiConfigProposal>? ConfigProposalSuggested;
@@ -231,12 +231,12 @@ internal sealed class AiConfigProposalManager
         if (action == AiCopilotService.ProposalVoiceAction.None)
             return (false, "");
 
-        string code = (cfg.InterfaceLanguage ?? "en-GB").ToLowerInvariant();
-        bool isEs = code.StartsWith("es");
-        bool isFr = code.StartsWith("fr");
-        bool isDe = code.StartsWith("de");
-        bool isRu = code.StartsWith("ru");
-        bool isPt = code.StartsWith("pt");
+        string langCode = ResolveShortLang(cfg.InterfaceLanguage);
+        bool isEs = langCode == "es";
+        bool isFr = langCode == "fr";
+        bool isDe = langCode == "de";
+        bool isRu = langCode == "ru";
+        bool isPt = langCode == "pt";
 
         string reply;
         switch (action)
@@ -459,14 +459,29 @@ internal sealed class AiConfigProposalManager
         return false;
     }
 
+    private static string ResolveShortLang(string? language)
+    {
+        if (string.IsNullOrWhiteSpace(language) || language.Length < 2)
+            return "en";
+        return language[..2].ToLowerInvariant() switch
+        {
+            "es" => "es",
+            "fr" => "fr",
+            "de" => "de",
+            "ru" => "ru",
+            "pt" => "pt",
+            _ => "en"
+        };
+    }
+
     internal static string FormatLocalizedProposalQuestion(string? lang, string kind, string arg)
     {
-        string code = (lang ?? "en-GB").ToLowerInvariant();
-        bool isEs = code.StartsWith("es");
-        bool isFr = code.StartsWith("fr");
-        bool isDe = code.StartsWith("de");
-        bool isRu = code.StartsWith("ru");
-        bool isPt = code.StartsWith("pt");
+        string langCode = ResolveShortLang(lang);
+        bool isEs = langCode == "es";
+        bool isFr = langCode == "fr";
+        bool isDe = langCode == "de";
+        bool isRu = langCode == "ru";
+        bool isPt = langCode == "pt";
 
         return kind switch
         {
@@ -607,7 +622,9 @@ internal sealed class AiConfigProposalManager
                 return false;
 
             case "whispermodelid":
-                if (val.Equals("tiny", StringComparison.OrdinalIgnoreCase) || val.Equals("base", StringComparison.OrdinalIgnoreCase))
+                if (val.Equals("tiny", StringComparison.OrdinalIgnoreCase) ||
+                    val.Equals("base", StringComparison.OrdinalIgnoreCase) ||
+                    val.Equals("small", StringComparison.OrdinalIgnoreCase))
                 {
                     normalizedValue = val.ToLowerInvariant();
                     return true;
@@ -625,14 +642,14 @@ internal sealed class AiConfigProposalManager
 
             case "addbgsfaction":
             case "removebgsfaction":
+                val = val.Trim('"', '\'', '«', '»', ' ');
+                if (!IsValidFactionProposalValue(val))
+                    return false;
+                normalizedValue = val;
+                return true;
             case "aiwakeword":
                 val = val.Trim('"', '\'', '«', '»', ' ');
-                if (string.IsNullOrWhiteSpace(val) || val.Contains('<') || val.Contains('>') || val == "?" ||
-                    val.IndexOfAny([',', '\r', '\n']) >= 0 ||
-                    val.Equals("null", StringComparison.OrdinalIgnoreCase) || val.Equals("none", StringComparison.OrdinalIgnoreCase) ||
-                    val.Equals("ninguno", StringComparison.OrdinalIgnoreCase) || val.Equals("valor", StringComparison.OrdinalIgnoreCase))
-                    return false;
-                if (key.Trim().Equals("aiwakeword", StringComparison.OrdinalIgnoreCase) && val.Length is < 2 or > 24)
+                if (!IsValidWakeWordProposalValue(val))
                     return false;
                 normalizedValue = val;
                 return true;
@@ -640,6 +657,45 @@ internal sealed class AiConfigProposalManager
             default:
                 return false;
         }
+    }
+
+    private const int MaxBgsFactionNameLength = 80;
+    private const int MaxBgsWatchedFactions = 25;
+
+    private static bool ContainsDisallowedProposalChars(string value)
+    {
+        foreach (char c in value)
+        {
+            if (char.IsControl(c) || c is ',' or '<' or '>' or '[' or ']')
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsValidFactionProposalValue(string? val)
+    {
+        if (string.IsNullOrWhiteSpace(val) || val.Length > MaxBgsFactionNameLength || val == "?")
+            return false;
+        if (ContainsDisallowedProposalChars(val))
+            return false;
+        return !val.Equals("null", StringComparison.OrdinalIgnoreCase) &&
+               !val.Equals("none", StringComparison.OrdinalIgnoreCase) &&
+               !val.Equals("ninguno", StringComparison.OrdinalIgnoreCase) &&
+               !val.Equals("valor", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsValidWakeWordProposalValue(string? val)
+    {
+        if (string.IsNullOrWhiteSpace(val) || val.Length is < 2 or > 24 || val == "?")
+            return false;
+        if (ContainsDisallowedProposalChars(val))
+            return false;
+        if (val.Equals("null", StringComparison.OrdinalIgnoreCase) ||
+            val.Equals("none", StringComparison.OrdinalIgnoreCase) ||
+            val.Equals("ninguno", StringComparison.OrdinalIgnoreCase) ||
+            val.Equals("valor", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return AiTextUtilities.NormalizeVoiceMatchText(val, null).Length >= 2;
     }
 
     internal void EnqueueConfigProposal(string key, string value, string questionSummary)
@@ -878,13 +934,16 @@ internal sealed class AiConfigProposalManager
                 sideEffects.Add("bgs");
                 return true;
             case "addbgsfaction":
-                if (string.IsNullOrWhiteSpace(val) || val.IndexOfAny([',', '\r', '\n']) >= 0) { errorMsg = "Invalid faction name."; return false; }
+                if (!IsValidFactionProposalValue(val)) { errorMsg = "Invalid faction name."; return false; }
                 {
                     var list = (cfg.EliteBgsWatchedFactions ?? "")
                         .Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                         .ToList();
                     if (!list.Contains(val, StringComparer.OrdinalIgnoreCase))
+                    {
+                        if (list.Count >= MaxBgsWatchedFactions) { errorMsg = $"BGS watchlist limit ({MaxBgsWatchedFactions}) reached."; return false; }
                         list.Add(val);
+                    }
                     SetString(cfg.EliteBgsWatchedFactions, v => cfg.EliteBgsWatchedFactions = v ?? "", string.Join(", ", list));
                     SetBool(cfg.EnableEliteBgsWatchlist, v => cfg.EnableEliteBgsWatchlist = v, true);
                     sideEffects.Add("bgs");
@@ -923,7 +982,7 @@ internal sealed class AiConfigProposalManager
                 return true;
             case "airequirewakeword": if (!TryRequireBool(val, out bool bReqWake, out errorMsg)) return false; SetBool(cfg.AiRequireWakeWord, v => cfg.AiRequireWakeWord = v, bReqWake); return true;
             case "aiwakeword":
-                if (val.Length is < 2 or > 24) { errorMsg = "Wake word must be 2-24 chars."; return false; }
+                if (!IsValidWakeWordProposalValue(val)) { errorMsg = "Wake word must contain at least 2 alphanumeric chars (2-24 total)."; return false; }
                 SetString(cfg.AiWakeWord, v => cfg.AiWakeWord = v ?? "COVAS", val);
                 return true;
             case "aiwakewordfollowupenabled":
@@ -947,7 +1006,9 @@ internal sealed class AiConfigProposalManager
                     return true;
                 }
             case "whispermodelid":
-                if (!val.Equals("tiny", StringComparison.OrdinalIgnoreCase) && !val.Equals("base", StringComparison.OrdinalIgnoreCase))
+                if (!val.Equals("tiny", StringComparison.OrdinalIgnoreCase) &&
+                    !val.Equals("base", StringComparison.OrdinalIgnoreCase) &&
+                    !val.Equals("small", StringComparison.OrdinalIgnoreCase))
                 {
                     errorMsg = "Unsupported Whisper model.";
                     return false;
@@ -1162,26 +1223,29 @@ internal sealed class AiConfigProposalManager
     /// <summary>
     /// Builds a sanitized, secret-free audit of the current HUDnopy configuration so COVAS can diagnose, evaluate, and propose safe changes.
     /// </summary>
-    internal string QueryAppConfigAudit()
+    internal string QueryAppConfigAudit(bool hideLocation = false)
     {
         lock (ConfigService.StateSyncRoot)
         {
             var cfg = _configService.Current;
             string rawWatched = cfg.EliteBgsWatchedFactions ?? "";
-            string watched = string.IsNullOrWhiteSpace(rawWatched) ? "(ninguna)" : rawWatched.Trim();
+            string watched = hideLocation
+                ? StreamerPrivacyService.RedactedTag
+                : (string.IsNullOrWhiteSpace(rawWatched) ? "(ninguna)" : AiTextUtilities.StripInternalTags(rawWatched.Trim()));
+            string safeWakeWord = AiTextUtilities.StripInternalTags(cfg.AiWakeWord ?? "");
             return
                 $"Configuración actual de HUDnopy (sin claves secretas): " +
                 $"Idioma={cfg.InterfaceLanguage}, Escala={cfg.DesktopFontScalePercent}%, " +
                 $"IA={cfg.AiActiveProvider} (APIKey={(string.IsNullOrWhiteSpace(cfg.AiGeminiApiKey) && string.IsNullOrWhiteSpace(cfg.AiOpenAiApiKey) ? "no" : "sí")}), " +
                 $"STT={cfg.AiSttEngine} (WhisperModel={cfg.WhisperModelId}), " +
-                $"PalabraClave={(cfg.AiRequireWakeWord ? $"ON:'{cfg.AiWakeWord}'" : "OFF")}, " +
+                $"PalabraClave={(cfg.AiRequireWakeWord ? $"ON:'{safeWakeWord}'" : "OFF")}, " +
                 $"VentanaSeguimiento={(cfg.AiWakeWordFollowUpEnabled ? $"ON:{cfg.AiWakeWordFollowUpSeconds}s" : "OFF")}, " +
                 $"PTTAutoStop={(cfg.AiPttAutoStopOnSilence ? "ON" : "OFF")}, " +
                 $"AutoDesactivarSinMicro={(cfg.AiAutoDisableWhenNoMic ? "ON" : "OFF")}, " +
                 $"Audio=[Maestro={cfg.AudioMasterVolumePercent}%{(cfg.AudioMasterMuted ? "(MUTE)" : "")}, VozCOVAS={cfg.AudioVoiceVolumePercent}%{(cfg.AudioVoiceMuted ? "(MUTE)" : "")}, Alertas={cfg.AlertSoundVolumePercent}%{(cfg.AudioAlertsMuted ? "(MUTE)" : "")}, Radio={cfg.RadioVolumePercent}%{(cfg.AudioRadioMuted ? "(MUTE)" : "")}], " +
                 $"Voz={cfg.SpeechEngine} (Hablar={(cfg.AiSpeakReplies ? "ON" : "OFF")}, Velocidad={cfg.SpeechRate}, DSP={cfg.AudioVoiceDspMode}, RogerBeep={(cfg.AudioRogerBeepEnabled ? "ON" : "OFF")}), " +
                 $"UmbralesAlertas=[CombustibleBajo={cfg.FuelLowThresholdPercent}%, CombustibleCritico={cfg.FuelCriticalThresholdPercent}%, CascoCritico={cfg.HullCriticalThresholdPercent}%, GravedadAlta={cfg.HighGravityThresholdG:0.#}G], " +
-                $"Integraciones=[EDSM={cfg.EnableEdsmSync}, Spansh={cfg.EnableSpanshSystemData}, SpanshFactionsDump={cfg.EnableSpanshFactionsDump}, EliteBGS={cfg.EnableEliteBgsWatchlist} (FaccionesConfiguradas: {watched}), Ardent={cfg.EnableArdentMarketApi}, Galpedia={cfg.EnableGalpedia}, DSSA={cfg.EnableEdastroDssa}, Inara={cfg.EnableInaraSync}, EDDN={cfg.EnableEddnUpload}, cAPI={cfg.EnableFrontierCapi}, Discord={cfg.EnableDiscord}].";
+                $"Integraciones=[EDSM={cfg.EnableEdsmSync}, Spansh={cfg.EnableSpanshSystemData}, SpanshFactionsDump={cfg.EnableSpanshFactionsDump}, EliteBGS={cfg.EnableEliteBgsWatchlist} (FaccionesConfiguradas: {watched}), Ardent={cfg.EnableArdentMarketApi}, Galpedia={cfg.EnableGalpedia}, DSSA={cfg.EnableEdastroDssa}, Canonn={cfg.EnableCanonnUpload}, Inara={cfg.EnableInaraSync}, EDDN={cfg.EnableEddnUpload}, cAPI={cfg.EnableFrontierCapi}, Discord={cfg.EnableDiscord}].";
         }
     }
 }

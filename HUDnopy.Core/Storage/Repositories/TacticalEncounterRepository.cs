@@ -122,21 +122,6 @@ public sealed class TacticalEncounterRepository
         });
     }
 
-    /// <summary>Inserts or updates a single encounter record.</summary>
-    public void Upsert(TacticalEncounterRecord record)
-    {
-        ArgumentNullException.ThrowIfNull(record);
-        if (string.IsNullOrWhiteSpace(record.PilotName))
-            return;
-
-        _db.Database.WithWrite((conn, tx) =>
-        {
-            using var cmd = CreateUpsertCommand(conn, tx);
-            BindRecord(cmd, record);
-            cmd.ExecuteNonQuery();
-        });
-    }
-
     private static SqliteCommand CreateUpsertCommand(SqliteConnection conn, SqliteTransaction tx)
     {
         var cmd = conn.CreateCommand();

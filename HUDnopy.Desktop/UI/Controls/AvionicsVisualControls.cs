@@ -39,6 +39,36 @@ internal static class AvionicsBrushHelper
     public static readonly DoubleCollection Dash22 = CreateFrozenDash(2, 2);
     public static readonly DoubleCollection Dash33 = CreateFrozenDash(3, 3);
 
+    private static readonly DependencyProperty ThemeChangedCallbackProperty = DependencyProperty.RegisterAttached(
+        "ThemeChangedCallback", typeof(Action), typeof(AvionicsBrushHelper), new PropertyMetadata(null));
+
+    private static readonly (DependencyProperty Property, string ResourceKey)[] ThemeBrushHooks =
+    [
+        (CreateThemeHook("HudAccentBrushHook"), "HudAccentBrush"),
+        (CreateThemeHook("HudSecondaryBrushHook"), "HudSecondaryBrush"),
+        (CreateThemeHook("HudOkBrushHook"), "HudOkBrush"),
+        (CreateThemeHook("HudDangerBrushHook"), "HudDangerBrush"),
+        (CreateThemeHook("HudMutedBrushHook"), "HudMutedBrush"),
+        (CreateThemeHook("HudTextBrushHook"), "HudTextBrush"),
+        (CreateThemeHook("HudBgBrushHook"), "HudBgBrush")
+    ];
+
+    private static DependencyProperty CreateThemeHook(string name) =>
+        DependencyProperty.RegisterAttached(name, typeof(Brush), typeof(AvionicsBrushHelper), new PropertyMetadata(null, OnThemeBrushHookChanged));
+
+    private static void OnThemeBrushHookChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d.GetValue(ThemeChangedCallbackProperty) is Action callback)
+            callback();
+    }
+
+    public static void RegisterThemeHooks(FrameworkElement element, Action onThemeChanged)
+    {
+        element.SetValue(ThemeChangedCallbackProperty, onThemeChanged);
+        foreach (var (property, resourceKey) in ThemeBrushHooks)
+            element.SetResourceReference(property, resourceKey);
+    }
+
     public static DoubleCollection CreateFrozenDash(params double[] values)
     {
         var d = new DoubleCollection(values);
@@ -119,6 +149,15 @@ public sealed class ShipVitalsGaugeControl : Canvas
     private static readonly Geometry FuelDropletGeometry = AvionicsBrushHelper.FreezeGeometry("M 166,37 C 166,37 179,52 179,60 A 13,13 0 1 1 153,60 C 153,52 166,37 166,37 Z");
     private static readonly Geometry CargoCanisterGeometry = AvionicsBrushHelper.FreezeGeometry("M 262,40 L 276,48 L 276,64 L 262,72 L 248,64 L 248,48 Z M 248,48 L 262,56 L 276,48 M 262,56 L 262,72");
     private string _lastSig = "";
+    private bool _hasState;
+    private double _lastHullPct;
+    private bool _lastShieldsUp;
+    private double _lastFuelPct;
+    private double _lastCargoPct;
+    private string _lastModeTag = "";
+    private string _lastFuelLabel = "";
+    private string _lastCargoLabel = "";
+    private IReadOnlyDictionary<string, string>? _lastLabels;
 
     private static DropShadowEffect CreateTextContrastHalo()
     {
@@ -138,6 +177,11 @@ public sealed class ShipVitalsGaugeControl : Canvas
         Width = 320;
         Height = 116;
         ClipToBounds = false;
+        AvionicsBrushHelper.RegisterThemeHooks(this, () =>
+        {
+            if (_hasState)
+                Update(_lastHullPct, _lastShieldsUp, _lastFuelPct, _lastCargoPct, _lastModeTag, _lastFuelLabel, _lastCargoLabel, _lastLabels);
+        });
     }
 
     public void Update(
@@ -153,6 +197,15 @@ public sealed class ShipVitalsGaugeControl : Canvas
         hullPct = double.IsFinite(hullPct) ? Math.Clamp(hullPct, 0.0, 100.0) : 0.0;
         fuelPct = double.IsFinite(fuelPct) ? Math.Clamp(fuelPct, 0.0, 100.0) : 0.0;
         cargoPct = double.IsFinite(cargoPct) ? Math.Clamp(cargoPct, 0.0, 100.0) : 0.0;
+        _hasState = true;
+        _lastHullPct = hullPct;
+        _lastShieldsUp = shieldsUp;
+        _lastFuelPct = fuelPct;
+        _lastCargoPct = cargoPct;
+        _lastModeTag = modeTag;
+        _lastFuelLabel = fuelLabel;
+        _lastCargoLabel = cargoLabel;
+        _lastLabels = labels;
 
         Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
         Color secondary = AvionicsBrushHelper.ResolveColor(this, "HudSecondaryBrush", Color.FromRgb(0, 212, 255));
@@ -277,21 +330,6 @@ public sealed class HeaderMiniGaugeControl : Canvas
         typeof(HeaderMiniGaugeControl),
         new PropertyMetadata(null, OnModuleChanged));
 
-    private static readonly DependencyProperty AccentBrushHookProperty = DependencyProperty.Register(
-        "AccentBrushHook", typeof(Brush), typeof(HeaderMiniGaugeControl), new PropertyMetadata(null, OnThemeBrushChanged));
-
-    private static readonly DependencyProperty SecondaryBrushHookProperty = DependencyProperty.Register(
-        "SecondaryBrushHook", typeof(Brush), typeof(HeaderMiniGaugeControl), new PropertyMetadata(null, OnThemeBrushChanged));
-
-    private static readonly DependencyProperty OkBrushHookProperty = DependencyProperty.Register(
-        "OkBrushHook", typeof(Brush), typeof(HeaderMiniGaugeControl), new PropertyMetadata(null, OnThemeBrushChanged));
-
-    private static readonly DependencyProperty DangerBrushHookProperty = DependencyProperty.Register(
-        "DangerBrushHook", typeof(Brush), typeof(HeaderMiniGaugeControl), new PropertyMetadata(null, OnThemeBrushChanged));
-
-    private static readonly DependencyProperty BgBrushHookProperty = DependencyProperty.Register(
-        "BgBrushHook", typeof(Brush), typeof(HeaderMiniGaugeControl), new PropertyMetadata(null, OnThemeBrushChanged));
-
     private static readonly DropShadowEffect MiniTextHalo = CreateMiniTextHalo();
     private static readonly Geometry MiniShipGeo = AvionicsBrushHelper.FreezeGeometry("M 22,13 L 30,27 L 24.5,25.5 L 22,28 L 19.5,25.5 L 14,27 Z");
     private static readonly Geometry MiniSrvGeo = AvionicsBrushHelper.FreezeGeometry("M 15,25 L 18,18 L 26,18 L 29,25 Z M 14,26 L 17,26 L 17,28 L 14,28 Z M 27,26 L 30,26 L 30,28 L 27,28 Z");
@@ -324,18 +362,8 @@ public sealed class HeaderMiniGaugeControl : Canvas
         Width = 44;
         Height = 44;
         ClipToBounds = false;
-        SetResourceReference(AccentBrushHookProperty, "HudAccentBrush");
-        SetResourceReference(SecondaryBrushHookProperty, "HudSecondaryBrush");
-        SetResourceReference(OkBrushHookProperty, "HudOkBrush");
-        SetResourceReference(DangerBrushHookProperty, "HudDangerBrush");
-        SetResourceReference(BgBrushHookProperty, "HudBgBrush");
+        AvionicsBrushHelper.RegisterThemeHooks(this, () => Redraw(force: false));
         Loaded += (_, _) => Redraw(force: true);
-    }
-
-    private static void OnThemeBrushChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
-    {
-        if (d is HeaderMiniGaugeControl gauge)
-            gauge.Redraw(force: false);
     }
 
     private static void OnModuleChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -546,11 +574,18 @@ public sealed class AnnunciatorPanelControl : System.Windows.Controls.Primitives
     private uint _lastFlags = uint.MaxValue;
     private string _lastLangKey = "";
     private bool _initialized;
+    private ShipState? _lastState;
+    private IReadOnlyDictionary<string, string>? _lastLabels;
 
     public AnnunciatorPanelControl()
     {
         Columns = 5;
         HorizontalAlignment = HorizontalAlignment.Stretch;
+        AvionicsBrushHelper.RegisterThemeHooks(this, () =>
+        {
+            if (_lastState is not null)
+                Update(_lastState, _lastLabels, _lastLangKey);
+        });
     }
 
     private Color _lastAccent;
@@ -561,6 +596,8 @@ public sealed class AnnunciatorPanelControl : System.Windows.Controls.Primitives
 
     public void Update(ShipState s, IReadOnlyDictionary<string, string>? labels = null, string langKey = "")
     {
+        _lastState = s;
+        _lastLabels = labels;
         Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
         Color ok = AvionicsBrushHelper.ResolveColor(this, "HudOkBrush", Color.FromRgb(0, 230, 118));
         Color danger = AvionicsBrushHelper.ResolveColor(this, "HudDangerBrush", Color.FromRgb(255, 46, 76));
@@ -632,6 +669,11 @@ public sealed class AnnunciatorPanelControl : System.Windows.Controls.Primitives
 public sealed class SurfaceHsiCompassControl : Canvas
 {
     private string _lastSig = "";
+    private bool _hasState;
+    private double? _lastHeadingDeg;
+    private double? _lastTargetBearingDeg;
+    private string _lastDistanceText = "";
+    private IReadOnlyDictionary<string, string>? _lastLabels;
 
     private static readonly PointCollection FrozenLubberPoints = CreateFrozenLubberPoints();
 
@@ -648,10 +690,20 @@ public sealed class SurfaceHsiCompassControl : Canvas
         Width = 148;
         Height = 148;
         ClipToBounds = true;
+        AvionicsBrushHelper.RegisterThemeHooks(this, () =>
+        {
+            if (_hasState)
+                Update(_lastHeadingDeg, _lastTargetBearingDeg, _lastDistanceText, _lastLabels);
+        });
     }
 
     public void Update(double? headingDeg, double? targetBearingDeg, string distanceText, IReadOnlyDictionary<string, string>? labels = null)
     {
+        _hasState = true;
+        _lastHeadingDeg = headingDeg;
+        _lastTargetBearingDeg = targetBearingDeg;
+        _lastDistanceText = distanceText;
+        _lastLabels = labels;
         double? normHeading = headingDeg is double h && double.IsFinite(h) ? ((h % 360.0) + 360.0) % 360.0 : null;
         double? normBearing = targetBearingDeg is double b && double.IsFinite(b) ? ((b % 360.0) + 360.0) % 360.0 : null;
         int? displayHdg = normHeading is double nh ? ((int)Math.Round(nh)) % 360 : null;
@@ -789,17 +841,27 @@ public sealed class SurfaceHsiCompassControl : Canvas
 public sealed class RouteFlightStripControl : Canvas
 {
     private string _lastSig = "";
+    private IReadOnlyList<RouteWaypoint>? _lastRoute;
+    private IReadOnlyDictionary<string, string>? _lastLabels;
 
     public RouteFlightStripControl()
     {
         Height = 58;
         ClipToBounds = true;
+        AvionicsBrushHelper.RegisterThemeHooks(this, () =>
+        {
+            if (_lastRoute is { Count: > 0 })
+                Update(_lastRoute, _lastLabels);
+        });
     }
 
     public void Update(IReadOnlyList<RouteWaypoint>? route, IReadOnlyDictionary<string, string>? labels = null)
     {
+        _lastRoute = route;
+        _lastLabels = labels;
         if (route is null || route.Count == 0)
         {
+            _lastRoute = null;
             if (_lastSig != "")
             {
                 _lastSig = "";
@@ -957,11 +1019,25 @@ public sealed class RouteFlightStripControl : Canvas
 public sealed class SegmentedBarControl : StackPanel
 {
     private string _lastSig = "";
+    private IReadOnlyList<(string Label, double Value, Color? CustomColor)>? _lastSegments;
+    private double? _lastTotalOverride;
+
+    public SegmentedBarControl()
+    {
+        AvionicsBrushHelper.RegisterThemeHooks(this, () =>
+        {
+            if (_lastSegments is { Count: > 0 })
+                Update(_lastSegments, _lastTotalOverride);
+        });
+    }
 
     public void Update(IReadOnlyList<(string Label, double Value, Color? CustomColor)> segments, double? totalOverride = null)
     {
+        _lastSegments = segments;
+        _lastTotalOverride = totalOverride;
         if (segments is null || segments.Count == 0)
         {
+            _lastSegments = null;
             if (Children.Count > 0)
                 Children.Clear();
             Visibility = Visibility.Collapsed;
@@ -983,6 +1059,7 @@ public sealed class SegmentedBarControl : StackPanel
         double total = totalOverride is double ov && double.IsFinite(ov) && ov > sum ? ov : sum;
         if (validCount == 0 || !double.IsFinite(total) || total <= 0)
         {
+            _lastSegments = null;
             if (Children.Count > 0)
                 Children.Clear();
             Visibility = Visibility.Collapsed;
@@ -1101,21 +1178,6 @@ public sealed class SegmentedBarControl : StackPanel
 /// </summary>
 public sealed class AudioSpectrumVisualizerControl : Border
 {
-    private static readonly DependencyProperty AccentBrushHookProperty = DependencyProperty.Register(
-        "AccentBrushHook", typeof(Brush), typeof(AudioSpectrumVisualizerControl), new PropertyMetadata(null, OnThemeBrushChanged));
-
-    private static readonly DependencyProperty SecondaryBrushHookProperty = DependencyProperty.Register(
-        "SecondaryBrushHook", typeof(Brush), typeof(AudioSpectrumVisualizerControl), new PropertyMetadata(null, OnThemeBrushChanged));
-
-    private static readonly DependencyProperty OkBrushHookProperty = DependencyProperty.Register(
-        "OkBrushHook", typeof(Brush), typeof(AudioSpectrumVisualizerControl), new PropertyMetadata(null, OnThemeBrushChanged));
-
-    private static readonly DependencyProperty DangerBrushHookProperty = DependencyProperty.Register(
-        "DangerBrushHook", typeof(Brush), typeof(AudioSpectrumVisualizerControl), new PropertyMetadata(null, OnThemeBrushChanged));
-
-    private static readonly DependencyProperty BgBrushHookProperty = DependencyProperty.Register(
-        "BgBrushHook", typeof(Brush), typeof(AudioSpectrumVisualizerControl), new PropertyMetadata(null, OnThemeBrushChanged));
-
     private static readonly SolidColorBrush SpectrumDefaultBorderBrush = AvionicsBrushHelper.AlphaBrush(Color.FromRgb(255, 255, 255), 60);
 
     private readonly Canvas _canvas;
@@ -1203,11 +1265,7 @@ public sealed class AudioSpectrumVisualizerControl : Border
 
         _timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(75) };
         _timer.Tick += (_, _) => StepAnimation();
-        SetResourceReference(AccentBrushHookProperty, "HudAccentBrush");
-        SetResourceReference(SecondaryBrushHookProperty, "HudSecondaryBrush");
-        SetResourceReference(OkBrushHookProperty, "HudOkBrush");
-        SetResourceReference(DangerBrushHookProperty, "HudDangerBrush");
-        SetResourceReference(BgBrushHookProperty, "HudBgBrush");
+        AvionicsBrushHelper.RegisterThemeHooks(this, () => ApplyVisualState(force: true));
         Loaded += (_, _) =>
         {
             if (IsVisible && _active && !_timer.IsEnabled)
@@ -1226,12 +1284,6 @@ public sealed class AudioSpectrumVisualizerControl : Border
                 _timer.Stop();
             }
         };
-    }
-
-    private static void OnThemeBrushChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
-    {
-        if (d is AudioSpectrumVisualizerControl vis)
-            vis.ApplyVisualState(force: true);
     }
 
     public void SetState(bool isActive, bool isDucked, string beaconLabel, string subtitle, double volume01 = 0.75)

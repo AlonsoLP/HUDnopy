@@ -34,6 +34,7 @@ public sealed class AfkGuardianService : IDisposable
     private readonly Timer _pulseTimer;
 
     private readonly Dictionary<string, int> _lastAmmoTotals = new(StringComparer.OrdinalIgnoreCase);
+    private string _lastShipKey = "";
     private readonly List<string> _triggeredReasons = new();
 
     private volatile bool _enabled;
@@ -116,6 +117,34 @@ public sealed class AfkGuardianService : IDisposable
         lock (_syncLock)
             current = _enabled;
         return SetEnabled(!current);
+    }
+
+    /// <summary>
+    /// Disarms and resets cached ship baseline when switching active commander profile.
+    /// </summary>
+    public void ResetForCommanderSwitch()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        lock (_syncLock)
+        {
+            _enabled = false;
+            _alarmActive = false;
+            _fuelLowLatched = false;
+            _activeReason = "";
+            _triggeredAtUtc = null;
+            _triggeredReasons.Clear();
+            _lastShipKey = "";
+            _lastShieldsUp = null;
+            _lastLimpetCount = -1;
+            _lastAmmoTotals.Clear();
+            if (!_timerDisposed)
+            {
+                try { _pulseTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch (ObjectDisposedException) { }
+            }
+        }
+        PublishChanged();
     }
 
     public AfkGuardianSnapshot AcknowledgeAlarm()
@@ -291,8 +320,18 @@ public sealed class AfkGuardianService : IDisposable
         }
     }
 
+    private static string ResolveShipKey(ShipState state)
+    {
+        if (state.ShipId > 0)
+            return string.Create(CultureInfo.InvariantCulture, $"id:{state.ShipId}");
+        if (!string.IsNullOrWhiteSpace(state.ShipTypeInternal))
+            return state.ShipTypeInternal.Trim();
+        return state.ShipType?.Trim() ?? "";
+    }
+
     private void CaptureBaselineLocked(ShipState state)
     {
+        _lastShipKey = ResolveShipKey(state);
         _lastShieldsUp = state.HasStatusTelemetry && state.InMainShip ? state.ShieldsUp : null;
         _fuelLowLatched = false;
         _lastLimpetCount = state.HasLimpetController ? state.LimpetCount : -1;
@@ -338,6 +377,19 @@ public sealed class AfkGuardianService : IDisposable
                 _fuelLowLatched = false;
             }
         }
+
+        // Detect ship swap so weapon slots changing from ammo > 0 to 0 across ships never false-alarm.
+        string currentShipKey = ResolveShipKey(state);
+        bool shipSwapped = !string.IsNullOrEmpty(_lastShipKey) &&
+                           !string.IsNullOrEmpty(currentShipKey) &&
+                           !string.Equals(_lastShipKey, currentShipKey, StringComparison.OrdinalIgnoreCase);
+        if (shipSwapped)
+        {
+            CaptureBaselineLocked(state);
+            return reasons;
+        }
+        if (string.IsNullOrEmpty(_lastShipKey) && !string.IsNullOrEmpty(currentShipKey))
+            _lastShipKey = currentShipKey;
 
         // 3. Weapon / turret ammunition exhausted transition (>0 -> 0)
         foreach (var mod in state.ShipModules)

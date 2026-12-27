@@ -8,7 +8,7 @@
 // -----------------------------------------------------------------------------
 
 import { state, hooks } from './state.js';
-import { copyWebQuickText, postWebJson, showToast } from './utils.js';
+import { copyWebQuickText, fetchWithTimeout, postWebJson, showToast } from './utils.js';
 import { triggerWebHaptic } from './audio-radio.js';
 
 export async function refreshWebGalnet() {
@@ -192,6 +192,9 @@ export function refreshWebMicButtonsState() {
       if (micBtn) micBtn.textContent = '🎤';
       setWebAiVisualizerListening(false);
     }
+    if (state.webOfflineRecState || _offlineRecStarting) {
+      cancelWebOfflineCapture();
+    }
     if (micBtn) { micBtn.disabled = true; micBtn.title = noMicTip; }
     if (hfBtn) { hfBtn.disabled = true; hfBtn.title = noMicTip; }
   } else {
@@ -231,6 +234,9 @@ export function initMicrophoneDeviceListener() {
     navigator.mediaDevices.addEventListener('devicechange', () => { checkWebMicrophoneAvailability(); });
   }
   document.addEventListener('visibilitychange', () => {
+    if (document.hidden && (state.webOfflineRecState || _offlineRecStarting)) {
+      cancelWebOfflineCapture();
+    }
     if (document.hidden && state.webAiHandsFreeActive) {
       if (state.webAiHandsFreeRestartTimer) { clearTimeout(state.webAiHandsFreeRestartTimer); state.webAiHandsFreeRestartTimer = null; }
       detachWebAiRecognition();
@@ -249,6 +255,9 @@ export function initMicrophoneDeviceListener() {
       hfBtn.style.color = '';
       hfBtn.title = state.operationsTranslations?.aiHandsFreeBtn || 'Hands-free';
     }
+    if (state.webOfflineRecState || _offlineRecStarting) {
+      cancelWebOfflineCapture();
+    }
     if (state.webAiRecognition) {
       detachWebAiRecognition();
       const micBtn = document.getElementById('btnWebAiMic');
@@ -256,6 +265,206 @@ export function initMicrophoneDeviceListener() {
     }
     setWebAiVisualizerListening(false);
   });
+}
+
+function encodeFloatChunksToWav16k(chunks, sourceSampleRate) {
+  let totalLen = 0;
+  for (let i = 0; i < chunks.length; i++) totalLen += chunks[i].length;
+  if (totalLen === 0) return null;
+  const merged = new Float32Array(totalLen);
+  let offset = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    merged.set(chunks[i], offset);
+    offset += chunks[i].length;
+  }
+  const targetRate = 16000;
+  let mono16k;
+  if (sourceSampleRate === targetRate) {
+    mono16k = merged;
+  } else {
+    const ratio = sourceSampleRate / targetRate;
+    const outLen = Math.max(1, Math.min(targetRate * 15, Math.floor(totalLen / ratio)));
+    mono16k = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const pos = i * ratio;
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const s0 = merged[Math.min(idx, totalLen - 1)];
+      const s1 = merged[Math.min(idx + 1, totalLen - 1)];
+      mono16k[i] = s0 + (s1 - s0) * frac;
+    }
+  }
+  const numSamples = Math.min(targetRate * 15, mono16k.length);
+  const buffer = new ArrayBuffer(44 + numSamples * 2);
+  const view = new DataView(buffer);
+  const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numSamples * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, targetRate, true);
+  view.setUint32(28, targetRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, numSamples * 2, true);
+  let p = 44;
+  for (let i = 0; i < numSamples; i++) {
+    const s = Math.max(-1, Math.min(1, mono16k[i]));
+    view.setInt16(p, s < 0 ? Math.round(s * 32768) : Math.round(s * 32767), true);
+    p += 2;
+  }
+  return new Uint8Array(buffer);
+}
+
+let _offlineRecEpoch = 0;
+let _offlineRecStarting = false;
+
+function cancelWebOfflineCapture() {
+  _offlineRecEpoch++;
+  _offlineRecStarting = false;
+  cleanupWebOfflineCapture(false);
+}
+
+function cleanupWebOfflineCapture(returnWav) {
+  const rec = state.webOfflineRecState;
+  state.webOfflineRecState = null;
+  const btn = document.getElementById('btnWebAiMic');
+  if (btn) btn.textContent = '🎤';
+  if (!state.webAiHandsFreeActive) setWebAiVisualizerListening(false);
+  if (!rec) return null;
+  if (rec.autoStopTimer) { clearTimeout(rec.autoStopTimer); rec.autoStopTimer = null; }
+  try { if (rec.processor) { rec.processor.onaudioprocess = null; rec.processor.disconnect(); } } catch { }
+  try { if (rec.source) rec.source.disconnect(); } catch { }
+  try { if (rec.zeroGain) rec.zeroGain.disconnect(); } catch { }
+  try { if (rec.stream) rec.stream.getTracks().forEach(t => t.stop()); } catch { }
+  const sr = rec.audioCtx ? rec.audioCtx.sampleRate : 16000;
+  try { if (rec.audioCtx && typeof rec.audioCtx.close === 'function') rec.audioCtx.close(); } catch { }
+  return returnWav ? encodeFloatChunksToWav16k(rec.chunks, sr) : null;
+}
+
+async function stopWebOfflineVoiceCaptureAndSend() {
+  _offlineRecEpoch++;
+  _offlineRecStarting = false;
+  const wav = cleanupWebOfflineCapture(true);
+  if (!wav || wav.byteLength <= 44 || state.webAiBusy) return;
+  const chatEpoch = state.webAiChatEpoch;
+  setWebAiControlsBusy(true);
+  try {
+    const res = await fetchWithTimeout('/api/ai/voice', {
+      method: 'POST',
+      headers: { 'Content-Type': 'audio/wav' },
+      body: wav
+    }, 90000);
+    if (res.status === 401) {
+      location.replace('/login');
+      return;
+    }
+    const data = await res.json().catch(() => null);
+    if (!res.ok || data?.success === false || data?.ok === false) {
+      const errMsg = data?.reply || data?.message || `HTTP ${res.status}`;
+      showToast(`⚠ ${errMsg}`);
+      if (chatEpoch === state.webAiChatEpoch && errMsg)
+        appendWebAiChatBubble('COVAS', `⚠ ${errMsg}`);
+      return;
+    }
+    if (chatEpoch === state.webAiChatEpoch && data) {
+      if (typeof data.transcript === 'string' && data.transcript.trim())
+        appendWebAiChatBubble('CMDR', data.transcript);
+      if (typeof data.reply === 'string' && data.reply.trim())
+        appendWebAiChatBubble('COVAS', data.reply);
+    }
+    if (Array.isArray(data?.proposals))
+      renderWebCovasProposalPopup({ pendingAiProposals: data.proposals });
+  } catch (err) {
+    if (chatEpoch === state.webAiChatEpoch)
+      appendWebAiChatBubble('COVAS', String(err));
+  } finally {
+    setWebAiControlsBusy(false);
+  }
+}
+
+async function startWebOfflineVoiceCapture() {
+  if (_offlineRecStarting) {
+    cancelWebOfflineCapture();
+    return;
+  }
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+    showToast(state.inputTranslations?.webSpeechUnsupported || 'Microphone capture is not supported in this browser');
+    return;
+  }
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) {
+    showToast(state.inputTranslations?.webSpeechUnsupported || 'Audio capture is not supported in this browser');
+    return;
+  }
+  if (state.webAiBusy) {
+    showToast('⏳ COVAS is still answering...');
+    return;
+  }
+  const myEpoch = ++_offlineRecEpoch;
+  _offlineRecStarting = true;
+  const btn = document.getElementById('btnWebAiMic');
+  let stream = null;
+  let audioCtx = null;
+  try {
+    // Create AudioContext synchronously inside the user gesture so iOS Safari does not stay suspended.
+    audioCtx = new AudioCtx();
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (myEpoch !== _offlineRecEpoch || state.webAiBusy || document.hidden) {
+      if (myEpoch === _offlineRecEpoch) _offlineRecStarting = false;
+      try { stream.getTracks().forEach(t => t.stop()); } catch { }
+      try { if (typeof audioCtx.close === 'function') audioCtx.close(); } catch { }
+      return;
+    }
+    if (audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function') {
+      await audioCtx.resume();
+    }
+    if (myEpoch !== _offlineRecEpoch || state.webAiBusy || document.hidden) {
+      if (myEpoch === _offlineRecEpoch) _offlineRecStarting = false;
+      try { stream.getTracks().forEach(t => t.stop()); } catch { }
+      try { if (typeof audioCtx.close === 'function') audioCtx.close(); } catch { }
+      return;
+    }
+    const source = audioCtx.createMediaStreamSource(stream);
+    const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+    const zeroGain = audioCtx.createGain();
+    zeroGain.gain.value = 0;
+    const chunks = [];
+    let totalSamples = 0;
+    const maxSamples = Math.floor(audioCtx.sampleRate * 15);
+    const rec = { stream, audioCtx, source, processor, zeroGain, chunks, autoStopTimer: null };
+    processor.onaudioprocess = ev => {
+      if (state.webOfflineRecState !== rec) return;
+      const ch = ev.inputBuffer.getChannelData(0);
+      chunks.push(new Float32Array(ch));
+      totalSamples += ch.length;
+      if (totalSamples >= maxSamples)
+        void stopWebOfflineVoiceCaptureAndSend();
+    };
+    source.connect(processor);
+    processor.connect(zeroGain);
+    zeroGain.connect(audioCtx.destination);
+    rec.autoStopTimer = setTimeout(() => {
+      if (state.webOfflineRecState === rec)
+        void stopWebOfflineVoiceCaptureAndSend();
+    }, 15200);
+    _offlineRecStarting = false;
+    state.webOfflineRecState = rec;
+    if (btn) btn.textContent = '⏹';
+    setWebAiVisualizerListening(true);
+  } catch (err) {
+    try { if (stream) stream.getTracks().forEach(t => t.stop()); } catch { }
+    try { if (audioCtx && typeof audioCtx.close === 'function') audioCtx.close(); } catch { }
+    if (myEpoch === _offlineRecEpoch) {
+      _offlineRecStarting = false;
+      cleanupWebOfflineCapture(false);
+      showToast(`⚠ ${err?.message || 'Microphone access denied'}`);
+    }
+  }
 }
 
 function detachWebAiRecognition() {
@@ -292,6 +501,7 @@ export function toggleWebAiHandsFree() {
     return;
   }
   detachWebAiRecognition();
+  cancelWebOfflineCapture();
   if (micBtn) micBtn.textContent = '🎤';
   state.webAiHandsFreeActive = true;
   if (btn) {
@@ -433,16 +643,29 @@ function setWebAiVisualizerListening(active) {
 }
 
 export function toggleWebAiVoice() {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) { showToast(state.inputTranslations?.webSpeechUnsupported || 'Web Speech API is not supported in this browser'); return; }
-  if (state.webAiHandsFreeActive) toggleWebAiHandsFree();
+  if (_offlineRecStarting) {
+    cancelWebOfflineCapture();
+    return;
+  }
+  if (state.webOfflineRecState) {
+    void stopWebOfflineVoiceCaptureAndSend();
+    return;
+  }
   const btn = document.getElementById('btnWebAiMic');
-  if (state.webAiRecognition) {
+  if (!state.webAiHandsFreeActive && state.webAiRecognition) {
     detachWebAiRecognition();
     if (btn) btn.textContent = '🎤';
     setWebAiVisualizerListening(false);
     return;
   }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const whisperReady = !!(state.lastPayload?.aiSttEngine === 'whisper_local' && state.lastPayload?.whisperOfflineReady);
+  if (whisperReady || !SR) {
+    if (state.webAiHandsFreeActive) toggleWebAiHandsFree();
+    void startWebOfflineVoiceCapture();
+    return;
+  }
+  if (state.webAiHandsFreeActive) toggleWebAiHandsFree();
   if (state.webAiBusy) {
     showToast('⏳ COVAS is still answering...');
     return;
@@ -560,7 +783,7 @@ export async function applyAllWebCovasProposals() {
   state.webCovasProposalBusy = true;
   setWebCovasProposalButtonsDisabled(true);
   try {
-    const res = await postWebJson('/api/ai/config-proposal/apply-all', {});
+    const res = await postWebJson('/api/ai/config-proposal/apply-all', {}, { silent: true });
     triggerWebHaptic(res?.success ? 'confirm' : 'warn');
     showToast(res?.success ? `✓ ${res.message || ''}` : `⚠ ${res?.message || 'Error'}`);
     if (Array.isArray(res?.pendingAiProposals)) {
@@ -580,7 +803,7 @@ export async function applyWebCovasProposalPopup() {
   state.webCovasProposalBusy = true;
   setWebCovasProposalButtonsDisabled(true);
   try {
-    const res = await postWebJson('/api/ai/config-proposal/apply', { id });
+    const res = await postWebJson('/api/ai/config-proposal/apply', { id }, { silent: true });
     triggerWebHaptic(res?.success ? 'confirm' : 'warn');
     showToast(res?.success ? `✓ ${res.message || ''}` : `⚠ ${res?.message || 'Error'}`);
     if (Array.isArray(res?.pendingAiProposals)) {
@@ -604,7 +827,7 @@ export async function dismissWebCovasProposalPopup() {
   state.webCovasProposalBusy = true;
   setWebCovasProposalButtonsDisabled(true);
   try {
-    const res = await postWebJson('/api/ai/config-proposal/dismiss', { id });
+    const res = await postWebJson('/api/ai/config-proposal/dismiss', { id }, { silent: true });
     if (Array.isArray(res?.pendingAiProposals)) {
       renderWebCovasProposalPopup({ pendingAiProposals: res.pendingAiProposals }, true);
     } else if (res && res.success === false && res.message) {

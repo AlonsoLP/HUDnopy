@@ -47,7 +47,10 @@ public partial class MainWindow
                 }
                 if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
                 {
-                    if (_configService.Current.OverlayHideMainWindow && !IsVisible)
+                    bool hideMain;
+                    lock (ConfigService.StateSyncRoot)
+                        hideMain = _configService.Current.OverlayHideMainWindow;
+                    if (hideMain && !IsVisible)
                     {
                         Show();
                         if (WindowState == WindowState.Minimized)
@@ -64,7 +67,14 @@ public partial class MainWindow
             _overlayWindow.ApplyHeadTrackingDim(htState.TargetOpacityFactor, htState.CollapseSecondaryContext);
             _overlayWindow.Show();
             bool hotkeyOk = RegisterOverlayHotkey();
-            if (_configService.Current.OverlayHideMainWindow && IsVisible)
+            bool hideMainOnOpen;
+            string toggleHotkey;
+            lock (ConfigService.StateSyncRoot)
+            {
+                hideMainOnOpen = _configService.Current.OverlayHideMainWindow;
+                toggleHotkey = _configService.Current.OverlayToggleHotkey;
+            }
+            if (hideMainOnOpen && IsVisible)
                 Hide();
 
             BtnToggleOverlay.SetResourceReference(BackgroundProperty, "HudAccentBrush");
@@ -72,9 +82,9 @@ public partial class MainWindow
             var st = SettingsTranslations.ForLanguage(_uiLanguage);
             string overlayMode = _overlayWindow.IsClickThrough ? st["overlayModeLocked"] : st["overlayModeUnlocked"];
             if (hotkeyOk)
-                SetStatusBarMessage(string.Format(st["overlayActiveStatus"], overlayMode, _configService.Current.OverlayToggleHotkey));
+                SetStatusBarMessage(string.Format(st["overlayActiveStatus"], overlayMode, toggleHotkey));
             else
-                SetStatusBarMessage(string.Format(st["overlayHotkeyFailedStatus"], overlayMode, _configService.Current.OverlayToggleHotkey));
+                SetStatusBarMessage(string.Format(st["overlayHotkeyFailedStatus"], overlayMode, toggleHotkey));
         });
 
     private void ToggleOverlayClickThroughFromHotkey()
@@ -177,12 +187,15 @@ public partial class MainWindow
                 UnregisterHotKey(hwnd, OverlayHotKeyId);
                 _overlayHotkeyRegistered = false;
             }
-            var (mods, vk) = ParseGlobalHotkey(_configService.Current.OverlayToggleHotkey, "Ctrl+Alt+O");
+            string configuredHotkey;
+            lock (ConfigService.StateSyncRoot)
+                configuredHotkey = _configService.Current.OverlayToggleHotkey;
+            var (mods, vk) = ParseGlobalHotkey(configuredHotkey, "Ctrl+Alt+O");
             _overlayHotkeyRegistered = RegisterHotKey(hwnd, OverlayHotKeyId, mods, vk);
             if (_overlayHotkeyRegistered)
                 _hotkeyHwndSource.AddHook(OverlayHotKeyWndProc);
             else
-                AppDiagnosticsLogger.Warn("Overlay", $"Global hotkey '{_configService.Current.OverlayToggleHotkey}' could not be registered (already in use).");
+                AppDiagnosticsLogger.Warn("Overlay", $"Global hotkey '{configuredHotkey}' could not be registered (already in use).");
             return _overlayHotkeyRegistered;
         }
         catch (Exception ex)

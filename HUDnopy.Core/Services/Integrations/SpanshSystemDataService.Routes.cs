@@ -11,6 +11,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using HUDnopy.Models;
@@ -119,6 +120,9 @@ public sealed partial class SpanshSystemDataService
                 return (false, new List<SpanshRouteWaypoint>(), "Modo de ruta desconocido");
         }
 
+        if (Interlocked.Read(ref _rateLimitCooldownUntilTicks) > _timeProvider.GetUtcNow().UtcTicks)
+            return (false, new List<SpanshRouteWaypoint>(), "Spansh en espera por límite de peticiones.");
+
         try
         {
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
@@ -127,7 +131,11 @@ public sealed partial class SpanshSystemDataService
             using var content = new FormUrlEncodedContent(form);
             using var postResp = await _httpClient.PostHeadersReadAsync(endpoint, content, effectiveCt).ConfigureAwait(false);
             if (!postResp.IsSuccessStatusCode)
+            {
+                if (CommunitySyncHelpers.IsRetryableHttpStatus(postResp.StatusCode))
+                    CommunitySyncHelpers.ApplyRetryAfterCooldown(postResp, ref _rateLimitCooldownUntilTicks, TimeSpan.FromSeconds(15));
                 return (false, new List<SpanshRouteWaypoint>(), $"Spansh HTTP {(int)postResp.StatusCode}");
+            }
 
             using var postDoc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(postResp.Content, 1024 * 1024, effectiveCt).ConfigureAwait(false);
             string? jobId = GetStr(postDoc.RootElement, "job");
@@ -202,6 +210,9 @@ public sealed partial class SpanshSystemDataService
         if (!string.IsNullOrWhiteSpace(fromStation))
             form.Add(new("station", fromStation.Trim()));
 
+        if (Interlocked.Read(ref _rateLimitCooldownUntilTicks) > _timeProvider.GetUtcNow().UtcTicks)
+            return (false, new List<SpanshTradeHopItem>(), "Spansh en espera por límite de peticiones.");
+
         try
         {
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
@@ -210,7 +221,11 @@ public sealed partial class SpanshSystemDataService
             using var content = new FormUrlEncodedContent(form);
             using var postResp = await _httpClient.PostHeadersReadAsync("https://spansh.co.uk/api/trade/route", content, effectiveCt).ConfigureAwait(false);
             if (!postResp.IsSuccessStatusCode)
+            {
+                if (CommunitySyncHelpers.IsRetryableHttpStatus(postResp.StatusCode))
+                    CommunitySyncHelpers.ApplyRetryAfterCooldown(postResp, ref _rateLimitCooldownUntilTicks, TimeSpan.FromSeconds(15));
                 return (false, new List<SpanshTradeHopItem>(), $"Spansh HTTP {(int)postResp.StatusCode}");
+            }
 
             using var postDoc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(postResp.Content, 1024 * 1024, effectiveCt).ConfigureAwait(false);
             string? jobId = GetStr(postDoc.RootElement, "job");
@@ -458,7 +473,7 @@ public sealed partial class SpanshSystemDataService
     public static List<SpanshRouteWaypoint> ParseSpanshCsvRoute(string filePath)
     {
         var list = new List<SpanshRouteWaypoint>();
-        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        if (string.IsNullOrWhiteSpace(filePath) || JournalEventHelpers.IsReparsePointPath(filePath) || !File.Exists(filePath))
             return list;
 
         const int MaxCsvColumns = 128;
@@ -706,6 +721,9 @@ public sealed partial class SpanshSystemDataService
             }
         }
 
+        if (Interlocked.Read(ref _rateLimitCooldownUntilTicks) > now.UtcTicks)
+            return null;
+
         try
         {
             if (!IsEnabled)
@@ -720,10 +738,14 @@ public sealed partial class SpanshSystemDataService
                 size = 1,
                 page = 0
             };
-            using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+            using var content = CreateJsonContent(payload);
             using var resp = await _httpClient.PostHeadersReadAsync("https://spansh.co.uk/api/systems/search", content, token).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
+            {
+                if (CommunitySyncHelpers.IsRetryableHttpStatus(resp.StatusCode))
+                    CommunitySyncHelpers.ApplyRetryAfterCooldown(resp, ref _rateLimitCooldownUntilTicks, TimeSpan.FromSeconds(15));
                 return null;
+            }
 
             using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 2 * 1024 * 1024, token).ConfigureAwait(false);
             if (doc.RootElement.ValueKind != JsonValueKind.Object ||

@@ -245,24 +245,26 @@ function applySavedWebLayout() {
   if (!host) return;
   ensureCardIdsAndToolbars();
   const prefs = readLayoutPrefs();
+  const cards = getAllLayoutCards();
   const cardsById = new Map();
-  for (const card of getAllLayoutCards()) {
+  for (const card of cards) {
     cardsById.set(getCardId(card), card);
   }
 
   const orderedIds = prefs.order.length > 0 ? prefs.order : DEFAULT_ORDER;
+  const orderedSet = new Set(orderedIds);
   for (const id of orderedIds) {
     const el = cardsById.get(id);
     if (el) host.appendChild(el);
   }
-  for (const card of getAllLayoutCards()) {
+  for (const card of cards) {
     const id = getCardId(card);
-    if (!orderedIds.includes(id)) host.appendChild(card);
+    if (!orderedSet.has(id)) host.appendChild(card);
   }
 
   const hiddenSet = new Set(prefs.hidden);
   const wideSet = prefs.wide ? new Set(prefs.wide) : null;
-  for (const card of getAllLayoutCards()) {
+  for (const card of cards) {
     const id = getCardId(card);
     card.classList.toggle('layout-user-hidden', hiddenSet.has(id));
     if (wideSet) {

@@ -46,6 +46,8 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
     private string _storagePath;
     private string _lastRegion = "Inner Orion Spur";
     private int _historicalFilesScanned;
+    private int _mutationVersion;
+    private (int Version, string Region, bool HideLoc, string Lang, CodexTrackerSnapshot Snapshot)? _cachedSnapshot;
     private int _disposed;
 
     public event Action? Changed;
@@ -84,37 +86,43 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
         {
             if (Volatile.Read(ref _disposed) != 0)
                 return;
-
-            bool targetExists = File.Exists(targetPath);
-            var loaded = targetExists ? ReadFromDiskLocked(targetPath) : null;
             lock (_syncLock)
             {
                 if (string.Equals(_storagePath, targetPath, pathCmp))
                     return;
+            }
 
+            bool targetExists = File.Exists(targetPath);
+            var loaded = targetExists ? ReadFromDiskLocked(targetPath) : null;
+            List<CodexDiscoveredEntry>? adoptEntries = null;
+            string adoptRegion = "Inner Orion Spur";
+            int adoptScanned = 0;
+            lock (_syncLock)
+            {
                 _storagePath = targetPath;
+                _mutationVersion++;
+                _cachedSnapshot = null;
                 if (loaded is not null)
                 {
                     ApplyPersistedLocked(loaded);
                 }
-                else if (isInitialAdoption && _entries.Count > 0)
+                else if (!targetExists && isInitialAdoption && _entries.Count > 0)
                 {
-                    jsonToAdopt = SerializeLocked();
+                    adoptEntries = _entries.Values.ToList();
+                    adoptRegion = _lastRegion;
+                    adoptScanned = _historicalFilesScanned;
                 }
-                else if (!targetExists && !isInitialAdoption)
+                else
                 {
-                    _entries.Clear();
-                    _lastRegion = "Inner Orion Spur";
-                    _historicalFilesScanned = 0;
-                }
-                else if (targetExists)
-                {
-                    // Target exists but was unreadable/corrupt; start clean in-memory rather than mixing previous CMDR data.
+                    // Never overwrite an existing corrupt/oversized file; start clean in-memory.
                     _entries.Clear();
                     _lastRegion = "Inner Orion Spur";
                     _historicalFilesScanned = 0;
                 }
             }
+
+            if (adoptEntries is not null)
+                jsonToAdopt = JsonSerializer.Serialize(new CodexPersistedState(adoptRegion, adoptScanned, adoptEntries), JsonOptions);
 
             if (jsonToAdopt is not null)
             {
@@ -142,12 +150,10 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
 
         await Task.Run(() =>
         {
-            var refs = JournalArchiverService.EnumerateAllJournals(journalFolderPath)
-                .OrderBy(static r => r.LastWriteUtc)
-                .ThenBy(static r => r.FileName, Comparer<string>.Create(EliteFileWatcherService.CompareJournalFileRecency))
-                .ToList();
+            var refs = JournalArchiverService.EnumerateAllJournals(journalFolderPath);
+            refs.Reverse(); // EnumerateAllJournals returns newest-first; reverse for chronological O(N) order.
             DateTimeOffset fallbackNow = DateTimeOffset.UtcNow;
-            var sessionFidCache = new Dictionary<string, (bool Resolved, string Fid)>(StringComparer.OrdinalIgnoreCase);
+            var sessionFidCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var jref in refs)
             {
                 ct.ThrowIfCancellationRequested();
@@ -157,14 +163,11 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
                     int partIdx = jref.FileName.LastIndexOf('.');
                     int secondDot = partIdx > 0 ? jref.FileName.LastIndexOf('.', partIdx - 1) : -1;
                     string sessionStem = secondDot > 0 ? jref.FileName[..secondDot] : jref.FileName;
-                    if (!sessionFidCache.TryGetValue(sessionStem, out var cachedFid))
-                    {
-                        bool resolved = EliteFileWatcherService.TryResolveJournalSessionFid(journalFolderPath, jref, refs, out string fileFid);
-                        cachedFid = (resolved, fileFid);
-                        if (resolved && !string.IsNullOrEmpty(fileFid))
-                            sessionFidCache[sessionStem] = cachedFid;
-                    }
-                    if (cachedFid.Resolved && string.Equals(cachedFid.Fid, fidNorm, StringComparison.OrdinalIgnoreCase))
+                    string fileFid = JournalArchiverService.ResolveSessionCommanderFid(
+                        sessionStem,
+                        sessionFidCache,
+                        () => EliteFileWatcherService.TryResolveJournalSessionFid(journalFolderPath, jref, refs, out string rf) ? rf : null);
+                    if (!string.IsNullOrEmpty(fileFid) && string.Equals(fileFid, fidNorm, StringComparison.OrdinalIgnoreCase))
                         matchFid = true;
                 }
                 if (!matchFid)
@@ -221,7 +224,9 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
         lock (_ioLock)
         {
             string path = "";
-            string json = "";
+            List<CodexDiscoveredEntry>? snapshotEntries = null;
+            string snapshotRegion = "";
+            int snapshotScanned = 0;
             lock (_syncLock)
             {
                 StringComparison pathCmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -249,13 +254,20 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
 
                     if (!string.IsNullOrWhiteSpace(latestRegion) && latestTs >= existingMaxTs)
                         _lastRegion = latestRegion;
+                    _mutationVersion++;
+                    _cachedSnapshot = null;
                     path = _storagePath;
-                    json = SerializeLocked();
+                    snapshotEntries = _entries.Values.ToList();
+                    snapshotRegion = _lastRegion;
+                    snapshotScanned = _historicalFilesScanned;
                 }
             }
 
-            if (!aborted)
+            if (!aborted && snapshotEntries is not null)
+            {
+                string json = JsonSerializer.Serialize(new CodexPersistedState(snapshotRegion, snapshotScanned, snapshotEntries), JsonOptions);
                 WriteToDiskLocked(path, json);
+            }
         }
 
         if (!aborted)
@@ -266,20 +278,30 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
     public CodexTrackerSnapshot GetSnapshot(bool hideSensitiveLocation = false, string? language = null)
     {
         string lang = !string.IsNullOrWhiteSpace(language) ? language : (_getLanguage?.Invoke() ?? "en-GB");
-        var flight = FlightTranslations.ForLanguage(lang);
         ShipState state = _fileWatcher.State;
 
         string lastReg;
         int filesScanned;
+        int version;
         List<CodexDiscoveredEntry> entriesCopy;
+        string currentRegion;
         lock (_syncLock)
         {
             lastReg = _lastRegion;
+            version = _mutationVersion;
+            currentRegion = GalacticCodexCatalog.InferRegionFromStarPos(state, lastReg);
+            if (_cachedSnapshot is { } cached &&
+                cached.Version == version &&
+                cached.HideLoc == hideSensitiveLocation &&
+                string.Equals(cached.Region, currentRegion, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(cached.Lang, lang, StringComparison.OrdinalIgnoreCase))
+            {
+                return cached.Snapshot;
+            }
             filesScanned = _historicalFilesScanned;
             entriesCopy = _entries.Values.ToList();
         }
-
-        string currentRegion = GalacticCodexCatalog.InferRegionFromStarPos(state, lastReg);
+        var flight = FlightTranslations.ForLanguage(lang);
         var byRegion = entriesCopy
             .GroupBy(static e => e.Region, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(static g => g.Key, static g => g.ToList(), StringComparer.OrdinalIgnoreCase);
@@ -362,7 +384,7 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
             visitedRegions,
             curMissing);
 
-        return new CodexTrackerSnapshot(
+        var snapshot = new CodexTrackerSnapshot(
             CurrentRegion: displayRegion,
             TotalDiscoveredEntries: entriesCopy.Count,
             RegionsVisitedCount: visitedRegions,
@@ -371,6 +393,12 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
             CurrentRegionMissingSummary: curMissing,
             Summary: summary,
             Regions: ordered);
+        lock (_syncLock)
+        {
+            if (_mutationVersion == version)
+                _cachedSnapshot = (version, currentRegion, hideSensitiveLocation, lang, snapshot);
+        }
+        return snapshot;
     }
 
     private void OnJournalEventReceived(GameJournalEvent ev)
@@ -387,16 +415,25 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
 
         lock (_ioLock)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
             string path;
-            string json;
+            List<CodexDiscoveredEntry> snapshotEntries;
+            string snapshotRegion;
+            int snapshotScanned;
             lock (_syncLock)
             {
                 _entries[$"{parsed.Region}|{parsed.Name}"] = parsed;
                 _lastRegion = parsed.Region;
+                _mutationVersion++;
+                _cachedSnapshot = null;
                 path = _storagePath;
-                json = SerializeLocked();
+                snapshotEntries = _entries.Values.ToList();
+                snapshotRegion = _lastRegion;
+                snapshotScanned = _historicalFilesScanned;
             }
 
+            string json = JsonSerializer.Serialize(new CodexPersistedState(snapshotRegion, snapshotScanned, snapshotEntries), JsonOptions);
             WriteToDiskLocked(path, json);
         }
 
@@ -471,7 +508,7 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
     {
         try
         {
-            if (!File.Exists(path)) return null;
+            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path)) return null;
             var fi = new FileInfo(path);
             if (fi.Length > MaxPersistedBytes)
             {
@@ -506,5 +543,6 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
+        lock (_ioLock) { }
     }
 }

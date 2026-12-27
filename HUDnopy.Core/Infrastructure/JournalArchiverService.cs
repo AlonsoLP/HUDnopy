@@ -34,6 +34,31 @@ public sealed partial class JournalArchiverService : IDisposable
     public const string ArchiveFilePrefix = "HUDnopy-Journals-";
     public const long MaxArchiveEntryDecompressedBytes = 64L * 1024 * 1024;
     private const int MaxArchiveZipFiles = 240;
+    private const int MaxEntriesPerArchive = 2000;
+    private const int MaxTotalArchiveEntries = 10000;
+
+    internal static string ResolveSessionCommanderFid(
+        string stem,
+        Dictionary<string, string> sessionFidCache,
+        Func<string?> readFid)
+    {
+        if (string.IsNullOrEmpty(stem))
+            return "";
+        if (sessionFidCache.TryGetValue(stem, out string? cached))
+            return cached;
+        string resolved = readFid()?.Trim() ?? "";
+        sessionFidCache[stem] = resolved;
+        return resolved;
+    }
+
+    internal static string GetJournalSessionPrefix(string fileName)
+    {
+        int dotIdx = fileName.LastIndexOf('.');
+        if (dotIdx <= 0)
+            return fileName;
+        int prevDot = fileName.LastIndexOf('.', dotIdx - 1);
+        return prevDot > 0 ? fileName[..prevDot] : fileName;
+    }
 
     [GeneratedRegex(@"^Journal\.(\d{4})-(\d{2})-\d{2}T", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ModernJournalMonthRegex();
@@ -145,8 +170,11 @@ public sealed partial class JournalArchiverService : IDisposable
                             .OrderByDescending(static z => z.Name, StringComparer.OrdinalIgnoreCase)
                             .Take(MaxArchiveZipFiles);
 
+                        int totalArchiveEntries = 0;
                         foreach (var zipInfo in zipFiles)
                         {
+                            if (totalArchiveEntries >= MaxTotalArchiveEntries)
+                                break;
                             if ((zipInfo.Attributes & FileAttributes.ReparsePoint) != 0)
                                 continue;
 
@@ -154,8 +182,11 @@ public sealed partial class JournalArchiverService : IDisposable
                             {
                                 using var fs = new FileStream(zipInfo.FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
                                 using var archive = new ZipArchive(fs, ZipArchiveMode.Read, leaveOpen: false);
+                                int archiveEntriesSeen = 0;
                                 foreach (var zipEntry in archive.Entries)
                                 {
+                                    if (++archiveEntriesSeen > MaxEntriesPerArchive || ++totalArchiveEntries > MaxTotalArchiveEntries)
+                                        break;
                                     if (!string.Equals(zipEntry.FullName, zipEntry.Name, StringComparison.Ordinal) ||
                                         zipEntry.FullName.Contains('/') ||
                                         zipEntry.FullName.Contains('\\'))
@@ -221,13 +252,16 @@ public sealed partial class JournalArchiverService : IDisposable
         if (IsPathInside(directPath, folderFull) && File.Exists(directPath))
         {
             var fi = new FileInfo(directPath);
-            return new JournalSourceEntry(
-                fi.Name,
-                new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero),
-                fi.Length,
-                fi.FullName,
-                null,
-                null);
+            if ((fi.Attributes & FileAttributes.ReparsePoint) == 0)
+            {
+                return new JournalSourceEntry(
+                    fi.Name,
+                    new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero),
+                    fi.Length,
+                    fi.FullName,
+                    null,
+                    null);
+            }
         }
 
         if (!includeArchives)
@@ -851,6 +885,8 @@ public sealed partial class JournalArchiverService : IDisposable
             {
                 if (string.IsNullOrWhiteSpace(entry.DiskPath) || !File.Exists(entry.DiskPath))
                     return false;
+                if ((File.GetAttributes(entry.DiskPath) & FileAttributes.ReparsePoint) != 0)
+                    return false;
 
                 var fs = new FileStream(entry.DiskPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 reader = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: false);
@@ -863,6 +899,8 @@ public sealed partial class JournalArchiverService : IDisposable
             {
                 return false;
             }
+            if ((File.GetAttributes(entry.ArchiveZipPath) & FileAttributes.ReparsePoint) != 0)
+                return false;
 
             var zipFs = new FileStream(entry.ArchiveZipPath, FileMode.Open, FileAccess.Read, FileShare.Read);
             ZipArchive? openedArchive = null;
@@ -920,8 +958,11 @@ public sealed partial class JournalArchiverService : IDisposable
         }
     }
 
-    private static bool IsPathInside(string candidateFullPath, string parentFullPath) =>
-        candidateFullPath.StartsWith(parentFullPath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    private static bool IsPathInside(string candidateFullPath, string parentFullPath)
+    {
+        var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return candidateFullPath.StartsWith(parentFullPath + Path.DirectorySeparatorChar, cmp);
+    }
 
     private static void TryDeleteSilent(string path)
     {

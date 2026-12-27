@@ -46,6 +46,16 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
         public List<string> SeenWageKeys { get; set; } = new();
     }
 
+    private readonly record struct ParsedCrewEvent(
+        DateTimeOffset TimestampUtc,
+        string EventType,
+        long? CrewId,
+        string? Name,
+        int? Rank,
+        string? Role,
+        long? WageAmount,
+        bool PlayerControlled);
+
     private readonly EliteFileWatcherService _fileWatcher;
     private readonly GameEventHub _gameEvents;
     private readonly Func<string>? _getLanguage;
@@ -140,7 +150,7 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
                 {
                     jsonToAdopt = SerializeLocked();
                 }
-                else if (!isInitialAdoption && !exists)
+                else if (!isInitialAdoption)
                 {
                     _crew.Clear();
                     _seenWageKeys.Clear();
@@ -179,7 +189,7 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
 
         var parsedEvents = await Task.Run(() =>
         {
-            var collected = new List<(DateTimeOffset TimestampUtc, string EventType, string RawLine)>();
+            var collected = new List<ParsedCrewEvent>();
             // EnumerateAllJournals returns entries newest-first; cap to the newest maxFiles before chronological replay.
             var entries = JournalArchiverService.EnumerateAllJournals(journalFolder, includeArchives: true)
                 .Take(Math.Clamp(maxFiles, 1, 1000))
@@ -192,7 +202,7 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
             foreach (var entry in entries)
             {
                 ct.ThrowIfCancellationRequested();
-                string sessionPrefix = GetJournalSessionPrefix(entry.FileName);
+                string sessionPrefix = JournalArchiverService.GetJournalSessionPrefix(entry.FileName);
                 bool fidChecked = string.IsNullOrEmpty(fidNorm);
                 bool fidMatches = fidChecked;
 
@@ -257,7 +267,7 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
                                     out var parsedTs)
                                     ? parsedTs
                                     : entry.LastWriteUtc;
-                                collected.Add((ts, evt, line));
+                                collected.Add(ExtractParsedCrewEvent(evt, root, ts));
                             }
                         }
                         catch
@@ -284,17 +294,10 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
                 if (gen != _commanderGeneration || !string.Equals(_storagePath, expectedPath, PathComparison) || Volatile.Read(ref _disposed) != 0)
                     return GetSnapshot();
 
-                foreach (var (tsUtc, evt, rawLine) in parsedEvents)
+                foreach (var parsed in parsedEvents)
                 {
-                    try
-                    {
-                        using var doc = JsonDocument.Parse(rawLine);
-                        if (ApplyCrewEventLocked(evt, doc.RootElement, tsUtc))
-                            anyChanged = true;
-                    }
-                    catch
-                    {
-                    }
+                    if (ApplyParsedCrewEventLocked(parsed))
+                        anyChanged = true;
                 }
 
                 if (anyChanged)
@@ -312,14 +315,6 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
         if (anyChanged)
             PublishChanged();
         return snap;
-    }
-
-    private static string GetJournalSessionPrefix(string fileName)
-    {
-        int dotIdx = fileName.LastIndexOf('.');
-        if (dotIdx <= 0) return fileName;
-        int prevDot = fileName.LastIndexOf('.', dotIdx - 1);
-        return prevDot > 0 ? fileName[..prevDot] : fileName;
     }
 
     public SlfCrewSnapshot GetSnapshot(string? language = null, bool hideCredits = false)
@@ -500,19 +495,36 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
         return true;
     }
 
+    private static ParsedCrewEvent ExtractParsedCrewEvent(string evt, JsonElement data, DateTimeOffset tsUtc) => evt switch
+    {
+        "CrewHire" => new ParsedCrewEvent(tsUtc, evt, JsonElementExtensions.GetLong(data, "CrewID"), JsonElementExtensions.GetStr(data, "Name"), JsonElementExtensions.GetInt(data, "CombatRank"), null, null, false),
+        "CrewAssign" => new ParsedCrewEvent(tsUtc, evt, JsonElementExtensions.GetLong(data, "CrewID"), JsonElementExtensions.GetStr(data, "Name"), null, JsonElementExtensions.GetStr(data, "Role") ?? "", null, false),
+        "CrewFire" => new ParsedCrewEvent(tsUtc, evt, JsonElementExtensions.GetLong(data, "CrewID"), JsonElementExtensions.GetStr(data, "Name"), null, null, null, false),
+        "NpcCrewPaidWage" => new ParsedCrewEvent(tsUtc, evt, JsonElementExtensions.GetLong(data, "NpcCrewId"), JsonElementExtensions.GetStr(data, "NpcCrewName"), null, null, JsonElementExtensions.GetLong(data, "Amount"), false),
+        "NpcCrewRank" => new ParsedCrewEvent(tsUtc, evt, JsonElementExtensions.GetLong(data, "NpcCrewId"), JsonElementExtensions.GetStr(data, "NpcCrewName"), JsonElementExtensions.GetInt(data, "RankCombat"), null, null, false),
+        "LaunchFighter" => new ParsedCrewEvent(tsUtc, evt, null, null, null, null, null, data.TryGetProperty("PlayerControlled", out var pcProp) && pcProp.ValueKind == JsonValueKind.True),
+        _ => new ParsedCrewEvent(tsUtc, evt, null, null, null, null, null, false)
+    };
+
     private bool ApplyCrewEventLocked(string evt, JsonElement data, DateTimeOffset tsUtc)
     {
         if (data.ValueKind != JsonValueKind.Object)
             return false;
-        switch (evt)
+        return ApplyParsedCrewEventLocked(ExtractParsedCrewEvent(evt, data, tsUtc));
+    }
+
+    private bool ApplyParsedCrewEventLocked(ParsedCrewEvent ev)
+    {
+        var tsUtc = ev.TimestampUtc;
+        switch (ev.EventType)
         {
             case "CrewHire":
-                if (JsonElementExtensions.GetLong(data, "CrewID") is long hireId)
+                if (ev.CrewId is long hireId)
                 {
-                    var rec = GetOrCreateCrewLocked(hireId, JsonElementExtensions.GetStr(data, "Name"), tsUtc);
+                    var rec = GetOrCreateCrewLocked(hireId, ev.Name, tsUtc);
                     if (tsUtc >= rec.LastSeenUtc)
                     {
-                        if (JsonElementExtensions.GetInt(data, "CombatRank") is int hireRank)
+                        if (ev.Rank is int hireRank)
                             rec.RankIndex = Math.Clamp(hireRank, 0, CombatRanks.Length - 1);
                         rec.IsFired = false;
                         rec.LastSeenUtc = tsUtc;
@@ -522,12 +534,12 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
                 return false;
 
             case "CrewAssign":
-                if (JsonElementExtensions.GetLong(data, "CrewID") is long assignId)
+                if (ev.CrewId is long assignId)
                 {
-                    var rec = GetOrCreateCrewLocked(assignId, JsonElementExtensions.GetStr(data, "Name"), tsUtc);
+                    var rec = GetOrCreateCrewLocked(assignId, ev.Name, tsUtc);
                     if (tsUtc >= rec.LastSeenUtc)
                     {
-                        string role = JsonElementExtensions.GetStr(data, "Role") ?? "";
+                        string role = ev.Role ?? "";
                         if (role.Equals("Active", StringComparison.OrdinalIgnoreCase))
                         {
                             foreach (var other in _crew.Values)
@@ -546,9 +558,9 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
                 return false;
 
             case "CrewFire":
-                if (JsonElementExtensions.GetLong(data, "CrewID") is long fireId)
+                if (ev.CrewId is long fireId)
                 {
-                    var rec = GetOrCreateCrewLocked(fireId, JsonElementExtensions.GetStr(data, "Name"), tsUtc);
+                    var rec = GetOrCreateCrewLocked(fireId, ev.Name, tsUtc);
                     if (tsUtc >= rec.LastSeenUtc)
                     {
                         rec.IsFired = true;
@@ -560,15 +572,15 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
                 return false;
 
             case "NpcCrewPaidWage":
-                if (JsonElementExtensions.GetLong(data, "NpcCrewId") is long wageCrewId &&
-                    JsonElementExtensions.GetLong(data, "Amount") is long wageAmount &&
+                if (ev.CrewId is long wageCrewId &&
+                    ev.WageAmount is long wageAmount &&
                     wageAmount > 0)
                 {
                     string wageKey = string.Create(CultureInfo.InvariantCulture, $"{tsUtc:O}|{wageCrewId}|{wageAmount}");
                     if (!TrackDedupKeyLocked(wageKey))
                         return false;
 
-                    var rec = GetOrCreateCrewLocked(wageCrewId, JsonElementExtensions.GetStr(data, "NpcCrewName"), tsUtc);
+                    var rec = GetOrCreateCrewLocked(wageCrewId, ev.Name, tsUtc);
                     rec.TotalWagesPaid += wageAmount;
                     if (tsUtc > rec.LastSeenUtc)
                         rec.LastSeenUtc = tsUtc;
@@ -577,10 +589,10 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
                 return false;
 
             case "NpcCrewRank":
-                if (JsonElementExtensions.GetLong(data, "NpcCrewId") is long rankCrewId &&
-                    JsonElementExtensions.GetInt(data, "RankCombat") is int rankCombat)
+                if (ev.CrewId is long rankCrewId &&
+                    ev.Rank is int rankCombat)
                 {
-                    var rec = GetOrCreateCrewLocked(rankCrewId, JsonElementExtensions.GetStr(data, "NpcCrewName"), tsUtc);
+                    var rec = GetOrCreateCrewLocked(rankCrewId, ev.Name, tsUtc);
                     if (tsUtc >= rec.LastSeenUtc)
                     {
                         rec.RankIndex = Math.Clamp(rankCombat, 0, CombatRanks.Length - 1);
@@ -591,8 +603,7 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
                 return false;
 
             case "LaunchFighter":
-                bool playerControlled = data.TryGetProperty("PlayerControlled", out var pcProp) && pcProp.ValueKind == JsonValueKind.True;
-                if (!playerControlled)
+                if (!ev.PlayerControlled)
                 {
                     var active = _crew.Values.FirstOrDefault(static c => c.IsActive && !c.IsFired);
                     if (active is not null)
@@ -697,7 +708,7 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
     {
         try
         {
-            if (!File.Exists(path))
+            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
                 return null;
             var info = new FileInfo(path);
             if (info.Length <= 0 || info.Length > MaxFileBytes)

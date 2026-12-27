@@ -161,7 +161,7 @@ public partial class EliteFileWatcherService
                         var data = document.RootElement;
                         if (!data.TryGetProperty("event", out var eventProperty) ||
                             eventProperty.ValueKind != JsonValueKind.String ||
-                            !string.Equals(GetJournalIdentifier(data, "SystemAddress"), systemAddress, StringComparison.Ordinal))
+                            !string.Equals(TelemetryStateEngine.ReadJsonIdentifier(data, "SystemAddress"), systemAddress, StringComparison.Ordinal))
                             continue;
 
                         string eventType = eventProperty.GetString() ?? "";
@@ -218,20 +218,5 @@ public partial class EliteFileWatcherService
         }
         if (batch is not null)
             DispatchPendingEvents(batch);
-    }
-
-    private static string? GetJournalIdentifier(JsonElement data, params string[] propertyNames)
-    {
-        foreach (string propertyName in propertyNames)
-        {
-            if (!data.TryGetProperty(propertyName, out var value))
-                continue;
-            if (value.ValueKind == JsonValueKind.String)
-                return value.GetString();
-            if (value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out long id))
-                return id.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        }
-
-        return null;
     }
 }

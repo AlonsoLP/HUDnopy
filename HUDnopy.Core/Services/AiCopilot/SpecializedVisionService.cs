@@ -67,8 +67,9 @@ public sealed class SpecializedVisionService : ICommanderScopedService
     private readonly AlertSpeechService? _alertSpeech;
     private string _storageDir;
     private string _findsFilePath;
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
     private readonly Lock _ioLock = new();
+    private long _directoryGeneration;
 
     private MissionBoardScanResult? _lastMissionScan;
     private PioneerShopScanResult? _lastPioneerScan;
@@ -126,6 +127,7 @@ public sealed class SpecializedVisionService : ICommanderScopedService
 
             lock (_sync)
             {
+                _directoryGeneration++;
                 _storageDir = targetDir;
                 _findsFilePath = targetPath;
                 if (!isInitialAdoption)
@@ -180,6 +182,9 @@ public sealed class SpecializedVisionService : ICommanderScopedService
         if (!aiEnabled)
             return (false, "COVAS AI is disabled in Settings.", null);
 
+        long scanGeneration;
+        lock (_sync)
+            scanGeneration = _directoryGeneration;
         var state = GetEffectiveState(out _, out _);
 
         var missingWishlist = EngineeringWishlistService
@@ -220,6 +225,12 @@ public sealed class SpecializedVisionService : ICommanderScopedService
             return (false, string.IsNullOrWhiteSpace(rawReply) ? "Mission Board scan failed." : rawReply, null);
 
         var parsed = ParseMissionBoardResponse(rawReply, state, missingWishlist, watchedFactions);
+        parsed = RedactMissionScanIfPrivacyActive(parsed);
+        bool staleDir;
+        lock (_sync)
+            staleDir = _directoryGeneration != scanGeneration;
+        if (staleDir)
+            return (false, "Commander profile changed during scan; result discarded.", null);
         Volatile.Write(ref _lastMissionScan, parsed);
         InvokeStateChangedSafe();
 
@@ -249,7 +260,10 @@ public sealed class SpecializedVisionService : ICommanderScopedService
         if (!aiEnabled)
             return (false, "COVAS AI is disabled in Settings.", null);
 
-        var state = GetEffectiveState(out bool hideLocation, out _);
+        long scanGeneration;
+        lock (_sync)
+            scanGeneration = _directoryGeneration;
+        var state = GetEffectiveState(out bool hideLocation, out bool hideCredits);
 
         string systemPrompt =
             "You are an Elite Dangerous Odyssey Pioneer Supplies / Bartender optical parser. Respond ONLY with valid JSON (no markdown) with schema:\n" +
@@ -267,7 +281,9 @@ public sealed class SpecializedVisionService : ICommanderScopedService
             return (false, string.IsNullOrWhiteSpace(rawReply) ? "Pioneer / Bartender scan failed." : rawReply, null);
 
         var parsed = ParsePioneerResponse(rawReply, state);
-        RecordPioneerScanResult(parsed, persistFinds: !_fileWatcher.IsReplayMode && !hideLocation);
+        parsed = RedactPioneerScanIfPrivacyActive(parsed);
+        if (!RecordPioneerScanResult(parsed, scanGeneration, persistFinds: !_fileWatcher.IsReplayMode && !hideLocation && !hideCredits))
+            return (false, "Commander profile changed during scan; result discarded.", null);
         InvokeStateChangedSafe();
 
         if (speakSummary && speakReplies && _alertSpeech is not null && !string.IsNullOrWhiteSpace(parsed.Summary))
@@ -345,7 +361,7 @@ public sealed class SpecializedVisionService : ICommanderScopedService
 
         if (StreamerPrivacy?.GetSettingsSnapshot() is { } ps &&
             StreamerPrivacyService.ShouldRedact(ps, "desktop") &&
-            (ps.HideLocation || ps.HideCredits))
+            (ps.HideLocation || ps.HideCredits || ps.HideCarrier))
         {
             return Task.FromResult((false, "Discord share blocked while Streamer Privacy is active."));
         }
@@ -384,6 +400,53 @@ public sealed class SpecializedVisionService : ICommanderScopedService
         InvokeStateChangedSafe();
     }
 
+    private const int MaxParsedVisionEntries = 40;
+
+    private static string TruncateField(string? value, int maxLen) =>
+        string.IsNullOrEmpty(value) ? "" : (value.Length <= maxLen ? value : value[..maxLen]);
+
+    private MissionBoardScanResult RedactMissionScanIfPrivacyActive(MissionBoardScanResult parsed)
+    {
+        if (StreamerPrivacy?.GetSettingsSnapshot() is not { } ps ||
+            !StreamerPrivacyService.ShouldRedact(ps, "desktop"))
+        {
+            return parsed;
+        }
+        var raw = _fileWatcher.State;
+        string summary = StreamerPrivacyService.RedactFreeText(parsed.Summary, raw, ps, "desktop");
+        var missions = parsed.Missions
+            .Select(m => m with
+            {
+                Faction = StreamerPrivacyService.RedactFreeText(m.Faction, raw, ps, "desktop"),
+                TargetFaction = StreamerPrivacyService.RedactFreeText(m.TargetFaction, raw, ps, "desktop"),
+                Title = StreamerPrivacyService.RedactFreeText(m.Title, raw, ps, "desktop"),
+                RecommendationNote = StreamerPrivacyService.RedactFreeText(m.RecommendationNote, raw, ps, "desktop"),
+                RewardCredits = ps.HideCredits ? 0 : m.RewardCredits
+            })
+            .ToList();
+        return parsed with { Summary = summary, Missions = missions };
+    }
+
+    private PioneerShopScanResult RedactPioneerScanIfPrivacyActive(PioneerShopScanResult parsed)
+    {
+        if (StreamerPrivacy?.GetSettingsSnapshot() is not { } ps ||
+            !StreamerPrivacyService.ShouldRedact(ps, "desktop"))
+        {
+            return parsed;
+        }
+        var raw = _fileWatcher.State;
+        string summary = StreamerPrivacyService.RedactFreeText(parsed.Summary, raw, ps, "desktop");
+        var items = parsed.Items
+            .Select(i => i with
+            {
+                StarSystem = ps.HideLocation ? StreamerPrivacyService.RedactedTag : StreamerPrivacyService.RedactFreeText(i.StarSystem, raw, ps, "desktop"),
+                StationName = ps.HideLocation ? StreamerPrivacyService.RedactedTag : StreamerPrivacyService.RedactFreeText(i.StationName, raw, ps, "desktop"),
+                PriceCredits = ps.HideCredits ? 0 : i.PriceCredits
+            })
+            .ToList();
+        return parsed with { Summary = summary, Items = items };
+    }
+
     internal static MissionBoardScanResult ParseMissionBoardResponse(
         string rawReply,
         ShipState state,
@@ -398,21 +461,22 @@ public sealed class SpecializedVisionService : ICommanderScopedService
             using (doc)
             {
                 var root = doc.RootElement;
-                summary = ReadString(root, "summary");
+                summary = TruncateField(ReadString(root, "summary"), 500);
                 if (root.TryGetProperty("missions", out var arr) && arr.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var el in arr.EnumerateArray())
                     {
+                        if (rawEntries.Count >= MaxParsedVisionEntries) break;
                         if (el.ValueKind != JsonValueKind.Object) continue;
                         rawEntries.Add((
-                            ReadString(el, "faction"),
-                            ReadString(el, "targetFaction"),
-                            ReadString(el, "title"),
-                            ReadString(el, "rewardType"),
-                            ReadString(el, "engineeringMaterials"),
+                            TruncateField(ReadString(el, "faction"), 120),
+                            TruncateField(ReadString(el, "targetFaction"), 120),
+                            TruncateField(ReadString(el, "title"), 160),
+                            TruncateField(ReadString(el, "rewardType"), 80),
+                            TruncateField(ReadString(el, "engineeringMaterials"), 240),
                             ReadLong(el, "rewardCredits"),
                             ReadDouble(el, "distanceLy"),
-                            ReadString(el, "note")));
+                            TruncateField(ReadString(el, "note"), 240)));
                     }
                 }
             }
@@ -546,18 +610,19 @@ public sealed class SpecializedVisionService : ICommanderScopedService
                 string rawKind = ReadString(root, "shopKind");
                 if (rawKind.Contains("bartender", StringComparison.OrdinalIgnoreCase))
                     shopKind = "bartender";
-                summary = ReadString(root, "summary");
+                summary = TruncateField(ReadString(root, "summary"), 500);
 
                 if (root.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var el in arr.EnumerateArray())
                     {
+                        if (items.Count >= MaxParsedVisionEntries) break;
                         if (el.ValueKind != JsonValueKind.Object) continue;
-                        string name = ReadString(el, "itemName");
+                        string name = TruncateField(ReadString(el, "itemName"), 120);
                         if (string.IsNullOrWhiteSpace(name)) continue;
 
                         int grade = ReadGrade(el, "grade");
-                        string mods = ReadString(el, "modifications");
+                        string mods = TruncateField(ReadString(el, "modifications"), 240);
                         long price = Math.Max(0, ReadLong(el, "priceCredits"));
 
                         items.Add(new PioneerShopItem(
@@ -600,11 +665,13 @@ public sealed class SpecializedVisionService : ICommanderScopedService
             now);
     }
 
-    private void RecordPioneerScanResult(PioneerShopScanResult parsed, bool persistFinds = true)
+    private bool RecordPioneerScanResult(PioneerShopScanResult parsed, long expectedGeneration, bool persistFinds = true)
     {
         IReadOnlyList<PioneerShopItem>? toPersist = null;
         lock (_sync)
         {
+            if (_directoryGeneration != expectedGeneration)
+                return false;
             if (persistFinds && parsed.Items.Count > 0)
             {
                 var merged = new List<PioneerShopItem>(_savedPioneerFinds);
@@ -632,6 +699,7 @@ public sealed class SpecializedVisionService : ICommanderScopedService
 
         if (toPersist is not null)
             PersistLatestFinds();
+        return true;
     }
 
     private static IReadOnlyList<PioneerShopItem> LoadFindsFromDiskUnsafe(string findsPath)
@@ -640,9 +708,21 @@ public sealed class SpecializedVisionService : ICommanderScopedService
         {
             if (!File.Exists(findsPath))
                 return Array.Empty<PioneerShopItem>();
+            var fi = new FileInfo(findsPath);
+            if ((fi.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                AppDiagnosticsLogger.Warn("SpecializedVision", "Refusing to read reparse-point pioneer-finds.json.");
+                return Array.Empty<PioneerShopItem>();
+            }
+            string? dir = Path.GetDirectoryName(findsPath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir) && (new DirectoryInfo(dir).Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                AppDiagnosticsLogger.Warn("SpecializedVision", "Refusing to read pioneer-finds.json from reparse-point directory.");
+                return Array.Empty<PioneerShopItem>();
+            }
 
             const long maxFindsFileBytes = 2L * 1024 * 1024;
-            if (new FileInfo(findsPath).Length > maxFindsFileBytes)
+            if (fi.Length > maxFindsFileBytes)
             {
                 AppDiagnosticsLogger.Warn("SpecializedVision", "pioneer-finds.json exceeded 2 MiB safety limit; skipping load.");
                 return Array.Empty<PioneerShopItem>();
@@ -712,6 +792,16 @@ public sealed class SpecializedVisionService : ICommanderScopedService
 
         try
         {
+            if (Directory.Exists(dir) && (new DirectoryInfo(dir).Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                AppDiagnosticsLogger.Warn("SpecializedVision", "Refusing to write pioneer-finds.json into reparse-point directory.");
+                return;
+            }
+            if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            {
+                AppDiagnosticsLogger.Warn("SpecializedVision", "Refusing to overwrite reparse-point pioneer-finds.json.");
+                return;
+            }
             Directory.CreateDirectory(dir);
             JournalEventHelpers.AtomicWriteUtf8File(path, json);
         }

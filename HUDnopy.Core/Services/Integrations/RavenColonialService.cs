@@ -42,6 +42,7 @@ public sealed partial class RavenColonialService : IDisposable
     private readonly GameEventHub _gameEvents;
     private readonly HttpClient _httpClient;
     private readonly SemaphoreSlim _syncGate = new(1, 1);
+    private readonly SemaphoreSlim _contribGate = new(2, 2);
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly CancellationToken _lifetimeToken;
     private string _lastRemoteStamp = "";
@@ -72,6 +73,28 @@ public sealed partial class RavenColonialService : IDisposable
         _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(15), allowAutoRedirect: false);
         _lifetimeToken = _disposeCts.Token;
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
+        _configService.ConfigChanged += OnConfigChanged;
+    }
+
+    private void OnConfigChanged(AppConfig cfg)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || cfg.EnableRavenColonial)
+            return;
+
+        Volatile.Write(ref _lastRemoteStamp, "");
+        if (!_fileWatcher.IsReplayMode &&
+            string.Equals(_fileWatcher.State.Colonisation?.DataSource, "RavenColonial", StringComparison.OrdinalIgnoreCase))
+        {
+            _fileWatcher.ApplyCapiEnrichment(s =>
+            {
+                if (!_fileWatcher.IsReplayMode &&
+                    !_configService.Current.EnableRavenColonial &&
+                    string.Equals(s.Colonisation?.DataSource, "RavenColonial", StringComparison.OrdinalIgnoreCase))
+                {
+                    s.Colonisation = new ColonisationSnapshot();
+                }
+            });
+        }
     }
 
     public static bool IsValidBuildId(string? buildId) =>
@@ -141,11 +164,9 @@ public sealed partial class RavenColonialService : IDisposable
                     {
                         using var lastReq = CreateRequest(HttpMethod.Get, $"/api/project/{Uri.EscapeDataString(buildId)}/last", cfg.RavenColonialApiKey);
                         using var lastResp = await _httpClient.SendAsync(lastReq, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);
-                        if (lastResp.StatusCode == HttpStatusCode.TooManyRequests ||
-                            lastResp.StatusCode == HttpStatusCode.ServiceUnavailable)
+                        if (CommunitySyncHelpers.IsRetryableHttpStatus(lastResp.StatusCode))
                         {
-                            TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(lastResp, TimeSpan.FromMinutes(2)) ?? TimeSpan.FromSeconds(20);
-                            CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+                            CommunitySyncHelpers.ApplyRetryAfterCooldown(lastResp, ref _cooldownUntilTicks, TimeSpan.FromSeconds(20));
                             outcome = StoreStatus(false, $"Raven Colonial HTTP {(int)lastResp.StatusCode}");
                             goto NotifyAndReturn;
                         }
@@ -172,11 +193,8 @@ public sealed partial class RavenColonialService : IDisposable
                     {
                         using var req = CreateRequest(HttpMethod.Get, $"/api/project/{Uri.EscapeDataString(buildId)}", cfg.RavenColonialApiKey);
                         using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);
-                        if (resp.StatusCode == HttpStatusCode.TooManyRequests || resp.StatusCode == HttpStatusCode.ServiceUnavailable)
-                        {
-                            TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2)) ?? TimeSpan.FromSeconds(20);
-                            CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
-                        }
+                        if (CommunitySyncHelpers.IsRetryableHttpStatus(resp.StatusCode))
+                            CommunitySyncHelpers.ApplyRetryAfterCooldown(resp, ref _cooldownUntilTicks, TimeSpan.FromSeconds(20));
                         if (!resp.IsSuccessStatusCode)
                         {
                             outcome = StoreStatus(false, $"Raven Colonial HTTP {(int)resp.StatusCode}");
@@ -274,11 +292,9 @@ public sealed partial class RavenColonialService : IDisposable
             autoContribute = cur.RavenColonialAutoContribute;
             buildId = (cur.RavenColonialBuildId ?? "").Trim();
             apiKey = cur.RavenColonialApiKey;
-            var privacy = StreamerPrivacyService.CaptureSettings(cur);
-            privacyBlocked = privacy.Enabled &&
-                !string.Equals(privacy.Scope, "obs-only", StringComparison.OrdinalIgnoreCase) &&
-                (privacy.HideLocation || privacy.HideTargetsAndCmdr);
         }
+        var (hideLoc, _, hideCmdr, _) = CommunitySyncHelpers.CaptureGlobalPrivacyFlags(_configService);
+        privacyBlocked = hideLoc || hideCmdr;
         if (!enabled || !autoContribute || privacyBlocked || !IsValidBuildId(buildId))
             return;
 
@@ -320,19 +336,20 @@ public sealed partial class RavenColonialService : IDisposable
         Dictionary<string, long> cargo,
         string? apiKey)
     {
+        bool gateAcquired = false;
         try
         {
+            await _contribGate.WaitAsync(_lifetimeToken).ConfigureAwait(false);
+            gateAcquired = true;
+
             bool enabled;
-            bool privacyBlocked;
             lock (ConfigService.StateSyncRoot)
             {
                 var cur = _configService.Current;
                 enabled = cur.EnableRavenColonial && cur.RavenColonialAutoContribute;
-                var privacy = StreamerPrivacyService.CaptureSettings(cur);
-                privacyBlocked = privacy.Enabled &&
-                    !string.Equals(privacy.Scope, "obs-only", StringComparison.OrdinalIgnoreCase) &&
-                    (privacy.HideLocation || privacy.HideTargetsAndCmdr);
             }
+            var (hideLoc, _, hideCmdr, _) = CommunitySyncHelpers.CaptureGlobalPrivacyFlags(_configService);
+            bool privacyBlocked = hideLoc || hideCmdr;
             if (Volatile.Read(ref _disposed) != 0 ||
                 !enabled ||
                 privacyBlocked ||
@@ -347,11 +364,8 @@ public sealed partial class RavenColonialService : IDisposable
             req.Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(cargo));
             req.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
             using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, _lifetimeToken).ConfigureAwait(false);
-            if (resp.StatusCode == HttpStatusCode.TooManyRequests || resp.StatusCode == HttpStatusCode.ServiceUnavailable)
-            {
-                TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2)) ?? TimeSpan.FromSeconds(20);
-                CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
-            }
+            if (CommunitySyncHelpers.IsRetryableHttpStatus(resp.StatusCode))
+                CommunitySyncHelpers.ApplyRetryAfterCooldown(resp, ref _cooldownUntilTicks, TimeSpan.FromSeconds(20));
             if (resp.IsSuccessStatusCode)
             {
                 Interlocked.Increment(ref _contribEpoch);
@@ -371,6 +385,10 @@ public sealed partial class RavenColonialService : IDisposable
         }
         finally
         {
+            if (gateAcquired)
+            {
+                try { _contribGate.Release(); } catch (ObjectDisposedException) { }
+            }
             Interlocked.Decrement(ref _contribPendingCount);
         }
     }
@@ -514,6 +532,7 @@ public sealed partial class RavenColonialService : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
+        _configService.ConfigChanged -= OnConfigChanged;
         try { _disposeCts.Cancel(); } catch { }
         try { _disposeCts.Dispose(); } catch { }
         try { _httpClient.Dispose(); } catch { }

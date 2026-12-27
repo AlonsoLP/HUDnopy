@@ -99,8 +99,13 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
         {
             if (Volatile.Read(ref _disposed) != 0)
                 return;
+            lock (_syncLock)
+            {
+                if (string.Equals(_storagePath, targetPath, pathCmp))
+                    return;
+            }
 
-            var (newDb, newRepo, loaded, targetHasData) = OpenAndLoadRepository(targetPath);
+            var (newDb, newRepo, loaded, targetHasData) = OpenAndLoadRepositorySafe(targetPath);
             CommanderHistoryDatabase? oldDb = _historyDb;
             _historyDb = newDb;
             _repository = newRepo;
@@ -108,14 +113,6 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
 
             lock (_syncLock)
             {
-                if (string.Equals(_storagePath, targetPath, pathCmp))
-                {
-                    _historyDb = oldDb;
-                    _repository = oldDb is not null ? new CommanderHistoryRepository(oldDb) : null;
-                    newDb.Dispose();
-                    return;
-                }
-
                 _storagePath = targetPath;
                 if (targetHasData)
                 {
@@ -134,7 +131,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                 ResetRunStateLocked();
             }
 
-            if (pbsToAdopt is not null)
+            if (pbsToAdopt is not null && newRepo is not null)
             {
                 try { newRepo.ReplaceAllBuckyballPbs(pbsToAdopt); }
                 catch (Exception ex) { AppDiagnosticsLogger.Warn("BuckyballTimer", $"Failed adopting records: {ex.Message}"); }
@@ -243,12 +240,16 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
         if (hideSensitiveLocation)
         {
             stationTarget = string.IsNullOrWhiteSpace(stationTarget) ? "—" : StreamerPrivacyService.RedactedTag;
-            splitsCopy = splitsCopy.Select(s => s with { SystemName = StreamerPrivacyService.RedactedTag }).ToList();
-            pbsCopy = pbsCopy.Select(p => p with
+            for (int i = 0; i < splitsCopy.Count; i++)
+                splitsCopy[i] = splitsCopy[i] with { SystemName = StreamerPrivacyService.RedactedTag };
+            for (int i = 0; i < pbsCopy.Count; i++)
             {
-                BestStationName = StreamerPrivacyService.RedactedTag,
-                BestSystemName = StreamerPrivacyService.RedactedTag
-            }).ToList();
+                pbsCopy[i] = pbsCopy[i] with
+                {
+                    BestStationName = StreamerPrivacyService.RedactedTag,
+                    BestSystemName = StreamerPrivacyService.RedactedTag
+                };
+            }
         }
 
         string shipType = string.IsNullOrWhiteSpace(state.ShipType) ? "—" : state.ShipType.Trim();
@@ -600,29 +601,53 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
         }
     }
 
+    private static (CommanderHistoryDatabase? Db, CommanderHistoryRepository? Repo, List<DockingPersonalBest> Records, bool HasData) OpenAndLoadRepositorySafe(string legacyJsonPath)
+    {
+        bool hasLegacyFile = File.Exists(legacyJsonPath);
+        try
+        {
+            var res = OpenAndLoadRepository(legacyJsonPath);
+            return (res.Db, res.Repo, res.Records, res.HasData || hasLegacyFile);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("BuckyballTimer", $"Failed opening SQLite database for '{legacyJsonPath}': {ex.Message}");
+            return (null, null, new List<DockingPersonalBest>(), hasLegacyFile);
+        }
+    }
+
     private static (CommanderHistoryDatabase Db, CommanderHistoryRepository Repo, List<DockingPersonalBest> Records, bool HasData) OpenAndLoadRepository(string legacyJsonPath)
     {
         string dbPath = CommanderHistoryDatabase.ResolveDatabasePath(legacyJsonPath, FileName);
         var db = new CommanderHistoryDatabase(dbPath);
-        var repo = new CommanderHistoryRepository(db);
+        CommanderHistoryRepository repo;
         bool migratedFromLegacy = false;
-
-        if (File.Exists(legacyJsonPath))
+        try
         {
-            var legacy = ReadFromDiskLocked(legacyJsonPath);
-            if (legacy is not null && !repo.HasAnyBuckyballPbs())
+            repo = new CommanderHistoryRepository(db);
+            bool hasAny = repo.HasAnyBuckyballPbs();
+            if (!hasAny && File.Exists(legacyJsonPath))
             {
-                try
+                var legacy = ReadFromDiskLocked(legacyJsonPath);
+                if (legacy is not null)
                 {
-                    repo.ReplaceAllBuckyballPbs(SanitizePersonalBests(legacy), recordLegacyMigrationFromFile: Path.GetFileName(legacyJsonPath));
-                    CommanderHistoryDatabase.BackupMigratedJsonFile(legacyJsonPath);
-                    migratedFromLegacy = true;
-                }
-                catch (Exception ex)
-                {
-                    AppDiagnosticsLogger.Warn("BuckyballTimer", $"Failed migrating legacy records to SQLite: {ex.Message}");
+                    try
+                    {
+                        repo.ReplaceAllBuckyballPbs(SanitizePersonalBests(legacy), recordLegacyMigrationFromFile: Path.GetFileName(legacyJsonPath));
+                        CommanderHistoryDatabase.BackupMigratedJsonFile(legacyJsonPath);
+                        migratedFromLegacy = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        AppDiagnosticsLogger.Warn("BuckyballTimer", $"Failed migrating legacy records to SQLite: {ex.Message}");
+                    }
                 }
             }
+        }
+        catch
+        {
+            db.Dispose();
+            throw;
         }
 
         try
@@ -641,7 +666,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
     {
         try
         {
-            if (!File.Exists(path))
+            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
                 return null;
             var fi = new FileInfo(path);
             if (fi.Length > MaxPersistedBytes)

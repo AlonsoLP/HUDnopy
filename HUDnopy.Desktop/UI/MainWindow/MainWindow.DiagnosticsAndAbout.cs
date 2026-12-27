@@ -249,17 +249,19 @@ public partial class MainWindow
     private int _checkingUpdates;
     private int _downloadingUpdate;
     private UpdateCheckResult? _pendingUpdateResult;
+    private HUDnopy.UI.VelopackPendingUpdate? _pendingVelopackUpdate;
 
     private void ApplyPendingUpdateReleaseUi(HUDnopy.UI.Views.SettingsView sv)
     {
+        var vpk = _pendingVelopackUpdate;
         if (_pendingUpdateResult is { Success: true } result)
         {
             if (sv.BtnOpenLatestRelease is not null)
             {
-                if (result.UpdateAvailable && !string.IsNullOrWhiteSpace(result.ReleaseUrl))
+                if ((result.UpdateAvailable || vpk is not null) && !string.IsNullOrWhiteSpace(result.ReleaseUrl))
                 {
                     sv.BtnOpenLatestRelease.Tag = result.ReleaseUrl;
-                    sv.BtnOpenLatestRelease.Content = $"⬇ {result.LatestVersion}";
+                    sv.BtnOpenLatestRelease.Content = $"⬇ {(vpk is not null ? vpk.TargetVersion : result.LatestVersion)}";
                     sv.BtnOpenLatestRelease.Visibility = Visibility.Visible;
                 }
                 else
@@ -271,7 +273,7 @@ public partial class MainWindow
             if (sv.BtnDownloadAndInstallUpdate is not null)
             {
                 sv.BtnDownloadAndInstallUpdate.Visibility =
-                    result.UpdateAvailable && !string.IsNullOrWhiteSpace(result.InstallerDownloadUrl)
+                    vpk is not null || (result.UpdateAvailable && !string.IsNullOrWhiteSpace(result.InstallerDownloadUrl))
                         ? Visibility.Visible
                         : Visibility.Collapsed;
             }
@@ -281,15 +283,43 @@ public partial class MainWindow
                 sv.TxtUpdateNotesStatus is not null &&
                 sv.TxtUpdateReleaseNotes is not null)
             {
-                bool showNotes = result.UpdateAvailable || !string.IsNullOrWhiteSpace(result.ReleaseNotes);
+                bool showNotes = result.UpdateAvailable || vpk is not null || !string.IsNullOrWhiteSpace(result.ReleaseNotes);
                 sv.BorderUpdateReleaseNotes.Visibility = showNotes ? Visibility.Visible : Visibility.Collapsed;
                 sv.TxtUpdateReleaseHeader.Text = $"{result.ReleaseName} ({result.PublishedAtUtc})";
-                sv.TxtUpdateNotesStatus.Text = string.IsNullOrWhiteSpace(result.InstallerAssetName)
-                    ? result.Message
-                    : $"{result.Message} · {result.InstallerAssetName} ({result.InstallerSizeBytes / (1024.0 * 1024.0):F1} MB)";
+                if (vpk is not null)
+                {
+                    string vpkSize = HUDnopy.UI.VelopackUpdateService.FormatUpdateSizeSummary(
+                        vpk.HasDelta, vpk.DownloadSizeBytes, vpk.FullSizeBytes);
+                    sv.TxtUpdateNotesStatus.Text = $"{result.Message} · {vpkSize}";
+                }
+                else
+                {
+                    sv.TxtUpdateNotesStatus.Text = string.IsNullOrWhiteSpace(result.InstallerAssetName)
+                        ? result.Message
+                        : $"{result.Message} · {result.InstallerAssetName} ({result.InstallerSizeBytes / (1024.0 * 1024.0):F1} MB)";
+                }
                 sv.TxtUpdateReleaseNotes.Text = string.IsNullOrWhiteSpace(result.ReleaseNotes)
                     ? result.Message
                     : result.ReleaseNotes;
+            }
+        }
+        else if (vpk is not null)
+        {
+            if (sv.BtnOpenLatestRelease is not null)
+                sv.BtnOpenLatestRelease.Visibility = Visibility.Collapsed;
+            if (sv.BtnDownloadAndInstallUpdate is not null)
+                sv.BtnDownloadAndInstallUpdate.Visibility = Visibility.Visible;
+            if (sv.BorderUpdateReleaseNotes is not null &&
+                sv.TxtUpdateReleaseHeader is not null &&
+                sv.TxtUpdateNotesStatus is not null &&
+                sv.TxtUpdateReleaseNotes is not null)
+            {
+                sv.BorderUpdateReleaseNotes.Visibility = Visibility.Visible;
+                sv.TxtUpdateReleaseHeader.Text = $"v{vpk.TargetVersion}";
+                string vpkSize = HUDnopy.UI.VelopackUpdateService.FormatUpdateSizeSummary(
+                    vpk.HasDelta, vpk.DownloadSizeBytes, vpk.FullSizeBytes);
+                sv.TxtUpdateNotesStatus.Text = $"v{vpk.TargetVersion} available · {vpkSize}";
+                sv.TxtUpdateReleaseNotes.Text = vpkSize;
             }
         }
         else
@@ -317,11 +347,39 @@ public partial class MainWindow
             var result = await UpdateCheckService.CheckLatestReleaseAsync(_windowLifetimeCts.Token);
             if (_isExplicitExit || Dispatcher.HasShutdownStarted)
                 return;
+
+            HUDnopy.UI.VelopackPendingUpdate? vpkResult = null;
+            if (HUDnopy.UI.VelopackUpdateService.IsInstalled)
+            {
+                try
+                {
+                    vpkResult = await HUDnopy.UI.VelopackUpdateService.CheckForUpdatesAsync(_windowLifetimeCts.Token);
+                }
+                catch (OperationCanceledException) when (_isExplicitExit || _windowLifetimeCts.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception vpkEx)
+                {
+                    AppDiagnosticsLogger.ExternalFailure("Velopack", "Velopack feed check failed; falling back to GitHub Releases metadata", vpkEx);
+                }
+            }
+
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
+
             _pendingUpdateResult = result.Success ? result : null;
+            _pendingVelopackUpdate = vpkResult;
             if (_settingsView is { } sv)
                 ApplyPendingUpdateReleaseUi(sv);
 
-            if (result.UpdateAvailable && !string.IsNullOrWhiteSpace(result.ReleaseUrl))
+            if (vpkResult is not null)
+            {
+                string vpkSize = HUDnopy.UI.VelopackUpdateService.FormatUpdateSizeSummary(
+                    vpkResult.HasDelta, vpkResult.DownloadSizeBytes, vpkResult.FullSizeBytes);
+                SetStatusBarMessage($"⬆ v{vpkResult.TargetVersion} · {vpkSize}");
+            }
+            else if (result.UpdateAvailable && !string.IsNullOrWhiteSpace(result.ReleaseUrl))
             {
                 SetStatusBarMessage($"⬆ {result.Message}");
             }
@@ -347,8 +405,11 @@ public partial class MainWindow
     internal async void BtnDownloadAndInstallUpdate_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Download & Install Update", async () =>
         {
-            if (_pendingUpdateResult is not { UpdateAvailable: true } release ||
-                string.IsNullOrWhiteSpace(release.InstallerDownloadUrl))
+            var vpkUpdate = _pendingVelopackUpdate;
+            bool useVelopack = vpkUpdate is not null && HUDnopy.UI.VelopackUpdateService.IsInstalled;
+            if (!useVelopack &&
+                (_pendingUpdateResult is not { UpdateAvailable: true } ||
+                 string.IsNullOrWhiteSpace(_pendingUpdateResult.InstallerDownloadUrl)))
             {
                 SetStatusBarMessage("⚠ No verified installer asset available for this release.");
                 return;
@@ -364,11 +425,79 @@ public partial class MainWindow
                 pb.Value = 0;
                 pb.Visibility = Visibility.Visible;
             }
-            if (sv?.TxtUpdateNotesStatus is { } statusTxt)
-                statusTxt.Text = $"Downloading {release.InstallerAssetName}...";
 
             try
             {
+                if (useVelopack && vpkUpdate is not null)
+                {
+                    if (sv?.TxtUpdateNotesStatus is { } statusVpk)
+                    {
+                        string vpkSize = HUDnopy.UI.VelopackUpdateService.FormatUpdateSizeSummary(
+                            vpkUpdate.HasDelta, vpkUpdate.DownloadSizeBytes, vpkUpdate.FullSizeBytes);
+                        statusVpk.Text = $"Downloading v{vpkUpdate.TargetVersion} · {vpkSize}...";
+                    }
+
+                    var dlVpk = await HUDnopy.UI.VelopackUpdateService.DownloadUpdatesAsync(
+                        vpkUpdate,
+                        pct =>
+                        {
+                            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                                return;
+                            _ = Dispatcher.BeginInvoke(() =>
+                            {
+                                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && sv?.PbUpdateDownload is { } bar)
+                                    bar.Value = Math.Clamp(pct, 0, 100);
+                            });
+                        },
+                        _windowLifetimeCts.Token);
+
+                    if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                        return;
+
+                    if (!dlVpk.Success)
+                    {
+                        SetStatusBarMessage($"⚠ {dlVpk.Message}");
+                        if (sv?.TxtUpdateNotesStatus is { } stErr)
+                            stErr.Text = dlVpk.Message;
+                        if (sv?.PbUpdateDownload is { } pbErr)
+                            pbErr.Visibility = Visibility.Collapsed;
+                        return;
+                    }
+
+                    if (sv?.TxtUpdateNotesStatus is { } stOkVpk)
+                        stOkVpk.Text = dlVpk.Message;
+                    SetStatusBarMessage($"✓ {dlVpk.Message}");
+
+                    string sizeDesc = HUDnopy.UI.VelopackUpdateService.FormatUpdateSizeSummary(
+                        vpkUpdate.HasDelta, vpkUpdate.DownloadSizeBytes, vpkUpdate.FullSizeBytes);
+                    var vpkAnswer = MessageBox.Show(
+                        this,
+                        $"Update v{vpkUpdate.TargetVersion} downloaded ({sizeDesc}).\n\nApply update now and restart HUDnopy?",
+                        "HUDnopy Auto-Updater",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Question);
+
+                    if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                        return;
+
+                    if (vpkAnswer == MessageBoxResult.Yes)
+                    {
+                        var (staged, stageMsg) = HUDnopy.UI.VelopackUpdateService.PrepareApplyOnExit(vpkUpdate, restart: true);
+                        if (!staged)
+                        {
+                            SetStatusBarMessage($"⚠ {stageMsg}");
+                            return;
+                        }
+
+                        ExitApplicationDefinitively();
+                    }
+                    return;
+                }
+
+                var release = _pendingUpdateResult!;
+                if (sv?.TxtUpdateNotesStatus is { } statusTxt)
+                    statusTxt.Text = $"Downloading {release.InstallerAssetName}...";
+
                 string updatesDir = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "HUDnopy",

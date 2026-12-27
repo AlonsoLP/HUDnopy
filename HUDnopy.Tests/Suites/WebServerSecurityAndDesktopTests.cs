@@ -2105,6 +2105,76 @@ internal static partial class Program
                     Assert(negDoc.RootElement.GetProperty("items").GetArrayLength() == 0,
                         $"Negative maxLy/maxLs must NOT expand search to unlimited (got: {negParamsJson}).");
                 }
+
+                // v1.2.0 M4: Web MFD offline voice endpoint validation (403 CSRF, 400 bad WAV, 413 oversized) & TTS clip privacy
+                using (var csrfVoiceResp = await b8Web.Http.PostAsync(
+                    $"{b8Web.BaseUrl}/api/ai/voice",
+                    new ByteArrayContent("not-a-wav-file-at-all-01234567890123456789012345"u8.ToArray())))
+                {
+                    Assert(csrfVoiceResp.StatusCode == HttpStatusCode.Forbidden,
+                        $"POST /api/ai/voice must enforce same-origin CSRF (got {(int)csrfVoiceResp.StatusCode}).");
+                }
+                using (var badWavReq = new HttpRequestMessage(HttpMethod.Post, $"{b8Web.BaseUrl}/api/ai/voice")
+                {
+                    Content = new ByteArrayContent("not-a-wav-file-at-all-01234567890123456789012345"u8.ToArray())
+                })
+                {
+                    badWavReq.Headers.Add("Origin", b8Web.BaseUrl);
+                    using var badWavResp = await b8Web.Http.SendAsync(badWavReq);
+                    Assert(badWavResp.StatusCode == HttpStatusCode.BadRequest,
+                        $"POST /api/ai/voice must return 400 on invalid WAV header (got {(int)badWavResp.StatusCode}).");
+                }
+                using (var hugeWavReq = new HttpRequestMessage(HttpMethod.Post, $"{b8Web.BaseUrl}/api/ai/voice")
+                {
+                    Content = new ByteArrayContent(new byte[(2 * 1024 * 1024) + 16])
+                })
+                {
+                    hugeWavReq.Headers.Add("Origin", b8Web.BaseUrl);
+                    try
+                    {
+                        using var hugeWavResp = await b8Web.Http.SendAsync(hugeWavReq);
+                        Assert(hugeWavResp.StatusCode == HttpStatusCode.RequestEntityTooLarge,
+                            $"POST /api/ai/voice must return 413 when payload exceeds 2 MiB (got {(int)hugeWavResp.StatusCode}).");
+                    }
+                    catch (HttpRequestException)
+                    {
+                        // Kestrel may reset the TCP connection immediately when rejecting an oversized Content-Length before reading the body.
+                    }
+                }
+                using (var missingClipResp = await b8Web.Http.GetAsync($"{b8Web.BaseUrl}/api/audio/tts-clip/unknown_123"))
+                {
+                    Assert(missingClipResp.StatusCode == HttpStatusCode.NotFound,
+                        $"GET /api/audio/tts-clip must return 404 for unknown ID (got {(int)missingClipResp.StatusCode}).");
+                }
+                byte[] dummyClip = new byte[128];
+                "RIFF"u8.CopyTo(dummyClip);
+                "WAVE"u8.CopyTo(dummyClip.AsSpan(8));
+                string? storedClipId = b8Web.Server.StoreTtsClipAndBroadcast(dummyClip);
+                Assert(!string.IsNullOrEmpty(storedClipId), "StoreTtsClipAndBroadcast must store valid WAV clip when privacy allows.");
+                using (var clipResp = await b8Web.Http.GetAsync($"{b8Web.BaseUrl}/api/audio/tts-clip/{storedClipId}"))
+                {
+                    Assert(clipResp.StatusCode == HttpStatusCode.OK &&
+                           clipResp.Content.Headers.ContentType?.MediaType == "audio/wav",
+                        $"GET /api/audio/tts-clip/{storedClipId} must serve audio/wav (got {(int)clipResp.StatusCode}).");
+                }
+                using (var cspCheckResp = await b8Web.Http.GetAsync($"{b8Web.BaseUrl}/"))
+                {
+                    string csp = cspCheckResp.Headers.TryGetValues("Content-Security-Policy", out var vals) ? string.Join(" ", vals) : "";
+                    Assert(csp.Contains("media-src 'self' https: blob:;", StringComparison.Ordinal),
+                        $"Web HUD CSP must allow blob: in media-src for TTS mirror playback (got '{csp}').");
+                }
+                Assert(ReadRepoTextCached("HUDnopy.Core", "Services", "AiCopilot", "AiPromptBuilder.cs")
+                           .Contains("WhisperModelId (tiny|base|small)", StringComparison.Ordinal),
+                    "AiPromptBuilder system prompt must include small Whisper model.");
+                b8Web.Stack.Config.Current.StreamerPrivacyEnabled = true;
+                b8Web.Stack.Config.Current.StreamerPrivacyScope = "global";
+                b8Web.Stack.Config.Current.StreamerPrivacyRedactAlertsAndTts = true;
+                using (var redactedClipResp = await b8Web.Http.GetAsync($"{b8Web.BaseUrl}/api/audio/tts-clip/{storedClipId}"))
+                {
+                    Assert(redactedClipResp.StatusCode == HttpStatusCode.NotFound,
+                        $"GET /api/audio/tts-clip must return 404 when RedactAlertsAndTts is active (got {(int)redactedClipResp.StatusCode}).");
+                }
+                b8Web.Stack.Config.Current.StreamerPrivacyEnabled = false;
             }
             finally
             {
@@ -2562,6 +2632,53 @@ internal static partial class Program
                !b9RenderPanelsJs.Contains("Falta la presentación", StringComparison.Ordinal),
             "B9-P3.5: Web/js/render-core.js and render-panels.js console.error messages must be in English.");
 
+        // Block 9 pass-3 Web HUD audit fixes (B9-P4.1 .. B9-P4.6)
+        string b9StateJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "state.js"));
+        string b9OpsTacticalJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "ops-tactical.js"));
+        Assert(b9StateJs.Contains("lastNearbyRareTriggerSig: ''", StringComparison.Ordinal) &&
+               b9StateJs.Contains("nearbyRareRetryAfterMs: 0", StringComparison.Ordinal) &&
+               !b9OpsTacticalJs.Contains("_lastNearbyRareTriggerSig", StringComparison.Ordinal) &&
+               !renderCoreJs.Contains("_lastNearbyRareTriggerSig", StringComparison.Ordinal) &&
+               b9OpsTacticalJs.Contains("state.nearbyRareRetryAfterMs = Date.now() + 15000;", StringComparison.Ordinal) &&
+               b9OpsTacticalJs.Contains("if (!sys || isRedactedValue(sys)) return;", StringComparison.Ordinal) &&
+               renderCoreJs.Contains("Date.now() >= (state.nearbyRareRetryAfterMs || 0)", StringComparison.Ordinal) &&
+               renderCoreJs.Contains("Number(value || 0).toLocaleString(state.sectionLanguage", StringComparison.Ordinal),
+            "B9-P4.1: Nearby Rare Goods must declare state keys, back off on errors, guard redacted repair copy, and coerce surfaceNumber.");
+
+        string b9OpsExplorationJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "ops-exploration.js"));
+        Assert(b9OpsJs.Contains("if (firstSys && !isRedactedValue(firstSys)) copyWebQuickText(firstSys, null, true);", StringComparison.Ordinal) &&
+               b9OpsJs.Contains("if (action === 'copy' && sys && !isRedactedValue(sys))", StringComparison.Ordinal) &&
+               b9OpsJs.Contains("const jBody = document.getElementById('journalTableBody');", StringComparison.Ordinal) &&
+               b9OpsExplorationJs.Contains("if (!next || isRedactedValue(next)) return;", StringComparison.Ordinal) &&
+               b9OpsExplorationJs.Contains("if (data.nextCandidate && !isRedactedValue(data.nextCandidate))", StringComparison.Ordinal),
+            "B9-P4.2: Web operations and exploration clipboard copies must guard redacted values and null-guard journalTableBody.");
+
+        Assert(b9RenderPanelsJs.Contains("function syncDeckButtonsById(", StringComparison.Ordinal) &&
+               !b9RenderPanelsJs.Contains(".find(el => el.dataset.deckBtnId === targetBtnId)", StringComparison.Ordinal),
+            "B9-P4.3: render-panels.js must synchronize all duplicate Control Deck button copies during RequireConfirmation.");
+
+        Assert(detailPopupJs.Contains("function isWebCreditsHidden()", StringComparison.Ordinal) &&
+               detailPopupJs.Contains("isWebCreditsHidden() ? '[HIDDEN]'", StringComparison.Ordinal),
+            "B9-P4.4: detail-popup.js must mask credits as [HIDDEN] when Streamer Privacy HideCredits is active.");
+
+        string b9UtilsJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "utils.js"));
+        Assert(b9ImmersionJs.Contains("let _trophiesBusy = false;", StringComparison.Ordinal) &&
+               b9ImmersionJs.Contains("fetchWithTimeout('/api/career/trophies', {}, 60000)", StringComparison.Ordinal) &&
+               !b9UtilsJs.Contains("tbody.innerHTML = items.map(rowBuilder).join('');", StringComparison.Ordinal),
+            "B9-P4.5: analyzeWebTrophies must use timeout + reentrancy guard, and runWebTableQuery must drop dead tbody.innerHTML sink.");
+
+        string b9AppJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "app.js"));
+        string b9LayoutEditorJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "layout-editor.js"));
+        string b9AvionicsJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "avionics-maps.js"));
+        string b9StylesCss = File.ReadAllText(Path.Combine(repoRoot, "Web", "styles.css"));
+        int telemetryPillRuleCount = System.Text.RegularExpressions.Regex.Matches(b9StylesCss, @"(?m)^  \.telemetry-pill\s*\{").Count;
+        Assert(!b9AppJs.Contains("  refreshWebNearbyRareGoods();\r\n", StringComparison.Ordinal) &&
+               !b9AppJs.Contains("  refreshWebNearbyRareGoods();\n", StringComparison.Ordinal) &&
+               b9LayoutEditorJs.Contains("const orderedSet = new Set(orderedIds);", StringComparison.Ordinal) &&
+               b9AvionicsJs.Contains("_lastGalaxyHeatmapRenderSig", StringComparison.Ordinal) &&
+               telemetryPillRuleCount == 1,
+            $"B9-P4.6: bootstrap() must skip premature rare-goods fetch, layout-editor must use Set(orderedIds), heatmap must memoize resizes, and .telemetry-pill must have 1 rule (found {telemetryPillRuleCount}).");
+
         // 14. Block 10 second-pass Desktop MainWindow contracts (B10-P2.1 .. B10-P2.10)
         string b10DesktopRoot = Path.Combine(repoRoot, "HUDnopy.Desktop");
         string b10MainWindowCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "MainWindow.xaml.cs"));
@@ -2670,6 +2787,64 @@ internal static partial class Program
                b10TacticalCs.Contains("_fieldNotes.AddNote(text, hideSensitiveLocation: GetDesktopPrivacyFlags().HideLocation)", StringComparison.Ordinal),
             "B10-P3.7: MainWindow.TacticalAndUtilities.cs must sanitize Fuel Rats / Hull Seals copy and pass hideSensitiveLocation to AddNote.");
 
+        // Block 10 pass-3 Desktop privacy, locking, symlink & optimization fixes (B10-P4.1 .. B10-P4.6)
+        var testPrivacyCfg = new StreamerPrivacySettings(true, "global", HideLocation: true, HideCarrier: true, HideTargetsAndCmdr: true, HideCredits: true, RedactAlertsAndTts: true);
+        var testRawState = new ShipState { CurrentSystem = "Sol", ShipName = "Valkyrie" };
+        var maskedIntegrity = StreamerPrivacyService.MaskShipIntegrity(
+            new ShipIntegritySnapshot("k1", "Valkyrie", 80, 94, 0, 0, false, false, "Valkyrie integrity 80%", "", true, false, "Valkyrie paint guard"),
+            testRawState, testPrivacyCfg, hideTargetsAndCmdr: true, "desktop");
+        Assert(maskedIntegrity.ShipLabel == StreamerPrivacyService.RedactedTag &&
+               !maskedIntegrity.StatusSummary.Contains("Valkyrie", StringComparison.OrdinalIgnoreCase) &&
+               !maskedIntegrity.PaintGuardMessage.Contains("Valkyrie", StringComparison.OrdinalIgnoreCase),
+            "B10-P4.1a: StreamerPrivacyService.MaskShipIntegrity must redact ship label and summaries.");
+
+        var maskedChecklist = StreamerPrivacyService.MaskFlightChecklist(
+            new FlightChecklistSnapshot("std", "Standard", 1, 2, 0, "Fuel",
+            [
+                new FlightChecklistItemSnapshot("rebuy_ok", "Rebuy OK", true, true, false, true, "12,500,000 CR"),
+                new FlightChecklistItemSnapshot("fuel", "Fuel", true, false, false, false, "100%")
+            ], "Ready"), hideCredits: true);
+        Assert(maskedChecklist.Items[0].StatusDetail == StreamerPrivacyService.RedactedTag &&
+               maskedChecklist.Items[1].StatusDetail == "100%",
+            "B10-P4.1b: StreamerPrivacyService.MaskFlightChecklist must mask only rebuy_ok credit details.");
+
+        var maskedRec = StreamerPrivacyService.MaskFlightRecorder(
+            new FlightRecorderStatus(true, false, false, 1.0, 10, 0, 0, "Sol-2026.hrec", "Recording Sol-2026.hrec in Sol"),
+            testRawState, testPrivacyCfg, hideLocation: true, "desktop");
+        Assert(maskedRec.ActiveFileName == StreamerPrivacyService.RedactedTag &&
+               !maskedRec.StatusText.Contains("Sol-2026.hrec", StringComparison.OrdinalIgnoreCase) &&
+               !maskedRec.StatusText.Contains("Sol", StringComparison.OrdinalIgnoreCase),
+            "B10-P4.1c: StreamerPrivacyService.MaskFlightRecorder must redact active filename and system references.");
+
+        string b10TelemetryCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.Telemetry.cs"));
+        Assert(b10TelemetryCs.Contains("_lastShipIntegrityHidden", StringComparison.Ordinal) &&
+               b10TelemetryCs.Contains("StreamerPrivacyService.MaskShipIntegrity(", StringComparison.Ordinal) &&
+               b10TelemetryCs.Contains("_lastChecklistHiddenCredits", StringComparison.Ordinal) &&
+               b10TelemetryCs.Contains("StreamerPrivacyService.MaskFlightChecklist(", StringComparison.Ordinal) &&
+               b10TelemetryCs.Contains("bool maskCred = hideCredits &&", StringComparison.Ordinal),
+            "B10-P4.2: MainWindow.Telemetry.cs must mask ShipIntegrity, FlightChecklist, and CareerTrophies under Streamer Privacy.");
+
+        string b10AiCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.AiCopilot.cs"));
+        Assert(b10AiCs.Contains("bool hideVision = hideLocation || hideCredits;", StringComparison.Ordinal) &&
+               b10AiCs.Contains("PriceCredits = hideCredits ? 0 : f.PriceCredits", StringComparison.Ordinal) &&
+               b10AiCs.Contains("_streamerPrivacy.RedactFreeText(msg, _fileWatcher.State, \"desktop\")", StringComparison.Ordinal) &&
+               b10SpanshCs.Contains("if (GetDesktopPrivacyFlags().HideLocation)", StringComparison.Ordinal) &&
+               b10SettingsAlertsCs.Contains("StreamerPrivacyService.MaskFlightRecorder(", StringComparison.Ordinal),
+            "B10-P4.3: AiCopilot, Spansh Boxel, and FlightRecorder UI must enforce Streamer Privacy redaction.");
+
+        Assert(b10DetailInspectorCs.Contains("bool hideUnsoldCredits = GetDesktopPrivacyFlags().HideCredits;", StringComparison.Ordinal) &&
+               b10DetailInspectorCs.Contains("privacy.HideCredits ? StreamerPrivacyService.RedactedTag", StringComparison.Ordinal),
+            "B10-P4.4: MainWindow.DetailInspector.cs must mask unsold, commander, and session credits as [HIDDEN].");
+
+        string b10OverlayCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.Overlay.cs"));
+        Assert(b10DeckEditorCs.Contains("JournalEventHelpers.IsReparsePointPath(dlg.FileName)", StringComparison.Ordinal) &&
+               b10MainWindowCs.Contains("if (privacyNow.HideCredits && ViewActivity.GridCareerTrophies is not null)", StringComparison.Ordinal) &&
+               b10MainWindowCs.Contains("RefreshFlightRecorderUi();", StringComparison.Ordinal) &&
+               b10MainWindowCs.Contains("currentRoute.Count != s.NavRoute.Count", StringComparison.Ordinal) &&
+               b10MainWindowCs.Contains("!privacy.HideLocation && !(privacy.HideCarrier && GalpediaService.IsFleetCarrierName(rawState.StationName))", StringComparison.Ordinal) &&
+               b10OverlayCs.Contains("configuredHotkey = _configService.Current.OverlayToggleHotkey;", StringComparison.Ordinal),
+            "B10-P4.5: DeckEditor must guard reparse points; MainWindow must optimize privacy/NavRoute checks; Overlay must lock config reads.");
+
         // 15. Block 11 second-pass Desktop UI views, windows, controls & platform contracts (B11-P2.1 .. B11-P2.6)
         string b11UiRoot = Path.Combine(b10DesktopRoot, "UI");
         string b11RouteMapCs = File.ReadAllText(Path.Combine(b11UiRoot, "Controls", "RouteStarMapControl.cs"));
@@ -2723,5 +2898,48 @@ internal static partial class Program
                     $"B11-P2.6: {sub}/{fileName} must use repo-relative File header 'HUDnopy.Desktop/UI/{sub}/{fileName}'.");
             }
         }
+
+        // 16. Block 11 pass-3 fixes: symlink/empty-path guards, synchronized window ctors, centralized avionics theme hooks, cached CultureInfo (B11-P3.1 .. B11-P3.4)
+        Assert(b11DiscoveryCs.Contains("Output discovery card path is empty.", StringComparison.Ordinal) &&
+               b11DiscoveryCs.Contains("JournalEventHelpers.IsReparsePointPath(sourceImagePath)", StringComparison.Ordinal) &&
+               b11DiscoveryCs.Contains("JournalEventHelpers.IsReparsePointPath(outputPngPath)", StringComparison.Ordinal) &&
+               b11DiscoveryCs.Contains("JournalEventHelpers.IsReparsePointPath(outputDirCheck)", StringComparison.Ordinal) &&
+               b11DiscoveryCs.Contains("private static readonly SolidColorBrush BannerBgBrush", StringComparison.Ordinal) &&
+               b11DiscoveryCs.Contains("private static readonly SolidColorBrush BannerTextBrush", StringComparison.Ordinal) &&
+               b11DiscoveryCs.Contains("private static readonly Typeface TitleTypeface", StringComparison.Ordinal) &&
+               b11DiscoveryCs.Contains("private static readonly Typeface SubtitleTypeface", StringComparison.Ordinal) &&
+               b11ScreenshotCs.Contains("Output screenshot path is empty.", StringComparison.Ordinal) &&
+               b11ScreenshotCs.Contains("JournalEventHelpers.IsReparsePointPath(sourceBmpPath)", StringComparison.Ordinal) &&
+               b11ScreenshotCs.Contains("JournalEventHelpers.IsReparsePointPath(targetPath)", StringComparison.Ordinal) &&
+               b11ScreenshotCs.Contains("JournalEventHelpers.IsReparsePointPath(targetDirCheck)", StringComparison.Ordinal),
+            "B11-P3.1: WpfDiscoveryCardRenderer and WpfScreenshotImageConverter must validate empty paths, reject reparse points on source/target/directory, and cache frozen static card resources.");
+
+        string b11OverlayCtor = b11OverlayCs[b11OverlayCs.IndexOf("public HudOverlayWindow(", StringComparison.Ordinal)..b11OverlayCs.IndexOf("_txtHeader = new TextBlock", StringComparison.Ordinal)];
+        string b11WizardCs = File.ReadAllText(Path.Combine(b11UiRoot, "Windows", "FirstRunWizardWindow.cs"));
+        string b11WizardCtor = b11WizardCs[b11WizardCs.IndexOf("public FirstRunWizardWindow(", StringComparison.Ordinal)..b11WizardCs.IndexOf("private void ShowStep(", StringComparison.Ordinal)];
+        Assert(b11OverlayCtor.Contains("lock (ConfigService.StateSyncRoot)", StringComparison.Ordinal) &&
+               b11OverlayCtor.Split("configService.Current").Length == 2 &&
+               b11WizardCtor.Contains("lock (ConfigService.StateSyncRoot)", StringComparison.Ordinal) &&
+               b11WizardCtor.Split("_configService.Current").Length == 2,
+            "B11-P3.2: HudOverlayWindow and FirstRunWizardWindow constructors must snapshot configService.Current once inside lock (ConfigService.StateSyncRoot).");
+
+        string b11AvionicsCs = File.ReadAllText(Path.Combine(b11UiRoot, "Controls", "AvionicsVisualControls.cs"));
+        int registerHookCalls = b11AvionicsCs.Split("AvionicsBrushHelper.RegisterThemeHooks(this,").Length - 1;
+        Assert(b11AvionicsCs.Contains("public static void RegisterThemeHooks(FrameworkElement element, Action onThemeChanged)", StringComparison.Ordinal) &&
+               b11AvionicsCs.Contains("\"HudAccentBrush\"", StringComparison.Ordinal) &&
+               b11AvionicsCs.Contains("\"HudSecondaryBrush\"", StringComparison.Ordinal) &&
+               b11AvionicsCs.Contains("\"HudOkBrush\"", StringComparison.Ordinal) &&
+               b11AvionicsCs.Contains("\"HudDangerBrush\"", StringComparison.Ordinal) &&
+               b11AvionicsCs.Contains("\"HudMutedBrush\"", StringComparison.Ordinal) &&
+               b11AvionicsCs.Contains("\"HudTextBrush\"", StringComparison.Ordinal) &&
+               b11AvionicsCs.Contains("\"HudBgBrush\"", StringComparison.Ordinal) &&
+               registerHookCalls == 7 &&
+               !b11AvionicsCs.Contains("AccentBrushHookProperty", StringComparison.Ordinal),
+            $"B11-P3.3: AvionicsVisualControls.cs must centralize all 7 theme brush hooks via AvionicsBrushHelper.RegisterThemeHooks and wire all 7 controls (found {registerHookCalls}).");
+
+        string b11ConvertersCs = File.ReadAllText(Path.Combine(b11UiRoot, "Converters", "LocalizationConverters.cs"));
+        Assert(b11ConvertersCs.Contains("LanguageCatalog.GetCulture(language)", StringComparison.Ordinal) &&
+               !b11ConvertersCs.Contains("CultureInfo.GetCultureInfo(", StringComparison.Ordinal),
+            "B11-P3.4: LocalizationConverters.cs must reuse LanguageCatalog.GetCulture(language) instead of CultureInfo.GetCultureInfo.");
     }
 }

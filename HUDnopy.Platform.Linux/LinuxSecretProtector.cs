@@ -249,13 +249,7 @@ public sealed class LinuxSecretProtector : ISecretProtector
             if (!File.Exists(_keyFilePath))
                 throw new CryptographicException("Linux keystore file does not exist.");
 
-            byte[] existing = File.ReadAllBytes(_keyFilePath);
-            if (existing.Length != KeyBytes)
-            {
-                CryptographicOperations.ZeroMemory(existing);
-                throw new CryptographicException($"Keystore file '{_keyFilePath}' has invalid length.");
-            }
-            return existing;
+            return ReadValidatedKeyFile();
         }
     }
 

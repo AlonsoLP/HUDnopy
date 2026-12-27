@@ -49,6 +49,7 @@ public sealed partial class MobilePushNotificationService : IDisposable
     private readonly SemaphoreSlim _sendGate = new(2, 2);
     private readonly Lock _stateSync = new();
     private bool _tritiumLowAlertArmed = true;
+    private long _lastTritiumCarrierId;
     private long _lastCarrierJumpStampTicks;
     private long _lastManualTestTicks;
     private long _ntfyCooldownUntilTicks;
@@ -138,16 +139,8 @@ public sealed partial class MobilePushNotificationService : IDisposable
 
     private (bool HideLocation, bool HideCarrier, bool HideTargetsAndCmdr) GetGlobalPrivacyFlags()
     {
-        lock (ConfigService.StateSyncRoot)
-        {
-            var cfg = _configService.Current;
-            if (!cfg.StreamerPrivacyEnabled ||
-                string.Equals(StreamerPrivacyService.NormalizeScope(cfg.StreamerPrivacyScope), "obs-only", StringComparison.Ordinal))
-            {
-                return (false, false, false);
-            }
-            return (cfg.StreamerPrivacyHideLocation, cfg.StreamerPrivacyHideCarrier, cfg.StreamerPrivacyHideTargetsAndCmdr);
-        }
+        var (hideLoc, hideCarrier, hideCmdr, _) = CommunitySyncHelpers.CaptureGlobalPrivacyFlags(_configService);
+        return (hideLoc, hideCarrier, hideCmdr);
     }
 
     /// <summary>
@@ -192,6 +185,11 @@ public sealed partial class MobilePushNotificationService : IDisposable
         bool shouldTrigger = false;
         lock (_stateSync)
         {
+            if (state.Carrier.Id > 0 && state.Carrier.Id != _lastTritiumCarrierId)
+            {
+                _lastTritiumCarrierId = state.Carrier.Id;
+                _tritiumLowAlertArmed = true;
+            }
             if (fuel <= threshold)
             {
                 if (_tritiumLowAlertArmed)
@@ -214,7 +212,9 @@ public sealed partial class MobilePushNotificationService : IDisposable
         string carrierName = hideCarrier
             ? "Fleet Carrier"
             : (string.IsNullOrWhiteSpace(state.Carrier.Name) ? "Fleet Carrier" : $"{state.Carrier.Name} [{state.Carrier.Callsign}]");
-        string carrierSys = (hideLocation || hideCarrier) ? StreamerPrivacyService.RedactedTag : state.Carrier.System;
+        string carrierSys = (hideLocation || hideCarrier)
+            ? StreamerPrivacyService.RedactedTag
+            : (string.IsNullOrWhiteSpace(state.Carrier.System) ? "Unknown" : state.Carrier.System);
         string title = "⛽ Fleet Carrier Low Tritium";
         string body = $"{carrierName} in {carrierSys}: Tritium depot at {fuel} t (threshold {threshold} t).";
 
@@ -495,11 +495,8 @@ public sealed partial class MobilePushNotificationService : IDisposable
 
             req.Content = new StringContent(body ?? "", Encoding.UTF8, "text/plain");
             using var res = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            if (res.StatusCode == HttpStatusCode.TooManyRequests || res.StatusCode == HttpStatusCode.ServiceUnavailable)
-            {
-                TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(res, TimeSpan.FromMinutes(2)) ?? TimeSpan.FromSeconds(15);
-                CommunitySyncHelpers.ExtendCooldownUntil(ref _ntfyCooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
-            }
+            if (CommunitySyncHelpers.IsRetryableHttpStatus(res.StatusCode))
+                CommunitySyncHelpers.ApplyRetryAfterCooldown(res, ref _ntfyCooldownUntilTicks, TimeSpan.FromSeconds(15));
             if (!res.IsSuccessStatusCode)
                 return (false, $"ntfy HTTP {(int)res.StatusCode}");
             return (true, "ntfy OK");
@@ -546,20 +543,19 @@ public sealed partial class MobilePushNotificationService : IDisposable
                 combinedText = combinedText[..cut];
             }
 
-            string payloadJson = JsonSerializer.Serialize(new
+            byte[] payloadBytes = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 chat_id = chatId,
                 text = combinedText,
                 disable_web_page_preview = true
             });
             using var req = new HttpRequestMessage(HttpMethod.Post, uri);
-            req.Content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
+            var content = new ByteArrayContent(payloadBytes);
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            req.Content = content;
             using var res = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            if (res.StatusCode == HttpStatusCode.TooManyRequests || res.StatusCode == HttpStatusCode.ServiceUnavailable)
-            {
-                TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(res, TimeSpan.FromMinutes(2)) ?? TimeSpan.FromSeconds(15);
-                CommunitySyncHelpers.ExtendCooldownUntil(ref _telegramCooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
-            }
+            if (CommunitySyncHelpers.IsRetryableHttpStatus(res.StatusCode))
+                CommunitySyncHelpers.ApplyRetryAfterCooldown(res, ref _telegramCooldownUntilTicks, TimeSpan.FromSeconds(15));
             if (!res.IsSuccessStatusCode)
                 return (false, $"Telegram HTTP {(int)res.StatusCode}");
             return (true, "Telegram OK");

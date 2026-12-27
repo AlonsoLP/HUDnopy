@@ -135,8 +135,8 @@ public sealed partial class GalpediaService : IDisposable
     private readonly ConcurrentDictionary<string, DateTimeOffset> _negativeCacheUntilUtc = new(StringComparer.OrdinalIgnoreCase);
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly CancellationToken _lifetimeToken;
-    private readonly object _stateLock = new();
-    private readonly object _fileLock = new();
+    private readonly Lock _stateLock = new();
+    private readonly Lock _fileLock = new();
     private CancellationTokenSource? _activeLookupCts;
     private GalpediaEntry? _currentEntry;
     private bool _isLoading;
@@ -224,7 +224,7 @@ public sealed partial class GalpediaService : IDisposable
         string clean = (stationName ?? "").Trim();
         return string.IsNullOrWhiteSpace(clean)
             ? "https://inara.cz/elite/stations/"
-            : $"https://inara.cz/elite/station/?search={Uri.EscapeDataString(clean)}";
+            : InaraSyncClient.BuildDeepLink("station", clean);
     }
 
     internal static bool IsFleetCarrierName(string clean)
@@ -703,13 +703,16 @@ public sealed partial class GalpediaService : IDisposable
     private void SaveToCache(string key, GalpediaEntry entry)
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        foreach (var neg in _negativeCacheUntilUtc)
+        if (!_negativeCacheUntilUtc.IsEmpty)
         {
-            if (neg.Value <= now)
+            foreach (var neg in _negativeCacheUntilUtc)
             {
-                _negativeCacheUntilUtc.TryRemove(neg.Key, out _);
-                if (_cache.TryGetValue(neg.Key, out var existing) && !existing.Found)
-                    _cache.TryRemove(neg.Key, out _);
+                if (neg.Value <= now)
+                {
+                    _negativeCacheUntilUtc.TryRemove(neg.Key, out _);
+                    if (_cache.TryGetValue(neg.Key, out var existing) && !existing.Found)
+                        _cache.TryRemove(neg.Key, out _);
+                }
             }
         }
 
@@ -746,7 +749,13 @@ public sealed partial class GalpediaService : IDisposable
             {
                 string? dir = Path.GetDirectoryName(_cachePath);
                 if (!string.IsNullOrWhiteSpace(dir))
+                {
+                    if (JournalEventHelpers.IsReparsePointPath(dir))
+                        return;
                     Directory.CreateDirectory(dir);
+                }
+                if (JournalEventHelpers.IsReparsePointPath(_cachePath))
+                    return;
                 var persistent = _cache
                     .Where(static kv => kv.Value is not null && kv.Value.Found)
                     .ToDictionary(static kv => kv.Key, static kv => kv.Value, StringComparer.OrdinalIgnoreCase);
@@ -773,6 +782,8 @@ public sealed partial class GalpediaService : IDisposable
     {
         try
         {
+            if (JournalEventHelpers.IsReparsePointPath(_cachePath))
+                return;
             var info = new FileInfo(_cachePath);
             if (!info.Exists || info.Length == 0 || info.Length > 2 * 1024 * 1024)
                 return;

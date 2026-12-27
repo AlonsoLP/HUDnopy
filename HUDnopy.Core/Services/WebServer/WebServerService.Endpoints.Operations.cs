@@ -178,7 +178,8 @@ public partial class WebServerService
                     return;
                 }
 
-                var snap = integrity.MarkRepaired();
+                var (ps, _, _, _, hideTargets, _, _) = GetWebPrivacyFlags();
+                var snap = MaskShipIntegrity(integrity.MarkRepaired(), _fileWatcher.State, ps, hideTargets);
                 await WriteJsonAsync(context, new { ok = true, shipIntegrity = snap }, camelCase: true);
             });
 
@@ -214,7 +215,8 @@ public partial class WebServerService
                 }
 
                 bool nextProtect = toggle ? !integrity.Current.ProtectZeroPaintjob : (enabled ?? !integrity.Current.ProtectZeroPaintjob);
-                var snap = integrity.SetProtectZeroPaintjob(nextProtect);
+                var (ps, _, _, _, hideTargets, _, _) = GetWebPrivacyFlags();
+                var snap = MaskShipIntegrity(integrity.SetProtectZeroPaintjob(nextProtect), _fileWatcher.State, ps, hideTargets);
                 OnBroadcastRequested();
                 await WriteJsonAsync(context, new { ok = true, success = true, shipIntegrity = snap }, camelCase: true);
             });
@@ -681,6 +683,19 @@ public partial class WebServerService
                             MaxGravityBodyName = hideLocTrophies && !string.IsNullOrWhiteSpace(snap.MaxGravityBodyName) ? StreamerPrivacyService.RedactedTag : snap.MaxGravityBodyName,
                             LongestJumpSystem = hideLocTrophies && !string.IsNullOrWhiteSpace(snap.LongestJumpSystem) ? StreamerPrivacyService.RedactedTag : snap.LongestJumpSystem,
                             LargestSinglePayoutCredits = hideCreditsTrophies ? 0 : snap.LargestSinglePayoutCredits,
+                            LargestPayoutSource = (hideCreditsTrophies || hideLocTrophies) && !string.IsNullOrWhiteSpace(snap.LargestPayoutSource) ? StreamerPrivacyService.RedactedTag : snap.LargestPayoutSource,
+                            Trophies = snap.Trophies.Select(t =>
+                            {
+                                bool maskLoc = hideLocTrophies && !string.IsNullOrWhiteSpace(t.LocationDisplay);
+                                bool maskCred = hideCreditsTrophies && (t.Key.Contains("payout", StringComparison.OrdinalIgnoreCase) || t.Key.Contains("credit", StringComparison.OrdinalIgnoreCase) || t.ValueDisplay.Contains("CR", StringComparison.OrdinalIgnoreCase));
+                                return (maskLoc || maskCred)
+                                    ? t with
+                                    {
+                                        ValueDisplay = maskCred ? StreamerPrivacyService.RedactedTag : t.ValueDisplay,
+                                        LocationDisplay = maskLoc || maskCred ? StreamerPrivacyService.RedactedTag : t.LocationDisplay
+                                    }
+                                    : t;
+                            }).ToList(),
                             HeatmapCells = hideLocTrophies ? Array.Empty<GalacticHeatmapCell>() : snap.HeatmapCells
                         }
                         : snap;

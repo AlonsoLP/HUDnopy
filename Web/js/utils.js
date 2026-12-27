@@ -415,8 +415,6 @@ export async function runWebTableQuery(url, statusId, tbodyId, loadingText, item
     if (tbody && Array.isArray(items)) {
       if (Array.isArray(rowBuilder)) {
         renderTableRows(tbodyId, items, rowBuilder, '');
-      } else {
-        tbody.innerHTML = items.map(rowBuilder).join('');
       }
       const wrap = tbody.closest('.table-scroll');
       if (wrap) wrap.hidden = items.length === 0;

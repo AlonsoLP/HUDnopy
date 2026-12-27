@@ -133,7 +133,7 @@ public sealed class JournalIndexStore : IDisposable
                 {
                     string pName = $"@k{i.ToString(CultureInfo.InvariantCulture)}";
                     placeholders[i] = pName;
-                    cmd.Parameters.AddWithValue(pName, sourceKeys[offset + i]);
+                    cmd.Parameters.AddWithValue(pName, NormalizeSourceKey(sourceKeys[offset + i]));
                 }
 
                 cmd.CommandText = $"""
@@ -192,6 +192,9 @@ public sealed class JournalIndexStore : IDisposable
     /// <summary>
     /// Atomically inserts or updates a batch of parsed journal file records in a single WAL transaction.
     /// </summary>
+    private static string NormalizeSourceKey(string sourceKey) =>
+        OperatingSystem.IsWindows() ? sourceKey.ToLowerInvariant() : sourceKey;
+
     public void UpsertEntries(IReadOnlyList<IndexedJournalFileRecord> entries)
     {
         if (entries is null || entries.Count == 0 || _db.IsDisposed)
@@ -327,7 +330,7 @@ public sealed class JournalIndexStore : IDisposable
             {
                 if (string.IsNullOrWhiteSpace(e.SourceKey))
                     continue;
-                pKey.Value = e.SourceKey;
+                pKey.Value = NormalizeSourceKey(e.SourceKey);
                 pFile.Value = e.FileName ?? "";
                 pFid.Value = e.CommanderFid ?? "";
                 pLen.Value = e.FileLength;

@@ -354,9 +354,15 @@ public partial class WebServerService
 
             app.Map("/ws/wing", async (HttpContext context) =>
             {
-                var cfg = _configService.Current;
-                if (!cfg.EnableWingSync ||
-                    !string.Equals(cfg.WingSyncMode, "host", StringComparison.OrdinalIgnoreCase) ||
+                bool enableWingSync;
+                string wingSyncMode;
+                lock (ConfigService.StateSyncRoot)
+                {
+                    enableWingSync = _configService.Current.EnableWingSync;
+                    wingSyncMode = _configService.Current.WingSyncMode;
+                }
+                if (!enableWingSync ||
+                    !string.Equals(wingSyncMode, "host", StringComparison.OrdinalIgnoreCase) ||
                     WingSync is null)
                 {
                     context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -460,18 +466,15 @@ public partial class WebServerService
                 await WriteJsonAsync(context, new { ok = true, health = snap }, camelCase: true);
             });
 
-            static string Basename(string? p) =>
-                string.IsNullOrWhiteSpace(p) ? "" : Path.GetFileName(p.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-
             static BindsBackupEntry? RedactBackupEntry(BindsBackupEntry? e) =>
-                e is null ? null : e with { BackupDirectory = Basename(e.BackupDirectory) };
+                e is null ? null : e with { BackupDirectory = RedactPathToFileName(e.BackupDirectory) };
 
             static BindsLauncherSnapshot RedactVaultPaths(BindsLauncherSnapshot snap) => snap with
             {
-                BindingsFolder = Basename(snap.BindingsFolder),
-                CustomLauncherPath = Basename(snap.CustomLauncherPath),
+                BindingsFolder = RedactPathToFileName(snap.BindingsFolder),
+                CustomLauncherPath = RedactPathToFileName(snap.CustomLauncherPath),
                 Backups = snap.Backups is { Count: > 0 }
-                    ? snap.Backups.Select(static b => b is null ? b! : b with { BackupDirectory = Basename(b.BackupDirectory) }).ToList()
+                    ? snap.Backups.Select(static b => b is null ? b! : b with { BackupDirectory = RedactPathToFileName(b.BackupDirectory) }).ToList()
                     : snap.Backups
             };
 
@@ -674,12 +677,25 @@ public partial class WebServerService
                     return;
                 }
 
-                _ = await svc.AuditHistoricalJournalsAsync(
-                    _configService.Current.JournalFolderPath,
-                    CommanderProfiles?.ActiveFid,
-                    ct: context.RequestAborted).ConfigureAwait(false);
-                var (_, _, _, _, _, hideCredits, _) = GetWebPrivacyFlags();
-                await WriteJsonAsync(context, new { success = true, slfCrew = svc.GetSnapshot(_configService.Current.InterfaceLanguage, hideCredits) }, camelCase: true);
+                if (Interlocked.CompareExchange(ref _slfAuditBusy, 1, 0) != 0)
+                {
+                    context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    await WriteJsonAsync(context, new { success = false, message = "SLF crew audit already in progress." });
+                    return;
+                }
+                try
+                {
+                    _ = await svc.AuditHistoricalJournalsAsync(
+                        _configService.Current.JournalFolderPath,
+                        CommanderProfiles?.ActiveFid,
+                        ct: context.RequestAborted).ConfigureAwait(false);
+                    var (_, _, _, _, _, hideCredits, _) = GetWebPrivacyFlags();
+                    await WriteJsonAsync(context, new { success = true, slfCrew = svc.GetSnapshot(_configService.Current.InterfaceLanguage, hideCredits) }, camelCase: true);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _slfAuditBusy, 0);
+                }
             });
 
             app.MapPost("/api/combat/post-mortem/clear", async (HttpContext context) =>
@@ -708,17 +724,30 @@ public partial class WebServerService
                     return;
                 }
 
-                string? activeFid = !string.IsNullOrWhiteSpace(CommanderProfiles?.ActiveFid)
-                    ? CommanderProfiles.ActiveFid
-                    : _fileWatcher.State.CommanderFid;
-                _ = await CqcTracker.AuditHistoricalCqcAsync(
-                    _configService.Current.JournalFolderPath,
-                    activeFid,
-                    context.RequestAborted).ConfigureAwait(false);
-                var (_, _, _, _, _, hideCredits, _) = GetWebPrivacyFlags();
-                var snap = CqcTracker.GetSnapshot(_configService.Current.InterfaceLanguage, hideCredits);
-                OnBroadcastRequested();
-                await WriteJsonAsync(context, new { success = true, ok = true, cqcTracker = snap }, camelCase: true);
+                if (Interlocked.CompareExchange(ref _cqcAuditBusy, 1, 0) != 0)
+                {
+                    context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    await WriteJsonAsync(context, new { success = false, ok = false, message = "CQC audit already in progress." }, camelCase: true);
+                    return;
+                }
+                try
+                {
+                    string? activeFid = !string.IsNullOrWhiteSpace(CommanderProfiles?.ActiveFid)
+                        ? CommanderProfiles.ActiveFid
+                        : _fileWatcher.State.CommanderFid;
+                    _ = await CqcTracker.AuditHistoricalCqcAsync(
+                        _configService.Current.JournalFolderPath,
+                        activeFid,
+                        context.RequestAborted).ConfigureAwait(false);
+                    var (_, _, _, _, _, hideCredits, _) = GetWebPrivacyFlags();
+                    var snap = CqcTracker.GetSnapshot(_configService.Current.InterfaceLanguage, hideCredits);
+                    OnBroadcastRequested();
+                    await WriteJsonAsync(context, new { success = true, ok = true, cqcTracker = snap }, camelCase: true);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _cqcAuditBusy, 0);
+                }
             });
 
             app.MapPost("/api/cqc/match", async (HttpContext context) =>

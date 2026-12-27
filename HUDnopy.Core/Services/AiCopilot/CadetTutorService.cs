@@ -81,17 +81,23 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
             return;
 
         string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), FileName);
+        var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         string currentPath;
         lock (_syncLock)
             currentPath = _storagePath;
-        var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         if (string.Equals(currentPath, targetPath, pathComparison))
             return;
 
         CadetStateRecord? adoptSnapshot = null;
         lock (_ioLock)
         {
-            var loaded = File.Exists(targetPath) ? ReadFromDiskUnsafe(targetPath) : null;
+            lock (_syncLock)
+                currentPath = _storagePath;
+            if (string.Equals(currentPath, targetPath, pathComparison))
+                return;
+
+            bool exists = File.Exists(targetPath);
+            var loaded = exists ? ReadFromDiskUnsafe(targetPath) : null;
             lock (_syncLock)
             {
                 _storagePath = targetPath;
@@ -101,7 +107,7 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
                     if (!isInitialAdoption)
                         Interlocked.Exchange(ref _lowFuelNotifiedThisFlight, 0);
                 }
-                else if (isInitialAdoption && _completed.Count > 0)
+                else if (!exists && isInitialAdoption && _completed.Count > 0)
                 {
                     adoptSnapshot = new CadetStateRecord(_completed.ToHashSet(StringComparer.OrdinalIgnoreCase), _recentTips.ToList());
                 }
@@ -118,7 +124,7 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
                 try
                 {
                     string jsonToAdopt = JsonSerializer.Serialize(adoptSnapshot, JsonOptions);
-                    JournalEventHelpers.AtomicWriteUtf8File(targetPath, jsonToAdopt);
+                    WriteToDiskUnsafe(targetPath, jsonToAdopt);
                 }
                 catch (Exception ex) { AppDiagnosticsLogger.Warn("CadetTutor", $"Failed adopting milestones: {ex.Message}"); }
             }
@@ -539,8 +545,20 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
         try
         {
             if (!File.Exists(path)) return null;
+            var fi = new FileInfo(path);
+            if ((fi.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                AppDiagnosticsLogger.Warn("CadetTutor", $"Refusing to read reparse-point state file '{path}'.");
+                return null;
+            }
+            string? dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir) && (new DirectoryInfo(dir).Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                AppDiagnosticsLogger.Warn("CadetTutor", $"Refusing to read state file from reparse-point directory '{dir}'.");
+                return null;
+            }
             const long maxStateFileBytes = 2L * 1024 * 1024;
-            if (new FileInfo(path).Length > maxStateFileBytes)
+            if (fi.Length > maxStateFileBytes)
             {
                 AppDiagnosticsLogger.Warn("CadetTutor", $"State file '{path}' exceeded 2 MiB safety limit; skipping load.");
                 return null;
@@ -556,7 +574,21 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
 
     private static void WriteToDiskUnsafe(string path, string json)
     {
-        try { JournalEventHelpers.AtomicWriteUtf8File(path, json); }
+        try
+        {
+            string? dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir) && (new DirectoryInfo(dir).Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                AppDiagnosticsLogger.Warn("CadetTutor", $"Refusing to write state file into reparse-point directory '{dir}'.");
+                return;
+            }
+            if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            {
+                AppDiagnosticsLogger.Warn("CadetTutor", $"Refusing to overwrite reparse-point state file '{path}'.");
+                return;
+            }
+            JournalEventHelpers.AtomicWriteUtf8File(path, json);
+        }
         catch (Exception ex) { AppDiagnosticsLogger.Warn("CadetTutor", $"Failed saving '{path}': {ex.Message}"); }
     }
 

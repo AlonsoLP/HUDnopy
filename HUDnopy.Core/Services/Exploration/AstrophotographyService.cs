@@ -27,27 +27,54 @@ public static class AstrophotographyService
     private const double EclipseMaxInclinationDiffDeg = 6.0;
     private const double EclipseActiveSepDeg = 12.0;
     private const double EclipseImminentCrossingDeg = 6.0;
+    private const double CloseApproachMaxInclinationDiffDeg = 25.0;
     private const int MaxOpportunities = 12;
+
+    private sealed record CachedAstroEntry(
+        IReadOnlyList<ExplorationBodyItem> BodiesRef,
+        int BodyCount,
+        string Language,
+        bool HideLocation,
+        long UtcBucket30s,
+        AstrophotographySnapshot Snapshot);
+
+    private static CachedAstroEntry? _cachedSnapshot;
 
     public static AstrophotographySnapshot Evaluate(
         ShipState? state,
         DateTimeOffset? utcNowOverride = null,
-        string? language = null)
+        string? language = null,
+        bool hideLocation = false)
     {
         string lang = string.IsNullOrWhiteSpace(language) ? "en-GB" : language;
-        var nav = FlightTranslations.ForLanguage(lang);
-
         if (state is null || state.ExplorationBodies is null || state.ExplorationBodies.Count == 0)
         {
+            var navEmpty = FlightTranslations.ForLanguage(lang);
             return new AstrophotographySnapshot(
                 0,
                 false,
-                nav.TryGetValue("astrophotoEmpty", out var emptyMsg) ? emptyMsg : "No orbital alignments or ringed vistas detected yet.",
+                navEmpty.TryGetValue("astrophotoEmpty", out var emptyMsg) ? emptyMsg : "No orbital alignments or ringed vistas detected yet.",
                 Array.Empty<AstrophotographyOpportunity>());
         }
 
         var now = (utcNowOverride ?? DateTimeOffset.UtcNow).ToUniversalTime();
         var bodies = state.ExplorationBodies;
+        long bucket30s = now.ToUnixTimeSeconds() / 30;
+        if (!utcNowOverride.HasValue)
+        {
+            var cached = Volatile.Read(ref _cachedSnapshot);
+            if (cached is not null &&
+                ReferenceEquals(cached.BodiesRef, bodies) &&
+                cached.BodyCount == bodies.Count &&
+                cached.HideLocation == hideLocation &&
+                cached.UtcBucket30s == bucket30s &&
+                string.Equals(cached.Language, lang, StringComparison.OrdinalIgnoreCase))
+            {
+                return cached.Snapshot;
+            }
+        }
+
+        var nav = FlightTranslations.ForLanguage(lang);
         var byBodyId = new Dictionary<int, ExplorationBodyItem>(bodies.Count);
         foreach (var b in bodies)
         {
@@ -103,30 +130,42 @@ public static class AstrophotographyService
                         }
                         else
                         {
-                            double bestSep = currentSep;
-                            int bestMin = -1;
-                            TimeSpan maxDelta = DateTimeOffset.MaxValue - now;
-                            for (int m = 1; m <= LookaheadMinutes; m++)
+                            // O(1) synodic angular-rate pre-check: skip 60-minute Kepler loop if pair cannot possibly close within EclipseImminentCrossingDeg
+                            double rateA = 360.0 / a.OrbitalPeriodSeconds!.Value;
+                            double rateB = 360.0 / b.OrbitalPeriodSeconds!.Value;
+                            double maxClosingDeg = (Math.Abs(rateA - rateB) + 0.0) * (LookaheadMinutes * 60.0);
+                            double eccMaxA = a.Eccentricity is double ea && double.IsFinite(ea) ? Math.Clamp(ea, 0.0, 0.95) : 0.0;
+                            double eccMaxB = b.Eccentricity is double eb && double.IsFinite(eb) ? Math.Clamp(eb, 0.0, 0.95) : 0.0;
+                            // Allow generous periapsis angular-velocity factor for eccentric orbits
+                            double effFactor = 1.0 + (2.5 * Math.Max(eccMaxA, eccMaxB));
+                            bool canConverge = (currentSep - EclipseImminentCrossingDeg) <= (maxClosingDeg * effFactor);
+                            if (canConverge)
                             {
-                                var delta = TimeSpan.FromMinutes(m);
-                                if (delta > maxDelta)
-                                    break;
-                                var future = now + delta;
-                                if (TryComputeOrbitalLongitudeDeg(a, future, out double fLonA) &&
-                                    TryComputeOrbitalLongitudeDeg(b, future, out double fLonB))
+                                double bestSep = currentSep;
+                                int bestMin = -1;
+                                TimeSpan maxDelta = DateTimeOffset.MaxValue - now;
+                                for (int m = 1; m <= LookaheadMinutes; m++)
                                 {
-                                    double fSep = AngularDiffDeg(fLonA, fLonB);
-                                    if (fSep < bestSep)
+                                    var delta = TimeSpan.FromMinutes(m);
+                                    if (delta > maxDelta)
+                                        break;
+                                    var future = now + delta;
+                                    if (TryComputeOrbitalLongitudeDeg(a, future, out double fLonA) &&
+                                        TryComputeOrbitalLongitudeDeg(b, future, out double fLonB))
                                     {
-                                        bestSep = fSep;
-                                        bestMin = m;
+                                        double fSep = AngularDiffDeg(fLonA, fLonB);
+                                        if (fSep < bestSep)
+                                        {
+                                            bestSep = fSep;
+                                            bestMin = m;
+                                        }
                                     }
                                 }
-                            }
-                            if (bestMin > 0 && bestSep <= EclipseImminentCrossingDeg)
-                            {
-                                etaMin = bestMin;
-                                evalSep = bestSep;
+                                if (bestMin > 0 && bestSep <= EclipseImminentCrossingDeg)
+                                {
+                                    etaMin = bestMin;
+                                    evalSep = bestSep;
+                                }
                             }
                         }
 
@@ -136,15 +175,19 @@ public static class AstrophotographyService
                             int score = ComputeEclipseScore(evalSep, incDiff, a.Landable == true || b.Landable == true);
                             string badge = nav.TryGetValue("astrophotoKindEclipse", out var eLbl) ? eLbl : "Eclipse";
                             string etaText = etaMin.Value == 0 ? "NOW" : $"{etaMin.Value}m";
-                            string parentLabel = byBodyId.TryGetValue(group.Key, out var parent) ? parent.BodyName : "Parent";
+                            string primaryDisp = hideLocation ? StreamerPrivacyService.RedactedTag : a.BodyName;
+                            string secondaryDisp = hideLocation ? StreamerPrivacyService.RedactedTag : b.BodyName;
+                            string parentLabel = hideLocation
+                                ? StreamerPrivacyService.RedactedTag
+                                : (byBodyId.TryGetValue(group.Key, out var parent) ? parent.BodyName : "Parent");
                             string desc = etaMin.Value == 0
-                                ? string.Create(CultureInfo.InvariantCulture, $"{a.BodyName} & {b.BodyName} aligned around {parentLabel} ({currentSep:0.0}°)")
-                                : $"{a.BodyName} & {b.BodyName} converge in ~{etaMin.Value}m around {parentLabel}";
+                                ? string.Create(CultureInfo.InvariantCulture, $"{primaryDisp} & {secondaryDisp} aligned around {parentLabel} ({currentSep:0.0}°)")
+                                : $"{primaryDisp} & {secondaryDisp} converge in ~{etaMin.Value}m around {parentLabel}";
                             opportunities.Add(new AstrophotographyOpportunity(
                                 "Eclipse",
                                 badge,
-                                a.BodyName,
-                                b.BodyName,
+                                primaryDisp,
+                                secondaryDisp,
                                 Math.Round(evalSep, 1),
                                 string.Create(CultureInfo.InvariantCulture, $"{evalSep:0.0}°"),
                                 etaMin,
@@ -156,21 +199,24 @@ public static class AstrophotographyService
                         }
                     }
 
-                    // Close sibling orbital approach when semi-major axes are close and angular sep <= 20°
+                    // Close sibling orbital approach when semi-major axes are close, roughly coplanar, and angular sep <= 20°
                     double smaRatio = Math.Max(a.SemiMajorAxisMeters!.Value, b.SemiMajorAxisMeters!.Value) /
                                       Math.Max(1.0, Math.Min(a.SemiMajorAxisMeters!.Value, b.SemiMajorAxisMeters!.Value));
                     if (!emittedSiblingPairs.Contains(pairKey) &&
+                        incDiff <= CloseApproachMaxInclinationDiffDeg &&
                         double.IsFinite(smaRatio) && smaRatio <= 1.5 &&
                         double.IsFinite(currentSep) && currentSep <= 20.0)
                     {
                         emittedSiblingPairs.Add(pairKey);
                         int score = Math.Clamp((int)Math.Round(90.0 - currentSep * 1.5 + (a.Landable == true || b.Landable == true ? 8 : 0)), 50, 96);
                         string badge = nav.TryGetValue("astrophotoKindApproach", out var aLbl) ? aLbl : "Close Approach";
+                        string primaryDisp = hideLocation ? StreamerPrivacyService.RedactedTag : a.BodyName;
+                        string secondaryDisp = hideLocation ? StreamerPrivacyService.RedactedTag : b.BodyName;
                         opportunities.Add(new AstrophotographyOpportunity(
                             "CloseApproach",
                             badge,
-                            a.BodyName,
-                            b.BodyName,
+                            primaryDisp,
+                            secondaryDisp,
                             Math.Round(currentSep, 1),
                             string.Create(CultureInfo.InvariantCulture, $"{currentSep:0.0}°"),
                             0,
@@ -198,13 +244,17 @@ public static class AstrophotographyService
                 double.IsFinite(sma) &&
                 sma > 0)
             {
+                bool hasPlanetaryRing = false;
                 double outerRing = 0.0;
                 foreach (var r in parent.Rings)
                 {
-                    if (r?.OuterRadiusMeters is double orad && double.IsFinite(orad) && orad > outerRing)
+                    if (!JournalEventHelpers.IsPlanetaryRing(r))
+                        continue;
+                    hasPlanetaryRing = true;
+                    if (r!.OuterRadiusMeters is double orad && double.IsFinite(orad) && orad > outerRing)
                         outerRing = orad;
                 }
-                if ((outerRing > 0 && sma / 12.0 <= outerRing) || sma <= 3.0e9)
+                if (hasPlanetaryRing && ((outerRing > 0 && sma / 12.0 <= outerRing) || sma <= 3.0e9))
                 {
                     emittedRingVistas.Add(body.BodyName);
                     double rawInc = body.OrbitalInclination is double incVal && double.IsFinite(incVal) ? incVal : 0.0;
@@ -218,18 +268,20 @@ public static class AstrophotographyService
                     if (!double.IsFinite(orbitRadii))
                         continue;
                     string ratioUnit = outerRing > 0 ? "ring radii" : "planet radii";
+                    string primaryDisp = hideLocation ? StreamerPrivacyService.RedactedTag : body.BodyName;
+                    string parentDisp = hideLocation ? StreamerPrivacyService.RedactedTag : parent.BodyName;
                     opportunities.Add(new AstrophotographyOpportunity(
                         "RingedVista",
                         badge,
-                        body.BodyName,
-                        parent.BodyName,
+                        primaryDisp,
+                        parentDisp,
                         Math.Round(absInc, 1),
                         string.Create(CultureInfo.InvariantCulture, $"{absInc:0.0}° inc"),
                         null,
                         "—",
                         score,
                         $"{score}/100",
-                        string.Create(CultureInfo.InvariantCulture, $"Landable moon at {orbitRadii:0.0}× {ratioUnit} of ringed {parent.BodyName}")));
+                        string.Create(CultureInfo.InvariantCulture, $"Landable moon at {orbitRadii:0.0}× {ratioUnit} of ringed {parentDisp}")));
                 }
             }
             if (!emittedRingVistas.Contains(body.BodyName) &&
@@ -242,18 +294,20 @@ public static class AstrophotographyService
                 double radii = closeSma / parentRadius;
                 int score = Math.Clamp((int)Math.Round(94.0 - radii * 3.5), 55, 92);
                 string badge = nav.TryGetValue("astrophotoKindApproach", out var aLbl) ? aLbl : "Close Approach";
+                string primaryDisp = hideLocation ? StreamerPrivacyService.RedactedTag : body.BodyName;
+                string parentDisp = hideLocation ? StreamerPrivacyService.RedactedTag : parent.BodyName;
                 opportunities.Add(new AstrophotographyOpportunity(
                     "CloseApproach",
                     badge,
-                    body.BodyName,
-                    parent.BodyName,
+                    primaryDisp,
+                    parentDisp,
                     Math.Round(radii, 1),
                     string.Create(CultureInfo.InvariantCulture, $"{radii:0.0}R"),
                     null,
                     "—",
                     score,
                     $"{score}/100",
-                    string.Create(CultureInfo.InvariantCulture, $"Close horizon giant vista ({radii:0.0}× parent radii of {parent.BodyName})")));
+                    string.Create(CultureInfo.InvariantCulture, $"Close horizon giant vista ({radii:0.0}× parent radii of {parentDisp})")));
             }
         }
 
@@ -287,7 +341,10 @@ public static class AstrophotographyService
             : "";
         string summary = string.Format(CultureInfo.InvariantCulture, fmt, sorted.Count, eclipseSuffix);
 
-        return new AstrophotographySnapshot(sorted.Count, hasImminentEclipse, summary, sorted);
+        var result = new AstrophotographySnapshot(sorted.Count, hasImminentEclipse, summary, sorted);
+        if (!utcNowOverride.HasValue)
+            Volatile.Write(ref _cachedSnapshot, new CachedAstroEntry(bodies, bodies.Count, lang, hideLocation, bucket30s, result));
+        return result;
     }
 
     internal static bool TryComputeOrbitalLongitudeDeg(ExplorationBodyItem body, DateTimeOffset utcNow, out double longitudeDeg)
@@ -304,7 +361,18 @@ public static class AstrophotographyService
         double mRad = meanAnomalyDeg * Math.PI / 180.0;
         double rawEcc = body.Eccentricity is double ec && double.IsFinite(ec) ? ec : 0.0;
         double e = Math.Clamp(rawEcc, 0.0, 0.95);
-        double trueAnomalyRad = mRad + 2.0 * e * Math.Sin(mRad) + 1.25 * e * e * Math.Sin(2.0 * mRad);
+        // Solve Kepler's equation E - e*sin(E) = M via 5 Newton-Raphson iterations (accurate across all e <= 0.95).
+        double eccAnom = mRad;
+        for (int iter = 0; iter < 5; iter++)
+        {
+            double f = eccAnom - (e * Math.Sin(eccAnom)) - mRad;
+            double fp = 1.0 - (e * Math.Cos(eccAnom));
+            if (Math.Abs(fp) > 1e-12)
+                eccAnom -= f / fp;
+        }
+        double trueAnomalyRad = 2.0 * Math.Atan2(
+            Math.Sqrt(1.0 + e) * Math.Sin(eccAnom * 0.5),
+            Math.Sqrt(1.0 - e) * Math.Cos(eccAnom * 0.5));
         double peri = body.Periapsis is double p && double.IsFinite(p) ? p : 0.0;
         double result = Normalize360(peri + trueAnomalyRad * 180.0 / Math.PI);
         if (!double.IsFinite(result))

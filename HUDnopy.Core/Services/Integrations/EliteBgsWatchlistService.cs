@@ -110,10 +110,35 @@ public sealed class EliteBgsWatchlistService : IDisposable
 
         _lifetimeToken = _loopCts.Token;
         _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(15), allowAutoRedirect: false);
+        _configService.ConfigChanged += OnConfigChanged;
         if (autoStart)
         {
             _timer = new PeriodicTimer(RefreshInterval);
             _ = Task.Run(RunRefreshLoopAsync);
+        }
+    }
+
+    private void OnConfigChanged(AppConfig cfg)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || cfg.EnableEliteBgsWatchlist)
+            return;
+
+        lock (_historyLock)
+        {
+            _notifiedConflicts.Clear();
+            _changeLog.Clear();
+            Volatile.Write(ref _recentChanges, Array.Empty<BgsWatchChangeEvent>());
+        }
+        LastStatus = "Disabled";
+        bool hadItems = _fileWatcher.State.WatchedBgsFactions.Count > 0;
+        if (hadItems && !_fileWatcher.IsReplayMode)
+        {
+            _fileWatcher.ApplyCapiEnrichment(s =>
+            {
+                if (!_fileWatcher.IsReplayMode && !_configService.Current.EnableEliteBgsWatchlist)
+                    s.WatchedBgsFactions = new List<EliteBgsFactionWatchItem>();
+            });
+            RaiseWatchlistUpdated(Array.Empty<EliteBgsFactionWatchItem>());
         }
     }
 
@@ -320,12 +345,9 @@ public sealed class EliteBgsWatchlistService : IDisposable
                     try
                     {
                         using var resp = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, effectiveCt).ConfigureAwait(false);
-                        if (resp.StatusCode == HttpStatusCode.TooManyRequests ||
-                            resp.StatusCode == HttpStatusCode.ServiceUnavailable)
+                        if (CommunitySyncHelpers.IsRetryableHttpStatus(resp.StatusCode))
                         {
-                            TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2))
-                                ?? TimeSpan.FromSeconds(30);
-                            CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+                            CommunitySyncHelpers.ApplyRetryAfterCooldown(resp, ref _cooldownUntilTicks, TimeSpan.FromSeconds(30));
                             hitRateLimit = resp.StatusCode == HttpStatusCode.TooManyRequests;
                             break;
                         }
@@ -806,6 +828,8 @@ public sealed class EliteBgsWatchlistService : IDisposable
     {
         try
         {
+            if (JournalEventHelpers.IsReparsePointPath(_historyFilePath))
+                return;
             var info = new FileInfo(_historyFilePath);
             if (!info.Exists || info.Length == 0 || info.Length > 2 * 1024 * 1024)
                 return;
@@ -839,7 +863,13 @@ public sealed class EliteBgsWatchlistService : IDisposable
         {
             string? dir = Path.GetDirectoryName(_historyFilePath);
             if (!string.IsNullOrWhiteSpace(dir))
+            {
+                if (JournalEventHelpers.IsReparsePointPath(dir))
+                    return;
                 Directory.CreateDirectory(dir);
+            }
+            if (JournalEventHelpers.IsReparsePointPath(_historyFilePath))
+                return;
 
             List<BgsPresenceBaseline> snapshot;
             lock (_historyLock)
@@ -867,6 +897,7 @@ public sealed class EliteBgsWatchlistService : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
+        _configService.ConfigChanged -= OnConfigChanged;
         if (_galaxyStatus is not null)
             _galaxyStatus.StatusUpdated -= OnGalaxyStatusUpdated;
         try { _loopCts.Cancel(); } catch (ObjectDisposedException) { }

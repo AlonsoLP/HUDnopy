@@ -85,13 +85,19 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
         string? jsonToAdopt = null;
         lock (_ioLock)
         {
-            bool targetExists = File.Exists(targetPath);
-            var loaded = targetExists ? ReadFromDiskLocked(targetPath) : null;
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
             lock (_syncLock)
             {
                 if (string.Equals(_storagePath, targetPath, pathCmp))
                     return;
+            }
 
+            bool targetExists = File.Exists(targetPath);
+            var loaded = targetExists ? ReadFromDiskLocked(targetPath) : null;
+            List<string>? adoptList = null;
+            lock (_syncLock)
+            {
                 _storagePath = targetPath;
                 _notifiedThisSessionIds.Clear();
                 _hasLastPos = false;
@@ -104,15 +110,18 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
                             _visitedIds.Add(id.Trim());
                     }
                 }
-                else if (isInitialAdoption && _visitedIds.Count > 0)
+                else if (!targetExists && isInitialAdoption && _visitedIds.Count > 0)
                 {
-                    jsonToAdopt = JsonSerializer.Serialize(_visitedIds.OrderBy(static x => x).ToList(), JsonOptions);
+                    adoptList = _visitedIds.OrderBy(static x => x).ToList();
                 }
                 else
                 {
                     _visitedIds.Clear();
                 }
             }
+
+            if (adoptList is not null)
+                jsonToAdopt = JsonSerializer.Serialize(adoptList, JsonOptions);
 
             if (jsonToAdopt is not null)
             {
@@ -197,6 +206,22 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
         LoreLandmarkRow? nearestUnvisited = null;
         foreach (var site in LoreRadarCatalog.Sites)
         {
+            bool isVisited = visitedCopy.Contains(site.Id);
+            if (hideSensitiveLocation)
+            {
+                rows.Add(new LoreLandmarkRow(
+                    site.Id,
+                    site.Category,
+                    StreamerPrivacyService.RedactedTag,
+                    StreamerPrivacyService.RedactedTag,
+                    StreamerPrivacyService.RedactedTag,
+                    999999.0,
+                    isVisited,
+                    false,
+                    StreamerPrivacyService.RedactedTag));
+                continue;
+            }
+
             double dist = 999999.0;
             if (hasPos)
             {
@@ -208,37 +233,24 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
                     dist = Math.Round(rawDist, 1);
             }
 
-            bool isVisited = visitedCopy.Contains(site.Id);
             bool within = hasPos && !isVisited && dist <= DefaultAlertRadiusLy;
             if (within)
                 nearbyUnvisited++;
 
-            // Under Streamer Privacy, redact identifying fields and exact distance to block 3D trilateration.
-            string nameDisp = hideSensitiveLocation ? StreamerPrivacyService.RedactedTag : site.Name;
-            string sysDisp = hideSensitiveLocation ? StreamerPrivacyService.RedactedTag : site.SystemName;
-            string locDisp = hideSensitiveLocation ? StreamerPrivacyService.RedactedTag : site.BodyOrLocation;
-            string teaserDisp = hideSensitiveLocation ? StreamerPrivacyService.RedactedTag : site.LoreTeaser;
-            double distDisp = hideSensitiveLocation ? 999999.0 : dist;
-            bool withinDisp = !hideSensitiveLocation && within;
-
             var row = new LoreLandmarkRow(
                 site.Id,
                 site.Category,
-                nameDisp,
-                sysDisp,
-                locDisp,
-                distDisp,
+                site.Name,
+                site.SystemName,
+                site.BodyOrLocation,
+                dist,
                 isVisited,
-                withinDisp,
-                teaserDisp);
+                within,
+                site.LoreTeaser);
             rows.Add(row);
 
             if (!isVisited && (nearestUnvisited is null || dist < nearestUnvisited.DistanceLy))
-            {
-                nearestUnvisited = hideSensitiveLocation
-                    ? row with { DistanceLy = 999999.0 }
-                    : row;
-            }
+                nearestUnvisited = row;
         }
 
         // Preserve stable ordering when distances are masked (no leaking nearest rank order).
@@ -418,7 +430,7 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
     {
         try
         {
-            if (!File.Exists(path)) return null;
+            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path)) return null;
             var fi = new FileInfo(path);
             if (fi.Length > MaxPersistedBytes)
             {
@@ -463,5 +475,6 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _fileWatcher.StateUpdated -= OnShipStateUpdated;
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
+        lock (_ioLock) { }
     }
 }

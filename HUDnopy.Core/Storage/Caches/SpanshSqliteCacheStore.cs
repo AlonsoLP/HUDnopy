@@ -522,7 +522,7 @@ public sealed class SpanshSqliteCacheStore : IDisposable
                 }
             }
 
-            if (rows.Count == 0 || ftsQuery is null || ftsFailed)
+            if (rows.Count < cap && (rows.Count == 0 || ftsQuery is null || ftsFailed))
             {
                 using var likeCmd = conn.CreateCommand();
                 likeCmd.CommandText = """

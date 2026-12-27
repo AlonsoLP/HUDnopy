@@ -170,12 +170,9 @@ public sealed class ArdentMarketService : IDisposable
             CancellationToken effectiveCt = linkedCts.Token;
 
             using var resp = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, effectiveCt).ConfigureAwait(false);
-            if (resp.StatusCode == HttpStatusCode.TooManyRequests ||
-                resp.StatusCode == HttpStatusCode.ServiceUnavailable)
+            if (CommunitySyncHelpers.IsRetryableHttpStatus(resp.StatusCode))
             {
-                TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2))
-                    ?? TimeSpan.FromSeconds(10);
-                CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+                CommunitySyncHelpers.ApplyRetryAfterCooldown(resp, ref _cooldownUntilTicks, TimeSpan.FromSeconds(10));
                 LastStatus = $"Ardent API HTTP {(int)resp.StatusCode}";
                 return (false, new List<ArdentMarketOfferItem>(), LastStatus);
             }
@@ -192,13 +189,8 @@ public sealed class ArdentMarketService : IDisposable
                 // Retry with raw escaped commodity name only when whitespace stripping altered the token
                 string fallbackUrl = $"{ArdentBaseUrl}/system/name/{Uri.EscapeDataString(system)}/commodity/name/{Uri.EscapeDataString(cleanCommodity)}/{direction}?maxDistance=150&fleetCarriers={(includeCarriers ? "1" : "0")}";
                 using var retryResp = await _httpClient.GetAsync(fallbackUrl, HttpCompletionOption.ResponseHeadersRead, effectiveCt).ConfigureAwait(false);
-                if (retryResp.StatusCode == HttpStatusCode.TooManyRequests ||
-                    retryResp.StatusCode == HttpStatusCode.ServiceUnavailable)
-                {
-                    TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(retryResp, TimeSpan.FromMinutes(2))
-                        ?? TimeSpan.FromSeconds(10);
-                    CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
-                }
+                if (CommunitySyncHelpers.IsRetryableHttpStatus(retryResp.StatusCode))
+                    CommunitySyncHelpers.ApplyRetryAfterCooldown(retryResp, ref _cooldownUntilTicks, TimeSpan.FromSeconds(10));
                 if (!retryResp.IsSuccessStatusCode)
                 {
                     LastStatus = $"Ardent API HTTP {(int)retryResp.StatusCode}";

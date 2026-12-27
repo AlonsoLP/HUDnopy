@@ -9,7 +9,7 @@
 
 import { state, hooks } from './state.js';
 import { fetchWithTimeout, reportWebClientError, safeReadJson, showToast } from './utils.js';
-import { applyWebLiveSpectrum, playWebLocalClickSfx, triggerWebHaptic } from './audio-radio.js';
+import { applyWebLiveSpectrum, enqueueWebTtsClip, playWebLocalClickSfx, triggerWebHaptic } from './audio-radio.js';
 
 export async function sendCmd(actionId) {
   playWebLocalClickSfx();
@@ -156,6 +156,10 @@ export function connectWs() {
       }
       if (data && data.type === 'ai_spectrum' && Array.isArray(data.bands)) {
         applyWebLiveSpectrum('webAiVisualizer', 'webAiVizBars', data.bands);
+        return;
+      }
+      if (data && data.type === 'tts_clip' && typeof data.id === 'string') {
+        enqueueWebTtsClip(data.id);
         return;
       }
       state.wsStateReceived = true;

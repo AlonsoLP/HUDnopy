@@ -497,6 +497,12 @@ export function renderMaterials(telemetryState) {
   });
 }
 
+function syncDeckButtonsById(btnId, fallbackBtn) {
+  document.querySelectorAll('button[data-deck-btn-id]').forEach(el => {
+    if (el.dataset.deckBtnId === btnId) patchDeckButtonVisuals(el, el._deckBtn || fallbackBtn);
+  });
+}
+
 function patchDeckButtonVisuals(button, b) {
   button._deckBtn = b;
   const confirmPending = (state.webDeckConfirmPending.get(b.Id) || 0) > Date.now();
@@ -612,20 +618,18 @@ export function renderCustomDeckTabs(tabs) {
           const exp = state.webDeckConfirmPending.get(curBtn.Id) || 0;
           if (now > exp) {
             state.webDeckConfirmPending.set(curBtn.Id, now + 2500);
-            patchDeckButtonVisuals(button, curBtn);
+            syncDeckButtonsById(curBtn.Id, curBtn);
             const targetBtnId = curBtn.Id;
             setTimeout(() => {
               if ((state.webDeckConfirmPending.get(targetBtnId) || 0) <= Date.now()) {
                 state.webDeckConfirmPending.delete(targetBtnId);
-                const liveBtn = [...document.querySelectorAll('button[data-deck-btn-id]')]
-                  .find(el => el.dataset.deckBtnId === targetBtnId);
-                if (liveBtn) patchDeckButtonVisuals(liveBtn, liveBtn._deckBtn || curBtn);
+                syncDeckButtonsById(targetBtnId, curBtn);
               }
             }, 2600);
             return;
           }
           state.webDeckConfirmPending.delete(curBtn.Id);
-          patchDeckButtonVisuals(button, curBtn);
+          syncDeckButtonsById(curBtn.Id, curBtn);
         }
         sendCmd(curBtn.ActionId);
       });

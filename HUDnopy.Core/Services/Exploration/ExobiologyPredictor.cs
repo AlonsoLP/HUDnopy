@@ -59,7 +59,6 @@ internal static class ExobiologyPredictor
         ("Anémona", 100, 1_499_900),
         ("Anêmona", 100, 1_499_900),
         ("Anémone", 100, 1_499_900),
-        ("Seeanemone", 100, 1_499_900),
         ("Анемон", 100, 1_499_900),
         ("_Brancae_", 100, 1_593_700),
         ("Árbol cerebral", 100, 1_593_700),
@@ -241,15 +240,46 @@ internal static class ExobiologyPredictor
         AppConfig? cfg = null,
         string? language = null)
     {
+        if (body is null)
+            return new List<BodyAnomalyHit>();
+
         var hits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(
             body,
             systemBodies,
             cfg,
             string.IsNullOrWhiteSpace(language) ? "en-GB" : language);
-        body.Anomalies = hits.Select(static h => h.DisplayText).ToList();
+        if (hits.Count == 0)
+        {
+            body.Anomalies = new List<string>();
+        }
+        else
+        {
+            var labels = new List<string>(hits.Count);
+            for (int i = 0; i < hits.Count; i++)
+                labels.Add(hits[i].DisplayText);
+            body.Anomalies = labels;
+        }
         UpdateExobiologyPrediction(body);
         return hits;
     }
+
+    private static bool IsStratumTectonicasHabitat(bool isHmc, double? tempOpt, string atmoType, string atmoDesc) =>
+        isHmc && tempOpt is >= 165 &&
+        (ContainsAnyIgnoreCase(atmoType, atmoDesc, "carbon") ||
+         ContainsAnyIgnoreCase(atmoType, atmoDesc, "ammonia") ||
+         ContainsAnyIgnoreCase(atmoType, atmoDesc, "sulphur") ||
+         ContainsAnyIgnoreCase(atmoType, atmoDesc, "sulfur") ||
+         ContainsAnyIgnoreCase(atmoType, atmoDesc, "water") ||
+         ContainsAnyIgnoreCase(atmoType, atmoDesc, "oxygen"));
+
+    private static bool IsFonticuluaFluctusHabitat(bool isIcy, double? tempOpt, double? gravG, string atmoType, string atmoDesc) =>
+        isIcy && tempOpt is >= 143 and <= 200 &&
+        (!gravG.HasValue || gravG.Value <= 0.27) &&
+        ContainsAnyIgnoreCase(atmoType, atmoDesc, "oxygen");
+
+    private static bool ContainsAnyIgnoreCase(string a, string b, string token) =>
+        a.Contains(token, StringComparison.OrdinalIgnoreCase) ||
+        b.Contains(token, StringComparison.OrdinalIgnoreCase);
 
     private static void UpdateExobiologyPrediction(ExplorationBodyItem body)
     {
@@ -263,18 +293,18 @@ internal static class ExobiologyPredictor
             ? !body.WasFootfalled.Value
             : (body.WasDiscovered == false || body.WasMapped == false);
 
-        string atmo = ((body.AtmosphereType ?? "") + " " + (body.Atmosphere ?? "")).ToLowerInvariant();
-        string planet = (body.PlanetClass ?? "").ToLowerInvariant();
+        string atmoType = body.AtmosphereType ?? "";
+        string atmoDesc = body.Atmosphere ?? "";
+        string planet = body.PlanetClass ?? "";
         double? tempOpt = body.SurfaceTemperatureKelvin is double tv && double.IsFinite(tv) && tv > 0 ? tv : null;
-        double? gravG = body.SurfaceGravity is double gravVal && double.IsFinite(gravVal) ? gravVal / 9.80665 : null;
+        double? gravG = body.SurfaceGravity is double gravVal && double.IsFinite(gravVal) && gravVal >= 0 ? gravVal / JournalEventHelpers.StandardGravityMs2 : null;
 
-        bool isHmc = planet.Contains("high metal content");
-        bool isIcy = planet.Contains("icy") || planet.Contains("rocky ice");
-        bool isRocky = planet.Contains("rocky") && !planet.Contains("ice");
-        string atmoTrimmed = atmo.Trim();
-        bool hasAtmosphere = !string.IsNullOrWhiteSpace(atmoTrimmed) &&
-            !atmoTrimmed.Contains("none") &&
-            !atmoTrimmed.Contains("no atmosphere");
+        bool isHmc = planet.Contains("high metal content", StringComparison.OrdinalIgnoreCase);
+        bool isIcy = planet.Contains("icy", StringComparison.OrdinalIgnoreCase) || planet.Contains("rocky ice", StringComparison.OrdinalIgnoreCase);
+        bool isRocky = planet.Contains("rocky", StringComparison.OrdinalIgnoreCase) && !planet.Contains("ice", StringComparison.OrdinalIgnoreCase);
+        bool hasAtmosphere = (!string.IsNullOrWhiteSpace(atmoType) || !string.IsNullOrWhiteSpace(atmoDesc)) &&
+            !ContainsAnyIgnoreCase(atmoType, atmoDesc, "none") &&
+            !ContainsAnyIgnoreCase(atmoType, atmoDesc, "no atmosphere");
 
         if ((body.AnalysedSpecies is { Count: > 0 }) || (body.Genuses is { Count: > 0 }))
         {
@@ -309,7 +339,7 @@ internal static class ExobiologyPredictor
                     if (coveredGenera.Contains(genusToken))
                         continue;
 
-                    string refined = RefineGenusWithPlanetContext(genus, hasAtmosphere, isHmc, isIcy, isRocky, atmo, tempOpt, gravG);
+                    string refined = RefineGenusWithPlanetContext(genus, hasAtmosphere, isHmc, isIcy, isRocky, atmoType, atmoDesc, tempOpt, gravG);
                     total += EstimateSpeciesCredits(refined, firstFootfall);
                     labels.Add(refined);
                     coveredGenera.Add(genusToken);
@@ -327,15 +357,15 @@ internal static class ExobiologyPredictor
         var predicted = new List<(string Name, long BaseValue)>();
         if (hasAtmosphere)
         {
-            if (isHmc && tempOpt is >= 165 && (atmo.Contains("carbon") || atmo.Contains("ammonia") || atmo.Contains("sulphur") || atmo.Contains("sulfur") || atmo.Contains("water") || atmo.Contains("oxygen")))
+            if (IsStratumTectonicasHabitat(isHmc, tempOpt, atmoType, atmoDesc))
                 predicted.Add(("Stratum Tectonicas", 19_010_800));
-            if (atmo.Contains("oxygen") && tempOpt is >= 143 and <= 200 && isIcy && (!gravG.HasValue || gravG.Value <= 0.27))
+            if (IsFonticuluaFluctusHabitat(isIcy, tempOpt, gravG, atmoType, atmoDesc))
                 predicted.Add(("Fonticulua Fluctus", 20_000_000));
-            if (atmo.Contains("water") && tempOpt is >= 190)
+            if (ContainsAnyIgnoreCase(atmoType, atmoDesc, "water") && tempOpt is >= 190)
                 predicted.Add(("Clypeus", 8_418_000));
-            if ((atmo.Contains("sulphur") || atmo.Contains("sulfur") || atmo.Contains("carbon")) && tempOpt is >= 190 && gravG.HasValue && gravG.Value < 0.27)
+            if ((ContainsAnyIgnoreCase(atmoType, atmoDesc, "sulphur") || ContainsAnyIgnoreCase(atmoType, atmoDesc, "sulfur") || ContainsAnyIgnoreCase(atmoType, atmoDesc, "carbon")) && tempOpt is >= 190 && gravG.HasValue && gravG.Value < 0.27)
                 predicted.Add(("Recepta", 12_934_900));
-            if (atmo.Contains("argon") && isIcy && tempOpt is > 0 and <= 150)
+            if (ContainsAnyIgnoreCase(atmoType, atmoDesc, "argon") && isIcy && tempOpt is > 0 and <= 150)
                 predicted.Add(("Electricae", 6_284_600));
             if (!string.IsNullOrWhiteSpace(body.Volcanism) &&
                 !body.Volcanism.Equals("None", StringComparison.OrdinalIgnoreCase) &&
@@ -343,11 +373,11 @@ internal static class ExobiologyPredictor
                 predicted.Add(("Fumerola", 7_528_000));
             if (isRocky && tempOpt is >= 160 and <= 260)
                 predicted.Add(("Tussock", 2_832_500));
-            if (isRocky && tempOpt is >= 165 && (atmo.Contains("ammonia") || atmo.Contains("carbon")))
+            if (isRocky && tempOpt is >= 165 && (ContainsAnyIgnoreCase(atmoType, atmoDesc, "ammonia") || ContainsAnyIgnoreCase(atmoType, atmoDesc, "carbon")))
                 predicted.Add(("Aleoida", 3_385_200));
             if (isHmc || isRocky)
                 predicted.Add(("Osseus", 3_156_300));
-            if (isIcy && (atmo.Contains("argon") || atmo.Contains("methane") || atmo.Contains("nitrogen")))
+            if (isIcy && (ContainsAnyIgnoreCase(atmoType, atmoDesc, "argon") || ContainsAnyIgnoreCase(atmoType, atmoDesc, "methane") || ContainsAnyIgnoreCase(atmoType, atmoDesc, "nitrogen")))
                 predicted.Add(("Fonticulua", 1_901_080));
 
             predicted.Add(("Bacterium", 1_000_000));
@@ -358,17 +388,27 @@ internal static class ExobiologyPredictor
         }
 
         predicted.Sort(static (a, b) => b.BaseValue.CompareTo(a.BaseValue));
-        var top = predicted
-            .Take(Math.Max(body.BiologicalSignalCount, 3))
-            .ToList();
+        int displayCount = Math.Min(predicted.Count, Math.Max(body.BiologicalSignalCount, 3));
+        int sumCount = Math.Min(predicted.Count, body.BiologicalSignalCount);
+        long estimated = 0;
+        if (!hasAtmosphere)
+        {
+            estimated = (firstFootfall ? 1_500_000L * 5 : 1_500_000L) * Math.Max(1, body.BiologicalSignalCount);
+        }
+        else
+        {
+            for (int i = 0; i < sumCount; i++)
+                estimated += firstFootfall ? predicted[i].BaseValue * 5 : predicted[i].BaseValue;
+        }
 
-        long estimated = !hasAtmosphere
-            ? (firstFootfall ? 1_500_000L * 5 : 1_500_000L) * Math.Max(1, body.BiologicalSignalCount)
-            : top.Take(body.BiologicalSignalCount)
-                .Sum(p => firstFootfall ? p.BaseValue * 5 : p.BaseValue);
-
+        var sbLabels = new System.Text.StringBuilder();
+        for (int i = 0; i < displayCount; i++)
+        {
+            if (i > 0) sbLabels.Append(", ");
+            sbLabels.Append(predicted[i].Name);
+        }
         body.EstimatedExobiologyCredits = estimated;
-        body.PredictedExobiology = $"{string.Join(", ", top.Select(static p => p.Name))} (~{FormatMillions(estimated)}{(firstFootfall ? " ×5" : "")})";
+        body.PredictedExobiology = $"{sbLabels} (~{FormatMillions(estimated)}{(firstFootfall ? " ×5" : "")})";
     }
 
     private static string RefineGenusWithPlanetContext(
@@ -377,7 +417,8 @@ internal static class ExobiologyPredictor
         bool isHmc,
         bool isIcy,
         bool isRocky,
-        string atmo,
+        string atmoType,
+        string atmoDesc,
         double? tempOpt,
         double? gravG)
     {
@@ -385,18 +426,17 @@ internal static class ExobiologyPredictor
             return genus;
 
         if (genus.Equals("Stratum", StringComparison.OrdinalIgnoreCase) &&
-            isHmc && tempOpt is >= 165 &&
-            (atmo.Contains("carbon") || atmo.Contains("ammonia") || atmo.Contains("sulphur") || atmo.Contains("sulfur") || atmo.Contains("water") || atmo.Contains("oxygen")))
+            IsStratumTectonicasHabitat(isHmc, tempOpt, atmoType, atmoDesc))
             return "Stratum Tectonicas";
 
         if (genus.Equals("Fonticulua", StringComparison.OrdinalIgnoreCase) &&
-            atmo.Contains("oxygen") && tempOpt is >= 143 and <= 200 && isIcy && (!gravG.HasValue || gravG.Value <= 0.27))
+            IsFonticuluaFluctusHabitat(isIcy, tempOpt, gravG, atmoType, atmoDesc))
             return "Fonticulua Fluctus";
 
-        if (genus.Equals("Cactoida", StringComparison.OrdinalIgnoreCase) && atmo.Contains("water"))
+        if (genus.Equals("Cactoida", StringComparison.OrdinalIgnoreCase) && ContainsAnyIgnoreCase(atmoType, atmoDesc, "water"))
             return "Cactoida Vermis";
 
-        if (genus.Equals("Tussock", StringComparison.OrdinalIgnoreCase) && atmo.Contains("water") && isRocky)
+        if (genus.Equals("Tussock", StringComparison.OrdinalIgnoreCase) && ContainsAnyIgnoreCase(atmoType, atmoDesc, "water") && isRocky)
             return "Tussock Virgam";
 
         return genus;

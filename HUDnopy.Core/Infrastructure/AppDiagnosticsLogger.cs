@@ -52,6 +52,16 @@ public static partial class AppDiagnosticsLogger
     private const int MaxDedupEntries = 16;
     private static readonly TimeSpan DedupWindow = TimeSpan.FromSeconds(10);
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private static readonly string? CachedUserName = !string.IsNullOrWhiteSpace(Environment.UserName) && Environment.UserName.Length >= 3
+        ? Environment.UserName
+        : null;
+    private static readonly string? UserBackslashDouble = CachedUserName is not null ? $"\\\\{CachedUserName}\\\\" : null;
+    private static readonly string? UserBackslashSingle = CachedUserName is not null ? $"\\{CachedUserName}\\" : null;
+    private static readonly string? UserSlash = CachedUserName is not null ? $"/{CachedUserName}/" : null;
+    private static readonly string? EscapedUserSlash = CachedUserName is not null &&
+        !string.Equals(Uri.EscapeDataString(CachedUserName), CachedUserName, StringComparison.OrdinalIgnoreCase)
+            ? $"/{Uri.EscapeDataString(CachedUserName)}/"
+            : null;
     private static readonly Regex? HostNameRegex = !string.IsNullOrWhiteSpace(Environment.MachineName) && Environment.MachineName.Length >= 3
         ? new Regex(
             $"(?<![A-Za-z0-9]){Regex.Escape(Environment.MachineName)}(?![A-Za-z0-9])",
@@ -190,16 +200,14 @@ public static partial class AppDiagnosticsLogger
         redacted = QueryOrKeyValueSecretRegex().Replace(redacted, "$1[REMOVED]");
         redacted = RccOrQueryKeyRegex().Replace(redacted, "$1=[REMOVED]");
         redacted = KnownProviderApiKeyRegex().Replace(redacted, "[REMOVED]");
-        if (!string.IsNullOrWhiteSpace(Environment.UserName) && Environment.UserName.Length >= 3)
+        if (CachedUserName is not null)
         {
-            string user = Environment.UserName;
-            string escUser = Uri.EscapeDataString(user);
             redacted = redacted
-                .Replace($"\\\\{user}\\\\", "\\\\[USER]\\\\", StringComparison.OrdinalIgnoreCase)
-                .Replace($"\\{user}\\", "\\[USER]\\", StringComparison.OrdinalIgnoreCase)
-                .Replace($"/{user}/", "/[USER]/", StringComparison.OrdinalIgnoreCase);
-            if (!string.Equals(escUser, user, StringComparison.OrdinalIgnoreCase))
-                redacted = redacted.Replace($"/{escUser}/", "/[USER]/", StringComparison.OrdinalIgnoreCase);
+                .Replace(UserBackslashDouble!, "\\\\[USER]\\\\", StringComparison.OrdinalIgnoreCase)
+                .Replace(UserBackslashSingle!, "\\[USER]\\", StringComparison.OrdinalIgnoreCase)
+                .Replace(UserSlash!, "/[USER]/", StringComparison.OrdinalIgnoreCase);
+            if (EscapedUserSlash is not null)
+                redacted = redacted.Replace(EscapedUserSlash, "/[USER]/", StringComparison.OrdinalIgnoreCase);
         }
         redacted = WindowsUserPathRegex().Replace(redacted, "$1[USER]");
         redacted = UnixUserPathRegex().Replace(redacted, "$1[USER]");

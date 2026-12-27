@@ -44,12 +44,6 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
         "fuelscoop"
     };
 
-    private static readonly string[] CosmeticSlotPrefixes =
-    [
-        "PaintJob", "Decal", "ShipName", "ShipID", "ShipCockpit",
-        "WeaponColour", "EngineColour", "VesselVoice", "Bobble", "StringLights", "CargoHatch", "PlanetaryApproachSuite"
-    ];
-
     [GeneratedRegex(@"_size(\d+)", RegexOptions.IgnoreCase)]
     private static partial Regex SizeRegex();
 
@@ -316,7 +310,9 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
                 output.Write(buf, 0, read);
             }
 
-            json = Encoding.UTF8.GetString(output.ToArray());
+            json = output.TryGetBuffer(out var seg)
+                ? Encoding.UTF8.GetString(seg.AsSpan())
+                : Encoding.UTF8.GetString(output.ToArray());
             return !string.IsNullOrWhiteSpace(json);
         }
         catch (Exception ex) when (ex is FormatException or InvalidDataException or UriFormatException)
@@ -387,7 +383,9 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
                 if (m.ValueKind != JsonValueKind.Object)
                     continue;
                 string slot = JsonElementExtensions.GetStr(m, "Slot") ?? JsonElementExtensions.GetStr(m, "slot") ?? "";
-                if (CosmeticSlotPrefixes.Any(p => slot.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
+                if (ShipLoadoutExportService.IsCosmeticSlot(slot) ||
+                    slot.StartsWith("CargoHatch", StringComparison.OrdinalIgnoreCase) ||
+                    slot.StartsWith("PlanetaryApproachSuite", StringComparison.OrdinalIgnoreCase))
                     continue;
 
                 string rawItem = JsonElementExtensions.GetStr(m, "Item") ?? JsonElementExtensions.GetStr(m, "item") ?? "";

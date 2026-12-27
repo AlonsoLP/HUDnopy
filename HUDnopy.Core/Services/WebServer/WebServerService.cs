@@ -104,6 +104,7 @@ public partial class WebServerService : IDisposable
     private sealed class WebSocketClient(WebSocket socket, string remoteAddress, string deviceLabel, string? sessionToken)
     {
         private byte[]? _pendingState;
+        private readonly ConcurrentQueue<byte[]> _pendingTtsClips = new();
         private byte[]? _pendingRadioSpectrum;
         private byte[]? _pendingAiSpectrum;
         private int _wakeSignaled;
@@ -141,8 +142,18 @@ public partial class WebServerService : IDisposable
             SignalWake();
         }
 
+        public void EnqueueTtsClip(byte[] bytes)
+        {
+            if (Volatile.Read(ref _outboundCompleted) != 0)
+                return;
+            _pendingTtsClips.Enqueue(bytes);
+            while (_pendingTtsClips.Count > MaxTtsClips && _pendingTtsClips.TryDequeue(out _)) { }
+            SignalWake();
+        }
+
         public byte[]? TakeNextOutbound() =>
             Interlocked.Exchange(ref _pendingState, null)
+            ?? (_pendingTtsClips.TryDequeue(out byte[]? clip) ? clip : null)
             ?? Interlocked.Exchange(ref _pendingRadioSpectrum, null)
             ?? Interlocked.Exchange(ref _pendingAiSpectrum, null);
 
@@ -161,6 +172,7 @@ public partial class WebServerService : IDisposable
             if (Interlocked.Exchange(ref _outboundCompleted, 1) == 0)
             {
                 Interlocked.Exchange(ref _pendingState, null);
+                while (_pendingTtsClips.TryDequeue(out _)) { }
                 Interlocked.Exchange(ref _pendingRadioSpectrum, null);
                 Interlocked.Exchange(ref _pendingAiSpectrum, null);
                 if (Interlocked.Exchange(ref _wakeSignaled, 1) == 0)
@@ -369,7 +381,7 @@ public partial class WebServerService : IDisposable
     private sealed record UnlockRoadmapCache(IReadOnlyList<MaterialItem>? Mats, IReadOnlyList<CargoItem>? Cargo, IReadOnlyList<BackpackItem>? Locker, IReadOnlyList<BackpackItem>? Backpack, IReadOnlyList<EngineerProgressItem>? Engineers, bool HasCredits500k, bool HasBounty100k, string Language, PreSerializedJson Serialized);
     private sealed record SynthesisAdvisorCache(IReadOnlyList<MaterialItem>? Mats, bool IsLowDensityOrEdge, string Language, PreSerializedJson Serialized);
     private sealed record StoredModulesAnalysisCache(IReadOnlyList<StoredModuleItem>? Modules, string System, string Station, bool Docked, string? CarrierCallsign, bool HideLocation, PreSerializedJson Serialized);
-    private sealed record PassengerAdvisorCache(IReadOnlyList<ShipModuleItem>? ShipModules, IReadOnlyList<PassengerItem>? Manifest, double[]? StarPos, IReadOnlyList<RouteWaypoint>? NavRoute, long MinuteEpoch, PreSerializedJson Serialized);
+    private sealed record PassengerAdvisorCache(IReadOnlyList<ShipModuleItem>? ShipModules, IReadOnlyList<PassengerItem>? Manifest, double[]? StarPos, IReadOnlyList<RouteWaypoint>? NavRoute, long MinuteEpoch, bool HideLocation, PreSerializedJson Serialized);
     private sealed record ResolvedDeckCache(long Revision, bool UseCustom, bool HideUnassigned, string Language, int ActiveMask, int TabCount, List<ResolvedDeckTab> Tabs, PreSerializedJson SerializedTabs);
     private sealed record BoxelViewCache(string System, bool HeliumRich, int RecentCount, WebBoxelViewDto? View);
     private sealed record BindingsProjectionCache(IReadOnlyList<GameBinding>? Source, long Revision, PreSerializedJson SerializedItems);
@@ -493,6 +505,10 @@ public partial class WebServerService : IDisposable
     private int _expeditionAnalyzeBusy;
     private int _boxelCheckBusy;
     private int _trophiesAnalyzeBusy;
+    private int _codexScanBusy;
+    private int _slfAuditBusy;
+    private int _cqcAuditBusy;
+    private int _commandersScanBusy;
     private readonly SemaphoreSlim _pipPresetLock = new(1, 1);
     private GalpediaService? _galpedia;
     private CommanderLogbookService? _commanderLogbook;
@@ -1306,15 +1322,20 @@ public partial class WebServerService : IDisposable
         }
     }
 
-    private static string TruncateSafe(string text, int maxLen)
-    {
-        if (string.IsNullOrEmpty(text) || text.Length <= maxLen)
-            return text;
-        int end = maxLen;
-        if (end > 0 && char.IsHighSurrogate(text[end - 1]))
-            end--;
-        return end > 0 ? text[..end] : "";
-    }
+    private static string TruncateSafe(string text, int maxLen) =>
+        JournalEventHelpers.TruncateSafe(text, maxLen);
+
+    private static string RedactPathToFileName(string? path) =>
+        string.IsNullOrWhiteSpace(path)
+            ? ""
+            : Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+
+    private static ShipIntegritySnapshot MaskShipIntegrity(
+        ShipIntegritySnapshot snap,
+        ShipState rawState,
+        StreamerPrivacySettings privacy,
+        bool hideTargetsAndCmdr) =>
+        StreamerPrivacyService.MaskShipIntegrity(snap, rawState, privacy, hideTargetsAndCmdr, "web");
 
     private static AntiXenoTacticalSnapshot MaskAntiXeno(AntiXenoTacticalSnapshot snap, bool hideCredits)
     {
@@ -1335,20 +1356,8 @@ public partial class WebServerService : IDisposable
         FlightRecorderStatus status,
         ShipState rawState,
         StreamerPrivacySettings privacy,
-        bool hideLocation)
-    {
-        if (!hideLocation)
-            return status;
-        string safeStatus = status.StatusText ?? "";
-        if (!string.IsNullOrWhiteSpace(status.ActiveFileName))
-            safeStatus = safeStatus.Replace(status.ActiveFileName, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
-        safeStatus = StreamerPrivacyService.RedactFreeText(safeStatus, rawState, privacy, "web");
-        return status with
-        {
-            ActiveFileName = string.IsNullOrWhiteSpace(status.ActiveFileName) ? "" : StreamerPrivacyService.RedactedTag,
-            StatusText = safeStatus
-        };
-    }
+        bool hideLocation) =>
+        StreamerPrivacyService.MaskFlightRecorder(status, rawState, privacy, hideLocation, "web");
 
     private (StreamerPrivacySettings Settings, bool Active, bool HideLocation, bool HideCarrier, bool HideTargetsAndCmdr, bool HideCredits, bool RedactAlertsAndTts) GetWebPrivacyFlags()
     {
@@ -1430,6 +1439,85 @@ public partial class WebServerService : IDisposable
             _eliteBgsWatchlist.WatchlistUpdated += OnBgsWatchlistUpdated;
         if (_edastroCanonn is not null)
             _edastroCanonn.StatusChanged += OnBroadcastRequested;
+        if (_alertSpeech is not null)
+        {
+            _alertSpeech.HasExternalAudioSink = () => !_sockets.IsEmpty;
+            _alertSpeech.SpeechAudioReady += OnSpeechAudioReady;
+        }
+    }
+
+    private const int MaxTtsClips = 8;
+    private const int MaxTtsClipBytes = 4 * 1024 * 1024;
+    private readonly Lock _ttsClipLock = new();
+    private readonly Queue<string> _ttsClipOrder = new();
+    private readonly Dictionary<string, byte[]> _ttsClips = new(StringComparer.Ordinal);
+    private long _ttsClipSeq;
+
+    internal string? StoreTtsClipAndBroadcast(byte[] wavBytes)
+    {
+        if (wavBytes is null || wavBytes.Length <= 44 || wavBytes.Length > MaxTtsClipBytes)
+            return null;
+
+        var (_, _, _, _, _, _, redactTts) = GetWebPrivacyFlags();
+        if (redactTts)
+            return null;
+
+        string clipId = $"{Interlocked.Increment(ref _ttsClipSeq)}_{Convert.ToHexString(RandomNumberGenerator.GetBytes(6)).ToLowerInvariant()}";
+        lock (_ttsClipLock)
+        {
+            _ttsClips[clipId] = wavBytes;
+            _ttsClipOrder.Enqueue(clipId);
+            while (_ttsClipOrder.Count > MaxTtsClips)
+            {
+                string evicted = _ttsClipOrder.Dequeue();
+                _ttsClips.Remove(evicted);
+            }
+        }
+
+        if (!_sockets.IsEmpty)
+        {
+            byte[] frame = System.Text.Encoding.UTF8.GetBytes($"{{\"type\":\"tts_clip\",\"id\":\"{clipId}\"}}");
+            foreach (var client in _sockets.Values)
+                client.EnqueueTtsClip(frame);
+        }
+        return clipId;
+    }
+
+    private bool TryGetTtsClip(string clipId, out byte[] wavBytes)
+    {
+        wavBytes = Array.Empty<byte>();
+        if (string.IsNullOrWhiteSpace(clipId) || clipId.Length > 48)
+            return false;
+        foreach (char c in clipId)
+        {
+            if (!char.IsAsciiLetterOrDigit(c) && c != '_')
+                return false;
+        }
+
+        var (_, _, _, _, _, _, redactTts) = GetWebPrivacyFlags();
+        if (redactTts)
+            return false;
+
+        lock (_ttsClipLock)
+        {
+            return _ttsClips.TryGetValue(clipId, out wavBytes!);
+        }
+    }
+
+    private void ClearTtsClips()
+    {
+        lock (_ttsClipLock)
+        {
+            _ttsClips.Clear();
+            _ttsClipOrder.Clear();
+        }
+    }
+
+    private void OnSpeechAudioReady(byte[] wavBytes)
+    {
+        if (_sockets.IsEmpty)
+            return;
+        StoreTtsClipAndBroadcast(wavBytes);
     }
 
     /// <summary>Requests an immediate WebSocket state broadcast to connected Web HUD clients.</summary>
@@ -1476,8 +1564,16 @@ public partial class WebServerService : IDisposable
         if (IsRunning || Volatile.Read(ref _disposed) != 0)
             return;
 
-        var cfg = _configService.Current;
-        int port = cfg.WebServerPort;
+        int port;
+        string mode;
+        string vpnInterfaceId;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            port = cfg.WebServerPort;
+            mode = cfg.WebAccessMode;
+            vpnInterfaceId = cfg.WebVpnInterfaceId;
+        }
         CurrentPort = port;
         var cts = new CancellationTokenSource();
         Interlocked.Exchange(ref _cts, cts)?.Dispose();
@@ -1488,11 +1584,9 @@ public partial class WebServerService : IDisposable
             var webUiHtml = assets.Html;
             var webUiCss = assets.Css;
             var webUiJs = assets.Js;
-            string mode = cfg.WebAccessMode;
             if (mode is not ("local" or "open" or "code" or "vpn"))
                 throw new InvalidOperationException("Modo de acceso web no válido.");
             var interfaces = GetNetworkInterfaces();
-            string vpnInterfaceId = cfg.WebVpnInterfaceId;
             var selectedInterface = mode == "vpn"
                 ? interfaces.FirstOrDefault(item => item.Id == vpnInterfaceId)
                 : null;
@@ -1655,6 +1749,7 @@ public partial class WebServerService : IDisposable
             try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
             Volatile.Write(ref _lastBroadcastBytes, null);
             Volatile.Write(ref _lastHardwareBroadcastBytes, null);
+            ClearTtsClips();
         }
         catch
         {
@@ -1770,6 +1865,12 @@ public partial class WebServerService : IDisposable
         _configService.ConfigChanged -= OnConfigChanged;
         _galaxyStatus.StatusUpdated -= OnGalaxyStatusUpdated;
         _galnetService.ArticlesUpdated -= OnBroadcastRequested;
+        if (_alertSpeech is not null)
+        {
+            _alertSpeech.SpeechAudioReady -= OnSpeechAudioReady;
+            _alertSpeech.HasExternalAudioSink = null;
+        }
+        ClearTtsClips();
         if (_galpedia is not null)
             _galpedia.EntryUpdated -= OnBroadcastRequested;
         if (_commanderLogbook is not null)

@@ -28,7 +28,10 @@ public sealed record SurfaceNavigationSolution(
 /// </summary>
 public static class SurfaceNavigationService
 {
-    private const double DefaultPlanetRadiusMeters = 1_500_000.0;
+    internal const double DefaultPlanetRadiusMeters = 1_500_000.0;
+
+    internal static int WrapHeadingDegrees(double degrees) =>
+        double.IsFinite(degrees) ? (((int)Math.Round(degrees) % 360) + 360) % 360 : 0;
 
     /// <summary>
     /// Calculates the great-circle surface distance in meters between two planetary coordinates.
@@ -143,8 +146,8 @@ public static class SurfaceNavigationService
         int offset = (int)Math.Round(Math.Clamp(delta / 9.0, -center, center));
         chars[center + offset] = '◆';
 
-        int hdgRounded = (((int)Math.Round(headingDeg) % 360) + 360) % 360;
-        int brgRounded = (((int)Math.Round(targetBearingDeg) % 360) + 360) % 360;
+        int hdgRounded = WrapHeadingDegrees(headingDeg);
+        int brgRounded = WrapHeadingDegrees(targetBearingDeg);
         return string.Create(CultureInfo.InvariantCulture, $"[{chars}]  HDG {hdgRounded:000}°  ▸  BRG {brgRounded:000}°");
     }
 

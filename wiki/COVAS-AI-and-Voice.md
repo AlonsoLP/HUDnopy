@@ -88,7 +88,7 @@ Short voice/text commands answer directly from live `ShipState` and local servic
 | Group (Count) | Exact Whitelisted Keys & Validated Ranges / Values |
 | --- | --- |
 | **Integrations (13)** | `EnableEliteBgsWatchlist`, `AddBgsFaction` *(string)*, `RemoveBgsFaction` *(fuzzy match)*, `EnableEdsmSync`, `EnableInaraSync`, `EnableEddnUpload`, `EnableFrontierCapi`, `EnableSpanshSystemData`, `EnableArdentMarketApi`, `EnableGalpedia`, `EnableEdastroDssa`, `EnableCanonnUpload`, `EnableDiscord` |
-| **COVAS Voice & STT (8)** | `AiRequireWakeWord` *(bool)*, `AiWakeWord` *(`2–24 chars`)*, `AiWakeWordFollowUpEnabled` *(bool)*, `AiWakeWordFollowUpSeconds` *(`5–60 s`)*, `AiPttAutoStopOnSilence` *(bool)*, `AiAutoDisableWhenNoMic` *(bool)*, `AiSpeakReplies` *(bool)*, `WhisperModelId` *(`tiny` \| `base`)* |
+| **COVAS Voice & STT (8)** | `AiRequireWakeWord` *(bool)*, `AiWakeWord` *(`2–24 chars`)*, `AiWakeWordFollowUpEnabled` *(bool)*, `AiWakeWordFollowUpSeconds` *(`5–60 s`)*, `AiPttAutoStopOnSilence` *(bool)*, `AiAutoDisableWhenNoMic` *(bool)*, `AiSpeakReplies` *(bool)*, `WhisperModelId` *(`tiny` \| `base` \| `small`)* |
 | **Audio Mixer & Voice DSP (11)** | `AudioMasterVolumePercent` *(`0–100`)*, `AudioMasterMuted` *(bool)*, `AudioVoiceVolumePercent` *(`0–100`)*, `AudioVoiceMuted` *(bool)*, `AlertSoundVolumePercent` *(`0–100`)*, `AudioAlertsMuted` *(bool)*, `RadioVolumePercent` *(`0–100`)*, `AudioRadioMuted` *(bool)*, `SpeechRate` *(`-5..+5`)*, `AudioVoiceDspMode` *(`natural` \| `covas` \| `eva`)*, `AudioRogerBeepEnabled` *(bool)* |
 | **Alert Thresholds (4)** | `FuelLowThresholdPercent` *(`10–60%`)*, `FuelCriticalThresholdPercent` *(`5–30%`, `< FuelLow`)*, `HullCriticalThresholdPercent` *(`15–80%`)*, `HighGravityThresholdG` *(`0.5–5.0 G`, step `0.1`)* |
 
@@ -103,10 +103,11 @@ Short voice/text commands answer directly from live `ShipState` and local servic
 > [!WARNING]
 > **Hands-Free Safety Gate (`DangerousHandsFreeBindings`):** **`EjectAllCargo`**, **`EjectAllCargo_Buggy`**, **`SilentRunning`**, **`ToggleButtonUpInput`**, and **`Macro:SilentEscape`** are blocked recursively (failing closed at `depth >= 3`, including `*N` repeat suffixes) across `Seq:` and custom macros during unattended Hands-Free execution, alongside `WISHLIST_CLEAR` and `DISCORD_SCREENSHOT`.
 
-### Resident Offline Whisper STT (`WhisperSttService.Catalog` — 2 Models)
-Runs `whisper-server.exe` on loopback HTTP (`~120–250 ms`, Elite vocabulary `--prompt`: `COVAS, BGS, tick, FSD, Supercruise`, auto-recovery + CLI fallback):
+### In-Process Offline Whisper STT (`WhisperSttService.Catalog` — 3 Models)
+Runs cross-platform in-process `Whisper.net` inference on Windows & Linux x64 (zero external subprocesses, localized 6-language Elite vocabulary prompts, and Web MFD WAV upload fallback):
 - **`tiny`** (`ggml-tiny.bin`, **~75 MB**) — Fastest inference, multilingual
 - **`base`** (`ggml-base.bin`, **~142 MB**) — Balanced accuracy, multilingual
+- **`small`** (`ggml-small-q5_1.bin`, **~190 MB**) — Higher quantized accuracy, multilingual
 
 ### Warm Piper Neural TTS Daemon (`PiperTtsService.Catalog` — 14 Voices Across 6 Languages)
 Kept warm in RAM with parallel next-sentence pre-synthesis (`~100–150 ms`; engine ~20 MB, ~60 MB per voice; ★ = included in the **6-Language Pack** download; also configurable per ship role via **Ship COVAS Profiles**):

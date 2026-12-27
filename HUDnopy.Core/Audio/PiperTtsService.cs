@@ -12,8 +12,10 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Formats.Tar;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -39,6 +41,8 @@ public sealed class PiperTtsService : IDisposable
 {
     private const string PiperReleaseZipUrl =
         "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip";
+    private const string PiperLinuxReleaseTarGzUrl =
+        "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_x86_64.tar.gz";
     private const string HuggingFaceVoicesBaseUrl =
         "https://huggingface.co/rhasspy/piper-voices/resolve/main/";
 
@@ -96,6 +100,8 @@ public sealed class PiperTtsService : IDisposable
         _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromMinutes(5), allowAutoRedirect: false);
     }
 
+    private static string PiperExecutableName => OperatingSystem.IsWindows() ? "piper.exe" : "piper";
+
     private static bool IsValidPiperBinary(string exePath)
     {
         if (!File.Exists(exePath))
@@ -103,9 +109,20 @@ public sealed class PiperTtsService : IDisposable
         string? dir = Path.GetDirectoryName(exePath);
         if (string.IsNullOrEmpty(dir))
             return false;
-        // Official Windows Piper bundle includes espeak-ng-data and onnxruntime.dll alongside piper.exe
-        return Directory.Exists(Path.Combine(dir, "espeak-ng-data")) &&
-               File.Exists(Path.Combine(dir, "onnxruntime.dll"));
+        if (!Directory.Exists(Path.Combine(dir, "espeak-ng-data")))
+            return false;
+        if (OperatingSystem.IsWindows())
+            return File.Exists(Path.Combine(dir, "onnxruntime.dll"));
+
+        try
+        {
+            return Directory.EnumerateFiles(dir, "libonnxruntime.so*").Any() ||
+                   Directory.EnumerateFiles(dir, "libpiper_phonemize.so*").Any();
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public string? FindPiperExecutable()
@@ -117,10 +134,11 @@ public sealed class PiperTtsService : IDisposable
         if (missingTick != 0 && Environment.TickCount64 - missingTick < 5000)
             return null;
 
+        string exeName = PiperExecutableName;
         string[] localCandidates =
         {
-            Path.Combine(BaseDirectory, "piper", "piper.exe"),
-            Path.Combine(BaseDirectory, "piper.exe")
+            Path.Combine(BaseDirectory, "piper", exeName),
+            Path.Combine(BaseDirectory, exeName)
         };
         foreach (string candidate in localCandidates)
         {
@@ -135,7 +153,7 @@ public sealed class PiperTtsService : IDisposable
         {
             try
             {
-                string? found = Directory.EnumerateFiles(BaseDirectory, "piper.exe", SearchOption.AllDirectories)
+                string? found = Directory.EnumerateFiles(BaseDirectory, exeName, SearchOption.AllDirectories)
                     .FirstOrDefault(IsValidPiperBinary);
                 if (found is not null)
                 {
@@ -148,29 +166,38 @@ public sealed class PiperTtsService : IDisposable
             }
         }
 
-        // Check whether a complete Piper installation already exists on PATH
-        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
-        if (!string.IsNullOrWhiteSpace(pathEnv))
+        // Check whether a complete Piper installation already exists on PATH (skipping relative entries to prevent CWE-426)
+        string? pathExe = FindExecutableInPathEnv(Environment.GetEnvironmentVariable("PATH"), exeName, IsValidPiperBinary);
+        if (pathExe is not null)
         {
-            foreach (string dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                try
-                {
-                    string candidate = Path.Combine(dir, "piper.exe");
-                    if (IsValidPiperBinary(candidate))
-                    {
-                        Volatile.Write(ref _lastMissingExeCheckTick, 0);
-                        return _cachedExePath = candidate;
-                    }
-                }
-                catch
-                {
-                    // Ignore invalid paths in PATH
-                }
-            }
+            Volatile.Write(ref _lastMissingExeCheckTick, 0);
+            return _cachedExePath = pathExe;
         }
 
         Volatile.Write(ref _lastMissingExeCheckTick, Environment.TickCount64);
+        return null;
+    }
+
+    internal static string? FindExecutableInPathEnv(string? pathEnv, string exeName, Func<string, bool> validator)
+    {
+        if (string.IsNullOrWhiteSpace(pathEnv) || string.IsNullOrWhiteSpace(exeName))
+            return null;
+
+        foreach (string dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (!Path.IsPathFullyQualified(dir))
+                continue;
+            try
+            {
+                string candidate = Path.Combine(dir, exeName);
+                if (validator(candidate))
+                    return candidate;
+            }
+            catch
+            {
+                // Ignore invalid paths in PATH
+            }
+        }
         return null;
     }
 
@@ -260,18 +287,23 @@ public sealed class PiperTtsService : IDisposable
     {
         if (IsEngineInstalled())
             return (true, "Piper OK");
-        if (!OperatingSystem.IsWindows())
-            return (false, "Automatic Piper engine download is currently supported on Windows only.");
+        if ((!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) ||
+            System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture != System.Runtime.InteropServices.Architecture.X64)
+            return (false, "Automatic Piper engine download is currently supported on Windows and Linux x64 only.");
+
+        bool isWindows = OperatingSystem.IsWindows();
+        string archiveUrl = isWindows ? PiperReleaseZipUrl : PiperLinuxReleaseTarGzUrl;
+        string archiveName = isWindows ? "piper_windows_amd64.zip" : "piper_linux_x86_64.tar.gz";
 
         Directory.CreateDirectory(BaseDirectory);
-        string tempZip = Path.Combine(BaseDirectory, "piper_windows_amd64.zip.part");
-        string finalZip = Path.Combine(BaseDirectory, "piper_windows_amd64.zip");
+        string tempArchive = Path.Combine(BaseDirectory, $"{archiveName}.part");
+        string finalArchive = Path.Combine(BaseDirectory, archiveName);
         string stagingDir = Path.Combine(BaseDirectory, $".staging_{Guid.NewGuid():N}");
 
         try
         {
             progress?.Report("Descargando motor Piper TTS (~20 MB)...");
-            var (ok, err) = await DownloadFileAtomicallyAsync(PiperReleaseZipUrl, tempZip, finalZip, minBytes: 2_000_000, MaxZipDownloadBytes, ct).ConfigureAwait(false);
+            var (ok, err) = await DownloadFileAtomicallyAsync(archiveUrl, tempArchive, finalArchive, minBytes: 2_000_000, MaxZipDownloadBytes, ct).ConfigureAwait(false);
             if (!ok)
                 return (false, err);
 
@@ -280,35 +312,222 @@ public sealed class PiperTtsService : IDisposable
             await Task.Run(() =>
             {
                 Directory.CreateDirectory(stagingDir);
-                AudioPlaybackHelper.ExtractZipSafely(finalZip, stagingDir, MaxZipEntries, MaxZipUncompressedBytes);
+                if (isWindows)
+                    AudioPlaybackHelper.ExtractZipSafely(finalArchive, stagingDir, MaxZipEntries, MaxZipUncompressedBytes);
+                else
+                    ExtractTarGzSafely(finalArchive, stagingDir, MaxZipEntries, MaxZipUncompressedBytes);
                 AudioPlaybackHelper.MergeDirectoryContents(stagingDir, BaseDirectory);
+                if (!isWindows)
+                {
+                    string binPath = Path.Combine(BaseDirectory, "piper", "piper");
+                    if (!File.Exists(binPath))
+                        binPath = Path.Combine(BaseDirectory, "piper");
+                    if (File.Exists(binPath) && !OperatingSystem.IsWindows())
+                    {
+                        try
+                        {
+                            File.SetUnixFileMode(binPath,
+                                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                                UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                                UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+                        }
+                        catch { }
+                    }
+                }
             }, ct).ConfigureAwait(false);
-            try { File.Delete(finalZip); } catch { }
+            try { File.Delete(finalArchive); } catch { }
 
             _cachedExePath = null;
             Volatile.Write(ref _lastMissingExeCheckTick, 0);
 
             if (!IsEngineInstalled())
-                return (false, "No se encontró piper.exe tras extraer el paquete descargado.");
+                return (false, $"No se encontró {PiperExecutableName} tras extraer el paquete descargado.");
 
             return (true, "Motor Piper TTS instalado.");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
-            try { if (File.Exists(finalZip)) File.Delete(finalZip); } catch { }
+            try { if (File.Exists(tempArchive)) File.Delete(tempArchive); } catch { }
+            try { if (File.Exists(finalArchive)) File.Delete(finalArchive); } catch { }
             throw;
         }
         catch (Exception ex)
         {
-            try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
-            try { if (File.Exists(finalZip)) File.Delete(finalZip); } catch { }
+            try { if (File.Exists(tempArchive)) File.Delete(tempArchive); } catch { }
+            try { if (File.Exists(finalArchive)) File.Delete(finalArchive); } catch { }
             AppDiagnosticsLogger.Warn("PiperTTS", $"Engine installation failed: {ex.Message}");
             return (false, $"Error instalando Piper TTS: {ex.Message}");
         }
         finally
         {
             try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// Safely extracts a <c>.tar.gz</c> archive while defending against Tar-Slip path traversal,
+    /// symlinks/hardlinks, excessive entry counts, and decompression bombs.
+    /// </summary>
+    internal static void ExtractTarGzSafely(string tarGzPath, string destinationDir, int maxEntries, long maxUncompressedBytes)
+    {
+        string destFull = Path.GetFullPath(destinationDir);
+        if (!destFull.EndsWith(Path.DirectorySeparatorChar))
+            destFull += Path.DirectorySeparatorChar;
+        var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+        using var fs = new FileStream(tarGzPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var gz = new GZipStream(fs, CompressionMode.Decompress);
+        using var tar = new TarReader(gz);
+
+        int entryCount = 0;
+        long totalBytes = 0;
+        var deferredSymlinks = new List<(string TargetPath, string LinkName)>();
+        var extractedRegularFiles = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
+        try
+        {
+            TarEntry? entry;
+            while ((entry = tar.GetNextEntry(copyData: false)) is not null)
+            {
+                if (entry.EntryType is TarEntryType.GlobalExtendedAttributes or TarEntryType.ExtendedAttributes)
+                    continue;
+
+                if (++entryCount > maxEntries)
+                    throw new InvalidDataException($"TAR archive exceeds maximum entry limit ({maxEntries}).");
+
+                if (entry.EntryType == TarEntryType.HardLink)
+                    throw new InvalidDataException($"TAR archive contains forbidden hard-link entry '{entry.Name}'.");
+
+                string rawName = (entry.Name ?? "").Replace('\\', '/');
+                if (string.IsNullOrWhiteSpace(rawName) || rawName.StartsWith('/') || rawName.Contains("..", StringComparison.Ordinal))
+                    throw new InvalidDataException($"TAR archive contains unsafe entry path '{entry.Name}'.");
+
+                string targetPath = Path.GetFullPath(Path.Combine(destFull, rawName));
+                if (!targetPath.StartsWith(destFull, pathComparison))
+                    throw new InvalidDataException($"TAR entry escapes destination directory: '{entry.Name}'.");
+
+                if (entry.EntryType == TarEntryType.SymbolicLink)
+                {
+                    // Allow only intra-directory filename symlinks (needed for SONAME .so chains in piper_linux_x86_64.tar.gz).
+                    string linkName = entry.LinkName ?? "";
+                    if (string.IsNullOrWhiteSpace(linkName) ||
+                        linkName.Contains('/') ||
+                        linkName.Contains('\\') ||
+                        linkName.Contains("..", StringComparison.Ordinal))
+                    {
+                        throw new InvalidDataException($"TAR archive contains forbidden symlink target '{linkName}' for '{entry.Name}'.");
+                    }
+                    string parentDir = Path.GetDirectoryName(targetPath) ?? destFull;
+                    string resolvedTarget = Path.GetFullPath(Path.Combine(parentDir, linkName));
+                    if (!resolvedTarget.StartsWith(destFull, pathComparison))
+                        throw new InvalidDataException($"TAR symlink escapes destination directory: '{entry.Name}' -> '{linkName}'.");
+                    deferredSymlinks.Add((targetPath, linkName));
+                    continue;
+                }
+
+                if (entry.EntryType == TarEntryType.Directory)
+                {
+                    Directory.CreateDirectory(targetPath);
+                    continue;
+                }
+
+                if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile))
+                    continue;
+
+                if (entry.Length < 0 || entry.Length > maxUncompressedBytes - totalBytes)
+                    throw new InvalidDataException("TAR archive exceeds maximum allowed uncompressed size.");
+
+                string? parent = Path.GetDirectoryName(targetPath);
+                if (!string.IsNullOrEmpty(parent))
+                    Directory.CreateDirectory(parent);
+
+                if (entry.DataStream is { } dataStream)
+                {
+                    using var outFs = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920);
+                    int read;
+                    while ((read = dataStream.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        totalBytes += read;
+                        if (totalBytes > maxUncompressedBytes)
+                            throw new InvalidDataException("TAR archive exceeded maximum allowed uncompressed size during extraction.");
+                        outFs.Write(buffer, 0, read);
+                    }
+                }
+                else
+                {
+                    File.WriteAllBytes(targetPath, Array.Empty<byte>());
+                }
+
+                extractedRegularFiles.Add(targetPath);
+
+                if (!OperatingSystem.IsWindows())
+                {
+                    bool isExec = (entry.Mode & UnixFileMode.UserExecute) != 0 ||
+                                  string.Equals(Path.GetFileName(targetPath), "piper", StringComparison.Ordinal);
+                    if (isExec)
+                    {
+                        try
+                        {
+                            File.SetUnixFileMode(targetPath,
+                                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                                UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                                UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+                        }
+                        catch { }
+                    }
+                }
+            }
+
+            // Materialize deferred intra-directory symlinks only after all regular files exist.
+            if (deferredSymlinks.Count > 0)
+            {
+                var symlinkMap = new Dictionary<string, string>(pathComparison == StringComparison.OrdinalIgnoreCase
+                    ? StringComparer.OrdinalIgnoreCase
+                    : StringComparer.Ordinal);
+                foreach (var (linkPath, linkTarget) in deferredSymlinks)
+                    symlinkMap[linkPath] = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(linkPath) ?? destFull, linkTarget));
+
+                foreach (var (linkPath, linkTarget) in deferredSymlinks)
+                {
+                    string cursor = symlinkMap[linkPath];
+                    int depth = 0;
+                    while (symlinkMap.TryGetValue(cursor, out string? next))
+                    {
+                        if (++depth > 8)
+                            throw new InvalidDataException($"TAR symlink chain too deep or cyclic for '{linkPath}'.");
+                        cursor = next;
+                    }
+                    if (!extractedRegularFiles.Contains(cursor))
+                        throw new InvalidDataException($"TAR symlink '{linkPath}' -> '{linkTarget}' does not resolve to an extracted regular file.");
+
+                    string? linkParent = Path.GetDirectoryName(linkPath);
+                    if (!string.IsNullOrEmpty(linkParent))
+                        Directory.CreateDirectory(linkParent);
+                    if (File.Exists(linkPath))
+                        File.Delete(linkPath);
+
+                    if (!OperatingSystem.IsWindows())
+                    {
+                        File.CreateSymbolicLink(linkPath, linkTarget);
+                    }
+                    else
+                    {
+                        try
+                        {
+                            File.CreateSymbolicLink(linkPath, linkTarget);
+                        }
+                        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+                        {
+                            // On non-elevated Windows without Developer Mode, copy the validated regular file target.
+                            File.Copy(cursor, linkPath, overwrite: true);
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 
@@ -605,11 +824,6 @@ public sealed class PiperTtsService : IDisposable
             return (false, ex.Message);
         }
     }
-
-    /// <summary>
-    /// Stops any resident Piper daemon process and releases its RAM.
-    /// </summary>
-    public void StopDaemon() => StopDaemonProc();
 
     public async Task<byte[]?> TrySynthesizeWavAsync(
         string text,
@@ -913,6 +1127,13 @@ public sealed class PiperTtsService : IDisposable
         {
             psi.ArgumentList.Add("--output_file");
             psi.ArgumentList.Add(outputWavPath);
+        }
+        if (!OperatingSystem.IsWindows())
+        {
+            string? existingLd = Environment.GetEnvironmentVariable("LD_LIBRARY_PATH");
+            psi.Environment["LD_LIBRARY_PATH"] = string.IsNullOrWhiteSpace(existingLd)
+                ? exeDir
+                : $"{exeDir}:{existingLd}";
         }
         return psi;
     }

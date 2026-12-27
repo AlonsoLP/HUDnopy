@@ -164,18 +164,6 @@ public sealed class CommanderHistoryDatabase : IDisposable
         cmd.ExecuteNonQuery();
     }
 
-    /// <summary>Checks whether a legacy JSON migration marker has already been recorded for <paramref name="storeKey"/>.</summary>
-    public bool HasRecordedMigration(string storeKey)
-    {
-        return Database.WithRead(conn =>
-        {
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM legacy_migrations WHERE store_key = @key LIMIT 1);";
-            cmd.Parameters.AddWithValue("@key", storeKey);
-            return Convert.ToInt64(cmd.ExecuteScalar()) != 0;
-        });
-    }
-
     /// <summary>
     /// Safely renames a migrated legacy JSON file to <c>.json.bak</c>.
     /// Must be called only after the SQLite transaction has committed.
@@ -184,8 +172,15 @@ public sealed class CommanderHistoryDatabase : IDisposable
     {
         try
         {
+            string backupPath = legacyJsonPath + ".bak";
+            if (JournalEventHelpers.IsReparsePointPath(legacyJsonPath) ||
+                JournalEventHelpers.IsReparsePointPath(backupPath))
+            {
+                AppDiagnosticsLogger.Warn("CommanderHistoryDb", $"Refusing to back up reparse-point file '{legacyJsonPath}'.");
+                return;
+            }
             if (File.Exists(legacyJsonPath))
-                File.Move(legacyJsonPath, legacyJsonPath + ".bak", overwrite: true);
+                File.Move(legacyJsonPath, backupPath, overwrite: true);
         }
         catch (Exception ex)
         {

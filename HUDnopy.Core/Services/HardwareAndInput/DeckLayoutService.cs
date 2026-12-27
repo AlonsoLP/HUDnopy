@@ -14,6 +14,7 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using HUDnopy.Localization;
 using HUDnopy.Models;
 
@@ -155,7 +156,7 @@ public static class DeckLayoutService
         _ => "FAVORITES"
     };
 
-    private static readonly object LookupCacheLock = new();
+    private static readonly Lock LookupCacheLock = new();
     private static List<GameBinding>? _cachedBindingsRef;
     private static string _cachedUiLanguage = "";
     private static Dictionary<string, DeckBindingView>? _cachedLookup;

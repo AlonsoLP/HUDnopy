@@ -44,28 +44,69 @@ public static class ExplorationAnomalyEngine
     private const double HeliumRichBoxelThresholdPercent = 29.0;
 
     /// <summary>
+    /// Lightweight value-type snapshot of astronomical anomaly settings extracted without allocating <see cref="AppConfig"/>.
+    /// </summary>
+    public readonly record struct AnomalyDetectionOptions(
+        bool EnableAnomalyPredictor = true,
+        double HighGravityThresholdG = 3.0,
+        double EccentricityThreshold = 0.85,
+        bool EnableShepherdMoons = true,
+        bool EnableRingGrazing = true,
+        bool EnableHeliumRichBoxel = true)
+    {
+        public static AnomalyDetectionOptions Default => new(
+            EnableAnomalyPredictor: true,
+            HighGravityThresholdG: 3.0,
+            EccentricityThreshold: 0.85,
+            EnableShepherdMoons: true,
+            EnableRingGrazing: true,
+            EnableHeliumRichBoxel: true);
+
+        public static AnomalyDetectionOptions FromConfig(AppConfig? cfg) =>
+            cfg is null
+                ? Default
+                : new AnomalyDetectionOptions(
+                    cfg.EnableAnomalyPredictor,
+                    cfg.AnomalyHighGravityThresholdG,
+                    cfg.AnomalyEccentricityThreshold,
+                    cfg.AnomalyEnableShepherdMoons,
+                    cfg.AnomalyEnableRingGrazing,
+                    cfg.AnomalyEnableHeliumRichBoxel);
+    }
+
+    /// <summary>
     /// Evaluates a body against all active astronomical anomaly rules.
     /// </summary>
     public static List<BodyAnomalyHit> EvaluateBodyAnomalies(
         ExplorationBodyItem body,
         IReadOnlyList<ExplorationBodyItem>? systemBodies = null,
         AppConfig? cfg = null,
+        string language = "en-GB") =>
+        EvaluateBodyAnomalies(body, systemBodies, AnomalyDetectionOptions.FromConfig(cfg), language);
+
+    /// <summary>
+    /// Evaluates a body against all active astronomical anomaly rules using a zero-allocation options snapshot.
+    /// </summary>
+    public static List<BodyAnomalyHit> EvaluateBodyAnomalies(
+        ExplorationBodyItem body,
+        IReadOnlyList<ExplorationBodyItem>? systemBodies,
+        AnomalyDetectionOptions options,
         string language = "en-GB")
     {
         var hits = new List<BodyAnomalyHit>();
         if (body is null)
             return hits;
 
-        bool enabled = cfg?.EnableAnomalyPredictor ?? true;
-        double highGThreshold = cfg is not null && double.IsFinite(cfg.AnomalyHighGravityThresholdG)
-            ? Math.Clamp(cfg.AnomalyHighGravityThresholdG, 1.5, 10.0)
+        bool enabled = options.EnableAnomalyPredictor;
+        double highGThreshold = double.IsFinite(options.HighGravityThresholdG)
+            ? Math.Clamp(options.HighGravityThresholdG, 1.5, 10.0)
             : 3.0;
-        double eccThreshold = cfg is not null && double.IsFinite(cfg.AnomalyEccentricityThreshold)
-            ? Math.Clamp(cfg.AnomalyEccentricityThreshold, 0.50, 0.99)
+        double eccThreshold = double.IsFinite(options.EccentricityThreshold)
+            ? Math.Clamp(options.EccentricityThreshold, 0.50, 0.99)
             : 0.85;
-        bool checkShepherd = cfg?.AnomalyEnableShepherdMoons ?? true;
-        bool checkGrazing = cfg?.AnomalyEnableRingGrazing ?? true;
-        bool checkHelium = cfg?.AnomalyEnableHeliumRichBoxel ?? true;
+        bool checkShepherd = options.EnableShepherdMoons;
+        bool checkGrazing = options.EnableRingGrazing;
+        bool checkHelium = options.EnableHeliumRichBoxel;
 
         var culture = ResolveCulture(language);
         bool isEs = IsSpanish(language);
@@ -105,12 +146,12 @@ public static class ExplorationAnomalyEngine
                 IsCritical: enabled && ecc >= 0.90));
         }
 
-        // 3. Giant ring system
+        // 3. Giant ring system (exclude stellar asteroid belts stored in Rings)
         if (body.Rings is { Count: > 0 })
         {
             foreach (var r in body.Rings)
             {
-                if (r is not null && r.OuterRadiusMeters is double orad && double.IsFinite(orad) && orad >= 500_000_000)
+                if (JournalEventHelpers.IsPlanetaryRing(r) && r!.OuterRadiusMeters is double orad && double.IsFinite(orad) && orad >= 500_000_000)
                 {
                     hits.Add(new BodyAnomalyHit(
                         "giant-ring",
@@ -177,16 +218,31 @@ public static class ExplorationAnomalyEngine
                     ? Math.Clamp(eVal, 0.0, 0.99)
                     : 0.0;
                 double periapsis = sma * (1.0 - safeEcc);
+                bool hasRealRings = false;
+                double maxOuter = 0;
                 if (parent.Rings is { Count: > 0 })
                 {
+                    foreach (var r in parent.Rings)
+                    {
+                        if (!JournalEventHelpers.IsPlanetaryRing(r))
+                            continue;
+                        hasRealRings = true;
+                        if (r!.OuterRadiusMeters is double orad && double.IsFinite(orad) && orad > maxOuter)
+                            maxOuter = orad;
+                    }
+                }
+                double incDeg = body.OrbitalInclination is double incVal && double.IsFinite(incVal) ? incVal : 0.0;
+                double absInc = Math.Abs(incDeg);
+                if (hasRealRings)
+                {
                     bool matchedShepherd = false;
-                    if (checkShepherd)
+                    if (checkShepherd && (absInc <= 10.0 || absInc >= 170.0))
                     {
                         bool insideOrShepherd = false;
-                        foreach (var r in parent.Rings)
+                        foreach (var r in parent.Rings!)
                         {
-                            if (r is not null &&
-                                r.InnerRadiusMeters is double ir && double.IsFinite(ir) && ir >= 0 &&
+                            if (JournalEventHelpers.IsPlanetaryRing(r) &&
+                                r!.InnerRadiusMeters is double ir && double.IsFinite(ir) && ir >= 0 &&
                                 r.OuterRadiusMeters is double orad && double.IsFinite(orad) && orad > 0 &&
                                 orad > ir && sma / 0.88 >= ir && sma / 1.15 <= orad)
                             {
@@ -206,14 +262,7 @@ public static class ExplorationAnomalyEngine
 
                     if (!matchedShepherd && checkGrazing)
                     {
-                        double maxOuter = 0;
-                        foreach (var r in parent.Rings)
-                        {
-                            if (r is not null && r.OuterRadiusMeters is double orad && double.IsFinite(orad) && orad > maxOuter)
-                                maxOuter = orad;
-                        }
-                        double incDeg = body.OrbitalInclination is double incVal && double.IsFinite(incVal) ? incVal : 0.0;
-                        if (maxOuter > 0 && double.IsFinite(periapsis) && periapsis / 1.30 <= maxOuter && Math.Abs(incDeg) <= 5.0)
+                        if (maxOuter > 0 && double.IsFinite(periapsis) && periapsis / 1.30 <= maxOuter && (absInc <= 5.0 || absInc >= 175.0))
                         {
                             hits.Add(new BodyAnomalyHit(
                                 "ring-grazing",

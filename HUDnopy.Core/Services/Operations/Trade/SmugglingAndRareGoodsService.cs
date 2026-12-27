@@ -213,7 +213,7 @@ public sealed class SmugglingAndRareGoodsService : ICommanderScopedService, IDis
                 {
                     jsonToSave = JsonSerializer.Serialize(SnapshotPersistenceLocked(), CoreJsonContext.Default.RareGoodsPersistenceDto);
                 }
-                else if (!isInitialAdoption && !exists)
+                else if (!isInitialAdoption)
                 {
                     _rareLots.Clear();
                 }
@@ -982,7 +982,7 @@ public sealed class SmugglingAndRareGoodsService : ICommanderScopedService, IDis
     {
         try
         {
-            if (!File.Exists(path))
+            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
                 return null;
             var info = new FileInfo(path);
             if (info.Length <= 0 || info.Length > MaxFileBytes)

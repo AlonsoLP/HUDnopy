@@ -31,6 +31,7 @@ public static class ProfileBundleService
     public const long MaxTotalUncompressedBytes = 25L * 1024 * 1024;
     public const long MaxSingleFileBytes = 20L * 1024 * 1024;
     public const long MaxPluginFileBytes = 256L * 1024;
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
     private static readonly string[] CompanionFiles =
     [
@@ -300,18 +301,22 @@ public static class ProfileBundleService
             if (!configService.ApplyPortableConfigJson(configJson, out string applyMsg))
                 return (false, applyMsg, 0);
 
+            var pathCmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             int imported = 1;
             foreach (var (name, content) in companionPayloads)
             {
                 string target = Path.GetFullPath(Path.Combine(fullDataRoot, name));
-                if (!target.StartsWith(dataRootPrefix, StringComparison.OrdinalIgnoreCase))
+                if (!target.StartsWith(dataRootPrefix, pathCmp) ||
+                    (File.Exists(target) && (File.GetAttributes(target) & FileAttributes.ReparsePoint) != 0))
+                {
                     continue;
+                }
                 JournalEventHelpers.AtomicWriteUtf8File(target, content);
                 imported++;
             }
 
             if (logbookEntriesJson is not null &&
-                fullLogbookRoot.StartsWith(logbookParentPrefix, StringComparison.OrdinalIgnoreCase))
+                fullLogbookRoot.StartsWith(logbookParentPrefix, pathCmp))
             {
                 if (!Directory.Exists(fullLogbookRoot))
                     Directory.CreateDirectory(fullLogbookRoot);
@@ -320,7 +325,7 @@ public static class ProfileBundleService
                 {
                     string logbookPrefix = Path.TrimEndingDirectorySeparator(fullLogbookRoot) + Path.DirectorySeparatorChar;
                     string target = Path.GetFullPath(Path.Combine(fullLogbookRoot, "logbook-entries.json"));
-                    if (target.StartsWith(logbookPrefix, StringComparison.OrdinalIgnoreCase) &&
+                    if (target.StartsWith(logbookPrefix, pathCmp) &&
                         (!File.Exists(target) || (File.GetAttributes(target) & FileAttributes.ReparsePoint) == 0))
                     {
                         JournalEventHelpers.AtomicWriteUtf8File(target, logbookEntriesJson);
@@ -333,7 +338,7 @@ public static class ProfileBundleService
             {
                 string pluginsRoot = Path.GetFullPath(Path.Combine(fullDataRoot, "Plugins"));
                 string pluginsPrefix = Path.TrimEndingDirectorySeparator(pluginsRoot) + Path.DirectorySeparatorChar;
-                if (pluginsRoot.StartsWith(dataRootPrefix, StringComparison.OrdinalIgnoreCase))
+                if (pluginsRoot.StartsWith(dataRootPrefix, pathCmp))
                 {
                     Directory.CreateDirectory(pluginsRoot);
                     if ((new DirectoryInfo(pluginsRoot).Attributes & FileAttributes.ReparsePoint) == 0)
@@ -341,8 +346,11 @@ public static class ProfileBundleService
                         foreach (var (name, content) in pluginPayloads)
                         {
                             string target = Path.GetFullPath(Path.Combine(pluginsRoot, name));
-                            if (!target.StartsWith(pluginsPrefix, StringComparison.OrdinalIgnoreCase))
+                            if (!target.StartsWith(pluginsPrefix, pathCmp) ||
+                                (File.Exists(target) && (File.GetAttributes(target) & FileAttributes.ReparsePoint) != 0))
+                            {
                                 continue;
+                            }
                             JournalEventHelpers.AtomicWriteUtf8File(target, content);
                             imported++;
                         }
@@ -391,7 +399,7 @@ public static class ProfileBundleService
     private static void WriteUtf8Entry(ZipArchive archive, string entryName, string content)
     {
         var entry = archive.CreateEntry(entryName, CompressionLevel.Optimal);
-        using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        using var writer = new StreamWriter(entry.Open(), Utf8NoBom);
         writer.Write(content);
     }
 }

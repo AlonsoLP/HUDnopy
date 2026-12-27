@@ -91,7 +91,7 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
                 return;
 
             bool exists = File.Exists(targetPath);
-            List<AsteroidRespawnEntry>? loaded = exists ? ReadFromDisk(targetPath) : null;
+            List<AsteroidRespawnEntry>? loaded = exists ? ReadFromDiskLocked(targetPath) : null;
             lock (_syncLock)
             {
                 if (string.Equals(_storagePath, targetPath, PathComparison))
@@ -113,7 +113,7 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
                 {
                     jsonToAdopt = JsonSerializer.Serialize(_entries, JsonOptions);
                 }
-                else if (!isInitialAdoption && !exists)
+                else if (!isInitialAdoption)
                 {
                     _entries.Clear();
                 }
@@ -472,7 +472,9 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
         string path;
         lock (_syncLock)
             path = _storagePath;
-        var loaded = ReadFromDisk(path);
+        List<AsteroidRespawnEntry>? loaded;
+        lock (_ioLock)
+            loaded = ReadFromDiskLocked(path);
         if (loaded is null)
             return;
         lock (_syncLock)
@@ -482,25 +484,22 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
         }
     }
 
-    private List<AsteroidRespawnEntry>? ReadFromDisk(string path)
+    private static List<AsteroidRespawnEntry>? ReadFromDiskLocked(string path)
     {
-        lock (_ioLock)
+        try
         {
-            try
-            {
-                if (!File.Exists(path))
-                    return null;
-                var info = new FileInfo(path);
-                if (info.Length <= 0 || info.Length > MaxFileBytes)
-                    return null;
-                string json = File.ReadAllText(path);
-                return JsonSerializer.Deserialize<List<AsteroidRespawnEntry>>(json, JsonOptions);
-            }
-            catch (Exception ex)
-            {
-                AppDiagnosticsLogger.Warn("AsteroidRespawn", $"Failed loading '{path}': {ex.Message}");
+            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
                 return null;
-            }
+            var info = new FileInfo(path);
+            if (info.Length <= 0 || info.Length > MaxFileBytes)
+                return null;
+            string json = File.ReadAllText(path);
+            return JsonSerializer.Deserialize<List<AsteroidRespawnEntry>>(json, JsonOptions);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("AsteroidRespawn", $"Failed loading '{path}': {ex.Message}");
+            return null;
         }
     }
 

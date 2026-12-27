@@ -16,7 +16,7 @@
 
 ### Option 1 — Official Windows Releases
 Download from [GitHub Releases](https://github.com/AlonsoLP/HUDnopy/releases/latest):
-- **Per-User Installer (`HUDnopy-v<Version>-Setup.exe`):** Built with Inno Setup 6 (`PrivilegesRequired=lowest`, `MinVersion=10.0.14393`, single-instance `AppMutex`), installs per-user under `%LocalAppData%\Programs\HUDnopy` with no admin/UAC prompt, creates Start Menu and optional Desktop icons, cleans obsolete binaries/`Web/` files cleanly across upgrades (`[InstallDelete]`) while preserving `config.json*` and paired `web-certificate.dat`, and optionally prompts to remove both Local and Roaming user data on interactive uninstall.
+- **Per-User Velopack Installer (`HUDnopyApp-win-Setup.exe`):** Built with Velopack (`vpk 1.2.161`), installs per-user under `%LocalAppData%\HUDnopyApp\current\` (alongside `Update.exe`) with no admin/UAC prompt, creates Start Menu and Desktop shortcuts, applies compact binary **delta updates** (`releases.win.json` + `.nupkg`) seamlessly, and isolates all user data (`config.json`, `web-certificate.dat`, SQLite databases, logs, Piper/Whisper models) permanently under `%LocalAppData%\HUDnopy\` so upgrades never overwrite user state.
 - **Portable Archive (`HUDnopy-v<Version>-win-x64-portable.zip`):** Self-contained Windows x64 ReadyToRun archive; extract to any writable folder and launch `HUDnopy.exe`.
 
 > [!NOTE]
@@ -39,7 +39,7 @@ cd HUDnopy
 dotnet run --project HUDnopy.Desktop/HUDnopy.Desktop.csproj
 ```
 
-To produce a Release build and execute all **83 automated test suites** (`HUDnopy.Tests`, zero third-party test framework dependencies):
+To produce a Release build and execute all **85 automated test suites** (`HUDnopy.Tests`, zero third-party test framework dependencies):
 ```powershell
 dotnet build HUDnopy.slnx -c Release -warnaserror
 dotnet run --project HUDnopy.Tests/HUDnopy.Tests.csproj -c Release
@@ -61,7 +61,7 @@ HUDnopy probes directory write access using a GUID-unique test file (`ConfigServ
 | `journal-index.db` | Incremental SQLite journal index for Expedition Analytics & Career Trophies | Keyed by `(source_key, file_length, last_write_ticks)` with atomic bitmask merging (`JournalIndexStore`) |
 | `logs/hudnopy-YYYY-MM-DD.log` | Sanitized daily diagnostic logs & Support ZIPs | Always written under `%LocalAppData%\HUDnopy\logs\` (or XDG data dir on Linux); 7-day rolling pruning, up to 3 × 5 MB parts/day |
 | `galpedia_cache.json` | Optional Galpedia Wikipedia/station cache | `%LocalAppData%\HUDnopy\galpedia_cache.json` (atomic write, HTTPS-allowlist checked on load) |
-| `piper/` & `whisper/` | Optional offline Piper Neural TTS & Whisper STT engines/models | `%LocalAppData%\HUDnopy\Piper\` & `%LocalAppData%\HUDnopy\whisper\` (Windows-only audio playback) |
+| `piper/` & `whisper/` | Optional offline Piper Neural TTS & `Whisper.net` STT engines/models | `%LocalAppData%\HUDnopy\Piper\` & `%LocalAppData%\HUDnopy\whisper\` (cross-platform Windows & Linux x64; local PulseAudio/PipeWire or Web MFD TTS mirror) |
 | `sounds/` | Optional user custom alert audio folders | Scanned for the 8 NAudio-supported extensions |
 | `Commanders/` | Multi-CMDR `FID`-isolated profile payloads & `registry.json` | `%LocalAppData%\HUDnopy\Commanders\{FID}\` (`CommanderProfileService`) |
 | `BindsVault/` | `.binds` Vault backups, launcher manifests & snapshots | Backed up cleanly prior to game upgrades (`BindsProfileLauncherService`) |
@@ -133,7 +133,7 @@ Playing multiple Commanders on the same PC (alternate accounts or Legacy/Live pr
 
 - **Touchscreen Ergonomics Everywhere:** All interactive buttons, combo boxes, steppers (`40×40 px`), expanders (`MinHeight="40"`), and text boxes (`MinHeight="38"`+ across Desktop WPF and `>= 38px` in Web HUD) are sized for fingers and touch displays.
 - **`InputConstraint` Validation:** Numeric fields, `#RRGGBB` hex inputs, URLs, coordinates, and search boxes reject invalid characters/formats cleanly across paste, drag-and-drop (preserving `IsReadOnly` and undo stacks), and IME composition.
-- **1-Click Verified Auto-Updater (`UpdateCheckService`):** Fetches official GitHub Releases metadata and release notes directly inside **Settings → About**, enforces strict HTTPS download/redirect allowlists, streams `HUDnopy-v*-Setup.exe` into a bounded `.partial` file, verifies **PE `MZ` executable header + SHA-256 checksum (`SHA256SUMS.txt` / GitHub asset digest fail-closed)**, and launches the installer cleanly.
+- **1-Click Delta Auto-Updater (`VelopackUpdateService` + `UpdateCheckService`):** Opt-in update checking inside **Settings → About**. When installed via Velopack, downloads compact binary **delta patches** (falling back automatically to full `.nupkg` when needed) from GitHub Releases (`releases.win.json`), shuts down cleanly, swaps `current\`, and relaunches. For portable ZIP builds, `UpdateCheckService` enforces strict HTTPS download/redirect allowlists, verifies **PE `MZ` executable header + SHA-256 checksum (fail-closed)**, and launches the installer cleanly.
 - **Holographic `Settings → About`:** Displays the animated `HUDnopy.png` orbital emblem (`24 FPS`, automatically stopped when not visible for 0% idle CPU/GPU usage), an instant **`✨ Visual effects`** toggle (`EnableUiVisualEffects`), a clickable version badge opening GitHub Releases, an opt-in **Update Checker**, **Copy System Info**, and 3 collapsible info accordions (*Ecosystem*, *Environment & Tech Stack*, *License & Legal*).
 
 ---

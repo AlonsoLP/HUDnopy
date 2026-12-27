@@ -66,7 +66,7 @@ function updateReleaseBadge() {
         .replace('{exeSize}', latestExeSize || '—')
         .replace('{zipSize}', latestZipSize || '—');
     } else {
-      meta.textContent = dict.releaseMetaFallback || 'v1.0.1 · Windows 10/11 & Linux x64 · GPL-3.0';
+      meta.textContent = dict.releaseMetaFallback || 'v1.2.0 · Windows 10/11 & Linux x64 · GPL-3.0';
     }
   }
 }
@@ -126,7 +126,10 @@ function updatePauseButton() {
   btn.setAttribute('aria-pressed', mfdUserPaused ? 'true' : 'false');
   const icon = btn.querySelector('span');
   if (icon) icon.textContent = mfdUserPaused ? '▶' : '⏸';
-  const label = mfdUserPaused ? 'Resume auto-rotation' : 'Pause auto-rotation';
+  const dict = getDict();
+  const label = mfdUserPaused
+    ? (dict.simResumeAutoRotate || 'Resume auto-rotation')
+    : (dict.simPauseAutoRotate || 'Pause auto-rotation');
   btn.setAttribute('title', label);
   btn.setAttribute('aria-label', label);
 }
@@ -193,9 +196,10 @@ function setHudTheme(themeId, persist = true) {
     btn.addEventListener('click', () => {
       const targetId = btn.getAttribute('data-theme-id') || 'amber';
       const dict = getDict();
+      const wasNight = currentTheme === 'night';
       setHudTheme(targetId, true);
       if (targetId === 'night') setStatusText(dict.simNightOn || 'Night Mode active', true);
-      else if (currentTheme !== 'night') setStatusText(dict.simNightOff || 'Day palette active', true);
+      else if (wasNight) setStatusText(dict.simNightOff || 'Day palette active', true);
     });
   });
 

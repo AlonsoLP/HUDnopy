@@ -38,6 +38,23 @@ public sealed class WpfScreenshotImageConverter : IScreenshotImageConverter
                 errorMessage = "Source screenshot file not found.";
                 return false;
             }
+            if (string.IsNullOrWhiteSpace(targetPath))
+            {
+                errorMessage = "Output screenshot path is empty.";
+                return false;
+            }
+            if (JournalEventHelpers.IsReparsePointPath(sourceBmpPath))
+            {
+                errorMessage = "Source screenshot path cannot be a symbolic link or reparse point.";
+                return false;
+            }
+            string? targetDirCheck = Path.GetDirectoryName(targetPath);
+            if (JournalEventHelpers.IsReparsePointPath(targetPath) ||
+                (!string.IsNullOrEmpty(targetDirCheck) && JournalEventHelpers.IsReparsePointPath(targetDirCheck)))
+            {
+                errorMessage = "Output screenshot path cannot traverse a symbolic link or reparse point.";
+                return false;
+            }
 
             BitmapSource decodedFrame;
             using (var srcStream = new FileStream(sourceBmpPath, FileMode.Open, FileAccess.Read, FileShare.Read))

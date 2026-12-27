@@ -9,6 +9,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -51,7 +52,10 @@ public partial class WebServerService
     {
         app.MapPost("/mcp", async context =>
         {
-            if (!_configService.Current.EnableMcpServer)
+            bool mcpEnabled;
+            lock (ConfigService.StateSyncRoot)
+                mcpEnabled = _configService.Current.EnableMcpServer;
+            if (!mcpEnabled)
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
@@ -103,8 +107,7 @@ public partial class WebServerService
             if (result.ResponseJson is not null)
             {
                 context.Response.ContentType = "application/json; charset=utf-8";
-                byte[] bytes = Encoding.UTF8.GetBytes(result.ResponseJson);
-                await context.Response.Body.WriteAsync(bytes, context.RequestAborted).ConfigureAwait(false);
+                await context.Response.WriteAsync(result.ResponseJson, Encoding.UTF8, context.RequestAborted).ConfigureAwait(false);
             }
         });
     }
@@ -112,15 +115,22 @@ public partial class WebServerService
     private static async Task<(bool TooLarge, string Text)> ReadBoundedUtf8BodyAsync(Stream body, int maxBytes, CancellationToken ct)
     {
         using var ms = new MemoryStream();
-        byte[] buffer = new byte[8192];
-        int totalRead = 0;
-        int read;
-        while ((read = await body.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false)) > 0)
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(8192);
+        try
         {
-            totalRead += read;
-            if (totalRead > maxBytes)
-                return (true, "");
-            ms.Write(buffer, 0, read);
+            int totalRead = 0;
+            int read;
+            while ((read = await body.ReadAsync(buffer.AsMemory(0, 8192), ct).ConfigureAwait(false)) > 0)
+            {
+                totalRead += read;
+                if (totalRead > maxBytes)
+                    return (true, "");
+                ms.Write(buffer, 0, read);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
 
         string text = ms.TryGetBuffer(out ArraySegment<byte> seg)

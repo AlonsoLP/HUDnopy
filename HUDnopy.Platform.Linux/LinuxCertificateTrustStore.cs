@@ -8,6 +8,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -26,6 +27,8 @@ public sealed class LinuxCertificateTrustStore : ICertificateTrustStore
 {
     private const string CertNickname = "HUDnopy Local HTTPS";
     private const int CertUtilTimeoutMs = 10_000;
+    private const int MaxCertUtilStdoutBytes = 1024 * 1024;
+    private const int MaxCertUtilStderrBytes = 64 * 1024;
     private static readonly string? CachedCertUtilPath = ResolveCertUtilPath();
 
     private readonly string _nssDbPath;
@@ -132,20 +135,26 @@ public sealed class LinuxCertificateTrustStore : ICertificateTrustStore
         return ok;
     }
 
-    private static string? ResolveCertUtilPath()
-    {
-        if (!OperatingSystem.IsLinux())
-            return null;
+    private static string? ResolveCertUtilPath() =>
+        OperatingSystem.IsLinux() ? ResolveCertUtilFromPath(Environment.GetEnvironmentVariable("PATH")) : null;
 
-        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+    internal static string? ResolveCertUtilFromPath(string? pathEnv)
+    {
         if (string.IsNullOrWhiteSpace(pathEnv))
             return null;
 
-        foreach (string dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        foreach (string rawDir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
+            string dir = rawDir.Trim();
+            // Reject relative PATH entries (e.g. ".") to prevent CWE-426 untrusted binary lookup.
+            if (dir.Length == 0 || !Path.IsPathRooted(dir))
+                continue;
+
             string candidate = Path.Combine(dir, "certutil");
             if (!File.Exists(candidate))
                 continue;
+            if (OperatingSystem.IsWindows())
+                return candidate;
             try
             {
                 var mode = File.GetUnixFileMode(candidate);
@@ -166,7 +175,7 @@ public sealed class LinuxCertificateTrustStore : ICertificateTrustStore
     private static byte[]? RunCertUtilForBytes(params string[] args)
     {
         string? exe = CachedCertUtilPath;
-        if (exe is null)
+        if (exe is null || !Path.IsPathRooted(exe))
             return null;
 
         try
@@ -189,22 +198,97 @@ public sealed class LinuxCertificateTrustStore : ICertificateTrustStore
 
             try { proc.StandardInput.Close(); } catch { }
 
-            using var stdoutMs = new MemoryStream();
-            Task stdoutTask = proc.StandardOutput.BaseStream.CopyToAsync(stdoutMs);
-            Task stderrTask = proc.StandardError.ReadToEndAsync();
+            Task<(bool WithinLimit, byte[] Data)> stdoutTask = ReadBoundedBytesAsync(proc.StandardOutput.BaseStream, MaxCertUtilStdoutBytes);
+            Task stderrTask = DrainBoundedAsync(proc.StandardError.BaseStream, MaxCertUtilStderrBytes);
 
             if (!proc.WaitForExit(CertUtilTimeoutMs))
             {
                 try { proc.Kill(entireProcessTree: true); } catch { }
+                try { proc.WaitForExit(250); } catch { }
+                ObserveTasksSafely(stdoutTask, stderrTask);
                 return null;
             }
 
-            Task.WhenAll(stdoutTask, stderrTask).Wait(TimeSpan.FromSeconds(2));
-            return proc.ExitCode == 0 ? stdoutMs.ToArray() : null;
+            if (!ObserveTasksSafely(stdoutTask, stderrTask))
+                return null;
+
+            if (proc.ExitCode != 0)
+                return null;
+
+            var (withinLimit, data) = stdoutTask.Result;
+            return withinLimit ? data : null;
         }
         catch
         {
             return null;
+        }
+    }
+
+    private static async Task<(bool WithinLimit, byte[] Data)> ReadBoundedBytesAsync(Stream stream, int maxBytes)
+    {
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(8192);
+        using var ms = new MemoryStream();
+        try
+        {
+            int total = 0;
+            bool withinLimit = true;
+            while (true)
+            {
+                int read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length)).ConfigureAwait(false);
+                if (read == 0)
+                    break;
+                if (withinLimit)
+                {
+                    if (total + read <= maxBytes)
+                    {
+                        ms.Write(buffer, 0, read);
+                        total += read;
+                    }
+                    else
+                    {
+                        withinLimit = false;
+                        ms.SetLength(0);
+                    }
+                }
+            }
+            return (withinLimit, withinLimit ? ms.ToArray() : Array.Empty<byte>());
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static async Task DrainBoundedAsync(Stream stream, int maxDiscardBytes)
+    {
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(4096);
+        try
+        {
+            int drained = 0;
+            while (true)
+            {
+                int read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length)).ConfigureAwait(false);
+                if (read == 0)
+                    break;
+                if (drained < maxDiscardBytes)
+                    drained += Math.Min(read, maxDiscardBytes - drained);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static bool ObserveTasksSafely(Task stdoutTask, Task stderrTask)
+    {
+        try
+        {
+            return Task.WhenAll(stdoutTask, stderrTask).Wait(TimeSpan.FromSeconds(2));
+        }
+        catch
+        {
+            return false;
         }
     }
 }

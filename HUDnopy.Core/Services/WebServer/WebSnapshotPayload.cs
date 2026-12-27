@@ -448,6 +448,8 @@ internal sealed class WebFullStatePayload
     [JsonPropertyName("aiWakeWord")] public required string AiWakeWord { get; init; }
     [JsonPropertyName("aiWakeWordFollowUpEnabled")] public bool AiWakeWordFollowUpEnabled { get; init; }
     [JsonPropertyName("aiWakeWordFollowUpSeconds")] public int AiWakeWordFollowUpSeconds { get; init; }
+    [JsonPropertyName("aiSttEngine")] public required string AiSttEngine { get; init; }
+    [JsonPropertyName("whisperOfflineReady")] public bool WhisperOfflineReady { get; init; }
     [JsonPropertyName("pendingAiProposals")] public required IReadOnlyList<AiConfigProposal> PendingAiProposals { get; init; }
     [JsonPropertyName("presetName")] public required string PresetName { get; init; }
     [JsonPropertyName("alerts")] public required IReadOnlyList<AlertNotification> Alerts { get; init; }

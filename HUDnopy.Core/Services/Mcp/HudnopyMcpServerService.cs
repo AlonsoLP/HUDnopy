@@ -114,9 +114,13 @@ public sealed class HudnopyMcpServerService
                 return ErrorResult(400, null, McpServerConstants.InvalidRequest, "Invalid Request: id must be string, number, or null.");
 
             JsonElement? requestId = idElement.Clone();
-            JsonElement paramsEl = root.TryGetProperty("params", out var p) && p.ValueKind == JsonValueKind.Object
-                ? p
-                : default;
+            JsonElement paramsEl = default;
+            if (root.TryGetProperty("params", out var p) && p.ValueKind != JsonValueKind.Null)
+            {
+                if (p.ValueKind != JsonValueKind.Object)
+                    return ErrorResult(200, requestId, McpServerConstants.InvalidParams, "Invalid params: expected JSON object.");
+                paramsEl = p;
+            }
 
             try
             {
@@ -343,7 +347,9 @@ public sealed class HudnopyMcpServerService
                 ? null
                 : new
                 {
-                    sourceName = feeder.SourceName,
+                    sourceName = hideLocation && !string.IsNullOrWhiteSpace(feeder.SourceName)
+                        ? StreamerPrivacyService.RedactedTag
+                        : feeder.SourceName,
                     totalCount = feeder.TotalCount,
                     completedCount = feeder.CompletedCount,
                     waypoints
@@ -495,22 +501,26 @@ public sealed class HudnopyMcpServerService
         int limit = GetClampedInt(args, "limit", defaultValue: 20, min: 1, max: 100);
         var snap = fieldNotes.CurrentSnapshot;
 
-        IEnumerable<FieldNoteItem> items = snap.Notes;
+        bool redactNoteText = privacyActive && (hideLocation || hideTargets);
+        var projected = snap.Notes.Select(n => (
+            Note: n,
+            SafeText: redactNoteText
+                ? StreamerPrivacyService.RedactFreeText(n.NoteText, rawState, settings, "web")
+                : n.NoteText));
+
         if (!string.IsNullOrWhiteSpace(query))
         {
-            items = items.Where(n =>
-                n.NoteText.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                (!hideLocation && n.StarSystem.Contains(query, StringComparison.OrdinalIgnoreCase)) ||
-                (!hideLocation && n.BodyName.Contains(query, StringComparison.OrdinalIgnoreCase)));
+            projected = projected.Where(p =>
+                p.SafeText.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                (!hideLocation && p.Note.StarSystem.Contains(query, StringComparison.OrdinalIgnoreCase)) ||
+                (!hideLocation && p.Note.BodyName.Contains(query, StringComparison.OrdinalIgnoreCase)));
         }
 
-        var notes = items
+        var notes = projected
             .Take(limit)
-            .Select(n =>
+            .Select(p =>
             {
-                string safeText = privacyActive && (hideLocation || hideTargets)
-                    ? StreamerPrivacyService.RedactFreeText(n.NoteText, rawState, settings, "web")
-                    : n.NoteText;
+                var n = p.Note;
                 return new
                 {
                     id = n.Id,
@@ -520,7 +530,7 @@ public sealed class HudnopyMcpServerService
                     latitude = hideLocation ? null : n.Latitude,
                     longitude = hideLocation ? null : n.Longitude,
                     locationDisplay = hideLocation ? StreamerPrivacyService.RedactedTag : n.LocationDisplay,
-                    noteText = safeText
+                    noteText = p.SafeText
                 };
             })
             .ToArray();
@@ -591,7 +601,10 @@ public sealed class HudnopyMcpServerService
         if (string.IsNullOrWhiteSpace(query))
             return ErrorResult(200, requestId, McpServerConstants.InvalidParams, "Invalid params: query string is required.");
 
-        if (!_context.Config.Current.EnableSpanshFactionsDump)
+        bool dumpEnabled;
+        lock (ConfigService.StateSyncRoot)
+            dumpEnabled = _context.Config.Current.EnableSpanshFactionsDump;
+        if (!dumpEnabled)
         {
             return ToolTextResult(requestId, "Spansh Factions Dump is disabled in HUDnopy Settings (opt-in required).", isError: true);
         }
@@ -630,7 +643,10 @@ public sealed class HudnopyMcpServerService
         if (string.IsNullOrWhiteSpace(text))
             return ErrorResult(200, requestId, McpServerConstants.InvalidParams, "Invalid params: text string is required.");
 
-        if (!_context.Config.Current.EnableMcpWriteTools)
+        bool writeEnabled;
+        lock (ConfigService.StateSyncRoot)
+            writeEnabled = _context.Config.Current.EnableMcpWriteTools;
+        if (!writeEnabled)
         {
             return ToolTextResult(
                 requestId,

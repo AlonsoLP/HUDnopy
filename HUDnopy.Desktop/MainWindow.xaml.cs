@@ -953,6 +953,8 @@ public partial class MainWindow : Window
             if (_lastExpeditionStats is not null && ViewActivity.TxtExpeditionSummary is not null)
                 ViewActivity.TxtExpeditionSummary.Text = FormatExpeditionSummary(_lastExpeditionStats);
             var privacyNow = GetDesktopPrivacyFlags();
+            if (privacyNow.HideCredits && ViewActivity.GridCareerTrophies is not null)
+                ViewActivity.GridCareerTrophies.ItemsSource = null;
             if (privacyNow.HideLocation)
             {
                 if (ViewActivity.GridCareerTrophies is not null)
@@ -1016,6 +1018,7 @@ public partial class MainWindow : Window
             RefreshLogbookEntriesUi();
             RefreshRecentScreenshotsUi();
             RefreshSpecializedVisionUi();
+            RefreshFlightRecorderUi();
             RefreshServiceHealthUi(forceOverlay: ServiceHealthOverlay?.Visibility == Visibility.Visible);
         });
         _streamerPrivacy.PrivacyChanged += streamerPrivacyHandler;
@@ -2305,7 +2308,8 @@ public partial class MainWindow : Window
             (row.Index, row.StarSystem, row.StarClass, row.StepDistanceLy, row.DistanceFromStartLy, row.IsCurrentSystem);
         if (ViewNavigation.GridNavRoute.ItemsSource is not IReadOnlyList<RouteWaypoint> currentRoute ||
             (!ReferenceEquals(currentRoute, s.NavRoute) &&
-             !currentRoute.Select(RouteRowKey).SequenceEqual(s.NavRoute.Select(RouteRowKey))))
+             (currentRoute.Count != s.NavRoute.Count ||
+              !currentRoute.Select(RouteRowKey).SequenceEqual(s.NavRoute.Select(RouteRowKey)))))
             ViewNavigation.GridNavRoute.ItemsSource = s.NavRoute;
 
         // Cargo and Journal
@@ -2379,7 +2383,10 @@ public partial class MainWindow : Window
             _cockpitRadio.TriggerWitchspaceStatic();
         _wasInFsdJump = s.FsdJump;
         if (_configService.Current.EnableGalpedia && rawState.Docked && !string.IsNullOrWhiteSpace(rawState.StationName))
-            _galpedia.RequestAutoLookup(rawState.StationName, _uiLanguage);
+        {
+            if (!privacy.HideLocation && !(privacy.HideCarrier && GalpediaService.IsFleetCarrierName(rawState.StationName)))
+                _galpedia.RequestAutoLookup(rawState.StationName, _uiLanguage);
+        }
         UpdateMaterialsStatus(s);
 
         int currentMinute = DateTimeOffset.Now.Minute;

@@ -488,8 +488,7 @@ public sealed partial class DiscordIntegrationService : IDisposable
 
             using HttpContent content = buildContent();
             using var resp = await HttpClientHeaderDefaults.PostHeadersReadAsync(_httpClient, uri, content, effectiveCt).ConfigureAwait(false);
-            if (resp.StatusCode == HttpStatusCode.TooManyRequests ||
-                resp.StatusCode == HttpStatusCode.ServiceUnavailable)
+            if (CommunitySyncHelpers.IsRetryableHttpStatus(resp.StatusCode))
             {
                 TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2))
                     ?? TimeSpan.FromSeconds(5);
@@ -677,16 +676,8 @@ public sealed partial class DiscordIntegrationService : IDisposable
 
     private (bool HideLocation, bool HideCarrier, bool HideTargetsAndCmdr) GetGlobalPrivacyFlags()
     {
-        lock (ConfigService.StateSyncRoot)
-        {
-            var cfg = _configService.Current;
-            if (!cfg.StreamerPrivacyEnabled ||
-                string.Equals(StreamerPrivacyService.NormalizeScope(cfg.StreamerPrivacyScope), "obs-only", StringComparison.Ordinal))
-            {
-                return (false, false, false);
-            }
-            return (cfg.StreamerPrivacyHideLocation, cfg.StreamerPrivacyHideCarrier, cfg.StreamerPrivacyHideTargetsAndCmdr);
-        }
+        var (hideLoc, hideCarrier, hideCmdr, _) = CommunitySyncHelpers.CaptureGlobalPrivacyFlags(_configService);
+        return (hideLoc, hideCarrier, hideCmdr);
     }
 
     internal static (string Details, string State) BuildPresenceText(ShipState state) =>

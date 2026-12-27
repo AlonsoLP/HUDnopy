@@ -8,7 +8,10 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.IO;
+using System.Text;
 using System.Text.Json;
+using HUDnopy.Models;
 
 namespace HUDnopy.Services;
 
@@ -17,6 +20,57 @@ namespace HUDnopy.Services;
 /// </summary>
 internal static class JournalEventHelpers
 {
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    internal const double StandardGravityMs2 = 9.80665;
+
+    internal static bool IsPlanetaryRing(ExplorationRingItem? ring)
+    {
+        if (ring is null)
+            return false;
+        return !((ring.Name?.Contains("Belt", StringComparison.OrdinalIgnoreCase) ?? false) ||
+                 (ring.RingClass?.Contains("Belt", StringComparison.OrdinalIgnoreCase) ?? false));
+    }
+
+    /// <summary>
+    /// Trims whitespace and truncates a string to at most <paramref name="maxLen"/> UTF-16 chars without splitting surrogate pairs.
+    /// </summary>
+    internal static string TruncateSafe(string? text, int maxLen)
+    {
+        if (string.IsNullOrWhiteSpace(text) || maxLen <= 0)
+            return "";
+        string trimmed = text.Trim();
+        if (trimmed.Length <= maxLen)
+            return trimmed;
+        int end = maxLen;
+        if (end > 0 && char.IsHighSurrogate(trimmed[end - 1]))
+            end--;
+        return end > 0 ? trimmed[..end] : "";
+    }
+
+    /// <summary>
+    /// Adds up to five non-negative credit values while saturating at <see cref="long.MaxValue"/> instead of overflowing.
+    /// </summary>
+    internal static long SaturatingAdd(long a, long b, long c, long d, long e = 0)
+    {
+        decimal sum = (decimal)Math.Max(0, a) + Math.Max(0, b) + Math.Max(0, c) + Math.Max(0, d) + Math.Max(0, e);
+        return sum >= long.MaxValue ? long.MaxValue : (long)sum;
+    }
+
+    internal static bool IsReparsePointPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+        try
+        {
+            if (File.Exists(path) || Directory.Exists(path))
+                return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+        }
+        return false;
+    }
+
     internal static bool IsLifeSupportRepair(JsonElement root)
     {
         if (root.ValueKind != JsonValueKind.Object)
@@ -94,12 +148,18 @@ internal static class JournalEventHelpers
     {
         string? dir = Path.GetDirectoryName(filePath);
         if (!string.IsNullOrEmpty(dir))
+        {
+            if (IsReparsePointPath(dir))
+                throw new IOException($"Refusing to write into reparse-point directory '{dir}'.");
             Directory.CreateDirectory(dir);
+        }
+        if (IsReparsePointPath(filePath))
+            throw new IOException($"Refusing to overwrite reparse-point file '{filePath}'.");
 
         string tmpPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
         try
         {
-            File.WriteAllText(tmpPath, content, System.Text.Encoding.UTF8);
+            File.WriteAllText(tmpPath, content, Utf8NoBom);
             File.Move(tmpPath, filePath, overwrite: true);
         }
         finally

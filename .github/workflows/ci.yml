@@ -76,7 +76,12 @@ jobs:
 
       - name: Install dotnet-coverage
         shell: pwsh
-        run: dotnet tool install --global dotnet-coverage --version 18.*
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          if (-not (Get-Command dotnet-coverage -ErrorAction SilentlyContinue)) {
+            dotnet tool install --global dotnet-coverage --version 18.*
+          }
 
       - name: Run HUDnopy.Tests (with code coverage)
         shell: pwsh

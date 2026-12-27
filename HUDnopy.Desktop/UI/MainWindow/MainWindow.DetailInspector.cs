@@ -744,7 +744,7 @@ public partial class MainWindow
         try
         {
             AppendAiChatLine("CMDR", prompt);
-            var (_, reply) = await _aiCopilot.AskAsync(prompt).WaitAsync(turnCts.Token);
+            var (_, reply) = await _aiCopilot.AskAsync(prompt, externalCt: turnCts.Token);
             if (chatGen != Volatile.Read(ref _chatGeneration) || _isExplicitExit || Dispatcher.HasShutdownStarted)
             {
                 CollapseRowDetailThinkingIfStillOpen(overlaySeq, dp);
@@ -800,7 +800,11 @@ public partial class MainWindow
         {
             ClearLinkedAiTurnCts(turnCts);
             if (_aiTurnGeneration == turnGen)
+            {
+                if (_aiStreamLineOpen && !_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                    CloseAiStreamLine();
                 SetAiBusy(false);
+            }
         }
     }
 
@@ -1052,10 +1056,11 @@ public partial class MainWindow
                 break;
 
             case "unsold":
+                bool hideUnsoldCredits = GetDesktopPrivacyFlags().HideCredits;
                 long totalUnsold = state.UnsoldCartographyCredits + state.UnsoldExobiologyCredits;
-                title = $"{totalUnsold:N0} CR";
-                fields.Add((dp["unsoldCarto"], $"{state.UnsoldCartographyCredits:N0} CR"));
-                fields.Add((dp["unsoldExo"], $"{state.UnsoldExobiologyCredits:N0} CR"));
+                title = hideUnsoldCredits ? StreamerPrivacyService.RedactedTag : $"{totalUnsold:N0} CR";
+                fields.Add((dp["unsoldCarto"], hideUnsoldCredits ? StreamerPrivacyService.RedactedTag : $"{state.UnsoldCartographyCredits:N0} CR"));
+                fields.Add((dp["unsoldExo"], hideUnsoldCredits ? StreamerPrivacyService.RedactedTag : $"{state.UnsoldExobiologyCredits:N0} CR"));
                 fields.Add((dp["bodiesInSystem"], state.ExplorationBodies.Count.ToString()));
                 break;
 
@@ -1134,7 +1139,7 @@ public partial class MainWindow
                 title = string.IsNullOrWhiteSpace(state.CommanderName) ? "CMDR" : state.CommanderName;
                 covasKind = "module";
                 fields.Add((dp["currentShip"], $"{state.ShipName} ({state.ShipType} · {state.ShipIdent})"));
-                fields.Add(("CR", $"{state.Credits.ToString("N0", culture)} CR"));
+                fields.Add(("CR", privacy.HideCredits ? StreamerPrivacyService.RedactedTag : $"{state.Credits.ToString("N0", culture)} CR"));
                 fields.Add((dp["legalStatus"], string.IsNullOrWhiteSpace(state.LegalState) ? "—" : state.LegalState));
                 if (!string.IsNullOrWhiteSpace(state.PowerplaySummary))
                     fields.Add(("Powerplay", state.PowerplaySummary));
@@ -1205,10 +1210,10 @@ public partial class MainWindow
             case "session":
                 category = dash["sessionStatsTitle"].ToUpper(culture);
                 long net = state.SessionStats.NetCredits;
-                title = $"{(net >= 0 ? "+" : "")}{net.ToString("N0", culture)} CR";
+                title = privacy.HideCredits ? StreamerPrivacyService.RedactedTag : $"{(net >= 0 ? "+" : "")}{net.ToString("N0", culture)} CR";
                 fields.Add((dp["summary"], TxtSessionStatsSummary?.Text ?? "—"));
-                fields.Add((dp["unsoldCarto"], $"{state.UnsoldCartographyCredits.ToString("N0", culture)} CR"));
-                fields.Add((dp["unsoldExo"], $"{state.UnsoldExobiologyCredits.ToString("N0", culture)} CR"));
+                fields.Add((dp["unsoldCarto"], privacy.HideCredits ? StreamerPrivacyService.RedactedTag : $"{state.UnsoldCartographyCredits.ToString("N0", culture)} CR"));
+                fields.Add((dp["unsoldExo"], privacy.HideCredits ? StreamerPrivacyService.RedactedTag : $"{state.UnsoldExobiologyCredits.ToString("N0", culture)} CR"));
                 if (!string.IsNullOrWhiteSpace(TxtGalaxyStatusSummary?.Text))
                     fields.Add(("BGS / Galaxy", TxtGalaxyStatusSummary.Text));
                 actions.Add((dp["syncNow"], () => BtnRefreshGalaxyStatus_Click(this, new RoutedEventArgs())));

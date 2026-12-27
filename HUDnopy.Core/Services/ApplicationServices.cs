@@ -196,7 +196,8 @@ public sealed class ApplicationServices : IDisposable
             AfkGuardian.AlarmPulseRaised += _onAfkGuardianPulse;
             _onPaintRepairedWarning = msg =>
             {
-                Alerts?.NotifyPluginAlert("Paint Trophy Guard", msg);
+                string safeMsg = StreamerPrivacy.RedactFreeText(msg, ShipState.State, "alert");
+                Alerts?.NotifyPluginAlert("Paint Trophy Guard", safeMsg);
                 AlertSpeech?.SpeakCustomText(msg);
             };
             ShipIntegrity.PaintRepairedWarningRaised += _onPaintRepairedWarning;
@@ -220,7 +221,10 @@ public sealed class ApplicationServices : IDisposable
                                 StreamerPrivacyService.ShouldRedact(ps, "desktop"));
                 string siteName = hideLoc ? StreamerPrivacyService.RedactedTag : hit.Name;
                 string sysName = hideLoc ? StreamerPrivacyService.RedactedTag : hit.SystemName;
-                Alerts?.NotifyPluginAlert($"Lore Radar: {siteName}", $"{sysName} ({hit.DistanceDisplay}) — {hit.LoreTeaser}");
+                string body = hideLoc
+                    ? $"{sysName} — Location hidden by Streamer Privacy."
+                    : $"{sysName} ({hit.DistanceDisplay}) — {hit.LoreTeaser}";
+                Alerts?.NotifyPluginAlert($"Lore Radar: {siteName}", body);
             };
             LoreRadar.NearbyLoreDetected += _onNearbyLoreDetected;
             _onSpeakingStateChanged = isSpeaking => CockpitRadio?.SetDucked(isSpeaking);
@@ -248,7 +252,11 @@ public sealed class ApplicationServices : IDisposable
             Galnet = new GalnetService();
             _onGalnetArticlesUpdated = () => Alerts?.NotifyGalnetArticles(Galnet.Articles);
             Galnet.ArticlesUpdated += _onGalnetArticlesUpdated;
-            Galpedia = new GalpediaService(isEnabled: () => Configuration.Current.EnableGalpedia);
+            Galpedia = new GalpediaService(isEnabled: () =>
+            {
+                lock (ConfigService.StateSyncRoot)
+                    return Configuration.Current.EnableGalpedia;
+            });
             SpanshFactionsDump = new SpanshFactionsDumpService(Configuration);
             EliteBgsWatchlist = new EliteBgsWatchlistService(Configuration, ShipState, SpanshFactionsDump, GalaxyStatus, autoStart: autoStartBackgroundServices);
             _onBgsWatchChange = change => Alerts?.NotifyBgsWatchlistChange(change);
@@ -269,7 +277,10 @@ public sealed class ApplicationServices : IDisposable
             _onSmugglingTacticalAlert = (title, msg, isCritical) =>
             {
                 Alerts?.NotifyPluginAlert(title, msg);
-                if (isCritical || Configuration.Current.EnableSmugglingProtocolAlerts)
+                bool smugglingAlertsEnabled;
+                lock (ConfigService.StateSyncRoot)
+                    smugglingAlertsEnabled = Configuration.Current.EnableSmugglingProtocolAlerts;
+                if (isCritical || smugglingAlertsEnabled)
                     AlertSpeech?.SpeakCustomText(msg);
             };
             SmugglingAndRareGoods.TacticalAlertRequested += _onSmugglingTacticalAlert;
@@ -291,7 +302,8 @@ public sealed class ApplicationServices : IDisposable
                 CadetTutor,
                 CqcTracker,
                 CodexTracker,
-                LoreRadar
+                LoreRadar,
+                RouteFeeder
             ];
             if (!string.IsNullOrEmpty(CommanderProfiles.ActiveFid))
             {
@@ -304,13 +316,19 @@ public sealed class ApplicationServices : IDisposable
                 foreach (var svc in commanderScopedServices)
                     svc.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
                 SpecializedVision?.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
+                CommanderLogbook?.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
                 if (!isInitialAdoption)
                 {
+                    ScreenshotManager?.ResetForCommanderSwitch();
                     CarrierAnalytics.ResetForCommanderSwitch();
                     CommunitySync.ResetForCommanderSwitch();
                     AntiXenoTactical.ResetSession();
                     GroundCz.ResetSession();
                     PowerplayTactical.ResetForCommanderSwitch();
+                    CommsHub?.ResetForCommanderSwitch();
+                    WingSync?.ResetForCommanderSwitch();
+                    CanopyBreach?.ResetForCommanderSwitch();
+                    AfkGuardian?.ResetForCommanderSwitch();
                 }
             };
             CommanderProfiles.ActiveCommanderChanged += _onActiveCommanderChanged;

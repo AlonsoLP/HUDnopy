@@ -1101,7 +1101,7 @@ public partial class MainWindow
             return;
 
         bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
-        var snap = PassengerAdvisorService.Evaluate(s);
+        var snap = PassengerAdvisorService.Evaluate(s, hideSensitiveLocation: hideLocation);
         bool visible = snap.CabinCount > 0 || snap.ActivePassengerMissions > 0;
         string stopsSig = visible
             ? string.Join('|', snap.GroupedStops.Select(static st => $"{st.DestinationSystem}:{st.DestinationStation}:{st.EstimatedDistanceLy}:{st.TimeRemainingDisplay}"))

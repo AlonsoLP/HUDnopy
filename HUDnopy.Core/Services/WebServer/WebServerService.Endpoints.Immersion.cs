@@ -48,12 +48,13 @@ public partial class WebServerService
 
                 var (ok, reply) = action switch
                 {
-                    "preflight" => await _aiCopilot.RunPreFlightCheckAsync(streamToUi: false),
-                    "galnet" => await _aiCopilot.SummarizeGalnetAsync(streamToUi: false),
-                    "session" => await _aiCopilot.SummarizeSessionAsync(streamToUi: false),
+                    "preflight" => await _aiCopilot.RunPreFlightCheckAsync(streamToUi: false, externalCt: context.RequestAborted),
+                    "galnet" => await _aiCopilot.SummarizeGalnetAsync(streamToUi: false, externalCt: context.RequestAborted),
+                    "session" => await _aiCopilot.SummarizeSessionAsync(streamToUi: false, externalCt: context.RequestAborted),
                     _ => await _aiCopilot.AskAsync(
                         OperationsTranslations.ForLanguage(_configService.Current.InterfaceLanguage)["aiQuickStatusPrompt"],
-                        streamToUi: false)
+                        streamToUi: false,
+                        externalCt: context.RequestAborted)
                 };
                 var (aiPrivacy, aiPrivacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
                 string safeReply = aiPrivacyActive
@@ -155,7 +156,8 @@ public partial class WebServerService
                     speakOverride: true,
                     streamToUi: false,
                     cancelPrevious: !isHandsFree,
-                    isHandsFree: isHandsFree);
+                    isHandsFree: isHandsFree,
+                    externalCt: context.RequestAborted);
                 var proposals = _aiCopilot.GetPendingConfigProposals();
                 if (proposals.Count > 0)
                     _ = BroadcastStateAsync();
@@ -166,6 +168,89 @@ public partial class WebServerService
                 await WriteJsonAsync(context, new
                 {
                     success,
+                    reply = safeReply,
+                    proposals,
+                    provider = _aiCopilot.GetActiveProviderSummary()
+                });
+            });
+
+            app.MapGet("/api/audio/tts-clip/{id}", (string id, HttpContext context) =>
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                if (!TryGetTtsClip(id, out byte[] wavBytes))
+                    return Results.NotFound();
+                return Results.Bytes(wavBytes, "audio/wav");
+            });
+
+            app.MapPost("/api/ai/voice", async (HttpContext context) =>
+            {
+                const int MaxVoiceWavBytes = 2 * 1024 * 1024;
+                if (context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } maxBody)
+                    maxBody.MaxRequestBodySize = MaxVoiceWavBytes + 1;
+
+                if (context.Request.ContentLength > MaxVoiceWavBytes)
+                {
+                    context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                    await WriteJsonAsync(context, new { success = false, transcript = "", reply = "Audio payload exceeds 2 MiB limit." });
+                    return;
+                }
+
+                byte[] wavBytes;
+                using (var ms = new MemoryStream())
+                {
+                    byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(16384);
+                    try
+                    {
+                        int read;
+                        long total = 0;
+                        while ((read = await context.Request.Body.ReadAsync(buffer, context.RequestAborted)) > 0)
+                        {
+                            total += read;
+                            if (total > MaxVoiceWavBytes)
+                            {
+                                context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                                await WriteJsonAsync(context, new { success = false, transcript = "", reply = "Audio payload exceeds 2 MiB limit." });
+                                return;
+                            }
+                            ms.Write(buffer, 0, read);
+                        }
+                        wavBytes = ms.ToArray();
+                    }
+                    finally
+                    {
+                        System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+                    }
+                }
+
+                if (wavBytes.Length < 44 ||
+                    !wavBytes.AsSpan(0, 4).SequenceEqual("RIFF"u8) ||
+                    !wavBytes.AsSpan(8, 4).SequenceEqual("WAVE"u8))
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, transcript = "", reply = "Invalid WAV audio payload." });
+                    return;
+                }
+
+                bool handsFree = string.Equals(context.Request.Query["handsFree"].ToString(), "1", StringComparison.Ordinal);
+                var (success, transcript, reply) = await _aiCopilot.AskWithAudioWavAsync(
+                    wavBytes,
+                    isHandsFree: handsFree,
+                    externalCt: context.RequestAborted);
+                var proposals = _aiCopilot.GetPendingConfigProposals();
+                if (proposals.Count > 0)
+                    _ = BroadcastStateAsync();
+
+                var (voicePrivacy, voicePrivacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
+                string safeTranscript = voicePrivacyActive
+                    ? StreamerPrivacyService.RedactFreeText(transcript, _fileWatcher.State, voicePrivacy, "web")
+                    : transcript;
+                string safeReply = voicePrivacyActive
+                    ? StreamerPrivacyService.RedactFreeText(reply, _fileWatcher.State, voicePrivacy, "web")
+                    : reply;
+                await WriteJsonAsync(context, new
+                {
+                    success,
+                    transcript = safeTranscript,
                     reply = safeReply,
                     proposals,
                     provider = _aiCopilot.GetActiveProviderSummary()
@@ -653,7 +738,11 @@ public partial class WebServerService
                     itemId = JsonElementExtensions.GetStr(doc.RootElement, "itemId") ?? "";
                 }
                 var (ok, message) = await SpecializedVision.SharePioneerFindToDiscordAsync(itemId, context.RequestAborted).ConfigureAwait(false);
-                await WriteJsonAsync(context, new { ok, message }, camelCase: true);
+                var (pioPrivacy, pioPrivacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
+                string safeMsg = pioPrivacyActive
+                    ? StreamerPrivacyService.RedactFreeText(message, _fileWatcher.State, pioPrivacy, "web")
+                    : message;
+                await WriteJsonAsync(context, new { ok, message = safeMsg }, camelCase: true);
             });
 
             app.MapPost("/api/vision/pioneer-clear", async (HttpContext context) =>
@@ -744,9 +833,22 @@ public partial class WebServerService
                     return;
                 }
 
-                var snap = await Task.Run(() => CommanderProfiles.ScanJournalFolder(), context.RequestAborted).ConfigureAwait(false);
-                var (_, _, hideLocCmdr, _, hideTargetsCmdr, _, _) = GetWebPrivacyFlags();
-                await WriteJsonAsync(context, new { ok = true, commanderProfiles = MaskCommanderProfiles(snap, hideLocCmdr, hideTargetsCmdr) }, camelCase: true);
+                if (Interlocked.CompareExchange(ref _commandersScanBusy, 1, 0) != 0)
+                {
+                    context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    await WriteJsonAsync(context, new { ok = false, message = "Commander profile scan already in progress." }, camelCase: true);
+                    return;
+                }
+                try
+                {
+                    var snap = await Task.Run(() => CommanderProfiles.ScanJournalFolder(), context.RequestAborted).ConfigureAwait(false);
+                    var (_, _, hideLocCmdr, _, hideTargetsCmdr, _, _) = GetWebPrivacyFlags();
+                    await WriteJsonAsync(context, new { ok = true, commanderProfiles = MaskCommanderProfiles(snap, hideLocCmdr, hideTargetsCmdr) }, camelCase: true);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _commandersScanBusy, 0);
+                }
             });
 
             app.MapPost("/api/commanders/switch", async (HttpContext context) =>
@@ -1043,7 +1145,7 @@ public partial class WebServerService
 
                 var result = await archiver.ArchiveOldJournalsAsync(ct: context.RequestAborted);
                 var preview = await Task.Run(() => archiver.PreviewArchive(), context.RequestAborted);
-                var safePreview = preview with { ArchiveDirectory = string.IsNullOrWhiteSpace(preview.ArchiveDirectory) ? "" : Path.GetFileName(preview.ArchiveDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) };
+                var safePreview = preview with { ArchiveDirectory = RedactPathToFileName(preview.ArchiveDirectory) };
                 await WriteJsonAsync(context, new { ok = result.Success, result, preview = safePreview }, camelCase: true);
             });
 
@@ -1071,7 +1173,7 @@ public partial class WebServerService
                 if (!result.Success)
                     context.Response.StatusCode = StatusCodes.Status400BadRequest;
                 var preview = await Task.Run(() => archiver.PreviewArchive(), context.RequestAborted);
-                var safePreview = preview with { ArchiveDirectory = string.IsNullOrWhiteSpace(preview.ArchiveDirectory) ? "" : Path.GetFileName(preview.ArchiveDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) };
+                var safePreview = preview with { ArchiveDirectory = RedactPathToFileName(preview.ArchiveDirectory) };
                 await WriteJsonAsync(context, new { ok = result.Success, result, preview = safePreview }, camelCase: true);
             });
 
@@ -1221,8 +1323,9 @@ public partial class WebServerService
             app.MapGet("/api/screenshots/discovery-card/latest", async (HttpContext context) =>
             {
                 var (_, privacyActiveCard, hideLocCardLatest, _, hideTargetsCardLatest, _, _) = GetWebPrivacyFlags();
-                if (privacyActiveCard && (hideLocCardLatest || hideTargetsCardLatest) &&
-                    ScreenshotManager?.LastDiscoveryCardHiddenSensitive != true)
+                if (privacyActiveCard &&
+                    ((hideLocCardLatest && ScreenshotManager?.LastDiscoveryCardHiddenLocation != true) ||
+                     (hideTargetsCardLatest && ScreenshotManager?.LastDiscoveryCardHiddenCmdr != true)))
                 {
                     context.Response.StatusCode = StatusCodes.Status404NotFound;
                     return;
@@ -1231,6 +1334,7 @@ public partial class WebServerService
                 string cardPath = ScreenshotManager?.LastDiscoveryCardPath ?? "";
                 if (string.IsNullOrWhiteSpace(cardPath) ||
                     !File.Exists(cardPath) ||
+                    JournalEventHelpers.IsReparsePointPath(cardPath) ||
                     !string.Equals(Path.GetExtension(cardPath), ".png", StringComparison.OrdinalIgnoreCase))
                 {
                     context.Response.StatusCode = StatusCodes.Status404NotFound;

@@ -111,7 +111,10 @@
     border: 1px solid rgba(255,255,255,0.12);
     border-left: 3px solid var(--hud-accent);
     padding: 5px 12px;
+    cursor: pointer;
+    transition: border-color .15s ease, background .15s ease;
   }
+  .telemetry-pill:hover { border-color: var(--hud-accent); }
   .telemetry-gauge-pill {
     border-left: 1px solid rgba(255,255,255,0.14);
     border-radius: 4px;
@@ -787,11 +790,6 @@
   }
   .deck-search::placeholder { color: var(--hud-muted); }
   .deck-search:focus { outline: 1px solid var(--hud-accent); border-color: var(--hud-accent); }
-  .telemetry-pill {
-    cursor: pointer;
-    transition: border-color .15s ease, background .15s ease;
-  }
-  .telemetry-pill:hover { border-color: var(--hud-accent); }
   .row-detail-context-actions {
     display: flex;
     flex-wrap: wrap;

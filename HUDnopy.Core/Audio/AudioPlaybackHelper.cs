@@ -15,6 +15,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Abstractions;
 using HUDnopy.Models;
 using NAudio.CoreAudioApi;
 using NAudio.Dsp;
@@ -24,7 +25,7 @@ using NAudio.Wave;
 namespace HUDnopy.Services;
 
 /// <summary>
-/// Represents an active Windows WASAPI audio render or capture device.
+/// Represents an active audio output (render) or capture device.
 /// </summary>
 public sealed record AudioDeviceOption(string Id, string Name)
 {
@@ -87,10 +88,22 @@ public static class AudioPlaybackHelper
         }
     }
 
+    /// <summary>Gets whether local PCM audio output playback is supported on the active platform.</summary>
+    public static bool IsLocalOutputSupported => PlatformServices.AudioOutput.IsSupported;
+
+    /// <summary>Gets whether local live internet radio stream decoding is supported on the active platform.</summary>
+    public static bool IsRadioStreamDecoderSupported => PlatformServices.AudioOutput.IsStreamDecoderSupported;
+
+    /// <summary>
+    /// Enumerates active audio output (render) devices via the active platform audio backend.
+    /// </summary>
+    public static IReadOnlyList<AudioDeviceOption> GetOutputDevices(string defaultLabel = "System Default") =>
+        PlatformServices.AudioOutput.GetOutputDevices(defaultLabel);
+
     /// <summary>
     /// Enumerates active Windows audio output (render) devices.
     /// </summary>
-    public static IReadOnlyList<AudioDeviceOption> GetOutputDevices(string defaultLabel = "System Default")
+    internal static IReadOnlyList<AudioDeviceOption> GetWindowsOutputDevices(string defaultLabel = "System Default")
     {
         var list = new List<AudioDeviceOption> { new("", defaultLabel) };
         if (!OperatingSystem.IsWindows())
@@ -147,10 +160,20 @@ public static class AudioPlaybackHelper
         };
 
     /// <summary>
-    /// Creates and initializes an audio player for <paramref name="source"/>, falling back to <see cref="WaveOut"/>
-    /// if WASAPI <c>Init()</c> fails (e.g., unsupported format, exclusive-mode lock, or unplugged device).
+    /// Creates and initializes an audio player for <paramref name="source"/> via the active platform audio backend.
     /// </summary>
     public static IWavePlayer CreateAndInitOutputPlayer(
+        ISampleProvider source,
+        int latencyMs = 80,
+        string? deviceId = null,
+        bool allowDefaultFallback = true) =>
+        PlatformServices.AudioOutput.CreateAndInitOutputPlayer(source, latencyMs, deviceId, allowDefaultFallback);
+
+    /// <summary>
+    /// Creates and initializes a Windows audio player for <paramref name="source"/>, falling back to <see cref="WaveOut"/>
+    /// if WASAPI <c>Init()</c> fails (e.g., unsupported format, exclusive-mode lock, or unplugged device).
+    /// </summary>
+    internal static IWavePlayer CreateWindowsOutputPlayer(
         ISampleProvider source,
         int latencyMs = 80,
         string? deviceId = null,
@@ -265,7 +288,7 @@ public static class AudioPlaybackHelper
     /// </summary>
     public static void PlayDeckClickSfx(AppConfig cfg)
     {
-        if (!cfg.AudioDeckClickEnabled || !OperatingSystem.IsWindows())
+        if (!cfg.AudioDeckClickEnabled || !IsLocalOutputSupported)
             return;
 
         float gain = ComputeChannelGain(cfg, "alerts") * 0.42f;
@@ -436,6 +459,76 @@ public static class AudioPlaybackHelper
         }
         return buf;
     }
+
+    /// <summary>
+    /// Acoustic features extracted from a mono PCM16 voice frame for lightweight VAD filtering.
+    /// </summary>
+    public readonly record struct VoiceActivityFeatures(double Rms, double VocalRms, double Zcr, double VocalBandRatio);
+
+    /// <summary>
+    /// Computes full-band RMS, vocal-band RMS (~170–3400 Hz), high-passed zero-crossing rate,
+    /// and vocal-band energy ratio in a single pass over 16-bit little-endian PCM so sub-bass
+    /// engine rumble, DC bias, cooling fans, and low-frequency thumps are rejected without
+    /// rejecting deep male voices.
+    /// </summary>
+    public static VoiceActivityFeatures AnalyzeVoiceFramePcm16(ReadOnlySpan<byte> pcm16, int sampleRate = 16000)
+    {
+        int samples = pcm16.Length / 2;
+        if (samples <= 0)
+            return new VoiceActivityFeatures(0, 0, 0, 0);
+
+        int sr = Math.Clamp(sampleRate, 8000, 192000);
+        double aHp = Math.Exp(-2.0 * Math.PI * 170.0 / sr);
+        double aLp = 1.0 - Math.Exp(-2.0 * Math.PI * 3400.0 / sr);
+
+        double sumSq = 0;
+        double sumVocalSq = 0;
+        int zeroCrossings = 0;
+        double prevX = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(pcm16.Slice(0, 2)) / 32768.0;
+        double prevHp = 0;
+        double yHp = 0;
+        double yLp = 0;
+
+        for (int i = 0; i < samples; i++)
+        {
+            short s = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(pcm16.Slice(i * 2, 2));
+            double x = s / 32768.0;
+            sumSq += x * x;
+
+            // Exact-exponential 1st-order HPF (~170 Hz) cascaded with 1st-order LPF (~3400 Hz)
+            yHp = aHp * (yHp + x - prevX);
+            prevX = x;
+            yLp += aLp * (yHp - yLp);
+            sumVocalSq += yLp * yLp;
+
+            // Measure ZCR after DC/sub-bass removal so USB mic DC offset or engine rumble cannot collapse ZCR to 0
+            if (i > 0 && ((yHp >= 0 && prevHp < 0) || (yHp < 0 && prevHp >= 0)))
+                zeroCrossings++;
+            prevHp = yHp;
+        }
+
+        double rms = Math.Sqrt(sumSq / samples);
+        double vocalRms = Math.Sqrt(sumVocalSq / samples);
+        double zcr = (double)zeroCrossings / samples;
+        double vocalRatio = sumSq > 1e-12 ? Math.Clamp(sumVocalSq / sumSq, 0.0, 1.0) : 0.0;
+        return new VoiceActivityFeatures(rms, vocalRms, zcr, vocalRatio);
+    }
+
+    /// <summary>
+    /// Evaluates whether a mono PCM16 frame represents human speech energy rather than ambient rumble or hiss.
+    /// Compares <see cref="VoiceActivityFeatures.VocalRms"/> against <paramref name="rmsThreshold"/> so
+    /// sub-bass rumble never masquerades as voice energy.
+    /// </summary>
+    public static bool IsVoiceActivityFrame(
+        VoiceActivityFeatures features,
+        double rmsThreshold,
+        double minZcr = 0.02,
+        double maxZcr = 0.50,
+        double minVocalRatio = 0.22) =>
+        features.VocalRms >= rmsThreshold &&
+        features.Zcr >= minZcr &&
+        features.Zcr <= maxZcr &&
+        features.VocalBandRatio >= minVocalRatio;
 
     /// <summary>
     /// Conditions 16-bit PCM voice audio using NAudio 3's <see cref="EffectChain"/>

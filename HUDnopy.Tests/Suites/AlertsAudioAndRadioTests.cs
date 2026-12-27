@@ -925,6 +925,126 @@ internal static partial class Program
                 string actualModelPath = Path.GetFullPath(defaultWhisper.GetModelPath("tiny"));
                 Assert(actualModelPath.StartsWith(expectedRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase),
                     $"WhisperSttService default model path must reside under '{expectedRoot}', got '{actualModelPath}'.");
+
+                // v1.2.0 V1 + M1: bundled cross-platform Whisper.net engine, small-q5_1 catalog, 6-language prompts & WAV parser
+                Assert(defaultWhisper.IsEngineInstalled(), "Whisper.net bundled engine must report installed on all platforms.");
+                Assert(WhisperSttService.Catalog.Any(static m => m.Id == "small" && m.FileName == "ggml-small-q5_1.bin"),
+                    "WhisperSttService catalog must include small-q5_1 model.");
+                string esHint = WhisperSttService.BuildLocalizedPromptHint("es-ES", "COVAS");
+                string deHint = WhisperSttService.BuildLocalizedPromptHint("de-DE", "NOVA");
+                string ruHint = WhisperSttService.BuildLocalizedPromptHint("ru-RU", "COVAS");
+                Assert(esHint.Contains("Supercrucero", StringComparison.Ordinal) &&
+                       deHint.Contains("NOVA", StringComparison.Ordinal) && deHint.Contains("Treibstoff", StringComparison.Ordinal) &&
+                       ruHint.Contains("суперкруиз", StringComparison.Ordinal),
+                    "WhisperSttService.BuildLocalizedPromptHint must localize Elite vocabulary per language.");
+
+                byte[] validWav = BuildTestWavWithListChunk(sampleRate: 16000, samples: 1600);
+                Assert(WhisperSttService.TryExtractPcm16MonoFloats(validWav, out float[] parsed) && parsed.Length == 1600,
+                    $"TryExtractPcm16MonoFloats must parse WAV containing LIST metadata chunk (got {parsed.Length}).");
+
+                // Stereo 48 kHz -> 16 kHz mono downmix + linear resample (4800 stereo frames -> 1600 mono floats)
+                byte[] stereo48k = BuildTestStereoWav(sampleRate: 48000, frames: 4800, streamingDataSize: false);
+                Assert(WhisperSttService.TryExtractPcm16MonoFloats(stereo48k, out float[] resampled16k) && resampled16k.Length == 1600,
+                    $"TryExtractPcm16MonoFloats must downmix stereo 48 kHz to 16 kHz mono (got {resampled16k.Length}).");
+
+                // Streaming encoder placeholder data chunk size 0xFFFFFFFF fallback
+                byte[] streamingWav = BuildTestStereoWav(sampleRate: 16000, frames: 800, streamingDataSize: true);
+                Assert(WhisperSttService.TryExtractPcm16MonoFloats(streamingWav, out float[] streamFloats) && streamFloats.Length == 800,
+                    $"TryExtractPcm16MonoFloats must tolerate 0xFFFFFFFF streaming data chunk size (got {streamFloats.Length}).");
+
+                Assert(!WhisperSttService.TryExtractPcm16MonoFloats("NOTAWAVHEADER012345678901234567890123456789012345"u8, out _),
+                    "TryExtractPcm16MonoFloats must reject corrupt WAV headers.");
+                defaultWhisper.StopResidentServer();
+            }
+
+            // v1.2.0 Pass-3: AiConfigProposalManager accepts & applies WhisperModelId="small" and AiCopilotService respects pre-cancelled externalCt
+            using (var p3Scope = new TempTestDir("v120_pass3_ai"))
+            {
+                var p3Cfg = new ConfigService(p3Scope.Combine("cfg.json"));
+                p3Cfg.Current.EnableAiCopilot = true;
+                p3Cfg.Current.WhisperModelId = "tiny";
+                using var p3Galpedia = new GalpediaService();
+                using var p3Fx = new TestAiQueryFixture(p3Cfg, p3Galpedia);
+                string smallReply = "Proposing. [[PROPOSE_CONFIG|WhisperModelId|small|Switch to Small Whisper model?]]";
+                p3Fx.Ai.ExtractConfigProposals(ref smallReply);
+                var props = p3Fx.Ai.GetPendingConfigProposals();
+                Assert(props.Count == 1 && props[0].Value == "small",
+                    "AiConfigProposalManager must accept and normalize WhisperModelId='small'.");
+                var (applied, _) = p3Fx.Ai.ApplyConfigProposal(props[0].Id);
+                Assert(applied && p3Cfg.Current.WhisperModelId == "small",
+                    "AiConfigProposalManager must apply WhisperModelId='small' to AppConfig.");
+
+                using var cancelledCts = new CancellationTokenSource();
+                cancelledCts.Cancel();
+                var (askOk, askReply) = p3Fx.Ai.AskAsync("status", externalCt: cancelledCts.Token).GetAwaiter().GetResult();
+                var (voiceOk, _, voiceReply) = p3Fx.Ai.AskWithAudioWavAsync(BuildTestWavWithListChunk(16000, 1600), externalCt: cancelledCts.Token).GetAwaiter().GetResult();
+                Assert(!askOk && string.IsNullOrEmpty(askReply) && !voiceOk && string.IsNullOrEmpty(voiceReply),
+                    "AskAsync and AskWithAudioWavAsync must return cleanly on pre-cancelled externalCt.");
+            }
+
+            // v1.2.0 M2: Vocal-band VAD rejects loud 80 Hz engine rumble and accepts speech-band signal
+            {
+                byte[] rumble = BuildSinePcm16(80.0, 0.25, 16000, 1600);
+                var rumbleF = AudioPlaybackHelper.AnalyzeVoiceFramePcm16(rumble, 16000);
+                Assert(!AudioPlaybackHelper.IsVoiceActivityFrame(rumbleF, 0.015),
+                    $"80 Hz sub-bass rumble must be rejected by vocal-band VAD (vocalRatio={rumbleF.VocalBandRatio:F3}).");
+
+                byte[] speechTone = BuildDualSinePcm16(700.0, 1400.0, 0.12, 16000, 1600);
+                var speechF = AudioPlaybackHelper.AnalyzeVoiceFramePcm16(speechTone, 16000);
+                Assert(speechF.VocalBandRatio > 0.5 && AudioPlaybackHelper.IsVoiceActivityFrame(speechF, 0.015),
+                    $"Speech-band tone must pass vocal-band VAD (rms={speechF.Rms:F3}, vocalRms={speechF.VocalRms:F3}, zcr={speechF.Zcr:F3}, vocalRatio={speechF.VocalBandRatio:F3}).");
+
+                // Deep male close-mic voice & USB mic DC-bias speech must NOT be falsely rejected
+                byte[] maleVoice = BuildMultiSinePcm16([120.0, 240.0, 480.0, 900.0], 0.14, 16000, 1600, dcOffset: 0.0);
+                var maleF = AudioPlaybackHelper.AnalyzeVoiceFramePcm16(maleVoice, 16000);
+                Assert(AudioPlaybackHelper.IsVoiceActivityFrame(maleF, 0.015),
+                    $"Deep male voice must pass vocal-band VAD (vocalRms={maleF.VocalRms:F3}, zcr={maleF.Zcr:F3}, vocalRatio={maleF.VocalBandRatio:F3}).");
+
+                byte[] dcBiasedSpeech = BuildMultiSinePcm16([350.0, 900.0, 1600.0], 0.12, 16000, 1600, dcOffset: 0.04);
+                var dcF = AudioPlaybackHelper.AnalyzeVoiceFramePcm16(dcBiasedSpeech, 16000);
+                Assert(AudioPlaybackHelper.IsVoiceActivityFrame(dcF, 0.015),
+                    $"DC-biased speech must pass vocal-band VAD (vocalRms={dcF.VocalRms:F3}, zcr={dcF.Zcr:F3}, vocalRatio={dcF.VocalBandRatio:F3}).");
+            }
+
+            // v1.2.0 M3: Piper ExtractTarGzSafely extracts valid files + intra-dir SONAME symlinks and rejects Tar-Slip/hardlink/byte cap
+            using (var tarScope = new TempTestDir("piper_tar"))
+            {
+                string goodTar = tarScope.Combine("good.tar.gz");
+                CreateTestTarGz(goodTar, [("piper/hello.txt", "ok"u8.ToArray()), ("piper/libtest.so.1", "sobytes"u8.ToArray())],
+                    symlinks: [("piper/libtest.so", "libtest.so.1")]);
+                string outGood = tarScope.Combine("out_good");
+                Directory.CreateDirectory(outGood);
+                PiperTtsService.ExtractTarGzSafely(goodTar, outGood, 16, 1024);
+                Assert(File.ReadAllText(Path.Combine(outGood, "piper", "hello.txt")) == "ok" &&
+                       File.ReadAllText(Path.Combine(outGood, "piper", "libtest.so")) == "sobytes",
+                    "ExtractTarGzSafely must extract valid regular files and intra-directory SONAME symlinks.");
+
+                string badSymTar = tarScope.Combine("badsym.tar.gz");
+                CreateTestTarGz(badSymTar, [("piper/libtest.so.1", "so"u8.ToArray())],
+                    symlinks: [("piper/escape.so", "../outside.so")]);
+                bool badSymBlocked = false;
+                try { PiperTtsService.ExtractTarGzSafely(badSymTar, tarScope.Combine("out_badsym"), 16, 1024); }
+                catch (InvalidDataException) { badSymBlocked = true; }
+                Assert(badSymBlocked, "ExtractTarGzSafely must reject escaping symlinks.");
+
+                string badHardTar = tarScope.Combine("badhard.tar.gz");
+                CreateTestTarGzWithHardLink(badHardTar, "piper/a.txt", "piper/b.txt");
+                bool hardBlocked = false;
+                try { PiperTtsService.ExtractTarGzSafely(badHardTar, tarScope.Combine("out_hard"), 16, 1024); }
+                catch (InvalidDataException) { hardBlocked = true; }
+                Assert(hardBlocked, "ExtractTarGzSafely must reject hard-link entries.");
+
+                string badTar = tarScope.Combine("slip.tar.gz");
+                CreateTestTarGz(badTar, [("../evil.txt", "bad"u8.ToArray())]);
+                bool slipBlocked = false;
+                try { PiperTtsService.ExtractTarGzSafely(badTar, tarScope.Combine("out_bad"), 16, 1024); }
+                catch (InvalidDataException) { slipBlocked = true; }
+                Assert(slipBlocked, "ExtractTarGzSafely must reject Tar-Slip '../' entries.");
+
+                bool sizeBlocked = false;
+                try { PiperTtsService.ExtractTarGzSafely(goodTar, tarScope.Combine("out_cap"), 16, 1); }
+                catch (InvalidDataException) { sizeBlocked = true; }
+                Assert(sizeBlocked, "ExtractTarGzSafely must enforce maxUncompressedBytes.");
             }
 
             {
@@ -1003,6 +1123,200 @@ internal static partial class Program
                 Assert(alerts.ActiveAlerts.Any(a => a.AlertId == "cockpit-breach"),
                     "AlertService must re-trigger 'cockpit-breach' after LoadGame resets canopy protocol banner state.");
             }
+
+            // 5g. Block 3 (v1.2.0) audit regressions: PATH CWE-426, AnomalyDetectionOptions parity, WAV sequence synthesis, error-lock dedup
+            {
+                string validDir = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar);
+                string badPathEnv = string.Join(Path.PathSeparator, [".", "rel/piper", validDir]);
+                string? resolvedPiper = PiperTtsService.FindExecutableInPathEnv(badPathEnv, "piper", static _ => true);
+                Assert(string.Equals(resolvedPiper, Path.Combine(validDir, "piper"), StringComparison.Ordinal),
+                    $"PiperTtsService.FindExecutableInPathEnv must skip relative PATH entries (got '{resolvedPiper}').");
+
+                var anomCfg = new AppConfig
+                {
+                    EnableAnomalyPredictor = true,
+                    AnomalyHighGravityThresholdG = 2.5,
+                    AnomalyEccentricityThreshold = 0.80,
+                    AnomalyEnableShepherdMoons = false,
+                    AnomalyEnableRingGrazing = true,
+                    AnomalyEnableHeliumRichBoxel = false
+                };
+                var testBody = new ExplorationBodyItem
+                {
+                    Id = "b1",
+                    SystemName = "TestSys",
+                    BodyName = "TestSys 1",
+                    Landable = true,
+                    SurfaceGravity = 3.2 * 9.80665,
+                    Eccentricity = 0.82
+                };
+                var viaCfg = ExplorationAnomalyEngine.EvaluateBodyAnomalies(testBody, [testBody], anomCfg, "en-GB");
+                var viaOpts = ExplorationAnomalyEngine.EvaluateBodyAnomalies(
+                    testBody,
+                    [testBody],
+                    ExplorationAnomalyEngine.AnomalyDetectionOptions.FromConfig(anomCfg),
+                    "en-GB");
+                Assert(viaCfg.Count == viaOpts.Count && viaCfg.Zip(viaOpts).All(p => p.First == p.Second),
+                    "AnomalyDetectionOptions overload must produce identical results to AppConfig overload.");
+                var disabledOpts = new ExplorationAnomalyEngine.AnomalyDetectionOptions(
+                    EnableAnomalyPredictor: false,
+                    HighGravityThresholdG: 2.5,
+                    EccentricityThreshold: 0.80);
+                var viaDisabled = ExplorationAnomalyEngine.EvaluateBodyAnomalies(testBody, [testBody], disabledOpts, "en-GB");
+                Assert(!viaDisabled.Any(static h => h.IsCritical),
+                    "AnomalyDetectionOptions with EnableAnomalyPredictor=false must not emit critical anomalies.");
+
+                byte[] toneWav = AlertSoundService.SynthesizeInstrumentSequenceBytes([(880.0, 100)], gapMs: 0);
+                Assert(toneWav.Length == 44 + 2205 * 2 &&
+                       toneWav.AsSpan(0, 4).SequenceEqual("RIFF"u8) &&
+                       toneWav.AsSpan(8, 4).SequenceEqual("WAVE"u8),
+                    $"SynthesizeInstrumentSequenceBytes must emit valid 4454-byte PCM16 WAV (got {toneWav.Length}).");
+
+                int beforeErrs = alerts.Alerts.Count(static a => a.AlertId == "external-service-error" && a.Message.Contains("Block3TestSvc", StringComparison.Ordinal));
+                alerts.ReportExternalServiceError("Block3TestSvc", "timeout");
+                alerts.ReportExternalServiceError("Block3TestSvc", "timeout");
+                int afterDupErrs = alerts.Alerts.Count(static a => a.AlertId == "external-service-error" && a.Message.Contains("Block3TestSvc", StringComparison.Ordinal));
+                Assert(afterDupErrs == beforeErrs + 1,
+                    "AlertService.ReportExternalServiceError must deduplicate repeated identical failures.");
+                alerts.ClearExternalServiceError("Block3TestSvc");
+                alerts.ReportExternalServiceError("Block3TestSvc", "timeout");
+                int afterClearErrs = alerts.Alerts.Count(static a => a.AlertId == "external-service-error" && a.Message.Contains("Block3TestSvc", StringComparison.Ordinal));
+                Assert(afterClearErrs == beforeErrs + 2,
+                    "AlertService.ClearExternalServiceError must allow re-reporting after recovery.");
+            }
         }
+    }
+
+    private static byte[] BuildTestStereoWav(int sampleRate, int frames, bool streamingDataSize)
+    {
+        int dataBytes = frames * 4;
+        using var ms = new MemoryStream();
+        using var bw = new BinaryWriter(ms);
+        bw.Write("RIFF"u8);
+        bw.Write(36 + dataBytes);
+        bw.Write("WAVE"u8);
+        bw.Write("fmt "u8);
+        bw.Write(16);
+        bw.Write((ushort)1);
+        bw.Write((ushort)2);
+        bw.Write(sampleRate);
+        bw.Write(sampleRate * 4);
+        bw.Write((ushort)4);
+        bw.Write((ushort)16);
+        bw.Write("data"u8);
+        bw.Write(streamingDataSize ? 0xFFFFFFFFu : (uint)dataBytes);
+        for (int i = 0; i < frames; i++)
+        {
+            short v = (short)(Math.Sin(2.0 * Math.PI * 440.0 * i / sampleRate) * 6000);
+            bw.Write(v);
+            bw.Write((short)-v);
+        }
+        return ms.ToArray();
+    }
+
+    private static byte[] BuildTestWavWithListChunk(int sampleRate, int samples)
+    {
+        int dataBytes = samples * 2;
+        byte[] listPayload = "INFOINAM\x04\x00\x00\x00test"u8.ToArray();
+        using var ms = new MemoryStream();
+        using var bw = new BinaryWriter(ms);
+        bw.Write("RIFF"u8);
+        bw.Write(4 + (8 + 16) + (8 + listPayload.Length) + (8 + dataBytes));
+        bw.Write("WAVE"u8);
+        bw.Write("fmt "u8);
+        bw.Write(16);
+        bw.Write((ushort)1);
+        bw.Write((ushort)1);
+        bw.Write(sampleRate);
+        bw.Write(sampleRate * 2);
+        bw.Write((ushort)2);
+        bw.Write((ushort)16);
+        bw.Write("LIST"u8);
+        bw.Write(listPayload.Length);
+        bw.Write(listPayload);
+        bw.Write("data"u8);
+        bw.Write(dataBytes);
+        for (int i = 0; i < samples; i++)
+            bw.Write((short)(Math.Sin(2.0 * Math.PI * 440.0 * i / sampleRate) * 8000));
+        return ms.ToArray();
+    }
+
+    private static byte[] BuildSinePcm16(double freqHz, double amp, int sampleRate, int samples)
+    {
+        byte[] buf = new byte[samples * 2];
+        for (int i = 0; i < samples; i++)
+        {
+            short s = (short)Math.Clamp(Math.Sin(2.0 * Math.PI * freqHz * i / sampleRate) * amp * 32767.0, -32768, 32767);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(buf.AsSpan(i * 2, 2), s);
+        }
+        return buf;
+    }
+
+    private static byte[] BuildDualSinePcm16(double f1, double f2, double amp, int sampleRate, int samples)
+    {
+        byte[] buf = new byte[samples * 2];
+        for (int i = 0; i < samples; i++)
+        {
+            double v = 0.5 * (Math.Sin(2.0 * Math.PI * f1 * i / sampleRate) + Math.Sin(2.0 * Math.PI * f2 * i / sampleRate));
+            short s = (short)Math.Clamp(v * amp * 32767.0, -32768, 32767);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(buf.AsSpan(i * 2, 2), s);
+        }
+        return buf;
+    }
+
+    private static byte[] BuildMultiSinePcm16(double[] freqsHz, double amp, int sampleRate, int samples, double dcOffset)
+    {
+        byte[] buf = new byte[samples * 2];
+        for (int i = 0; i < samples; i++)
+        {
+            double v = 0;
+            for (int f = 0; f < freqsHz.Length; f++)
+                v += Math.Sin(2.0 * Math.PI * freqsHz[f] * i / sampleRate);
+            v = (v / freqsHz.Length * amp) + dcOffset;
+            short s = (short)Math.Clamp(v * 32767.0, -32768, 32767);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(buf.AsSpan(i * 2, 2), s);
+        }
+        return buf;
+    }
+
+    private static void CreateTestTarGz(string path, (string Name, byte[] Data)[] entries, (string Name, string LinkTarget)[]? symlinks = null)
+    {
+        using var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        using var gz = new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionLevel.Fastest);
+        using var tar = new System.Formats.Tar.TarWriter(gz, System.Formats.Tar.TarEntryFormat.Pax);
+        foreach (var (name, data) in entries)
+        {
+            var entry = new System.Formats.Tar.PaxTarEntry(System.Formats.Tar.TarEntryType.RegularFile, name)
+            {
+                DataStream = new MemoryStream(data, writable: false)
+            };
+            tar.WriteEntry(entry);
+        }
+        if (symlinks is not null)
+        {
+            foreach (var (name, linkTarget) in symlinks)
+            {
+                var sym = new System.Formats.Tar.PaxTarEntry(System.Formats.Tar.TarEntryType.SymbolicLink, name)
+                {
+                    LinkName = linkTarget
+                };
+                tar.WriteEntry(sym);
+            }
+        }
+    }
+
+    private static void CreateTestTarGzWithHardLink(string path, string fileName, string linkName)
+    {
+        using var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        using var gz = new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionLevel.Fastest);
+        using var tar = new System.Formats.Tar.TarWriter(gz, System.Formats.Tar.TarEntryFormat.Pax);
+        tar.WriteEntry(new System.Formats.Tar.PaxTarEntry(System.Formats.Tar.TarEntryType.RegularFile, fileName)
+        {
+            DataStream = new MemoryStream("x"u8.ToArray(), writable: false)
+        });
+        tar.WriteEntry(new System.Formats.Tar.PaxTarEntry(System.Formats.Tar.TarEntryType.HardLink, linkName)
+        {
+            LinkName = fileName
+        });
     }
 }

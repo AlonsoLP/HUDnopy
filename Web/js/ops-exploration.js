@@ -8,7 +8,7 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { copyWebQuickText, postWebJson, renderTableRows, runWebTableQuery, showToast } from './utils.js';
+import { copyWebQuickText, isRedactedValue, postWebJson, renderTableRows, runWebTableQuery, showToast } from './utils.js';
 
 export async function fetchWebNearestDssa() {
   await runWebTableQuery(
@@ -54,7 +54,7 @@ export function renderWebBoxelSurvey(boxelInfo) {
 
 export function copyNextWebBoxel() {
   const next = state.lastBoxelInfo?.nextCandidate;
-  if (!next) return;
+  if (!next || isRedactedValue(next)) return;
   copyWebQuickText(next, `📋 ${next}`);
 }
 
@@ -62,7 +62,7 @@ export async function checkWebBoxelSpansh() {
   const btn = document.getElementById('btnWebCheckBoxelSpansh');
   if (btn) btn.disabled = true;
   try {
-    const data = await postWebJson('/api/exploration/boxel-check', {});
+    const data = await postWebJson('/api/exploration/boxel-check', {}, { silent: true });
     if (data && data.success && Array.isArray(data.candidates)) {
       if (state.lastBoxelInfo) {
         state.lastBoxelInfo.candidates = data.candidates;
@@ -73,7 +73,7 @@ export async function checkWebBoxelSpansh() {
         c => c.systemName,
         c => c.statusBadge
       ], '');
-      if (data.nextCandidate) {
+      if (data.nextCandidate && !isRedactedValue(data.nextCandidate)) {
         copyWebQuickText(data.nextCandidate, null, true);
         showToast(`✓ ${data.nextCandidate}`);
       }

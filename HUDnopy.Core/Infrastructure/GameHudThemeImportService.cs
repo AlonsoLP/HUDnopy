@@ -25,6 +25,8 @@ namespace HUDnopy.Services;
 /// </summary>
 public static class GameHudThemeImportService
 {
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
     /// <summary>
     /// Attempts to detect and import cockpit HUD colors from EDHM UI or Elite Dangerous XML overrides.
     /// </summary>
@@ -597,7 +599,7 @@ public static class GameHudThemeImportService
         var settings = new XmlWriterSettings
         {
             Indent = true,
-            Encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)
+            Encoding = Utf8NoBom
         };
         try
         {

@@ -31,6 +31,8 @@ public sealed class HudnopyDatabase : IDisposable
         PRAGMA foreign_keys = ON;
         """;
 
+    private static readonly string[] DbFileSuffixes = ["", "-wal", "-shm"];
+
     private static readonly ConcurrentDictionary<string, Lock> PathWriteLocks =
         new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
@@ -173,7 +175,7 @@ public sealed class HudnopyDatabase : IDisposable
     public long GetDatabaseSizeBytes()
     {
         long total = 0;
-        foreach (string suffix in new[] { "", "-wal", "-shm" })
+        foreach (string suffix in DbFileSuffixes)
         {
             string candidate = DbPath + suffix;
             try

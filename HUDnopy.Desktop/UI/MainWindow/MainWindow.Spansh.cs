@@ -930,6 +930,11 @@ public partial class MainWindow
                 SetStatusBarMessage($"⚠ {fl["spanshServicesEmpty"]}");
                 return;
             }
+            if (GetDesktopPrivacyFlags().HideLocation)
+            {
+                SetStatusBarMessage($"⚠ {StreamerPrivacyService.RedactedTag}");
+                return;
+            }
             string startSys = s.CurrentSystem;
             if (!BoxelSurveyService.TryParseProceduralSystem(startSys, out var info) || info is null)
                 return;

@@ -60,6 +60,8 @@ public static class ShipCovasProfileResolver
 
         foreach (var mod in modules)
         {
+            if (mod is null)
+                continue;
             string item = mod.Item ?? "";
             string slot = mod.Slot ?? "";
 
@@ -140,11 +142,17 @@ public static class ShipCovasProfileResolver
     {
         if (string.IsNullOrWhiteSpace(rawShipType))
             return "";
-        return rawShipType
-            .Replace("-", "", StringComparison.Ordinal)
-            .Replace("_", "", StringComparison.Ordinal)
-            .Replace(" ", "", StringComparison.Ordinal)
-            .ToLowerInvariant();
+        ReadOnlySpan<char> src = rawShipType.AsSpan();
+        Span<char> buf = src.Length <= 64 ? stackalloc char[src.Length] : new char[src.Length];
+        int len = 0;
+        for (int i = 0; i < src.Length; i++)
+        {
+            char c = src[i];
+            if (c is '-' or '_' or ' ')
+                continue;
+            buf[len++] = char.ToLowerInvariant(c);
+        }
+        return len == 0 ? "" : new string(buf[..len]);
     }
 
     /// <summary>
@@ -201,8 +209,11 @@ public static class ShipCovasProfileResolver
 
                 if (matched is null && cfg.ShipRoleCovasProfiles is { Count: > 0 } byRoles)
                 {
-                    if (!byRoles.TryGetValue(role, out matched))
-                        byRoles.TryGetValue("general", out matched);
+                    if (!byRoles.TryGetValue(role, out matched) || matched is null)
+                    {
+                        if (byRoles.TryGetValue("general", out matched) && matched is not null)
+                            source = "role:general";
+                    }
                 }
 
                 if (matched is not null)
@@ -229,7 +240,11 @@ public static class ShipCovasProfileResolver
                 PiperVoiceId: globalVoice);
         }
 
-        if (matchedPersonality is null && matchedCustom is null && matchedVerbosity is null && matchedDsp is null && matchedVoice is null)
+        if (string.IsNullOrWhiteSpace(matchedPersonality) &&
+            string.IsNullOrWhiteSpace(matchedCustom) &&
+            string.IsNullOrWhiteSpace(matchedVerbosity) &&
+            string.IsNullOrWhiteSpace(matchedDsp) &&
+            string.IsNullOrWhiteSpace(matchedVoice))
         {
             return new ResolvedCovasProfile(
                 Enabled: true,

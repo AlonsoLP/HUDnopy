@@ -134,7 +134,7 @@ export async function importWebTargetBuild() {
   const inputEl = document.getElementById('webTargetBuildInput');
   const spec = (inputEl?.value || '').trim();
   try {
-    const data = await postWebJson('/api/outfitting/target', { spec });
+    const data = await postWebJson('/api/outfitting/target', { spec }, { silent: true });
     showToast(data?.success ? `✓ ${data.message || 'Imported'}` : `⚠ ${data?.message || 'Error'}`);
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
@@ -144,7 +144,7 @@ export async function importWebTargetBuild() {
 export async function clearWebTargetBuild() {
   const inputEl = document.getElementById('webTargetBuildInput');
   try {
-    const data = await postWebJson('/api/outfitting/target', { clear: true });
+    const data = await postWebJson('/api/outfitting/target', { clear: true }, { silent: true });
     if (data?.success === false || data?.ok === false) {
       if (data.message) showToast(`⚠ ${data.message}`);
       return;
@@ -191,7 +191,7 @@ export async function findWebRepairStation() {
 export function copyWebRepairSystem() {
   const canopy = state.lastPayload?.canopyBreach;
   const sys = canopy?.NearestRepairSystem || canopy?.nearestRepairSystem || '';
-  if (!sys) return;
+  if (!sys || isRedactedValue(sys)) return;
   copyWebQuickText(sys, `📋 ${sys}`);
 }
 
@@ -411,10 +411,15 @@ export function refreshWebNearbyRareGoods(debounceMs = 0) {
       if (resp.status === 401) { location.replace('/login'); return; }
       const data = await safeReadJson(resp);
       if (!resp.ok || !data) {
-        if (seq === _nearbyRareSeq) state._lastNearbyRareTriggerSig = '';
+        if (seq === _nearbyRareSeq) {
+          state.lastNearbyRareTriggerSig = '';
+          state.nearbyRareRetryAfterMs = Date.now() + 15000;
+          statusEl.textContent = `⚠ ${(data && data.message) || ('HTTP ' + resp.status)}`;
+        }
         return;
       }
       if (seq !== _nearbyRareSeq) return;
+      state.nearbyRareRetryAfterMs = 0;
 
       const ops = state.operationsTranslations || {};
       if (data.redacted) {
@@ -473,9 +478,16 @@ export function refreshWebNearbyRareGoods(debounceMs = 0) {
         tr.append(tdComm, tdSys, tdStation, tdDist, tdLs, tdPad, tdAlloc, tdFlags);
         body.appendChild(tr);
       }
-    } catch {
-      // Transient abort or network interruption ignored; allow next state push to retry.
-      if (seq === _nearbyRareSeq) state._lastNearbyRareTriggerSig = '';
+    } catch (err) {
+      // Transient abort or network interruption: back off auto-retries and surface status.
+      if (seq === _nearbyRareSeq) {
+        state.lastNearbyRareTriggerSig = '';
+        state.nearbyRareRetryAfterMs = Date.now() + 15000;
+        const msg = err && err.name === 'AbortError'
+          ? 'Request timed out.'
+          : (err && err.message ? err.message : String(err));
+        statusEl.textContent = `⚠ ${msg}`;
+      }
     } finally {
       if (timer) clearTimeout(timer);
       if (_nearbyRareAbort === ac) _nearbyRareAbort = null;
@@ -573,7 +585,7 @@ export async function logWebCqcMatch() {
     kills,
     deaths,
     won: !!wonEl?.checked
-  });
+  }, { silent: true });
   if (res && res.success && res.cqcTracker && state.lastPayload) {
     state.lastPayload.cqcTracker = res.cqcTracker;
     if (mapEl) mapEl.value = '';

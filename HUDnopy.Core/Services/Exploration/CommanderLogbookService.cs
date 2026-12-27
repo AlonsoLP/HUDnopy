@@ -29,7 +29,7 @@ namespace HUDnopy.Services;
 /// Manages persistent Commander Logbook generation (zero-token structured & optional AI narrative),
 /// Markdown export, and Inara Logbook BBCode formatting.
 /// </summary>
-public sealed class CommanderLogbookService
+public sealed class CommanderLogbookService : ICommanderScopedService
 {
     private const int MaxStoredEntries = 50;
 
@@ -50,11 +50,12 @@ public sealed class CommanderLogbookService
     private readonly EliteFileWatcherService _fileWatcher;
     private readonly AiCopilotService? _aiCopilot;
     private readonly ScreenshotManagerService? _screenshotManager;
-    private readonly string _storageDir;
-    private readonly string _entriesFilePath;
+    private string _storageDir;
+    private string _entriesFilePath;
     private readonly Lock _sync = new();
     private readonly Lock _ioSync = new();
     private List<CommanderLogbookEntry>? _cachedEntries;
+    private long _directoryGeneration;
 
     public event Action? EntriesChanged;
 
@@ -73,6 +74,57 @@ public sealed class CommanderLogbookService
             ? HttpClientHeaderDefaults.GetLocalDataPath("Logbook")
             : storageDirectoryOverride.Trim();
         _entriesFilePath = Path.Combine(_storageDir, "logbook-entries.json");
+    }
+
+    public void SwitchCommanderDirectory(string? commanderDirectory, bool isInitialAdoption = false)
+    {
+        if (string.IsNullOrWhiteSpace(commanderDirectory))
+            return;
+
+        string targetDir = Path.GetFullPath(commanderDirectory.Trim());
+        string targetPath = Path.Combine(targetDir, "logbook-entries.json");
+        var pathCmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        lock (_sync)
+        {
+            if (string.Equals(_entriesFilePath, targetPath, pathCmp))
+                return;
+        }
+
+        string? jsonToAdopt = null;
+        lock (_ioSync)
+        {
+            lock (_sync)
+            {
+                if (string.Equals(_entriesFilePath, targetPath, pathCmp))
+                    return;
+            }
+
+            bool exists = File.Exists(targetPath);
+            var loaded = exists ? ReadEntriesFromPathLocked(targetPath) : null;
+            lock (_sync)
+            {
+                _directoryGeneration++;
+                _storageDir = targetDir;
+                _entriesFilePath = targetPath;
+                if (loaded is not null)
+                {
+                    _cachedEntries = loaded;
+                }
+                else if (!exists && isInitialAdoption && _cachedEntries is { Count: > 0 } existing)
+                {
+                    jsonToAdopt = SerializeEntriesLocked(existing);
+                }
+                else
+                {
+                    _cachedEntries = new List<CommanderLogbookEntry>();
+                }
+            }
+
+            if (jsonToAdopt is not null)
+                SaveEntriesJsonLocked(targetPath, jsonToAdopt);
+        }
+
+        PublishEntriesChanged();
     }
 
     public IReadOnlyList<CommanderLogbookEntry> GetEntries()
@@ -139,6 +191,7 @@ public sealed class CommanderLogbookService
         string journalFolder;
         string lang;
         bool enableAi;
+        StreamerPrivacySettings privacySettings;
         Dictionary<string, string>? notesSnapshot = null;
 
         lock (ConfigService.StateSyncRoot)
@@ -147,9 +200,14 @@ public sealed class CommanderLogbookService
             journalFolder = cfg.JournalFolderPath;
             lang = string.IsNullOrWhiteSpace(cfg.InterfaceLanguage) ? "en-GB" : cfg.InterfaceLanguage;
             enableAi = cfg.EnableAiCopilot;
+            privacySettings = StreamerPrivacyService.CaptureSettings(cfg);
             if (cfg.SystemNotes is { Count: > 0 })
                 notesSnapshot = new Dictionary<string, string>(cfg.SystemNotes, StringComparer.OrdinalIgnoreCase);
         }
+
+        long startGeneration;
+        lock (_sync)
+            startGeneration = _directoryGeneration;
 
         var ops = OperationsTranslations.ForLanguage(lang);
 
@@ -183,12 +241,18 @@ public sealed class CommanderLogbookService
         bool aiUsed = false;
         if (useAiNarrative && _aiCopilot is not null)
         {
-            string facts = BuildCompactAiFacts(commander, scopeLabel, period, summary);
+            string facts = BuildCompactAiFacts(commander, scopeLabel, period, summary, privacySettings);
             var (ok, aiText, aiErr) = await _aiCopilot.GenerateLogbookNarrativeAsync(facts, lang, ct).ConfigureAwait(false);
             if (!ok || string.IsNullOrWhiteSpace(aiText))
                 return (false, null, string.Format(CultureInfo.InvariantCulture, ops["logbookAiFailed"], string.IsNullOrWhiteSpace(aiErr) ? "Error" : aiErr));
             narrativeText = aiText.Trim();
             aiUsed = true;
+        }
+
+        lock (_sync)
+        {
+            if (_directoryGeneration != startGeneration)
+                return (false, null, ops["logbookNoJournals"]);
         }
 
         string title = string.Format(
@@ -217,17 +281,23 @@ public sealed class CommanderLogbookService
         lock (_ioSync)
         {
             EnsureLoadedUnderIoLock();
-            string entriesJson;
+            List<CommanderLogbookEntry> candidate;
             lock (_sync)
             {
+                if (_directoryGeneration != startGeneration)
+                    return (false, null, ops["logbookNoJournals"]);
                 var list = _cachedEntries!;
-                var candidate = new List<CommanderLogbookEntry>(Math.Min(list.Count + 1, MaxStoredEntries)) { entry };
+                candidate = new List<CommanderLogbookEntry>(Math.Min(list.Count + 1, MaxStoredEntries)) { entry };
                 int takeExisting = Math.Min(list.Count, MaxStoredEntries - 1);
                 for (int i = 0; i < takeExisting; i++)
                     candidate.Add(list[i]);
+            }
 
-                // Serialize before mutating cached list so any serialization error leaves in-memory state clean.
-                entriesJson = SerializeEntriesLocked(candidate);
+            string entriesJson = SerializeEntriesLocked(candidate);
+            lock (_sync)
+            {
+                if (_directoryGeneration != startGeneration)
+                    return (false, null, ops["logbookNoJournals"]);
                 _cachedEntries = candidate;
             }
 
@@ -304,21 +374,12 @@ public sealed class CommanderLogbookService
                     int partIdx = f.FileName.LastIndexOf('.');
                     int secondDot = partIdx > 0 ? f.FileName.LastIndexOf('.', partIdx - 1) : -1;
                     string sessionStem = secondDot > 0 ? f.FileName[..secondDot] : f.FileName;
-                    bool resolved;
-                    string fileFid;
-                    if (sessionFidCache.TryGetValue(sessionStem, out string? cachedFid))
-                    {
-                        resolved = !string.IsNullOrEmpty(cachedFid);
-                        fileFid = cachedFid ?? "";
-                    }
-                    else
-                    {
-                        resolved = EliteFileWatcherService.TryResolveJournalSessionFid(folder, f, allJournals, out fileFid);
-                        if (resolved && !string.IsNullOrEmpty(fileFid))
-                            sessionFidCache[sessionStem] = fileFid;
-                    }
+                    string fileFid = JournalArchiverService.ResolveSessionCommanderFid(
+                        sessionStem,
+                        sessionFidCache,
+                        () => EliteFileWatcherService.TryResolveJournalSessionFid(folder, f, allJournals, out string rf) ? rf : null);
 
-                    if (!resolved || !string.Equals(fileFid, activeFid, StringComparison.OrdinalIgnoreCase))
+                    if (string.IsNullOrEmpty(fileFid) || !string.Equals(fileFid, activeFid, StringComparison.OrdinalIgnoreCase))
                         continue;
                 }
 
@@ -534,27 +595,37 @@ public sealed class CommanderLogbookService
         s.UniqueSystems.Add(clean);
     }
 
-    private static string BuildCompactAiFacts(string commander, string scopeLabel, string period, MilestoneSummary s)
+    private static string BuildCompactAiFacts(string commander, string scopeLabel, string period, MilestoneSummary s, StreamerPrivacySettings privacy = default)
     {
+        bool redact = StreamerPrivacyService.ShouldRedact(privacy, "desktop");
+        bool hideLoc = redact && privacy.HideLocation;
+        bool hideCmdr = redact && privacy.HideTargetsAndCmdr;
+        bool hideCredits = redact && privacy.HideCredits;
+
+        string safeCmdr = hideCmdr ? StreamerPrivacyService.RedactedTag : commander;
+        string safeStart = hideLoc ? StreamerPrivacyService.RedactedTag : s.StartSystem;
+        string safeEnd = hideLoc ? StreamerPrivacyService.RedactedTag : s.EndSystem;
+        string safeBounties = hideCredits ? StreamerPrivacyService.RedactedTag : $"{s.BountyCredits:N0} CR";
+
         var sb = new StringBuilder();
-        sb.AppendLine($"Commander: {commander} | Scope: {scopeLabel} | Period (UTC): {period}");
+        sb.AppendLine($"Commander: {safeCmdr} | Scope: {scopeLabel} | Period (UTC): {period}");
         if (!string.IsNullOrWhiteSpace(s.StartSystem) || !string.IsNullOrWhiteSpace(s.EndSystem))
-            sb.AppendLine($"Route: {s.StartSystem} -> {s.EndSystem}");
+            sb.AppendLine($"Route: {safeStart} -> {safeEnd}");
         if (s.ShipsFlown.Count > 0)
-            sb.AppendLine($"Ships: {string.Join(", ", s.ShipsFlown.Take(4))}");
+            sb.AppendLine($"Ships: {(hideCmdr ? StreamerPrivacyService.RedactedTag : string.Join(", ", s.ShipsFlown.Take(4)))}");
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-            $"Stats: {s.TotalJumps} jumps, {s.TotalDistanceLy:0.0} LY, {s.UniqueSystems.Count} unique systems, {s.CarrierJumps} carrier jumps, {s.MissionsCompleted} missions, {s.BountyKills} bounties ({s.BountyCredits:N0} CR), {s.Interdictions} interdictions, {s.Deaths} ship losses"));
+            $"Stats: {s.TotalJumps} jumps, {s.TotalDistanceLy:0.0} LY, {s.UniqueSystems.Count} unique systems, {s.CarrierJumps} carrier jumps, {s.MissionsCompleted} missions, {s.BountyKills} bounties ({safeBounties}), {s.Interdictions} interdictions, {s.Deaths} ship losses"));
         if (s.FirstDiscoveries.Count > 0)
-            sb.AppendLine($"First discoveries ({s.FirstDiscoveries.Count}): {string.Join(", ", s.FirstDiscoveries.Take(8))}");
+            sb.AppendLine($"First discoveries ({s.FirstDiscoveries.Count}): {(hideLoc ? StreamerPrivacyService.RedactedTag : string.Join(", ", s.FirstDiscoveries.Take(8)))}");
         if (s.FirstFootfalls.Count > 0)
-            sb.AppendLine($"First footfalls ({s.FirstFootfalls.Count}): {string.Join(", ", s.FirstFootfalls.Take(8))}");
+            sb.AppendLine($"First footfalls ({s.FirstFootfalls.Count}): {(hideLoc ? StreamerPrivacyService.RedactedTag : string.Join(", ", s.FirstFootfalls.Take(8)))}");
         if (s.ElwBodies.Count + s.WaterWorlds.Count + s.AmmoniaWorlds.Count > 0)
-            sb.AppendLine($"Valuable worlds: {s.ElwBodies.Count} ELW ({string.Join(", ", s.ElwBodies.Take(5))}), {s.WaterWorlds.Count} WW, {s.AmmoniaWorlds.Count} AW");
+            sb.AppendLine($"Valuable worlds: {s.ElwBodies.Count} ELW ({(hideLoc ? StreamerPrivacyService.RedactedTag : string.Join(", ", s.ElwBodies.Take(5)))}), {s.WaterWorlds.Count} WW, {s.AmmoniaWorlds.Count} AW");
         if (s.OrganicsCount > 0)
             sb.AppendLine($"Exobiology analysed: {s.OrganicsCount} samples ({string.Join(", ", s.OrganicsSpecies.Take(6))})");
         if (s.Promotions.Count > 0)
             sb.AppendLine($"Promotions: {string.Join(", ", s.Promotions)}");
-        if (s.SystemNotes.Count > 0)
+        if (s.SystemNotes.Count > 0 && !hideLoc && !hideCmdr)
             sb.AppendLine($"Commander notes: {string.Join("; ", s.SystemNotes.Take(5).Select(n => $"{n.System}: {n.Note}"))}");
         return sb.ToString();
     }
@@ -690,42 +761,49 @@ public sealed class CommanderLogbookService
         }
     }
 
-    private List<CommanderLogbookEntry> ReadEntriesFromDiskLocked()
+    private List<CommanderLogbookEntry> ReadEntriesFromDiskLocked() =>
+        ReadEntriesFromPathLocked(_entriesFilePath) ?? new List<CommanderLogbookEntry>();
+
+    private static List<CommanderLogbookEntry>? ReadEntriesFromPathLocked(string path)
     {
         try
         {
-            var fileInfo = new FileInfo(_entriesFilePath);
-            if (fileInfo.Exists && fileInfo.Length > MaxEntriesFileBytes)
+            if (JournalEventHelpers.IsReparsePointPath(path))
+            {
+                AppDiagnosticsLogger.Warn("Logbook", $"Refusing to read reparse-point logbook file '{path}'.");
+                return null;
+            }
+            var fileInfo = new FileInfo(path);
+            if (!fileInfo.Exists)
+                return null;
+            if (fileInfo.Length > MaxEntriesFileBytes)
             {
                 AppDiagnosticsLogger.Warn("Logbook", $"Skipping oversized logbook-entries.json ({fileInfo.Length} bytes).");
-                return new List<CommanderLogbookEntry>();
+                return null;
             }
-            if (fileInfo.Exists)
+            string json = File.ReadAllText(path, Encoding.UTF8);
+            var parsed = JsonSerializer.Deserialize(json, CommanderLogbookJsonContext.Default.ListCommanderLogbookEntry);
+            if (parsed is not null)
             {
-                string json = File.ReadAllText(_entriesFilePath, Encoding.UTF8);
-                var parsed = JsonSerializer.Deserialize(json, CommanderLogbookJsonContext.Default.ListCommanderLogbookEntry);
-                if (parsed is not null)
+                var normalized = new List<CommanderLogbookEntry>(Math.Min(parsed.Count, MaxStoredEntries));
+                foreach (var e in parsed)
                 {
-                    var normalized = new List<CommanderLogbookEntry>(Math.Min(parsed.Count, MaxStoredEntries));
-                    foreach (var e in parsed)
+                    if (normalized.Count >= MaxStoredEntries)
+                        break;
+                    if (e is null || string.IsNullOrWhiteSpace(e.Id))
+                        continue;
+                    normalized.Add(e with
                     {
-                        if (normalized.Count >= MaxStoredEntries)
-                            break;
-                        if (e is null || string.IsNullOrWhiteSpace(e.Id))
-                            continue;
-                        normalized.Add(e with
-                        {
-                            Id = e.Id.Trim(),
-                            Scope = NormalizeScope(e.Scope),
-                            Title = e.Title ?? "",
-                            Period = e.Period ?? "",
-                            TotalDistanceLy = double.IsFinite(e.TotalDistanceLy) && e.TotalDistanceLy >= 0 ? e.TotalDistanceLy : 0.0,
-                            Markdown = e.Markdown ?? "",
-                            InaraBbCode = e.InaraBbCode ?? ""
-                        });
-                    }
-                    return normalized;
+                        Id = e.Id.Trim(),
+                        Scope = NormalizeScope(e.Scope),
+                        Title = e.Title ?? "",
+                        Period = e.Period ?? "",
+                        TotalDistanceLy = double.IsFinite(e.TotalDistanceLy) && e.TotalDistanceLy >= 0 ? e.TotalDistanceLy : 0.0,
+                        Markdown = e.Markdown ?? "",
+                        InaraBbCode = e.InaraBbCode ?? ""
+                    });
                 }
+                return normalized;
             }
         }
         catch (Exception ex)
@@ -733,7 +811,7 @@ public sealed class CommanderLogbookService
             AppDiagnosticsLogger.Warn("Logbook", $"Failed to load logbook entries: {ex.Message}");
         }
 
-        return new List<CommanderLogbookEntry>();
+        return null;
     }
 
     private static string SerializeEntriesLocked(List<CommanderLogbookEntry> entries) =>

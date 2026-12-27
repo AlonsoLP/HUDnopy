@@ -319,6 +319,8 @@ public partial class EliteFileWatcherService
         FileInfo? best = null;
         foreach (var info in new DirectoryInfo(folder).EnumerateFiles("Journal.*.log"))
         {
+            if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+                continue;
             if (best is null ||
                 info.LastWriteTimeUtc > best.LastWriteTimeUtc ||
                 (info.LastWriteTimeUtc == best.LastWriteTimeUtc &&
@@ -423,6 +425,8 @@ public partial class EliteFileWatcherService
         var list = new List<(int Part, FileInfo Info)>();
         foreach (var info in new DirectoryInfo(folder).EnumerateFiles("Journal.*.log"))
         {
+            if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+                continue;
             if (TryParseJournalContinuationPart(info.FullName, out string prefix, out int part) &&
                 part < maxPartExclusive &&
                 string.Equals(prefix, sessionPrefix, StringComparison.OrdinalIgnoreCase))

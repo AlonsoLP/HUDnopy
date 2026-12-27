@@ -18,7 +18,7 @@ HUDnopy runs a unified **NAudio 3.4 WASAPI** shared-mode audio pipeline (`AudioP
 - **Thread-Safe NAudio Hardware Lifecycle & Seqlock Spectrum:** Output devices (`MMDevice` COM handles) are disposed immediately after opening `WasapiOut`, strict per-role device routing respects selected **Voice/Alerts**, **Radio**, and **Haptics** devices cleanly, `VoiceDspSampleProvider` and `RadioDspSampleProvider` publish lock-free **seqlock spectrum snapshots** with IIR denormal flushing (`float.IsFinite`), and opt-in **Subspace Comms DSP (`AiChatterUseCommsDsp`)** routes COVAS event chatter and authority/scan text (`ReceiveText`).
 
 > [!NOTE]
-> **Custom Audio & Browser Mirror:** Place custom alert audio files using any of the 8 NAudio-supported formats (`.wav`, `.mp3`, `.aif`, `.aiff`, `.m4a`, `.aac`, `.wma`, `.flac` — `.ogg` is unsupported). The Web HUD browser mirror plays **HTTPS** stations directly on tablets/phones under the strict `media-src 'self' https:` CSP.
+> **Custom Audio, Linux Backend & Browser Mirror:** On Windows, custom alert audio accepts 8 NAudio formats (`.wav`, `.mp3`, `.aif`, `.aiff`, `.m4a`, `.aac`, `.wma`, `.flac` — `.ogg` is unsupported). On Linux x64, `IAudioOutputBackend` routes all NAudio DSP chains natively through `PulseSimpleWavePlayer` (`libpulse-simple.so.0` / PulseAudio & PipeWire), decodes Cockpit Radio via SSRF-proof `FfmpegPipeWaveStream` (`pipe:0`), supports managed `.wav`/`.aif`/`.aiff` custom alert audio, and mirrors TTS clips to Web MFD browsers (`#webLocalTtsToggle`, `media-src 'self' https: blob:`). The Web HUD browser radio mirror plays **HTTPS** stations directly on tablets/phones.
 
 ---
 

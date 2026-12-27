@@ -17,7 +17,7 @@ namespace HUDnopy.Platform.Linux;
 /// </summary>
 public static class LinuxPlatformBootstrap
 {
-    /// <summary>Registers AES-256-GCM keystore, NSS cert store, uinput/ydotool/xdotool injector, and Proton path resolver.</summary>
+    /// <summary>Registers AES-256-GCM keystore, NSS cert store, uinput/ydotool/xdotool injector, Proton path resolver, and PulseAudio/ffmpeg audio backend.</summary>
     public static void Register()
     {
         PlatformServices.SecretProtector = new LinuxSecretProtector();
@@ -26,5 +26,6 @@ public static class LinuxPlatformBootstrap
         PlatformServices.InputInjector = new LinuxInputInjector();
         try { previousInjector?.Dispose(); } catch { }
         PlatformServices.ElitePathResolver = new LinuxElitePathResolver();
+        PlatformServices.AudioOutput = new LinuxPulseAudioOutputBackend();
     }
 }

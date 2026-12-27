@@ -1000,5 +1000,153 @@ internal static partial class Program
                 "AfkGuardianService.SetEnabled(true) must not raise immediate alarms during Replay Mode.");
             a2Watcher.SetReplayMode(false);
         }
+
+        // --- Block 7 Audit Regressions ---
+        // 1. Multi-CMDR corrupt-file isolation: switching to a CMDR whose JSON file is corrupt must clear memory without overwriting disk
+        string fcADir = Path.Combine(tempDir, "b7-fc-a");
+        string fcBDir = Path.Combine(tempDir, "b7-fc-b");
+        Directory.CreateDirectory(fcADir);
+        Directory.CreateDirectory(fcBDir);
+        string corruptChecklistPath = Path.Combine(fcBDir, "flight-checklist.json");
+        File.WriteAllText(corruptChecklistPath, "{not-valid-json!!!");
+        var fcHub = new GameEventHub();
+        using (var fcWatcher = new EliteFileWatcherService(cfg, inputSim, fcHub, autoStart: false))
+        using (var fcSvc = new FlightChecklistService(fcWatcher, fcHub, fcADir))
+        {
+            fcSvc.AddCustomItem("Bring Coffee Mug");
+            var (matchedCustom, customLabel, _, _) = fcSvc.CheckByKeyword("bring coffee mug");
+            Assert(matchedCustom && customLabel == "Bring Coffee Mug",
+                $"FlightChecklistService.CheckByKeyword must match custom checklist items (matched={matchedCustom}, label='{customLabel}').");
+            Assert(fcSvc.Current.Items.Any(i => i.Label == "Bring Coffee Mug" && i.IsComplete),
+                "Matched custom checklist item must be marked complete.");
+
+            fcSvc.SwitchCommanderDirectory(fcBDir, isInitialAdoption: false);
+            Assert(!fcSvc.Current.Items.Any(i => i.Label == "Bring Coffee Mug"),
+                "FlightChecklistService must clear CMDR A custom items when switching to CMDR B with a corrupt JSON file.");
+            Assert(File.ReadAllText(corruptChecklistPath) == "{not-valid-json!!!",
+                "FlightChecklistService must not overwrite a corrupt checklist JSON file.");
+        }
+
+        // 2. AfkGuardianService ship swap while armed must not false-trigger weapon ammo depletion
+        var a3Hub = new GameEventHub();
+        using (var a3Watcher = new EliteFileWatcherService(cfg, inputSim, a3Hub, autoStart: false))
+        using (var a3Svc = new AfkGuardianService(a3Watcher, a3Hub, () => "en-GB"))
+        {
+            a3Watcher.ApplyCapiEnrichment(s =>
+            {
+                s.ShipId = 101;
+                s.ShipTypeInternal = "cutter";
+                s.RawFlags |= (uint)EliteStatusFlags.InMainShip;
+                s.HasStatusTelemetry = true;
+                s.HasFuelTelemetry = true;
+                s.HasFuelCapacity = true;
+                s.FuelMax = 64.0;
+                s.FuelMain = 64.0;
+                s.ShipModules =
+                [
+                    new ShipModuleItem { Slot = "MediumHardpoint1", Item = "hpt_pulselaser_turret_medium", DisplayName = "Pulse Turret", AmmoInClip = 20, AmmoInHopper = 100 }
+                ];
+            });
+            a3Svc.SetEnabled(true);
+            a3Watcher.ApplyCapiEnrichment(s =>
+            {
+                s.ShipId = 202;
+                s.ShipTypeInternal = "cobra_mk_iii";
+                s.ShipModules =
+                [
+                    new ShipModuleItem { Slot = "MediumHardpoint1", Item = "hpt_railgun_fixed_medium", DisplayName = "Rail Gun", AmmoInClip = 0, AmmoInHopper = 0 }
+                ];
+            });
+            Assert(!a3Svc.GetSnapshot("en-GB").AlarmActive,
+                "AfkGuardianService must not false-trigger ammo depletion when swapping ships.");
+        }
+
+        // 3. PassengerAdvisorService.Evaluate(..., hideSensitiveLocation: true) redacts destination system & station
+        var paxPrivacyState = new ShipState
+        {
+            PassengerManifest =
+            [
+                new PassengerItem { Count = 2, DestinationSystem = "Sol", DestinationStation = "Abraham Lincoln", Vip = true }
+            ]
+        };
+        var paxRedacted = PassengerAdvisorService.Evaluate(paxPrivacyState, hideSensitiveLocation: true);
+        Assert(paxRedacted.GroupedStops.Count == 1 &&
+               paxRedacted.GroupedStops[0].DestinationSystem == StreamerPrivacyService.RedactedTag &&
+               paxRedacted.GroupedStops[0].DestinationStation == StreamerPrivacyService.RedactedTag,
+            "PassengerAdvisorService.Evaluate with hideSensitiveLocation=true must redact destination system and station.");
+
+        // 4. CarrierOperationsAnalyticsService.RefreshArbitrageAsync pauses under global Streamer Privacy
+        var coPrivCfg = CreateIsolatedConfig(tempDir, "b7-carrier-priv.json");
+        coPrivCfg.Current.EnableArdentMarketApi = true;
+        coPrivCfg.Current.StreamerPrivacyEnabled = true;
+        coPrivCfg.Current.StreamerPrivacyScope = "global";
+        coPrivCfg.Current.StreamerPrivacyHideLocation = true;
+        int arbCalls = 0;
+        var coPrivHub = new GameEventHub();
+        using (var httpScope = new MockHttpScope((_, _) =>
+        {
+            Interlocked.Increment(ref arbCalls);
+            return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.StringContent("[]")
+            });
+        }))
+        using (var coPrivWatcher = new EliteFileWatcherService(coPrivCfg, inputSim, coPrivHub, autoStart: false))
+        using (var coPrivArdent = new ArdentMarketService(coPrivCfg, coPrivWatcher))
+        using (var coPrivSvc = new CarrierOperationsAnalyticsService(coPrivCfg, coPrivWatcher, coPrivHub, coPrivArdent))
+        {
+            PublishTestJournalEvent(coPrivHub, "CarrierTradeOrder", DateTimeOffset.UtcNow, """{"CarrierType":"FleetCarrier","Commodity":"Tritium","PurchaseOrder":50,"Price":50000}""");
+            var (arbOk, arbMsg) = coPrivSvc.RefreshArbitrageAsync().GetAwaiter().GetResult();
+            Assert(!arbOk && arbCalls == 0 && arbMsg.Contains("Privacy", StringComparison.OrdinalIgnoreCase),
+                $"CarrierOperationsAnalyticsService.RefreshArbitrageAsync must skip HTTP under global Streamer Privacy (ok={arbOk}, calls={arbCalls}, msg='{arbMsg}').");
+        }
+
+        // 5. CanopyBreachProtocolService fires BreachActivated from Status.json and redacts under Streamer Privacy
+        var cbCfg = CreateIsolatedConfig(tempDir, "b7-canopy-priv.json");
+        cbCfg.Current.StreamerPrivacyEnabled = true;
+        cbCfg.Current.StreamerPrivacyScope = "global";
+        cbCfg.Current.StreamerPrivacyHideLocation = true;
+        cbCfg.Current.StreamerPrivacyRedactAlertsAndTts = true;
+        var cbHub = new GameEventHub();
+        var cbActivated = new List<CanopyBreachSnapshot>();
+        using (var cbWatcher = new EliteFileWatcherService(cbCfg, inputSim, cbHub, autoStart: false))
+        using (var cbSpansh = new SpanshSystemDataService(cbCfg, cbWatcher))
+        {
+            var cbAutonomy = new ShipAutonomyService(cbWatcher);
+            using var cbSvc = new CanopyBreachProtocolService(cbCfg, cbWatcher, cbHub, cbSpansh, cbAutonomy);
+            cbSvc.BreachActivated += snap => cbActivated.Add(snap);
+            cbWatcher.ApplyCapiEnrichment(s =>
+            {
+                s.HasStatusTelemetry = true;
+                s.RawFlags |= (uint)EliteStatusFlags.InMainShip;
+                s.CockpitBreached = true;
+            });
+            Assert(cbActivated.Count == 1 && cbActivated[0].Active,
+                $"CanopyBreachProtocolService must raise BreachActivated when breach is first detected via Status.json (count={cbActivated.Count}).");
+            Assert(!cbActivated[0].GuidanceText.Contains("Sol", StringComparison.Ordinal),
+                "CanopyBreachProtocolService must redact BreachActivated guidance under Streamer Privacy HideLocation.");
+        }
+
+        // 6. WingSyncService.ResetForCommanderSwitch clears local exobio sighting
+        var wsCfg = CreateIsolatedConfig(tempDir, "b7-wing.json");
+        var wsHub = new GameEventHub();
+        using (var wsWatcher = new EliteFileWatcherService(wsCfg, inputSim, wsHub, autoStart: false))
+        using (var wsSvc = new WingSyncService(wsCfg, wsWatcher, wsHub))
+        {
+            PublishTestJournalEvent(wsHub, "ScanOrganic", DateTimeOffset.UtcNow, """{"Species":"Stratum Tectonicas","BodyName":"A 1"}""");
+            wsSvc.ResetForCommanderSwitch();
+            Assert(wsSvc.Current.Members.All(m => m.LastExobio is null),
+                "WingSyncService.ResetForCommanderSwitch must clear cached local exobiology sightings.");
+        }
+
+        // 7. AiQueryExecutor.BuildSynthesisReadinessReport requires Carbon for FSD Basic (matching SynthesisAdvisorService)
+        var noCarbonMats = new List<MaterialItem>
+        {
+            new() { Name = "vanadium", DisplayName = "Vanadium", Count = 10 },
+            new() { Name = "germanium", DisplayName = "Germanium", Count = 10 }
+        };
+        string noCarbonReport = AiCopilotService.BuildSynthesisReadinessReport(noCarbonMats);
+        Assert(noCarbonReport.Contains("Básica ×0", StringComparison.Ordinal),
+            $"FSD Basic synthesis must require Carbon (got: {noCarbonReport}).");
     }
 }

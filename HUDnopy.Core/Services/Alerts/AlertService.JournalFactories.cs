@@ -645,7 +645,7 @@ public sealed partial class AlertService
     {
         bool enabled;
         string language;
-        AppConfig anomalyCfg;
+        ExplorationAnomalyEngine.AnomalyDetectionOptions anomalyOptions;
         lock (ConfigService.StateSyncRoot)
         {
             var cfg = _configService.Current;
@@ -653,15 +653,7 @@ public sealed partial class AlertService
             if (!enabled)
                 return;
             language = cfg.InterfaceLanguage;
-            anomalyCfg = new AppConfig
-            {
-                EnableAnomalyPredictor = cfg.EnableAnomalyPredictor,
-                AnomalyHighGravityThresholdG = cfg.AnomalyHighGravityThresholdG,
-                AnomalyEccentricityThreshold = cfg.AnomalyEccentricityThreshold,
-                AnomalyEnableShepherdMoons = cfg.AnomalyEnableShepherdMoons,
-                AnomalyEnableRingGrazing = cfg.AnomalyEnableRingGrazing,
-                AnomalyEnableHeliumRichBoxel = cfg.AnomalyEnableHeliumRichBoxel
-            };
+            anomalyOptions = ExplorationAnomalyEngine.AnomalyDetectionOptions.FromConfig(cfg);
         }
 
         var data = gameEvent.Data;
@@ -678,7 +670,7 @@ public sealed partial class AlertService
         if (body is null)
             return;
 
-        var hits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(body, sysBodies, anomalyCfg, language);
+        var hits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(body, sysBodies, anomalyOptions, language);
         var notable = hits.Where(static h =>
             h.IsCritical ||
             h.Code is "giant-ring" or "rare-star" or "shepherd-moon" or "ring-grazing" or "helium-rich-boxel" or "extreme-inclination").ToList();

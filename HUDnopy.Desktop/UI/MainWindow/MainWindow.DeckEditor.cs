@@ -1358,6 +1358,11 @@ public partial class MainWindow
                     FileName = "hudnopy-deck-profile.json"
                 };
                 if (dlg.ShowDialog(this) != true) return;
+                if (JournalEventHelpers.IsReparsePointPath(dlg.FileName))
+                {
+                    SetStatusBarMessage("⚠ Symlink/reparse-point destination is not allowed.");
+                    return;
+                }
                 var snapshot = DeckLayoutService.SnapshotDeckTabs(_configService.Current);
                 if (snapshot.Count == 0)
                     snapshot = DeckLayoutService.CreateDefaultTabs(_bindingsService, _uiLanguage);
@@ -1395,6 +1400,11 @@ public partial class MainWindow
                     Filter = "JSON files (*.json)|*.json"
                 };
                 if (dlg.ShowDialog(this) != true) return;
+                if (JournalEventHelpers.IsReparsePointPath(dlg.FileName))
+                {
+                    SetStatusBarMessage("⚠ Symlink/reparse-point source is not allowed.");
+                    return;
+                }
                 var fileInfo = new FileInfo(dlg.FileName);
                 if (fileInfo.Length > 2 * 1024 * 1024)
                 {

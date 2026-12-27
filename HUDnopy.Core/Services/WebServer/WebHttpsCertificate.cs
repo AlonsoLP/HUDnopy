@@ -83,22 +83,27 @@ internal static class WebHttpsCertificate
             DisposeCachedCertificateLocked();
     }
 
+    internal static string ResolveCertificatePathForDirectory(string baseDir, bool forWrite = false)
+    {
+        if (!ConfigService.IsManagedInstallDirectory(baseDir))
+        {
+            string basePath = Path.Combine(baseDir, "web-certificate.dat");
+            bool baseWritable = ConfigService.IsDirectoryWritable(baseDir);
+            if ((!forWrite && File.Exists(basePath)) || baseWritable)
+                return basePath;
+        }
+
+        string localDir = HttpClientHeaderDefaults.GetLocalDataPath();
+        Directory.CreateDirectory(localDir);
+        return Path.Combine(localDir, "web-certificate.dat");
+    }
+
     private static string ResolveCertificatePath(bool forWrite = false)
     {
         if (!forWrite && _resolvedCertificatePath is { } cached)
             return cached;
 
-        string basePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "web-certificate.dat");
-        bool baseWritable = ConfigService.IsDirectoryWritable(AppDomain.CurrentDomain.BaseDirectory);
-        if ((!forWrite && File.Exists(basePath)) || baseWritable)
-        {
-            _resolvedCertificatePath = basePath;
-            return basePath;
-        }
-
-        string localDir = HttpClientHeaderDefaults.GetLocalDataPath();
-        Directory.CreateDirectory(localDir);
-        string resolved = Path.Combine(localDir, "web-certificate.dat");
+        string resolved = ResolveCertificatePathForDirectory(AppDomain.CurrentDomain.BaseDirectory, forWrite);
         _resolvedCertificatePath = resolved;
         return resolved;
     }
@@ -142,7 +147,7 @@ internal static class WebHttpsCertificate
             }
 
             string path = ResolveCertificatePath();
-            if (!File.Exists(path))
+            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
                 return null;
 
             try
@@ -201,6 +206,8 @@ internal static class WebHttpsCertificate
             string path = ResolveCertificatePath();
             if (File.Exists(path))
             {
+                if (JournalEventHelpers.IsReparsePointPath(path))
+                    throw new IOException($"Refusing to load or overwrite reparse-point certificate file '{path}'.");
                 try
                 {
                     var info = new FileInfo(path);
@@ -243,6 +250,12 @@ internal static class WebHttpsCertificate
             }
 
             string writePath = ResolveCertificatePath(forWrite: true);
+            string? writeDir = Path.GetDirectoryName(writePath);
+            if ((!string.IsNullOrEmpty(writeDir) && JournalEventHelpers.IsReparsePointPath(writeDir)) ||
+                JournalEventHelpers.IsReparsePointPath(writePath))
+            {
+                throw new IOException($"Refusing to write HTTPS certificate to reparse-point path '{writePath}'.");
+            }
             using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var request = new CertificateRequest("CN=HUDnopy", key, HashAlgorithmName.SHA256);
             request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));

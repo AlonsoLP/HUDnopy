@@ -121,7 +121,7 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
                 {
                     jsonToAdopt = JsonSerializer.Serialize(_records.Values.ToList(), JsonOptions);
                 }
-                else if (!isInitialAdoption && !exists)
+                else if (!isInitialAdoption)
                 {
                     _records.Clear();
                 }
@@ -131,9 +131,6 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
             {
                 try
                 {
-                    string? dir = Path.GetDirectoryName(targetPath);
-                    if (!string.IsNullOrEmpty(dir))
-                        Directory.CreateDirectory(dir);
                     JournalEventHelpers.AtomicWriteUtf8File(targetPath, jsonToAdopt);
                 }
                 catch (Exception ex) { AppDiagnosticsLogger.Warn("ShipIntegrity", $"Failed adopting integrity state: {ex.Message}"); }
@@ -544,9 +541,6 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
             try
             {
                 string json = JsonSerializer.Serialize(snapshotList, JsonOptions);
-                string? dir = Path.GetDirectoryName(path);
-                if (!string.IsNullOrEmpty(dir))
-                    Directory.CreateDirectory(dir);
                 JournalEventHelpers.AtomicWriteUtf8File(path, json);
                 lock (_syncLock)
                 {
@@ -579,7 +573,7 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
     {
         try
         {
-            if (!File.Exists(path))
+            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
                 return null;
             var info = new FileInfo(path);
             if (info.Length <= 0 || info.Length > MaxFileBytes)

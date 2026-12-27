@@ -172,12 +172,12 @@ public sealed class CommsHubService : IDisposable
             return GetSnapshot();
 
         string cleanLabel = string.IsNullOrWhiteSpace(label)
-            ? TruncateSafe(cleanMsg, 20)
-            : TruncateSafe(label.Trim(), 40);
+            ? JournalEventHelpers.TruncateSafe(cleanMsg, 20)
+            : JournalEventHelpers.TruncateSafe(label, 40);
         string normChannel = InputSimulatorService.NormalizeCommsChannel(channel);
         if (string.IsNullOrEmpty(normChannel))
             normChannel = "/l";
-        string cleanTrigger = TruncateSafe((voiceTrigger ?? cleanLabel).Trim().ToLowerInvariant(), 48);
+        string cleanTrigger = JournalEventHelpers.TruncateSafe((voiceTrigger ?? cleanLabel).ToLowerInvariant(), 48);
         string presetId = string.IsNullOrWhiteSpace(id) ? Guid.NewGuid().ToString("N")[..10] : id.Trim();
         var preset = new CommsQuickReplyPreset(presetId, cleanLabel, normChannel, cleanMsg, cleanTrigger);
 
@@ -340,10 +340,11 @@ public sealed class CommsHubService : IDisposable
 
         bool translateActive;
         string targetLang;
+        var (hideLoc, _, hideTargetsAndCmdr, _) = CommunitySyncHelpers.CaptureGlobalPrivacyFlags(_configService);
         lock (ConfigService.StateSyncRoot)
         {
             var cfg = _configService.Current;
-            translateActive = cfg.EnableCommsTranslator && cfg.EnableAiCopilot;
+            translateActive = cfg.EnableCommsTranslator && cfg.EnableAiCopilot && !hideLoc && !hideTargetsAndCmdr;
             targetLang = string.IsNullOrWhiteSpace(cfg.InterfaceLanguage) ? "en-GB" : cfg.InterfaceLanguage;
         }
 
@@ -473,14 +474,17 @@ public sealed class CommsHubService : IDisposable
         }
     }
 
-    private static string TruncateSafe(string text, int maxLen)
+    /// <summary>
+    /// Clears recent incoming chat messages when switching active commander profile.
+    /// </summary>
+    public void ResetForCommanderSwitch()
     {
-        if (string.IsNullOrEmpty(text) || text.Length <= maxLen)
-            return text;
-        int end = maxLen;
-        if (end > 0 && char.IsHighSurrogate(text[end - 1]))
-            end--;
-        return end > 0 ? text[..end] : "";
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        lock (_syncLock)
+            _messages.Clear();
+        PublishChanged();
     }
 
     private void PublishChanged()

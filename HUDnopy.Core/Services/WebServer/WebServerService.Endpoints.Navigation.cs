@@ -193,13 +193,17 @@ public partial class WebServerService
                     if (enableBgs && _eliteBgsWatchlist is not null)
                         tasks.Add(_eliteBgsWatchlist.RefreshAsync(ct));
 
-                    if (enableEdsm && _communitySync is not null && !string.IsNullOrWhiteSpace(s.CurrentSystem) && s.CurrentSystem != "---")
+                    var (hideLocRef, hideCarrierRef, hideCmdrRef, hideCreditsRef) = CommunitySyncHelpers.CaptureGlobalPrivacyFlags(_configService);
+                    bool pauseEdsmRef = hideLocRef || hideCarrierRef || hideCmdrRef;
+                    bool pauseInaraRef = hideLocRef || hideCarrierRef || hideCmdrRef || hideCreditsRef;
+
+                    if (enableEdsm && !pauseEdsmRef && _communitySync is not null && !string.IsNullOrWhiteSpace(s.CurrentSystem) && s.CurrentSystem != "---")
                     {
                         tasks.Add(_communitySync.FetchEdsmDiscoveryAndFactionsAsync(s.CurrentSystem, ct));
                         tasks.Add(_communitySync.FetchEdsmSystemIntelAsync(s.CurrentSystem, ct));
                     }
 
-                    if (enableInara && _communitySync is not null)
+                    if (enableInara && !pauseInaraRef && _communitySync is not null)
                     {
                         tasks.Add(_communitySync.FetchInaraCommanderProfileAsync(ct: ct));
                         if (s.CommunityGoals.Count == 0)
@@ -208,7 +212,7 @@ public partial class WebServerService
                             tasks.Add(_communitySync.SyncCommanderAsync(ct));
                     }
 
-                    if (enableDssa && _edastroCanonn is not null)
+                    if (enableDssa && !hideLocRef && _edastroCanonn is not null)
                         tasks.Add(_edastroCanonn.GetNearestDssaCarriersAsync(s.StarPos, ct: ct));
 
                     if (enableDiscord && _discord is not null)
@@ -350,7 +354,7 @@ public partial class WebServerService
                 }
                 _configService.Save();
                 _fileWatcher.SyncCurrentSystemNote();
-                if (_communitySync is not null && edsmEnabled)
+                if (_communitySync is not null && edsmEnabled && !CommunitySyncHelpers.IsGlobalEddnOrEdsmPaused(_configService))
                 {
                     string syncSys = sys;
                     string syncNote = trimmedNote;
@@ -836,17 +840,30 @@ public partial class WebServerService
                     return;
                 }
 
-                string lang = _configService.Current.InterfaceLanguage;
-                var (_, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
-                string? activeFid = !string.IsNullOrWhiteSpace(CommanderProfiles?.ActiveFid)
-                    ? CommanderProfiles.ActiveFid
-                    : _fileWatcher.State.CommanderFid;
-                await CodexTracker.ScanHistoricalCodexAsync(
-                    _configService.Current.JournalFolderPath,
-                    activeFid,
-                    context.RequestAborted).ConfigureAwait(false);
-                var snap = CodexTracker.GetSnapshot(hideLoc, lang);
-                await WriteJsonAsync(context, new { success = true, ok = true, codexTracker = snap }, camelCase: true);
+                if (Interlocked.CompareExchange(ref _codexScanBusy, 1, 0) != 0)
+                {
+                    context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    await WriteJsonAsync(context, new { success = false, ok = false, message = "Codex scan already in progress." }, camelCase: true);
+                    return;
+                }
+                try
+                {
+                    string lang = _configService.Current.InterfaceLanguage;
+                    var (_, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
+                    string? activeFid = !string.IsNullOrWhiteSpace(CommanderProfiles?.ActiveFid)
+                        ? CommanderProfiles.ActiveFid
+                        : _fileWatcher.State.CommanderFid;
+                    await CodexTracker.ScanHistoricalCodexAsync(
+                        _configService.Current.JournalFolderPath,
+                        activeFid,
+                        context.RequestAborted).ConfigureAwait(false);
+                    var snap = CodexTracker.GetSnapshot(hideLoc, lang);
+                    await WriteJsonAsync(context, new { success = true, ok = true, codexTracker = snap }, camelCase: true);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _codexScanBusy, 0);
+                }
             });
 
             app.MapPost("/api/exploration/lore-visited", async (HttpContext context) =>

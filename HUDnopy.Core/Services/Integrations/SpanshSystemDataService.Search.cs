@@ -9,6 +9,7 @@
 
 using System.Globalization;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using HUDnopy.Models;
@@ -23,6 +24,13 @@ public sealed partial class SpanshSystemDataService
 
     private static readonly string[] KnownBodySubtypeTerms =
         ["world", "body", "giant", "dwarf", "star", "black hole", "neutron"];
+
+    private static ByteArrayContent CreateJsonContent(object payload)
+    {
+        var content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(payload));
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        return content;
+    }
 
     private static double FiniteClamp(double value, double min, double max, double fallback) =>
         double.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
@@ -274,16 +282,22 @@ public sealed partial class SpanshSystemDataService
         };
         SetReferenceLocation(payload, referenceSystem, referenceCoords);
 
+        if (Interlocked.Read(ref _rateLimitCooldownUntilTicks) > _timeProvider.GetUtcNow().UtcTicks)
+            return (false, new List<SpanshServiceStationItem>(), "Spansh en espera por límite de peticiones.");
+
         try
         {
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             CancellationToken effectiveCt = linkedCts.Token;
 
-            string json = JsonSerializer.Serialize(payload);
-            using var content = new StringContent(json, Encoding.UTF8, "application/json");
+            using var content = CreateJsonContent(payload);
             using var resp = await _httpClient.PostHeadersReadAsync("https://spansh.co.uk/api/stations/search", content, effectiveCt).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
+            {
+                if (CommunitySyncHelpers.IsRetryableHttpStatus(resp.StatusCode))
+                    CommunitySyncHelpers.ApplyRetryAfterCooldown(resp, ref _rateLimitCooldownUntilTicks, TimeSpan.FromSeconds(15));
                 return (false, new List<SpanshServiceStationItem>(), $"Spansh HTTP {(int)resp.StatusCode}");
+            }
 
             using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 4 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
             var results = ParseStationSearchResults(doc.RootElement);
@@ -387,16 +401,22 @@ public sealed partial class SpanshSystemDataService
         };
         SetReferenceLocation(payload, referenceSystem, referenceCoords);
 
+        if (Interlocked.Read(ref _rateLimitCooldownUntilTicks) > _timeProvider.GetUtcNow().UtcTicks)
+            return (false, new List<SpanshMiningRingItem>(), "Spansh en espera por límite de peticiones.");
+
         try
         {
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             CancellationToken effectiveCt = linkedCts.Token;
 
-            string json = JsonSerializer.Serialize(payload);
-            using var content = new StringContent(json, Encoding.UTF8, "application/json");
+            using var content = CreateJsonContent(payload);
             using var resp = await _httpClient.PostHeadersReadAsync("https://spansh.co.uk/api/bodies/search", content, effectiveCt).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
+            {
+                if (CommunitySyncHelpers.IsRetryableHttpStatus(resp.StatusCode))
+                    CommunitySyncHelpers.ApplyRetryAfterCooldown(resp, ref _rateLimitCooldownUntilTicks, TimeSpan.FromSeconds(15));
                 return (false, new List<SpanshMiningRingItem>(), $"Spansh HTTP {(int)resp.StatusCode}");
+            }
 
             using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 4 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
             var list = new List<SpanshMiningRingItem>();
@@ -516,15 +536,22 @@ public sealed partial class SpanshSystemDataService
         };
         SetReferenceLocation(payload, referenceSystem, starPos);
 
+        if (Interlocked.Read(ref _rateLimitCooldownUntilTicks) > _timeProvider.GetUtcNow().UtcTicks)
+            return (false, new List<SpanshBodySearchItem>(), "Spansh en espera por límite de peticiones.");
+
         try
         {
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             CancellationToken effectiveCt = linkedCts.Token;
 
-            using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+            using var content = CreateJsonContent(payload);
             using var resp = await _httpClient.PostHeadersReadAsync("https://spansh.co.uk/api/bodies/search", content, effectiveCt).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
+            {
+                if (CommunitySyncHelpers.IsRetryableHttpStatus(resp.StatusCode))
+                    CommunitySyncHelpers.ApplyRetryAfterCooldown(resp, ref _rateLimitCooldownUntilTicks, TimeSpan.FromSeconds(15));
                 return (false, new List<SpanshBodySearchItem>(), $"Spansh HTTP {(int)resp.StatusCode}");
+            }
 
             using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 4 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
             var list = new List<SpanshBodySearchItem>();
@@ -622,15 +649,22 @@ public sealed partial class SpanshSystemDataService
         };
         SetReferenceLocation(payload, referenceSystem, starPos);
 
+        if (Interlocked.Read(ref _rateLimitCooldownUntilTicks) > _timeProvider.GetUtcNow().UtcTicks)
+            return (false, new List<SpanshCarrierSearchItem>(), "Spansh en espera por límite de peticiones.");
+
         try
         {
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             CancellationToken effectiveCt = linkedCts.Token;
 
-            using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+            using var content = CreateJsonContent(payload);
             using var resp = await _httpClient.PostHeadersReadAsync("https://spansh.co.uk/api/stations/search", content, effectiveCt).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
+            {
+                if (CommunitySyncHelpers.IsRetryableHttpStatus(resp.StatusCode))
+                    CommunitySyncHelpers.ApplyRetryAfterCooldown(resp, ref _rateLimitCooldownUntilTicks, TimeSpan.FromSeconds(15));
                 return (false, new List<SpanshCarrierSearchItem>(), $"Spansh HTTP {(int)resp.StatusCode}");
+            }
 
             using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 4 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
             var list = ParseCarrierSearchResults(doc.RootElement);

@@ -63,6 +63,13 @@ public partial class WebServerService
         }
         try
         {
+            string? destDir = Path.GetDirectoryName(destinationPath);
+            if ((!string.IsNullOrEmpty(destDir) && JournalEventHelpers.IsReparsePointPath(destDir)) ||
+                JournalEventHelpers.IsReparsePointPath(destinationPath))
+            {
+                message = "Refusing to write certificate to a reparse point.";
+                return false;
+            }
             byte[] derBytes = cert.Export(X509ContentType.Cert);
             File.WriteAllBytes(destinationPath, derBytes);
             message = destinationPath;
@@ -387,7 +394,7 @@ public partial class WebServerService
                 context.Response.Headers["Referrer-Policy"] = "no-referrer";
                 context.Response.Headers.XFrameOptions = "DENY";
                 context.Response.Headers.ContentSecurityPolicy =
-                    $"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' https:; connect-src 'self' wss://{context.Request.Host.Value}; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'";
+                    $"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' https: blob:; connect-src 'self' wss://{context.Request.Host.Value}; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'";
                 if (context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase))
                 {
                     string fetchSite = context.Request.Headers["Sec-Fetch-Site"].ToString();
@@ -399,8 +406,18 @@ public partial class WebServerService
                         return;
                     }
                 }
-                var cfg = _configService.Current;
-                bool isHardwareLoopbackReadOnly = cfg.EnableHardwareApi &&
+                bool enableHardwareApi, enableMcpServer, enableWingSync, enableObsOverlay;
+                string wingSyncMode;
+                lock (ConfigService.StateSyncRoot)
+                {
+                    var cfg = _configService.Current;
+                    enableHardwareApi = cfg.EnableHardwareApi;
+                    enableMcpServer = cfg.EnableMcpServer;
+                    enableWingSync = cfg.EnableWingSync;
+                    wingSyncMode = cfg.WingSyncMode;
+                    enableObsOverlay = cfg.EnableObsOverlay;
+                }
+                bool isHardwareLoopbackReadOnly = enableHardwareApi &&
                     IsLoopbackIp(remoteIp) &&
                     HttpMethods.IsGet(context.Request.Method) &&
                     (context.Request.Path == "/api/hardware/state" ||
@@ -408,11 +425,11 @@ public partial class WebServerService
                      context.Request.Path == "/ws/hardware");
                 bool isMcpPostPath = HttpMethods.IsPost(context.Request.Method) &&
                     context.Request.Path == "/mcp";
-                bool isMcpLoopbackPost = cfg.EnableMcpServer &&
+                bool isMcpLoopbackPost = enableMcpServer &&
                     IsLoopbackIp(remoteIp) &&
                     isMcpPostPath;
-                bool isWingHostWs = cfg.EnableWingSync &&
-                    string.Equals(cfg.WingSyncMode, "host", StringComparison.OrdinalIgnoreCase) &&
+                bool isWingHostWs = enableWingSync &&
+                    string.Equals(wingSyncMode, "host", StringComparison.OrdinalIgnoreCase) &&
                     context.WebSockets.IsWebSocketRequest &&
                     context.Request.Path == "/ws/wing" &&
                     string.IsNullOrEmpty(context.Request.Headers.Origin.ToString());
@@ -432,13 +449,13 @@ public partial class WebServerService
                         context.Response.StatusCode = StatusCodes.Status403Forbidden;
                         return;
                     }
-                    if (!cfg.EnableMcpServer && allowOriginlessMcpPost)
+                    if (!enableMcpServer && allowOriginlessMcpPost)
                     {
                         context.Response.StatusCode = StatusCodes.Status404NotFound;
                         return;
                     }
                 }
-                bool isObsLoopbackReadOnly = cfg.EnableObsOverlay &&
+                bool isObsLoopbackReadOnly = enableObsOverlay &&
                     IsLoopbackIp(remoteIp) &&
                     HttpMethods.IsGet(context.Request.Method) &&
                     (context.Request.Path == "/obs-overlay" ||
@@ -493,7 +510,9 @@ public partial class WebServerService
 
     private async Task WriteLoginPageAsync(HttpContext context, string? errorKey)
     {
-        string language = _configService.Current.InterfaceLanguage;
+        string language;
+        lock (ConfigService.StateSyncRoot)
+            language = _configService.Current.InterfaceLanguage;
         var text = SettingsTranslations.ForLanguage(language);
         string Encode(string value) => HtmlEncoder.Default.Encode(value);
         string error = errorKey is null ? "" : $"<p role=\"alert\">{Encode(text[errorKey])}</p>";

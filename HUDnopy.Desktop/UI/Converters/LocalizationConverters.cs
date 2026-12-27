@@ -62,7 +62,7 @@ internal sealed class MaterialValueConverter(string language, bool isCategory) :
 
 internal sealed class OperationsValueConverter(string language, OperationsValue kind) : IValueConverter
 {
-    private readonly CultureInfo _culture = CultureInfo.GetCultureInfo(LanguageCatalog.ResolveOrDefault(language));
+    private readonly CultureInfo _culture = LanguageCatalog.GetCulture(language);
 
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
     {

@@ -168,7 +168,7 @@ export async function plotWebSpanshRoute() {
   if (data && Array.isArray(data.waypoints) && data.waypoints.length > 0 &&
       document.getElementById('webSpanshAutoCopy')?.checked) {
     const firstSys = data.waypoints[0]?.systemName;
-    if (firstSys) copyWebQuickText(firstSys, null, true);
+    if (firstSys && !isRedactedValue(firstSys)) copyWebQuickText(firstSys, null, true);
   }
 }
 
@@ -417,7 +417,7 @@ export async function importWebPastedRoute() {
     return;
   }
   try {
-    const res = await postWebJson('/api/route-feeder/import', { text: raw, sourceName: 'Web Paste' });
+    const res = await postWebJson('/api/route-feeder/import', { text: raw, sourceName: 'Web Paste' }, { silent: true });
     if (res?.ok) {
       const panel = document.getElementById('webRoutePastePanel');
       if (panel) panel.hidden = true;
@@ -432,13 +432,13 @@ export async function importWebPastedRoute() {
 
 export async function routeFeederWebAction(action, extra = {}) {
   try {
-    const res = await postWebJson('/api/route-feeder/action', { action, ...extra });
+    const res = await postWebJson('/api/route-feeder/action', { action, ...extra }, { silent: true });
     if (res?.ok === false || res?.success === false) {
       if (res.message) showToast(`⚠ ${res.message}`);
       return;
     }
     const sys = res?.copiedSystem || res?.routeFeeder?.nextSystemName || '';
-    if (action === 'copy' && sys) {
+    if (action === 'copy' && sys && !isRedactedValue(sys)) {
       copyWebQuickText(sys);
     } else if (action === 'clear') {
       showToast('✓ Route cleared');
@@ -503,12 +503,15 @@ export async function onWebJournalHistoryChange() {
       state.webCurrentJournalEvents = data.events;
       const eventColumns = [ev => ev.Timestamp, ev => ev.EventType, ev => ev.Summary];
       renderTableRows('journalTableBody', data.events, eventColumns, state.explorationTranslations?.journalEmpty || '');
-      for (const row of document.getElementById('journalTableBody').rows) {
-        if (row.cells.length !== 3) continue;
-        row.cells[0].style.fontFamily = 'Consolas,monospace';
-        row.cells[0].style.color = 'var(--hud-muted)';
-        row.cells[1].style.color = 'var(--hud-accent)';
-        row.cells[1].style.fontWeight = '700';
+      const jBody = document.getElementById('journalTableBody');
+      if (jBody) {
+        for (const row of jBody.rows) {
+          if (row.cells.length !== 3) continue;
+          row.cells[0].style.fontFamily = 'Consolas,monospace';
+          row.cells[0].style.color = 'var(--hud-muted)';
+          row.cells[1].style.color = 'var(--hud-accent)';
+          row.cells[1].style.fontWeight = '700';
+        }
       }
     } else {
       state.webViewingHistoricalJournal = false;

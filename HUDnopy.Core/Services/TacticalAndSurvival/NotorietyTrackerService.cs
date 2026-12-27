@@ -123,7 +123,7 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
                         new NotorietyStateRecord(_notorietyLevel, _remainingDecaySeconds, DateTimeOffset.UtcNow),
                         JsonOptions);
                 }
-                else if (!isInitialAdoption && !exists)
+                else if (!isInitialAdoption)
                 {
                     _notorietyLevel = 0;
                     _remainingDecaySeconds = 0.0;
@@ -517,7 +517,7 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
     {
         try
         {
-            if (!File.Exists(path))
+            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
                 return null;
             var info = new FileInfo(path);
             if (info.Length <= 0 || info.Length > MaxFileBytes)

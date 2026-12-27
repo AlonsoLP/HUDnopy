@@ -6,7 +6,7 @@ dist/
 TestResults/
 test-results.xml
 release-notes.md
-installer/Output/
+velopack-out/
 .vs/
 *.user
 *.suo

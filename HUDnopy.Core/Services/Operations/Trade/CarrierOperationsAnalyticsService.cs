@@ -287,6 +287,13 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
             return (false, "Ardent Insight Market API is disabled (opt-in). Local docked market still checked.");
         }
 
+        var (hideLoc, hideCarrier, _, _) = CommunitySyncHelpers.CaptureGlobalPrivacyFlags(_configService);
+        if (hideLoc || hideCarrier)
+        {
+            EvaluateNow();
+            return (false, "Carrier arbitrage lookup paused by Streamer Privacy mode.");
+        }
+
         List<(string Key, string Commodity, string OrderType)> activeList;
         long gen;
         lock (_sync)

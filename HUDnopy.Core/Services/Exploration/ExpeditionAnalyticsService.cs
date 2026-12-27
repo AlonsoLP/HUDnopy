@@ -382,22 +382,7 @@ public static class ExpeditionAnalyticsService
                     }
                     readSucceeded = lineNum > 0 || len == 0;
                     if (readSucceeded)
-                    {
-                        if (FileStatsCache.Count >= MaxCachedFiles &&
-                            Interlocked.CompareExchange(ref _fileStatsTrimming, 1, 0) == 0)
-                        {
-                            try
-                            {
-                                foreach (string oldKey in FileStatsCache.Keys.Take(64))
-                                    FileStatsCache.TryRemove(oldKey, out _);
-                            }
-                            finally
-                            {
-                                Volatile.Write(ref _fileStatsTrimming, 0);
-                            }
-                        }
-                        FileStatsCache[fullPath] = new CachedFileStatsEntry(len, mtimeTicks, local);
-                    }
+                        SetBoundedCacheEntry(FileStatsCache, ref _fileStatsTrimming, fullPath, new CachedFileStatsEntry(len, mtimeTicks, local));
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -912,7 +897,7 @@ public static class ExpeditionAnalyticsService
                     sqlRow.LastWriteUtcTicks == mtimeTicks)
                 {
                     var hydrated = HydrateTrophyFileData(sqlRow);
-                    TrophyFileCache[fullPath] = new CachedTrophyEntry(len, mtimeTicks, hydrated);
+                    SetBoundedCacheEntry(TrophyFileCache, ref _trophyTrimming, fullPath, new CachedTrophyEntry(len, mtimeTicks, hydrated));
                     partials.Add(hydrated);
                     Interlocked.Increment(ref scannedFiles);
                     Interlocked.Increment(ref cacheHits);
@@ -1064,20 +1049,7 @@ public static class ExpeditionAnalyticsService
 
                     if (lineNum > 0 || len == 0)
                     {
-                        if (TrophyFileCache.Count >= MaxCachedFiles &&
-                            Interlocked.CompareExchange(ref _trophyTrimming, 1, 0) == 0)
-                        {
-                            try
-                            {
-                                foreach (string oldKey in TrophyFileCache.Keys.Take(64))
-                                    TrophyFileCache.TryRemove(oldKey, out _);
-                            }
-                            finally
-                            {
-                                Volatile.Write(ref _trophyTrimming, 0);
-                            }
-                        }
-                        TrophyFileCache[fullPath] = new CachedTrophyEntry(len, mtimeTicks, local);
+                        SetBoundedCacheEntry(TrophyFileCache, ref _trophyTrimming, fullPath, new CachedTrophyEntry(len, mtimeTicks, local));
                         partials.Add(local);
                         Interlocked.Increment(ref scannedFiles);
                         Interlocked.Increment(ref reindexedFiles);
@@ -1338,6 +1310,32 @@ public static class ExpeditionAnalyticsService
     private static double ReadDoubleProp(JsonElement el) =>
         el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double d) ? d : double.NaN;
 
+    private static void SetBoundedCacheEntry<TValue>(
+        System.Collections.Concurrent.ConcurrentDictionary<string, TValue> cache,
+        ref int trimmingFlag,
+        string key,
+        TValue value)
+    {
+        if (cache.Count >= MaxCachedFiles &&
+            Interlocked.CompareExchange(ref trimmingFlag, 1, 0) == 0)
+        {
+            try
+            {
+                int removed = 0;
+                foreach (var kv in cache)
+                {
+                    if (cache.TryRemove(kv.Key, out _) && ++removed >= 64)
+                        break;
+                }
+            }
+            finally
+            {
+                Volatile.Write(ref trimmingFlag, 0);
+            }
+        }
+        cache[key] = value;
+    }
+
     private static List<JournalSourceEntry> FilterFilesByCommanderFid(
         IReadOnlyList<JournalSourceEntry> orderedEntries,
         string journalFolder,
@@ -1360,27 +1358,18 @@ public static class ExpeditionAnalyticsService
             int partIdx = entry.FileName.LastIndexOf('.');
             int secondDot = partIdx > 0 ? entry.FileName.LastIndexOf('.', partIdx - 1) : -1;
             string sessionStem = secondDot > 0 ? entry.FileName[..secondDot] : entry.FileName;
-            bool resolved;
-            string fileFid;
-            if (sessionFidCache.TryGetValue(sessionStem, out string? cachedFid))
-            {
-                resolved = !string.IsNullOrEmpty(cachedFid);
-                fileFid = cachedFid ?? "";
-            }
-            else
-            {
-                resolved = EliteFileWatcherService.TryResolveJournalSessionFid(journalFolder, entry, orderedEntries, out fileFid);
-                if (resolved && !string.IsNullOrEmpty(fileFid))
-                    sessionFidCache[sessionStem] = fileFid;
-            }
+            string fileFid = JournalArchiverService.ResolveSessionCommanderFid(
+                sessionStem,
+                sessionFidCache,
+                () => EliteFileWatcherService.TryResolveJournalSessionFid(journalFolder, entry, orderedEntries, out string rf) ? rf : null);
 
-            if (resolved && !string.IsNullOrEmpty(fileFid) &&
+            if (!string.IsNullOrEmpty(fileFid) &&
                 !string.Equals(fileFid, target, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
             // Fail closed on orphan continuation parts (.02+) whose session FID cannot be resolved.
-            if ((!resolved || string.IsNullOrEmpty(fileFid)) &&
+            if (string.IsNullOrEmpty(fileFid) &&
                 !entry.FileName.EndsWith(".01.log", StringComparison.OrdinalIgnoreCase))
             {
                 continue;

@@ -1576,7 +1576,8 @@
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webRadioSquelch" type="checkbox" data-change-action="update-radio-options" /> <span data-flight-key="radioSquelch">Tuning Squelch</span></label>
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webRadioCombatDuck" type="checkbox" data-change-action="update-radio-options" /> <span data-flight-key="radioCombatDuck">Combat Duck</span></label>
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webRadioWitchspaceStatic" type="checkbox" data-change-action="update-radio-options" /> <span data-flight-key="radioWitchspaceStatic">Witchspace Static</span></label>
-            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webLocalRadioToggle" type="checkbox" data-change-action="toggle-local-radio-mirror" /> <span data-flight-key="audioWebLocalRadio">Escuchar radio en este navegador</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;min-height:38px;"><input id="webLocalRadioToggle" type="checkbox" data-change-action="toggle-local-radio-mirror" /> <span data-flight-key="audioWebLocalRadio">Escuchar radio en este navegador</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;min-height:38px;"><input id="webLocalTtsToggle" type="checkbox" data-change-action="toggle-local-tts-mirror" /> <span data-flight-key="audioWebLocalTts">Reproducir voz COVAS/alertas aquí</span></label>
           </div>
           <div id="webRadioStatus" style="color:var(--hud-muted);font-size:0.84rem;font-weight:600;">Standby</div>
           <div id="webRadioVisualizer" class="audio-viz-box" style="margin-top:10px;">
@@ -1584,6 +1585,7 @@
             <div id="webRadioVizBars" class="audio-viz-bars"></div>
           </div>
           <audio id="webLocalRadioAudio" preload="none" style="display:none;"></audio>
+          <audio id="webLocalTtsAudio" preload="none" style="display:none;"></audio>
           <div id="webSoundboardCard" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--hud-border);">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
               <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="soundboardTitle">🔔 Soundboard Acústico de Telemetría</h4>

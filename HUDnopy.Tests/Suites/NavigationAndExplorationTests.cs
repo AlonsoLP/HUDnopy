@@ -1295,6 +1295,153 @@ internal static partial class Program
         var buckySnapP3 = buckyP3.GetSnapshot(nowOverride: bT0.AddSeconds(50));
         Assert(!buckySnapP3.IsRunActive && buckySnapP3.ElapsedRunSeconds >= 45.0,
             $"BuckyballTimerService must keep monotonic elapsed seconds on out-of-order Died (elapsed={buckySnapP3.ElapsedRunSeconds}).");
+
+        // 11. Block 5 (v1.2.0) audit regressions
+        // 11a. ExplorationAnomalyEngine & AstrophotographyService ignore stellar asteroid belts and respect inclination
+        var starWithBelt = new ExplorationBodyItem
+        {
+            BodyId = 1,
+            BodyName = "BeltStar A",
+            StarType = "G",
+            Rings = [new ExplorationRingItem { Name = "BeltStar A Belt", RingClass = "eRingClass_MetalRich", InnerRadiusMeters = 1e9, OuterRadiusMeters = 2e9 }]
+        };
+        var nearBeltPlanet = new ExplorationBodyItem
+        {
+            BodyId = 2,
+            DirectParentBodyId = 1,
+            BodyName = "BeltStar A 1",
+            Landable = true,
+            SemiMajorAxisMeters = 1.5e9,
+            Eccentricity = 0.0,
+            OrbitalInclination = 12.0,
+            OrbitalPeriodSeconds = 86400,
+            MeanAnomalyDegrees = 10.0
+        };
+        var beltStarHits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(starWithBelt, [starWithBelt, nearBeltPlanet]);
+        var beltPlanetHits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(nearBeltPlanet, [starWithBelt, nearBeltPlanet]);
+        Assert(!beltStarHits.Any(static h => h.Code == "giant-ring") &&
+               !beltPlanetHits.Any(static h => h.Code is "shepherd-moon" or "ring-grazing"),
+            "Stellar asteroid belts must not trigger giant-ring, shepherd-moon, or ring-grazing anomalies.");
+        var beltAstro = AstrophotographyService.Evaluate(new ShipState { ExplorationBodies = [starWithBelt, nearBeltPlanet] }, DateTimeOffset.UtcNow);
+        Assert(!beltAstro.Opportunities.Any(static o => o.Kind == "RingedVista"),
+            "Stellar asteroid belts must not trigger RingedVista astrophotography opportunities.");
+
+        var trueRinged = new ExplorationBodyItem
+        {
+            BodyId = 10,
+            BodyName = "Jupiter",
+            PlanetClass = "Gas giant",
+            Rings = [new ExplorationRingItem { Name = "Jupiter A Ring", RingClass = "eRingClass_Rocky", InnerRadiusMeters = 100_000_000, OuterRadiusMeters = 300_000_000 }]
+        };
+        var inclinedMoon = new ExplorationBodyItem
+        {
+            BodyId = 11,
+            DirectParentBodyId = 10,
+            BodyName = "InclinedMoon",
+            SemiMajorAxisMeters = 200_000_000,
+            Eccentricity = 0.0,
+            OrbitalInclination = 60.0
+        };
+        var retroGrazing = new ExplorationBodyItem
+        {
+            BodyId = 12,
+            DirectParentBodyId = 10,
+            BodyName = "RetroMoon",
+            SemiMajorAxisMeters = 350_000_000,
+            Eccentricity = 0.0,
+            OrbitalInclination = 178.0
+        };
+        var incHits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(inclinedMoon, [trueRinged, inclinedMoon]);
+        var retroHits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(retroGrazing, [trueRinged, retroGrazing]);
+        Assert(!incHits.Any(static h => h.Code == "shepherd-moon"),
+            "High-inclination moon (60 deg) must not trigger shepherd-moon.");
+        Assert(retroHits.Any(static h => h.Code == "ring-grazing"),
+            $"Retrograde coplanar moon (178 deg) must trigger ring-grazing. Got: [{string.Join(", ", retroHits.Select(static h => h.Code))}] inc={retroGrazing.OrbitalInclination} sma={retroGrazing.SemiMajorAxisMeters} ecc={retroGrazing.Eccentricity}");
+
+        // 11b. AstrophotographyService Newton-Raphson Kepler solver, CloseApproach inclination gate, and hideLocation parent redaction
+        var eccMoon = new ExplorationBodyItem
+        {
+            BodyId = 20,
+            DirectParentBodyId = 10,
+            BodyName = "EccMoon",
+            Eccentricity = 0.90,
+            MeanAnomalyDegrees = 30.0,
+            OrbitalPeriodSeconds = 3600,
+            SemiMajorAxisMeters = 400_000_000,
+            OrbitalInclination = 0.0
+        };
+        Assert(AstrophotographyService.TryComputeOrbitalLongitudeDeg(eccMoon, DateTimeOffset.UtcNow, out double eccLon) && double.IsFinite(eccLon),
+            "Newton-Raphson Kepler solver must produce finite longitude at e=0.90.");
+        var perpA = new ExplorationBodyItem
+        {
+            BodyId = 21, DirectParentBodyId = 10, BodyName = "PerpA",
+            SemiMajorAxisMeters = 400_000_000, OrbitalPeriodSeconds = 7200, MeanAnomalyDegrees = 10.0, OrbitalInclination = 0.0
+        };
+        var perpB = new ExplorationBodyItem
+        {
+            BodyId = 22, DirectParentBodyId = 10, BodyName = "PerpB",
+            SemiMajorAxisMeters = 420_000_000, OrbitalPeriodSeconds = 7200, MeanAnomalyDegrees = 12.0, OrbitalInclination = 85.0
+        };
+        var perpAstro = AstrophotographyService.Evaluate(new ShipState { ExplorationBodies = [trueRinged, perpA, perpB] }, DateTimeOffset.UtcNow);
+        Assert(!perpAstro.Opportunities.Any(static o => o.Kind == "CloseApproach"),
+            "Perpendicular sibling moons (85 deg inc diff) must not trigger CloseApproach.");
+        var alignA = new ExplorationBodyItem
+        {
+            BodyId = 23, DirectParentBodyId = 10, BodyName = "Europa",
+            SemiMajorAxisMeters = 400_000_000, OrbitalPeriodSeconds = 7200, MeanAnomalyDegrees = 10.0, OrbitalInclination = 0.5
+        };
+        var alignB = new ExplorationBodyItem
+        {
+            BodyId = 24, DirectParentBodyId = 10, BodyName = "Ganymede",
+            SemiMajorAxisMeters = 500_000_000, OrbitalPeriodSeconds = 7200, MeanAnomalyDegrees = 12.0, OrbitalInclination = 1.0
+        };
+        var maskedAstro = AstrophotographyService.Evaluate(
+            new ShipState { ExplorationBodies = [trueRinged, alignA, alignB] },
+            DateTimeOffset.UtcNow,
+            language: "en-GB",
+            hideLocation: true);
+        Assert(maskedAstro.Opportunities.Count > 0 &&
+               maskedAstro.Opportunities.All(static o => !o.Summary.Contains("Jupiter", StringComparison.OrdinalIgnoreCase) &&
+                                                         !o.Summary.Contains("Europa", StringComparison.OrdinalIgnoreCase) &&
+                                                         !o.Summary.Contains("Ganymede", StringComparison.OrdinalIgnoreCase)),
+            $"AstrophotographyService hideLocation must mask parentLabel and body names, got '{maskedAstro.Opportunities.FirstOrDefault()?.Summary}'.");
+
+        // 11c. ExobiologyPredictor.UpdateBodyInsights(null!) must not throw
+        ExobiologyPredictor.UpdateBodyInsights(null!);
+
+        // 11d. CodexTrackerService & LoreRadarService must not overwrite existing corrupt JSON on initial adoption
+        string b5CorruptCodexDir = Path.Combine(b5RegScope.Path, "corrupt_codex_cmdr");
+        Directory.CreateDirectory(b5CorruptCodexDir);
+        string corruptCodexFile = Path.Combine(b5CorruptCodexDir, "codex-progress.json");
+        File.WriteAllText(corruptCodexFile, "{BROKEN_CODEX!!!");
+        using (var codexSvc = new CodexTrackerService(Path.Combine(b5RegScope.Path, "codex_init"), regStack.Watcher, regStack.Hub))
+        {
+            codexSvc.SwitchCommanderDirectory(b5CorruptCodexDir, isInitialAdoption: true);
+            Assert(File.ReadAllText(corruptCodexFile) == "{BROKEN_CODEX!!!",
+                "CodexTrackerService must not overwrite an existing corrupt JSON file on initial adoption.");
+        }
+        string b5CorruptLoreDir = Path.Combine(b5RegScope.Path, "corrupt_lore_cmdr");
+        Directory.CreateDirectory(b5CorruptLoreDir);
+        string corruptLoreFile = Path.Combine(b5CorruptLoreDir, "lore-visited.json");
+        File.WriteAllText(corruptLoreFile, "{BROKEN_LORE!!!");
+        using (var loreSvc = new LoreRadarService(Path.Combine(b5RegScope.Path, "lore_init"), regStack.Watcher, regStack.Hub))
+        {
+            loreSvc.SwitchCommanderDirectory(b5CorruptLoreDir, isInitialAdoption: true);
+            Assert(File.ReadAllText(corruptLoreFile) == "{BROKEN_LORE!!!",
+                "LoreRadarService must not overwrite an existing corrupt JSON file on initial adoption.");
+        }
+
+        // 11e. BoxelSurveyService.CollectVisitedSystemsInBoxel marks hyphenless current system visited and ignores sub-boxel siblings
+        var b5Visited = BoxelSurveyService.CollectVisitedSystemsInBoxel(
+            journalFolder: null,
+            boxelPrefix: "Dryau Ausms KG-Y e",
+            state: new ShipState
+            {
+                CurrentSystem = "Dryau Ausms KG-Y e3390",
+                RecentVisitedSystems = [new VisitedSystemPoint("Dryau Ausms KG-Y e1-0", "G", 0, 0, 0)]
+            });
+        Assert(b5Visited.Contains("Dryau Ausms KG-Y e3390") && !b5Visited.Contains("Dryau Ausms KG-Y e1-0"),
+            "BoxelSurveyService.CollectVisitedSystemsInBoxel must match exact hyphenless numeric suffix only.");
     }
 
     private sealed class B5CapturingDiscoveryCardRenderer : IDiscoveryCardRenderer

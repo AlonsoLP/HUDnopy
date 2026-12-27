@@ -93,6 +93,10 @@ export const state = {
   webLocalAudioCtx: null,
   webLocalSfxEnabled: false,
   webLocalRadioMirror: false,
+  webLocalTtsMirror: false,
+  webLocalTtsQueue: [],
+  webLocalTtsPlaying: false,
+  webOfflineRecState: null,
   webLocalRadioCurrentUrl: '',
   webLocalRadioAutoplayBlockedUrl: '',
   webRadioToggleBusy: false,
@@ -119,7 +123,9 @@ export const state = {
   webWakeLockSentinel: null,
   webWakeLockInFlight: null,
   webWakeLockDesired: false,
-  webWakeLockAutoFromFullscreen: false
+  webWakeLockAutoFromFullscreen: false,
+  lastNearbyRareTriggerSig: '',
+  nearbyRareRetryAfterMs: 0
 };
 
 export const hooks = {

@@ -23,7 +23,8 @@ internal sealed class SentenceStreamSpeaker(
     bool speakEnabled,
     Action<string>? onTextChunk = null,
     Action? onFirstToken = null,
-    Func<string, string>? speechSanitizer = null)
+    Func<string, string>? speechSanitizer = null,
+    bool hasPriorUiChunk = false)
 {
     private static readonly string[] InternalTagPrefixes =
     [
@@ -35,10 +36,12 @@ internal sealed class SentenceStreamSpeaker(
     private bool _inThinkBlock;
     private string _activeThinkCloseTag = "</think>";
     private bool _sawFirstToken;
-    private int _uiChunkCount;
+    private int _uiChunkCount = hasPriorUiChunk ? 1 : 0;
     private int _spokenSentenceCount;
+    private bool _bufferMayHaveTag;
 
     public bool SpokeAnySentence => _spokenSentenceCount > 0;
+    public bool HasEmittedUiChunk => _uiChunkCount > 0;
 
     public void Reset()
     {
@@ -49,6 +52,7 @@ internal sealed class SentenceStreamSpeaker(
         _sawFirstToken = false;
         _uiChunkCount = 0;
         _spokenSentenceCount = 0;
+        _bufferMayHaveTag = false;
     }
 
     public void Append(string chunk)
@@ -86,11 +90,19 @@ internal sealed class SentenceStreamSpeaker(
             _buffer.Remove(0, endIdx + _activeThinkCloseTag.Length);
             _inThinkBlock = false;
             if (_buffer.Length == 0)
+            {
+                _bufferMayHaveTag = false;
                 return;
+            }
+            _bufferMayHaveTag = true;
         }
         else
         {
             _buffer.Append(chunk);
+            if (!_bufferMayHaveTag && (chunk.Contains('[') || chunk.Contains('<')))
+                _bufferMayHaveTag = true;
+            if (!_bufferMayHaveTag && _buffer.Length < 18)
+                return;
         }
 
         string current = _buffer.ToString();
@@ -180,8 +192,10 @@ internal sealed class SentenceStreamSpeaker(
         }
 
         // Wait only if a leading '[' or '<' could still become an internal control/query/think tag.
-        if (FindUnclosedThinkStart(trimmedStart) == 0)
+        int thinkHoldAtStart = FindUnclosedThinkStart(trimmedStart);
+        if (thinkHoldAtStart == 0)
             return;
+        int potentialOpen = FindPotentialInternalTagStart(current);
         if (trimmedStart.StartsWith('[') &&
             trimmedStart.Length < 14 &&
             FindPotentialInternalTagStart(trimmedStart) == 0)
@@ -190,7 +204,7 @@ internal sealed class SentenceStreamSpeaker(
         }
 
         // Strip completed internal tags strictly BEFORE any unclosed tag prefix so ']' inside '[[' or split ']]' never leaks.
-        int potentialOpen = FindPotentialInternalTagStart(current);
+        bool rescanned = false;
         if (potentialOpen != 0)
         {
             string stripTarget = potentialOpen > 0 ? current[..potentialOpen] : current;
@@ -217,6 +231,7 @@ internal sealed class SentenceStreamSpeaker(
                     _buffer.Remove(0, stripTarget.Length);
                     _buffer.Insert(0, cleaned);
                     current = _buffer.ToString();
+                    rescanned = true;
                 }
             }
         }
@@ -228,16 +243,19 @@ internal sealed class SentenceStreamSpeaker(
             if (!string.IsNullOrWhiteSpace(beforeQuery))
                 EmitSentence(beforeQuery);
             _buffer.Clear();
+            _bufferMayHaveTag = false;
             _suppressed = true;
             return;
         }
 
         // Emit completed sentences as soon as a sentence terminator arrives, holding back potential unclosed internal '[' or '<think' tags.
         string buf = current;
+        int cachedBracketHold = rescanned ? (buf.Contains('[') ? FindPotentialInternalTagStart(buf) : -1) : potentialOpen;
+        int cachedThinkHold = buf.Contains('<') ? FindUnclosedThinkStart(buf) : -1;
         while (true)
         {
-            int holdIdx = FindHoldbackIndex(buf);
-            string searchable = holdIdx >= 0 ? buf[..holdIdx] : buf;
+            int holdIdx = CombineHoldback(cachedBracketHold, cachedThinkHold);
+            ReadOnlySpan<char> searchable = holdIdx >= 0 ? buf.AsSpan(0, holdIdx) : buf.AsSpan();
             int splitIdx = FindSentenceSplitIndex(searchable);
             if (splitIdx < 0)
                 break;
@@ -247,6 +265,9 @@ internal sealed class SentenceStreamSpeaker(
             if (!string.IsNullOrWhiteSpace(sentence))
                 EmitSentence(sentence);
             buf = _buffer.ToString();
+            _bufferMayHaveTag = buf.Contains('[') || buf.Contains('<');
+            cachedBracketHold = _bufferMayHaveTag ? FindPotentialInternalTagStart(buf) : -1;
+            cachedThinkHold = _bufferMayHaveTag ? FindUnclosedThinkStart(buf) : -1;
         }
     }
 
@@ -311,11 +332,8 @@ internal sealed class SentenceStreamSpeaker(
         return -1;
     }
 
-    private static int FindHoldbackIndex(string text)
+    private static int CombineHoldback(int bracketIdx, int thinkHold)
     {
-        int bracketIdx = FindPotentialInternalTagStart(text);
-        int thinkHold = FindUnclosedThinkStart(text);
-
         if (bracketIdx < 0) return thinkHold;
         if (thinkHold < 0) return bracketIdx;
         return Math.Min(bracketIdx, thinkHold);
@@ -414,7 +432,7 @@ internal sealed class SentenceStreamSpeaker(
         }
     }
 
-    private static bool IsAbbreviationBeforePeriod(string text, int periodIdx)
+    private static bool IsAbbreviationBeforePeriod(ReadOnlySpan<char> text, int periodIdx)
     {
         if (periodIdx <= 0)
             return false;
@@ -427,7 +445,7 @@ internal sealed class SentenceStreamSpeaker(
         int start = periodIdx;
         while (start > 0 && char.IsLetter(text[start - 1]))
             start--;
-        ReadOnlySpan<char> word = text.AsSpan(start, periodIdx - start);
+        ReadOnlySpan<char> word = text.Slice(start, periodIdx - start);
         return word.Equals("St", StringComparison.OrdinalIgnoreCase) ||
                word.Equals("Dr", StringComparison.OrdinalIgnoreCase) ||
                word.Equals("Mr", StringComparison.OrdinalIgnoreCase) ||
@@ -437,7 +455,7 @@ internal sealed class SentenceStreamSpeaker(
                word.Equals("Cmdr", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static int FindSentenceSplitIndex(string text)
+    private static int FindSentenceSplitIndex(ReadOnlySpan<char> text)
     {
         if (text.Length < 18)
             return -1;

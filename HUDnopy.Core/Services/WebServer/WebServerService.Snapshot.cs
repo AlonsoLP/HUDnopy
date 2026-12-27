@@ -729,7 +729,7 @@ public partial class WebServerService
         return serialized;
     }
 
-    private PreSerializedJson GetCachedPassengerAdvisor(ShipState state)
+    private PreSerializedJson GetCachedPassengerAdvisor(ShipState state, bool hideLocation)
     {
         long minuteEpoch = state.PassengerManifest.Count == 0 ? 0 : DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60;
         var cached = Volatile.Read(ref _cachedPassengerAdvisor);
@@ -738,15 +738,16 @@ public partial class WebServerService
             ReferenceEquals(cached.Manifest, state.PassengerManifest) &&
             ReferenceEquals(cached.StarPos, state.StarPos) &&
             ReferenceEquals(cached.NavRoute, state.NavRoute) &&
-            cached.MinuteEpoch == minuteEpoch)
+            cached.MinuteEpoch == minuteEpoch &&
+            cached.HideLocation == hideLocation)
         {
             return cached.Serialized;
         }
 
-        var snapshot = PassengerAdvisorService.Evaluate(state);
+        var snapshot = PassengerAdvisorService.Evaluate(state, hideSensitiveLocation: hideLocation);
         var serialized = PreSerializedJson.From(snapshot, WebSnapshotJsonContext.Default.PassengerMissionAdvisorSnapshot);
         Volatile.Write(ref _cachedPassengerAdvisor, new PassengerAdvisorCache(
-            state.ShipModules, state.PassengerManifest, state.StarPos, state.NavRoute, minuteEpoch, serialized));
+            state.ShipModules, state.PassengerManifest, state.StarPos, state.NavRoute, minuteEpoch, hideLocation, serialized));
         return serialized;
     }
 
@@ -908,6 +909,10 @@ public partial class WebServerService
             AiWakeWord = string.IsNullOrWhiteSpace(cfg.AiWakeWord) ? "COVAS" : cfg.AiWakeWord.Trim(),
             AiWakeWordFollowUpEnabled = cfg.AiWakeWordFollowUpEnabled,
             AiWakeWordFollowUpSeconds = Math.Clamp(cfg.AiWakeWordFollowUpSeconds, 5, 60),
+            AiSttEngine = string.IsNullOrWhiteSpace(cfg.AiSttEngine) ? "auto" : cfg.AiSttEngine,
+            WhisperOfflineReady = _aiCopilot.OfflineWhisperStt is { } wstt &&
+                                  wstt.IsEngineInstalled() &&
+                                  wstt.IsModelInstalled(cfg.WhisperModelId),
             PendingAiProposals = _aiCopilot.GetPendingConfigProposals(),
             PresetName = _bindingsService.UsingDefaultBindings ? lang.DefaultProfileLabel : _bindingsService.ActivePresetName,
             Alerts = MaskAlertsForWeb(_alertService.Alerts, rawState, privacySettings, privacyActiveWeb),
@@ -991,8 +996,8 @@ public partial class WebServerService
             },
             BulkSalesTax = bulkSalesTax,
             StoredModulesAnalysis = GetCachedStoredModulesAnalysis(state, privacyHideLocationWeb || privacyHideCarrierWeb),
-            ShipIntegrity = _shipIntegrity?.Current ?? ShipIntegritySnapshot.Empty,
-            PassengerAdvisor = GetCachedPassengerAdvisor(state),
+            ShipIntegrity = MaskShipIntegrity(_shipIntegrity?.Current ?? ShipIntegritySnapshot.Empty, rawState, privacySettings, privacyHideTargetsWeb),
+            PassengerAdvisor = GetCachedPassengerAdvisor(state, privacyHideLocationWeb),
             AsteroidRespawns = BuildWebAsteroidRespawnsSnapshot(rawState, privacy, privacyHideLocationWeb, language),
             Astrophotography = BuildWebAstrophotographySnapshot(rawState, privacy, privacyHideLocationWeb, language),
             CommsHub = _commsHub?.GetSnapshot(privacyHideTargetsWeb, rawState, maskBody: privacyHideLocationWeb || privacyHideCarrierWeb) ?? CommsHubSnapshot.Empty,
@@ -1251,7 +1256,7 @@ public partial class WebServerService
                 BodyName = n.Body.BodyName,
                 BodyType = n.Body.BodyType,
                 DistanceLs = n.Body.DistanceFromArrivalLs,
-                GravityG = n.Body.SurfaceGravity.HasValue ? Math.Round(n.Body.SurfaceGravity.Value / 9.80665, 2) : (double?)null,
+                GravityG = n.Body.SurfaceGravity.HasValue ? Math.Round(n.Body.SurfaceGravity.Value / JournalEventHelpers.StandardGravityMs2, 2) : (double?)null,
                 BioSignals = n.Body.BiologicalSignalCount,
                 GeoSignals = n.Body.GeologicalSignalCount,
                 EstimatedValue = n.Body.EstimatedCredits ?? 0,
@@ -1909,69 +1914,14 @@ public partial class WebServerService
         return masked;
     }
 
-    private static FlightChecklistSnapshot MaskFlightChecklist(FlightChecklistSnapshot snap, bool hideCredits)
-    {
-        if (!hideCredits || snap.Items.Count == 0)
-            return snap;
-
-        bool changed = false;
-        var items = new List<FlightChecklistItemSnapshot>(snap.Items.Count);
-        foreach (var item in snap.Items)
-        {
-            if (string.Equals(item.Id, "rebuy_ok", StringComparison.OrdinalIgnoreCase) &&
-                !string.IsNullOrWhiteSpace(item.StatusDetail) &&
-                !string.Equals(item.StatusDetail, "Rebuy pending Loadout", StringComparison.OrdinalIgnoreCase))
-            {
-                items.Add(item with { StatusDetail = StreamerPrivacyService.RedactedTag });
-                changed = true;
-            }
-            else
-            {
-                items.Add(item);
-            }
-        }
-        return changed ? snap with { Items = items } : snap;
-    }
+    private static FlightChecklistSnapshot MaskFlightChecklist(FlightChecklistSnapshot snap, bool hideCredits) =>
+        StreamerPrivacyService.MaskFlightChecklist(snap, hideCredits);
 
     private static AstrophotographySnapshot BuildWebAstrophotographySnapshot(
         ShipState rawState,
         StreamerPrivacyService? privacy,
         bool hideLocation,
-        string language)
-    {
-        var snap = AstrophotographyService.Evaluate(rawState, language: language);
-        if (!hideLocation || privacy is null || snap.OpportunityCount == 0)
-            return snap;
-
-        string maskedTopSummary = snap.Summary;
-        var maskedOps = snap.Opportunities
-            .Select(o =>
-            {
-                string maskedSummary = o.Summary;
-                if (!string.IsNullOrWhiteSpace(o.PrimaryBody))
-                {
-                    maskedSummary = maskedSummary.Replace(o.PrimaryBody, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
-                    maskedTopSummary = maskedTopSummary.Replace(o.PrimaryBody, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
-                }
-                if (!string.IsNullOrWhiteSpace(o.SecondaryBody))
-                {
-                    maskedSummary = maskedSummary.Replace(o.SecondaryBody, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
-                    maskedTopSummary = maskedTopSummary.Replace(o.SecondaryBody, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
-                }
-                return o with
-                {
-                    PrimaryBody = StreamerPrivacyService.RedactedTag,
-                    SecondaryBody = StreamerPrivacyService.RedactedTag,
-                    Summary = privacy.RedactFreeText(maskedSummary, rawState, "web")
-                };
-            })
-            .ToList();
-
-        return snap with
-        {
-            Summary = privacy.RedactFreeText(maskedTopSummary, rawState, "web"),
-            Opportunities = maskedOps
-        };
-    }
+        string language) =>
+        AstrophotographyService.Evaluate(rawState, language: language, hideLocation: hideLocation && privacy is not null);
 
 }

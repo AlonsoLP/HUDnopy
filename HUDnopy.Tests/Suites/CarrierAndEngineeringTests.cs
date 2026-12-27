@@ -182,14 +182,14 @@ internal static partial class Program
 
             // 3. BoxelSurveyService: procedural decoding + local visited check + opt-in Spansh
             Assert(BoxelSurveyService.TryParseProceduralSystem("Dryau Ausms KG-Y e3390", out var boxel) &&
-                   boxel is { MassCode: 'e', CubeSizeLy: 160, BoxelId: 3390 } &&
+                   boxel is { MassCode: 'e', CubeSizeLy: 160, BoxelId: 0, CurrentIndex: 3390, BoxelPrefix: "Dryau Ausms KG-Y e" } &&
                    !BoxelSurveyService.TryParseProceduralSystem("Sol", out _),
-                "BoxelSurveyService must decode procedural mass code 'e' (160 AL) and reject Sol.");
+                "BoxelSurveyService must decode hyphenless procedural mass code 'e' (160 AL, BoxelId=0, CurrentIndex=3390) and reject Sol.");
 
             var visitedInBoxel = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Dryau Ausms KG-Y e3390" };
             var (candidates, nextBoxel) = BoxelSurveyService.BuildCandidates(boxel!, visitedInBoxel, count: 6);
-            Assert(candidates.Count == 6 && nextBoxel == "Dryau Ausms KG-Y e3390-1",
-                $"Expected 6 boxel candidates and next candidate Dryau Ausms KG-Y e3390-1, got '{nextBoxel}'.");
+            Assert(candidates.Count == 6 && nextBoxel == "Dryau Ausms KG-Y e3391",
+                $"Expected 6 boxel candidates and next candidate Dryau Ausms KG-Y e3391, got '{nextBoxel}'.");
 
             // Check specific Boxel e3390 format produces e3390-0/1 vs e1..eN clean check
             Assert(BoxelSurveyService.TryParseProceduralSystem("Blaa Hypue AB-C d1-4", out var subBoxel) &&

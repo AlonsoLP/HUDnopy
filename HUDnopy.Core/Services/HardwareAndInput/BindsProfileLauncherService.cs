@@ -50,7 +50,7 @@ public sealed class BindsProfileLauncherService : IDisposable
     private readonly string _vaultRoot;
     private readonly string _backupsRoot;
     private readonly string _profilesRoot;
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
 
     private FileSystemWatcher? _watcher;
     private Timer? _debounceTimer;
@@ -1058,7 +1058,8 @@ public sealed class BindsProfileLauncherService : IDisposable
 
         string rootFull = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
         string combined = Path.GetFullPath(Path.Combine(root, id));
-        if (!combined.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
+        var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!combined.StartsWith(rootFull, pathComparison))
             throw new InvalidOperationException("Vault entry path escapes root directory.");
 
         return combined;

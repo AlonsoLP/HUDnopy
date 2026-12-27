@@ -134,16 +134,44 @@ public class ConfigService
         }
     }
 
-    private static string ResolveConfigPath()
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="directory"/> is a Velopack-managed
+    /// ephemeral application version folder (<c>...\{packId}\current\</c> alongside <c>..\Update.exe</c>).
+    /// User configuration and pairing certificates must never be written inside it.
+    /// </summary>
+    internal static bool IsManagedInstallDirectory(string? directory)
     {
-        string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-        if (IsDirectoryWritable(baseDir))
+        if (string.IsNullOrWhiteSpace(directory))
+            return false;
+
+        try
+        {
+            string full = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string leaf = Path.GetFileName(full);
+            if (!string.Equals(leaf, "current", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            string? parent = Path.GetDirectoryName(full);
+            return !string.IsNullOrEmpty(parent) && File.Exists(Path.Combine(parent, "Update.exe"));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static string ResolveConfigPathForDirectory(string baseDir)
+    {
+        if (!IsManagedInstallDirectory(baseDir) && IsDirectoryWritable(baseDir))
             return Path.Combine(baseDir, "config.json");
 
         string localDir = HttpClientHeaderDefaults.GetLocalDataPath();
         Directory.CreateDirectory(localDir);
         return Path.Combine(localDir, "config.json");
     }
+
+    private static string ResolveConfigPath() =>
+        ResolveConfigPathForDirectory(AppDomain.CurrentDomain.BaseDirectory);
 
     public IHudThemeApplier? ThemeApplier { get; set; }
 
@@ -753,7 +781,8 @@ public class ConfigService
         RaiseConfigChanged();
     }
 
-    private readonly object _writeLock = new();
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private readonly Lock _writeLock = new();
 
     /// <summary>
     /// Serializes the configuration (encrypting API keys/webhooks at rest via Windows DPAPI)
@@ -784,7 +813,7 @@ public class ConfigService
             try
             {
                 using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 8192, FileOptions.WriteThrough))
-                using (var sw = new StreamWriter(fs, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
+                using (var sw = new StreamWriter(fs, Utf8NoBom))
                 {
                     sw.Write(jsonToWrite);
                     sw.Flush();

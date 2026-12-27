@@ -41,7 +41,6 @@ internal static class ExplorationValueEstimator
         bool isPlanet = string.IsNullOrWhiteSpace(body.StarType) && !string.IsNullOrWhiteSpace(body.PlanetClass);
         bool isFirstDiscovery = body.WasDiscovered == false;
         double estimate = baseValue;
-        string basis = "Valor base estimado";
 
         if (body.HasCompletedMapping && isPlanet)
         {
@@ -51,38 +50,14 @@ internal static class ExplorationValueEstimator
                 estimate = isFirstDiscovery
                     ? baseValue * 3.699622554
                     : baseValue * 8.0956;
-
-                basis = isFirstDiscovery
-                    ? "Primer descubrimiento + primer mapeo"
-                    : "Primer mapeo";
             }
             else if (body.WasMapped == true)
             {
                 estimate = baseValue * 3.3333333333;
-                basis = isFirstDiscovery
-                    ? "Primer descubrimiento + mapeo DSS (ya mapeado)"
-                    : "Mapeo DSS (ya mapeado)";
             }
 
             if (body.WasMapped.HasValue && body.MappingWasEfficient == true)
-            {
                 estimate *= 1.25;
-                basis += " eficiente";
-            }
-            else if (body.WasMapped == null)
-            {
-                basis = isFirstDiscovery
-                    ? "Primer descubrimiento (x2,6); mapeo sin clasificar"
-                    : basis + "; mapeo sin clasificar";
-            }
-        }
-        else if (isFirstDiscovery)
-        {
-            basis = isPlanet ? "Primer descubrimiento (x2,6)" : "Primer descubrimiento (x1,5)";
-        }
-        else if (body.WasDiscovered == null)
-        {
-            basis = "Base estimada; descubrimiento previo desconocido";
         }
 
         if (isPlanet)
@@ -95,7 +70,6 @@ internal static class ExplorationValueEstimator
             return;
 
         body.EstimatedCredits = (long)Math.Round(estimate, MidpointRounding.AwayFromZero);
-        body.RewardEstimateBasis = basis + "; sin bonificación Odyssey ni exobiología";
     }
 
     private static bool TryGetBaseValue(ExplorationBodyItem body, out double value)

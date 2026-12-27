@@ -288,7 +288,7 @@ public sealed partial class AiCopilotService
         if (AntiXenoTactical is not null &&
             norm is "ax status" or "thargoid kills" or "caustic status" or "bajas thargoid" or "estado ax" or "estado caustico")
         {
-            return (true, AntiXenoTactical.BuildVoiceSummary());
+            return (true, AntiXenoTactical.BuildVoiceSummary(forceHideCredits: hideCreditsDesktop));
         }
 
         if (SmugglingAndRareGoods is not null &&
@@ -393,7 +393,7 @@ public sealed partial class AiCopilotService
 
         if (norm is "passenger advisor" or "cabinas de pasajeros" or "turismo pasajeros")
         {
-            var pax = PassengerAdvisorService.Evaluate(s);
+            var pax = PassengerAdvisorService.Evaluate(s, hideSensitiveLocation: hideLocDesktop);
             return (true, !string.IsNullOrWhiteSpace(pax.Summary)
                 ? (string.IsNullOrWhiteSpace(pax.RiskBanner) ? pax.Summary : $"{pax.Summary} {pax.RiskBanner}")
                 : "No passenger cabins or active passenger missions detected.");
@@ -435,7 +435,7 @@ public sealed partial class AiCopilotService
         if (SlfCrewTracker is not null &&
             norm is "slf crew" or "npc crew" or "piloto npc" or "caza npc" or "tripulacion npc")
         {
-            var crewSnap = SlfCrewTracker.GetSnapshot(cfg.InterfaceLanguage);
+            var crewSnap = SlfCrewTracker.GetSnapshot(cfg.InterfaceLanguage, hideCredits: hideCreditsDesktop);
             return (true, string.IsNullOrWhiteSpace(crewSnap.WarningBanner) ? crewSnap.ActivePilotSummary : $"{crewSnap.WarningBanner} {crewSnap.ActivePilotSummary}");
         }
 
@@ -509,7 +509,7 @@ public sealed partial class AiCopilotService
         if (CqcTracker is not null &&
             norm is "cqc" or "arena" or "cqc stats" or "estadisticas cqc")
         {
-            return (true, CqcTracker.GetSnapshot(cfg.InterfaceLanguage).Summary);
+            return (true, CqcTracker.GetSnapshot(cfg.InterfaceLanguage, hideCredits: hideCreditsDesktop).Summary);
         }
 
         if (CodexTracker is not null &&
@@ -589,6 +589,8 @@ public sealed partial class AiCopilotService
             or "ou suis je" or "systeme actuel" or "wo bin ich" or "aktuelles system"
             or "где я" or "текущая система" or "onde estou" or "sistema atual")
         {
+            if (hideLocDesktop)
+                return (true, string.Format(cult, ops["covasInstantLocation"], StreamerPrivacyService.RedactedTag));
             string sys = string.IsNullOrWhiteSpace(s.CurrentSystem) ? "---" : s.CurrentSystem;
             if (!string.IsNullOrWhiteSpace(s.StationName))
                 return (true, string.Format(cult, ops["covasInstantLocationDocked"], sys, s.StationName));

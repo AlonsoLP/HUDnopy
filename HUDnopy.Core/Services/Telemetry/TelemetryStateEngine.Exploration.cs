@@ -96,7 +96,6 @@ internal sealed partial class TelemetryStateEngine
                 if (!string.Equals(matchedKey, id, StringComparison.OrdinalIgnoreCase))
                 {
                     RenameExplorationBodyKey(matchedKey!, id, body);
-                    body.Id = id;
                 }
                 if (body.IsExternalOnly)
                     body.DataSource = body.IsSpanshOnly ? "Local+Spansh" : "Local";
@@ -690,6 +689,7 @@ internal sealed partial class TelemetryStateEngine
         if (_explorationBodies.TryGetValue(oldKey, out var cur))
             UnindexExplorationBody(oldKey, cur);
         _explorationBodies.Remove(oldKey);
+        body.Id = newKey;
         _explorationBodies[newKey] = body;
         _explorationBodyOrder.Enqueue(newKey);
         IndexExplorationBody(newKey, body);

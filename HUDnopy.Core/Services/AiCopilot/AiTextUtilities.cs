@@ -120,14 +120,23 @@ internal static partial class AiTextUtilities
         return s;
     }
 
+    private static readonly SearchValues<char> SpeechMarkdownChars = SearchValues.Create("*_`#");
+
+    internal static string StripThinkBlocks(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return "";
+        return text.Contains("<think", StringComparison.OrdinalIgnoreCase)
+            ? ThinkBlockRegex().Replace(text, "")
+            : text;
+    }
+
     internal static string StripInternalTags(string rawReply)
     {
         if (string.IsNullOrEmpty(rawReply))
             return "";
 
-        string s = rawReply.Contains("<think", StringComparison.OrdinalIgnoreCase)
-            ? ThinkBlockRegex().Replace(rawReply, "")
-            : rawReply;
+        string s = StripThinkBlocks(rawReply);
 
         if (!s.Contains('['))
             return s.Trim();
@@ -142,7 +151,7 @@ internal static partial class AiTextUtilities
         return s.Trim();
     }
 
-    internal static string StripTrailingUnclosedInternalTag(string text)
+    private static string StripTrailingUnclosedInternalTag(string text)
     {
         int lastOpen = text.LastIndexOf('[');
         if (lastOpen < 0)
@@ -168,17 +177,18 @@ internal static partial class AiTextUtilities
         return text;
     }
 
-    internal static string NormalizeTextForSpeech(string text, string language)
+    internal static string NormalizeTextForSpeech(string text, string? language)
     {
         if (string.IsNullOrWhiteSpace(text))
             return "";
 
-        bool isEn = string.IsNullOrWhiteSpace(language) || language.StartsWith("en", StringComparison.OrdinalIgnoreCase);
-        bool isEs = language.StartsWith("es", StringComparison.OrdinalIgnoreCase);
-        bool isFr = language.StartsWith("fr", StringComparison.OrdinalIgnoreCase);
-        bool isDe = language.StartsWith("de", StringComparison.OrdinalIgnoreCase);
-        bool isRu = language.StartsWith("ru", StringComparison.OrdinalIgnoreCase);
-        bool isPt = language.StartsWith("pt", StringComparison.OrdinalIgnoreCase);
+        string lang = language ?? "";
+        bool isEn = string.IsNullOrWhiteSpace(lang) || lang.StartsWith("en", StringComparison.OrdinalIgnoreCase);
+        bool isEs = lang.StartsWith("es", StringComparison.OrdinalIgnoreCase);
+        bool isFr = lang.StartsWith("fr", StringComparison.OrdinalIgnoreCase);
+        bool isDe = lang.StartsWith("de", StringComparison.OrdinalIgnoreCase);
+        bool isRu = lang.StartsWith("ru", StringComparison.OrdinalIgnoreCase);
+        bool isPt = lang.StartsWith("pt", StringComparison.OrdinalIgnoreCase);
 
         string creditsWord = isEs || isPt ? "créditos" : isFr ? "crédits" : isDe ? "Credits" : isRu ? "кредитов" : "credits";
         string perHourWord = isEs || isPt ? "por hora" : isFr ? "par heure" : isDe ? "pro Stunde" : isRu ? "в час" : "per hour";
@@ -189,20 +199,31 @@ internal static partial class AiTextUtilities
         string cmdrWord = isEs || isPt ? "Comandante" : isFr ? "Commandant" : isDe ? "Kommandant" : isRu ? "Командир" : "Commander";
 
         string s = text;
-        if (s.IndexOfAny(['*', '_', '`', '#']) >= 0)
+        if (s.AsSpan().IndexOfAny(SpeechMarkdownChars) >= 0)
             s = RxSpeechMarkdown().Replace(s, "");
         s = RxSpeechSymbols().Replace(s, " ");
         if (s.AsSpan().IndexOfAnyInRange('0', '9') >= 0)
         {
-            s = isEn
-                ? RxSpeechThousandsSep().Replace(s, "")
-                : RxSpeechEuroThousandsSep().Replace(s, "");
-            s = RxSpeechFractionTons().Replace(s, $"$1 {ofWord} $2 {tonsWord}");
-            s = RxSpeechCreditsPerHour().Replace(s, $"$1 {creditsWord} {perHourWord}");
-            s = RxSpeechCredits().Replace(s, $"$1 {creditsWord}");
-            s = RxSpeechTons().Replace(s, $"$1 {tonsWord}");
-            s = RxSpeechLightYears().Replace(s, $"$1 {lyWord}");
-            s = RxSpeechLightSeconds().Replace(s, $"$1 {lsWord}");
+            if (s.Contains(',') || s.Contains('.'))
+            {
+                s = isEn
+                    ? RxSpeechThousandsSep().Replace(s, "")
+                    : RxSpeechEuroThousandsSep().Replace(s, "");
+            }
+            if (s.Contains('/') && s.Contains('t', StringComparison.OrdinalIgnoreCase))
+                s = RxSpeechFractionTons().Replace(s, $"$1 {ofWord} $2 {tonsWord}");
+            if (s.Contains("cr", StringComparison.OrdinalIgnoreCase))
+            {
+                if (s.Contains('/'))
+                    s = RxSpeechCreditsPerHour().Replace(s, $"$1 {creditsWord} {perHourWord}");
+                s = RxSpeechCredits().Replace(s, $"$1 {creditsWord}");
+            }
+            if (s.Contains('t', StringComparison.OrdinalIgnoreCase))
+                s = RxSpeechTons().Replace(s, $"$1 {tonsWord}");
+            if (s.Contains("AL", StringComparison.Ordinal) || s.Contains("ly", StringComparison.OrdinalIgnoreCase))
+                s = RxSpeechLightYears().Replace(s, $"$1 {lyWord}");
+            if (s.Contains("ls", StringComparison.OrdinalIgnoreCase))
+                s = RxSpeechLightSeconds().Replace(s, $"$1 {lsWord}");
         }
         if (s.Contains("cmdr", StringComparison.OrdinalIgnoreCase))
             s = RxSpeechCmdr().Replace(s, cmdrWord);
@@ -318,7 +339,7 @@ internal static partial class AiTextUtilities
         return cleaned;
     }
 
-    internal static string NormalizePhonetic(string text)
+    private static string NormalizePhonetic(string text)
     {
         var sb = new StringBuilder(text.Length);
         foreach (char c in text)
@@ -331,13 +352,17 @@ internal static partial class AiTextUtilities
         return sb.ToString();
     }
 
-    internal static int ComputeLevenshteinDistance(string a, string b)
+    internal static int ComputeLevenshteinDistance(ReadOnlySpan<char> a, ReadOnlySpan<char> b)
     {
-        if (string.IsNullOrEmpty(a)) return b?.Length ?? 0;
-        if (string.IsNullOrEmpty(b)) return a.Length;
+        if (a.IsEmpty) return b.Length;
+        if (b.IsEmpty) return a.Length;
 
         if (b.Length > a.Length)
-            (a, b) = (b, a);
+        {
+            var tmp = a;
+            a = b;
+            b = tmp;
+        }
 
         int n = a.Length, m = b.Length;
         int[]? pooled = m > 128 ? ArrayPool<int>.Shared.Rent((m + 1) * 2) : null;
@@ -388,9 +413,12 @@ internal static partial class AiTextUtilities
 
         if (phonWake.Length >= 4 && !phonWake.Contains(' ', StringComparison.Ordinal))
         {
-            foreach (string token in phonText.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            ReadOnlySpan<char> phonSpan = phonText.AsSpan();
+            ReadOnlySpan<char> wakeSpan = phonWake.AsSpan();
+            foreach (Range r in phonSpan.Split(' '))
             {
-                if (Math.Abs(token.Length - phonWake.Length) <= 1 && ComputeLevenshteinDistance(token, phonWake) <= 1)
+                ReadOnlySpan<char> token = phonSpan[r];
+                if (!token.IsEmpty && Math.Abs(token.Length - wakeSpan.Length) <= 1 && ComputeLevenshteinDistance(token, wakeSpan) <= 1)
                     return true;
             }
         }

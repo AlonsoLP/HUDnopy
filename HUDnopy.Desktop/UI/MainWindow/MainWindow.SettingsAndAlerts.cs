@@ -838,7 +838,8 @@ public partial class MainWindow
         if (_suppressEvents || sv.CmbAlertVoice.SelectedValue is not string voiceName)
             return;
 
-        _configService.Current.SpeechVoiceName = voiceName;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.SpeechVoiceName = voiceName;
         TrySaveConfig("Speech Voice");
     }
 
@@ -1007,7 +1008,9 @@ public partial class MainWindow
         if (_settingsView is not { } sv) return;
         if (_suppressEvents || _configService is null || sv.ChkSuppressInfoAlertsInCombat is null)
             return;
-        _configService.Current.SuppressInfoAlertsInCombat = sv.ChkSuppressInfoAlertsInCombat.IsChecked == true;
+        bool suppressInfoInCombat = sv.ChkSuppressInfoAlertsInCombat.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.SuppressInfoAlertsInCombat = suppressInfoInCombat;
         TrySaveConfig("Suppress Info Alerts in Combat");
     }
 
@@ -1034,7 +1037,8 @@ public partial class MainWindow
         sv.TxtHighGravityThresholdVal.Text = $"{grav:F1} G";
         if (_suppressEvents || _configService is null)
             return;
-        _configService.Current.HighGravityThresholdG = grav;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.HighGravityThresholdG = grav;
         ScheduleDebouncedConfigSave("High Gravity Threshold");
     }
 
@@ -1047,7 +1051,8 @@ public partial class MainWindow
         sv.TxtAlertToastDurationVal.Text = $"{sec} s";
         if (_suppressEvents || _configService is null)
             return;
-        _configService.Current.AlertToastDurationSeconds = sec;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.AlertToastDurationSeconds = sec;
         ScheduleDebouncedConfigSave("Alert Toast Duration");
     }
 
@@ -1089,7 +1094,8 @@ public partial class MainWindow
         int volume = Math.Clamp((int)Math.Round(sv.SldAlertSoundVolume.Value), 0, 100);
         sv.TxtAlertSoundVolume.Text = $"{volume} %";
 
-        _configService.Current.AlertSoundVolumePercent = volume;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.AlertSoundVolumePercent = volume;
         bool prevSuppress = _suppressEvents;
         _suppressEvents = true;
         try
@@ -1118,7 +1124,8 @@ public partial class MainWindow
         if (_suppressEvents)
             return;
 
-        _configService.Current.SpeechRate = rate;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.SpeechRate = rate;
         ScheduleDebouncedConfigSave("Speech Rate");
     }
 
@@ -1150,7 +1157,8 @@ public partial class MainWindow
         if (_suppressEvents || sv.CmbSpeechQueueMode.SelectedValue is not string mode)
             return;
 
-        _configService.Current.SpeechQueueMode = mode;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.SpeechQueueMode = mode;
         TrySaveConfig("Speech Queue Mode");
     }
 
@@ -1165,7 +1173,8 @@ public partial class MainWindow
         if (_suppressEvents)
             return;
 
-        _configService.Current.SpeechQueueExpirationSeconds = seconds;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.SpeechQueueExpirationSeconds = seconds;
         ScheduleDebouncedConfigSave("Speech Queue Expiration");
     }
 
@@ -1721,7 +1730,9 @@ public partial class MainWindow
         if (_suppressEvents || _configService is null)
             return;
 
-        _configService.Current.FocusGameWindowOnInput = sv.ChkFocusGameWindow.IsChecked == true;
+        bool focusGameWindow = sv.ChkFocusGameWindow.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.FocusGameWindowOnInput = focusGameWindow;
         TrySaveConfig("Focus Game Window");
     }
 
@@ -1888,7 +1899,8 @@ public partial class MainWindow
             if (_suppressEvents || _configService is null) return;
             if (sv.CmbSpeechEngine.SelectedValue is string engine)
             {
-                _configService.Current.SpeechEngine = engine;
+                lock (ConfigService.StateSyncRoot)
+                    _configService.Current.SpeechEngine = engine;
                 TrySaveConfig("Speech Engine");
                 RefreshPiperVoicesUi();
 
@@ -1925,7 +1937,8 @@ public partial class MainWindow
         if (_suppressEvents || _configService is null) return;
         if (sv.CmbPiperVoice.SelectedValue is string voiceId)
         {
-            _configService.Current.PiperVoiceId = voiceId;
+            lock (ConfigService.StateSyncRoot)
+                _configService.Current.PiperVoiceId = voiceId;
             TrySaveConfig("Piper Voice");
         }
     }
@@ -2276,11 +2289,14 @@ public partial class MainWindow
             return;
 
         var st = _flightRecorder.GetStatus();
+        var privacySettings = _streamerPrivacy.GetSettingsSnapshot();
+        bool hideLocation = StreamerPrivacyService.ShouldRedact(privacySettings, "desktop") && privacySettings.HideLocation;
+        var safeStatus = StreamerPrivacyService.MaskFlightRecorder(st, _fileWatcher.State, privacySettings, hideLocation, "desktop");
         var sText = SettingsTranslations.ForLanguage(_uiLanguage);
-        sv.BtnToggleRecording.Content = st.IsRecording
+        sv.BtnToggleRecording.Content = safeStatus.IsRecording
             ? $"⏹ {sText["recorderStopBtn"]}"
             : $"⏺ {sText["recorderStartBtn"]}";
-        sv.TxtRecorderStatus.Text = st.StatusText;
+        sv.TxtRecorderStatus.Text = safeStatus.StatusText;
     }
 
     internal void BtnToggleRecording_Click(object sender, RoutedEventArgs e) =>

@@ -35,6 +35,8 @@ public sealed class AlertSoundService : IDisposable
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
     private static readonly System.Collections.Frozen.FrozenSet<string> SupportedExtensions =
         System.Collections.Frozen.FrozenSet.ToFrozenSet([".wav", ".mp3", ".aif", ".aiff", ".m4a", ".aac", ".wma", ".flac"], StringComparer.OrdinalIgnoreCase);
+    private static readonly System.Collections.Frozen.FrozenSet<string> CrossPlatformManagedExtensions =
+        System.Collections.Frozen.FrozenSet.ToFrozenSet([".wav", ".aif", ".aiff"], StringComparer.OrdinalIgnoreCase);
     private readonly string _baseDirectory = AppContext.BaseDirectory;
     private readonly AlertService _alertService;
     private readonly ConfigService _configService;
@@ -122,13 +124,14 @@ public sealed class AlertSoundService : IDisposable
         {
             directories = _configService.Current.AlertSoundDirectories?.ToArray() ?? Array.Empty<string>();
         }
+        var allowedExtensions = OperatingSystem.IsWindows() ? SupportedExtensions : CrossPlatformManagedExtensions;
         foreach (string directory in directories)
         {
             try
             {
                 foreach (string path in Directory.EnumerateFiles(directory))
                 {
-                    if (SupportedExtensions.Contains(Path.GetExtension(path)))
+                    if (allowedExtensions.Contains(Path.GetExtension(path)))
                     {
                         string fullPath = Path.GetFullPath(path);
                         files.TryAdd(FileProfilePrefix + fullPath, fullPath);
@@ -177,7 +180,7 @@ public sealed class AlertSoundService : IDisposable
     /// </summary>
     public void PlayInstrumentTone(double frequencyHz, int durationMs, double gainScale = 0.25)
     {
-        if (IsDisposed || !OperatingSystem.IsWindows())
+        if (IsDisposed || !AudioPlaybackHelper.IsLocalOutputSupported)
             return;
 
         double safeFreq = double.IsFinite(frequencyHz) ? Math.Clamp(frequencyHz, 220.0, 2400.0) : 880.0;
@@ -195,7 +198,7 @@ public sealed class AlertSoundService : IDisposable
         {
             if (!_synthesizedWaveCache.TryGetValue(key, out byte[]? wav))
             {
-                wav = SynthesizeInstrumentToneBytes(quantizedFreq, safeDuration);
+                wav = SynthesizeInstrumentSequenceBytes([(quantizedFreq, safeDuration)], gapMs: 0);
                 if (_synthesizedWaveCache.Count < 128)
                     _synthesizedWaveCache.TryAdd(key, wav);
             }
@@ -213,7 +216,7 @@ public sealed class AlertSoundService : IDisposable
         int gapMs = 20,
         double gainScale = 0.25)
     {
-        if (IsDisposed || notes.Length == 0 || !OperatingSystem.IsWindows())
+        if (IsDisposed || notes.Length == 0 || !AudioPlaybackHelper.IsLocalOutputSupported)
             return;
 
         double safeScale = double.IsFinite(gainScale) ? Math.Clamp(gainScale, 0.05, 0.8) : 0.25;
@@ -233,16 +236,17 @@ public sealed class AlertSoundService : IDisposable
             noteHash.Add(d);
         }
         string key = $"seq:{cueId}:{safeGap}:{noteHash.ToHashCode()}";
-        if (!_synthesizedWaveCache.TryGetValue(key, out byte[]? cached))
-        {
-            cached = SynthesizeInstrumentSequenceBytes(notes, safeGap);
-            if (_synthesizedWaveCache.Count < 128)
-                _synthesizedWaveCache.TryAdd(key, cached);
-        }
+        byte[]? cached = _synthesizedWaveCache.GetValueOrDefault(key);
+        (double FreqHz, int DurationMs)[]? notesCopy = cached is null ? notes.ToArray() : null;
 
         StartBackgroundPlayback($"Instrument {cueId}", volume, () =>
         {
-            byte[] wav = _synthesizedWaveCache.GetValueOrDefault(key, cached);
+            if (!_synthesizedWaveCache.TryGetValue(key, out byte[]? wav))
+            {
+                wav = cached ?? SynthesizeInstrumentSequenceBytes(notesCopy!, safeGap);
+                if (_synthesizedWaveCache.Count < 128)
+                    _synthesizedWaveCache.TryAdd(key, wav);
+            }
             var ms = new MemoryStream(wav, writable: false);
             return (ms, new WaveFileReader(ms));
         });
@@ -270,9 +274,25 @@ public sealed class AlertSoundService : IDisposable
             disposeAction();
     }
 
+    internal static WaveStream OpenCustomAlertReader(string path, bool isWindows)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (isWindows)
+            return new AudioFileReader(path);
+
+        string ext = Path.GetExtension(path).ToLowerInvariant();
+        return ext switch
+        {
+            ".wav" => new WaveFileReader(path),
+            ".aif" or ".aiff" => new AiffFileReader(path),
+            _ => throw new NotSupportedException(
+                $"Custom alert audio format '{ext}' is only supported on Windows; use .wav or .aiff on Linux.")
+        };
+    }
+
     private void Play(string alertId, AlertSeverity severity, string? selectedProfile)
     {
-        if (IsDisposed || !OperatingSystem.IsWindows())
+        if (IsDisposed || !AudioPlaybackHelper.IsLocalOutputSupported)
             return;
         double volume;
         lock (ConfigService.StateSyncRoot)
@@ -294,7 +314,7 @@ public sealed class AlertSoundService : IDisposable
                         string.Format(SettingsTranslations.ForLanguage(lang)["soundMissing"],
                             selectedProfile[FileProfilePrefix.Length..]));
                 }
-                return (null, new AudioFileReader(path));
+                return (null, OpenCustomAlertReader(path, OperatingSystem.IsWindows()));
             }
 
             SoundProfile profile = ResolveProfile(alertId, severity, selectedProfile);
@@ -308,7 +328,7 @@ public sealed class AlertSoundService : IDisposable
         double volume,
         Func<(Stream? Stream, WaveStream Reader)> readerFactory)
     {
-        if (!OperatingSystem.IsWindows())
+        if (!AudioPlaybackHelper.IsLocalOutputSupported)
             return;
 
         while (true)
@@ -483,7 +503,7 @@ public sealed class AlertSoundService : IDisposable
         }
     }
 
-    private static byte[] SynthesizeInstrumentSequenceBytes(ReadOnlySpan<(double FreqHz, int DurationMs)> notes, int gapMs)
+    internal static byte[] SynthesizeInstrumentSequenceBytes(ReadOnlySpan<(double FreqHz, int DurationMs)> notes, int gapMs)
     {
         const int sampleRate = 22050;
         int gapSamples = sampleRate * gapMs / 1000;
@@ -528,34 +548,6 @@ public sealed class AlertSoundService : IDisposable
                 for (int g = 0; g < gapSamples; g++)
                     writer.Write((short)0);
             }
-        }
-
-        return buffer;
-    }
-
-    private static byte[] SynthesizeInstrumentToneBytes(double frequencyHz, int durationMs)
-    {
-        const int sampleRate = 22050;
-        int totalSamples = Math.Max(1, sampleRate * durationMs / 1000);
-        int fadeSamples = Math.Min(totalSamples / 4, Math.Max(1, sampleRate * 10 / 1000));
-        int dataSize = checked(totalSamples * sizeof(short));
-        byte[] buffer = new byte[44 + dataSize];
-        using var ms = new MemoryStream(buffer, writable: true);
-        using var writer = new BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true);
-        AudioPlaybackHelper.WritePcm16WavHeader(writer, sampleRate, dataSize);
-
-        for (int i = 0; i < totalSamples; i++)
-        {
-            double env = 1.0;
-            if (i < fadeSamples)
-                env = (double)i / fadeSamples;
-            else if (i > totalSamples - fadeSamples)
-                env = (double)(totalSamples - i) / fadeSamples;
-
-            double phase = 2.0 * Math.PI * frequencyHz * i / sampleRate;
-            double sampleVal = (Math.Sin(phase) * 0.85 + Math.Sin(phase * 2.0) * 0.15) * env;
-            short pcm = (short)Math.Clamp((int)Math.Round(sampleVal * short.MaxValue * 0.6), short.MinValue, short.MaxValue);
-            writer.Write(pcm);
         }
 
         return buffer;

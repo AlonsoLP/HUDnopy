@@ -237,21 +237,22 @@ internal sealed class AiPromptBuilder
         {
             sb.AppendLine("CAMBIOS DE CONFIGURACIÓN (SIEMPRE CON CONFIRMACIÓN TÁCTIL): NUNCA digas que ya has aplicado un cambio de configuración por tu cuenta; di brevemente que lo propones y añade OBLIGATORIAMENTE al final de tu respuesta la etiqueta exacta [[PROPOSE_CONFIG|<Clave>|<Valor>|<Pregunta breve de confirmación>]] (HUDnopy mostrará botones ✓/✕ al comandante). IMPORTANTE: SOLO emite [[PROPOSE_CONFIG|...]] cuando conozcas el valor concreto en dígitos/booleano (p. ej. 50, true, false; NUNCA vacío ni en palabras). Si el comandante no ha especificado un valor concreto, pregúntale primero SIN emitir la etiqueta.");
             sb.AppendLine("Ejemplos: [[PROPOSE_CONFIG|RemoveBgsFaction|Jerome Archer|¿Quitar a Jerome Archer del seguimiento BGS?]] | [[PROPOSE_CONFIG|AudioVoiceVolumePercent|80|¿Poner el volumen de voz COVAS al 80%?]] | [[PROPOSE_CONFIG|FuelLowThresholdPercent|30|¿Cambiar aviso de combustible bajo al 30%?]]");
-            sb.AppendLine("Claves permitidas: EnableEliteBgsWatchlist, AddBgsFaction, RemoveBgsFaction, EnableEdsmSync, EnableInaraSync, EnableEddnUpload, EnableFrontierCapi, EnableSpanshSystemData, EnableArdentMarketApi, EnableGalpedia, EnableEdastroDssa, EnableCanonnUpload, EnableDiscord, AiRequireWakeWord, AiWakeWord, AiWakeWordFollowUpEnabled, AiWakeWordFollowUpSeconds, AiPttAutoStopOnSilence, AiAutoDisableWhenNoMic, AiSpeakReplies, WhisperModelId (tiny|base), AudioMasterVolumePercent (0..100), AudioMasterMuted, AudioVoiceVolumePercent (0..100), AudioVoiceMuted, AlertSoundVolumePercent (0..100), AudioAlertsMuted, RadioVolumePercent (0..100), AudioRadioMuted, SpeechRate (-5..5), AudioVoiceDspMode (natural|covas|eva), AudioRogerBeepEnabled, FuelLowThresholdPercent (10..60), FuelCriticalThresholdPercent (5..30, menor que FuelLowThresholdPercent), HullCriticalThresholdPercent (15..80), HighGravityThresholdG (0.5..5.0).");
+            sb.AppendLine("Claves permitidas: EnableEliteBgsWatchlist, AddBgsFaction, RemoveBgsFaction, EnableEdsmSync, EnableInaraSync, EnableEddnUpload, EnableFrontierCapi, EnableSpanshSystemData, EnableArdentMarketApi, EnableGalpedia, EnableEdastroDssa, EnableCanonnUpload, EnableDiscord, AiRequireWakeWord, AiWakeWord, AiWakeWordFollowUpEnabled, AiWakeWordFollowUpSeconds, AiPttAutoStopOnSilence, AiAutoDisableWhenNoMic, AiSpeakReplies, WhisperModelId (tiny|base|small), AudioMasterVolumePercent (0..100), AudioMasterMuted, AudioVoiceVolumePercent (0..100), AudioVoiceMuted, AlertSoundVolumePercent (0..100), AudioAlertsMuted, RadioVolumePercent (0..100), AudioRadioMuted, SpeechRate (-5..5), AudioVoiceDspMode (natural|covas|eva), AudioRogerBeepEnabled, FuelLowThresholdPercent (10..60), FuelCriticalThresholdPercent (5..30, menor que FuelLowThresholdPercent), HullCriticalThresholdPercent (15..80), HighGravityThresholdG (0.5..5.0).");
         }
 
         string normalizedPrompt = AiTextUtilities.NormalizeVoiceMatchText(userPrompt ?? "", null);
+        StreamerPrivacySettings? privacySnapshot = _getStreamerPrivacy?.Invoke()?.GetSettingsSnapshot();
         // =====================================================================
         // 2. COMPACT FILTERED JSON TELEMETRY (Dynamic suffix, pruned by intent)
         // =====================================================================
         sb.AppendLine();
         sb.AppendLine("=== TELEMETRÍA EN VIVO (JSON COMPACTO) ===");
-        sb.AppendLine(BuildCompactTelemetryJson(cfg, s, normalizedPrompt));
+        sb.AppendLine(BuildCompactTelemetryJson(cfg, s, normalizedPrompt, privacySnapshot));
 
         // =====================================================================
         // 3. PRE-INJECTED 1-TURN ANALYTICS (Eliminates 2nd LLM round-trip)
         // =====================================================================
-        string preInjected = BuildPreInjectedAnalytics(cfg, s, userPrompt, normalizedPrompt);
+        string preInjected = BuildPreInjectedAnalytics(cfg, s, userPrompt, normalizedPrompt, privacySnapshot);
         if (!string.IsNullOrWhiteSpace(preInjected))
         {
             sb.AppendLine();
@@ -325,10 +326,10 @@ internal sealed class AiPromptBuilder
     /// Serializes only non-empty, contextually relevant ShipState fields into minified JSON
     /// to cut prompt token usage by 60-70% without losing precision.
     /// </summary>
-    private string BuildCompactTelemetryJson(AppConfig cfg, ShipState s, string normalizedPrompt)
+    private string BuildCompactTelemetryJson(AppConfig cfg, ShipState s, string normalizedPrompt, StreamerPrivacySettings? preCapturedPrivacy = null)
     {
         string p = normalizedPrompt;
-        StreamerPrivacySettings? privacySettings = _getStreamerPrivacy?.Invoke()?.GetSettingsSnapshot();
+        StreamerPrivacySettings? privacySettings = preCapturedPrivacy ?? _getStreamerPrivacy?.Invoke()?.GetSettingsSnapshot();
         bool privacyDesktop = privacySettings is { } activePs &&
             StreamerPrivacyService.ShouldRedact(activePs, "desktop");
         bool hideLocation = privacyDesktop && privacySettings!.Value.HideLocation;
@@ -526,9 +527,9 @@ internal sealed class AiPromptBuilder
             if (s.SystemFactions.Count > 0)
                 root["factions"] = s.SystemFactions.OrderByDescending(static f => f.InfluencePercent).Take(3)
                     .Select(static f => $"{f.Name}:{f.InfluenceDisplay}({f.FactionState})").ToList();
-            if (s.EdsmDiscoveryIntel is { } edsmDisc && !string.IsNullOrWhiteSpace(edsmDisc.SystemName))
+            if (cfg.EnableEdsmSync && s.EdsmDiscoveryIntel is { } edsmDisc && !string.IsNullOrWhiteSpace(edsmDisc.SystemName))
                 root["edsmDiscovery"] = edsmDisc.DiscoveryBadge;
-            if (s.WatchedBgsFactions.Count > 0)
+            if (cfg.EnableEliteBgsWatchlist && s.WatchedBgsFactions.Count > 0)
                 root["bgsWatch"] = s.WatchedBgsFactions.Take(4)
                     .Select(static f => $"{f.FactionName}@{f.SystemName}:{f.InfluenceDisplay}({f.State})").ToList();
             var gSnap = _galaxyStatus.Current;
@@ -571,7 +572,7 @@ internal sealed class AiPromptBuilder
                 root["carrierServices"] = string.Join(", ", s.CarrierServices);
             if (s.CommunityGoals.Count > 0)
                 root["cg"] = s.CommunityGoals.Take(2).Select(static c => $"{c.Title}@{c.StarSystem}").ToList();
-            if (s.InaraProfile is { } ip && !string.IsNullOrWhiteSpace(ip.CommanderName))
+            if (cfg.EnableInaraSync && s.InaraProfile is { } ip && !string.IsNullOrWhiteSpace(ip.CommanderName))
                 root["inara"] = $"{ip.CommanderName} ({ip.SquadronName})";
         }
 
@@ -607,14 +608,14 @@ internal sealed class AiPromptBuilder
     internal string BuildPreInjectedAnalytics(ShipState s, string? userPrompt) =>
         BuildPreInjectedAnalytics(null, s, userPrompt, null);
 
-    internal string BuildPreInjectedAnalytics(AppConfig? cfg, ShipState s, string? userPrompt, string? normalizedPromptOverride = null)
+    internal string BuildPreInjectedAnalytics(AppConfig? cfg, ShipState s, string? userPrompt, string? normalizedPromptOverride = null, StreamerPrivacySettings? preCapturedPrivacy = null)
     {
         if (string.IsNullOrWhiteSpace(userPrompt))
             return "";
 
         bool privacyDesktop = false;
         StreamerPrivacySettings privacy = default;
-        if (_getStreamerPrivacy?.Invoke()?.GetSettingsSnapshot() is { } ps &&
+        if ((preCapturedPrivacy ?? _getStreamerPrivacy?.Invoke()?.GetSettingsSnapshot()) is { } ps &&
             StreamerPrivacyService.ShouldRedact(ps, "desktop"))
         {
             privacyDesktop = true;
@@ -747,7 +748,9 @@ internal sealed class AiPromptBuilder
         // 5. Profile ranks & engineers (also match direct engineer names)
         if (AiTextUtilities.ContainsAny(p, "rango", "rank", "rang", "ранг", "perfil", "profile", "profil", "профил", "elite", "rear admiral", "duke", "federacion", "imperio", "federation", "empire", "foderation", "imperium", "федерац", "импери", "hoja de servicio", "galones", "armada", "mercenario"))
             chunks.Add(_queryExecutor.QueryProfileReport("ranks", s));
-        if (AiTextUtilities.ContainsAny(p, "escuadron", "squadron", "escadron", "geschwader", "эскадриль", "esquadrao", "inara") && s.InaraProfile is { } ip && !string.IsNullOrWhiteSpace(ip.CommanderName))
+        if (cfg?.EnableInaraSync != false &&
+            AiTextUtilities.ContainsAny(p, "escuadron", "squadron", "escadron", "geschwader", "эскадриль", "esquadrao", "inara") &&
+            s.InaraProfile is { } ip && !string.IsNullOrWhiteSpace(ip.CommanderName))
             chunks.Add($"Inara: {ip.CommanderName} | Escuadrón: {(string.IsNullOrWhiteSpace(ip.SquadronName) ? "ninguno" : $"{ip.SquadronName} ({ip.SquadronRank})")} | Lealtad: {ip.PreferredAllegiance}");
         var normEngineers = GetNormalizedEngineers(s.Engineers);
         bool mentionsEngineerName = normEngineers.Any(e =>
@@ -841,11 +844,11 @@ internal sealed class AiPromptBuilder
             chunks.Add(_queryExecutor.QueryPassengersReport(s));
         if (AiTextUtilities.ContainsAny(p, "servidor", "server", "serveur", "сервер", "tick", "tic", "tik", "uttik", "тик", "bgs", "integracion", "integration", "integracao", "интеграц", "apis", "api externa", "server status"))
             chunks.Add(_queryExecutor.QueryServerAndIntegrationsStatus(s));
-        if (AiTextUtilities.ContainsAny(p, "virgen", "descubierto", "first discovery", "premiere decouverte", "erstentdeckung", "первооткрыт", "primeira descoberta", "conocido en edsm") && s.EdsmDiscoveryIntel is { } edsmD)
+        if (cfg?.EnableEdsmSync != false && AiTextUtilities.ContainsAny(p, "virgen", "descubierto", "first discovery", "premiere decouverte", "erstentdeckung", "первооткрыт", "primeira descoberta", "conocido en edsm") && s.EdsmDiscoveryIntel is { } edsmD)
             chunks.Add($"{edsmD.SystemName}: {edsmD.DiscoveryBadge}");
-        if (AiTextUtilities.ContainsAny(p, "watchlist", "facciones seguidas", "conflicto", "conflict", "conflit", "konflikt", "конфликт", "guerra", "war", "guerre", "krieg", "войн", "eleccion", "election", "wahl", "выбор", "eleicao") && s.WatchedBgsFactions.Count > 0)
+        if (cfg?.EnableEliteBgsWatchlist != false && AiTextUtilities.ContainsAny(p, "watchlist", "facciones seguidas", "conflicto", "conflict", "conflit", "konflikt", "конфликт", "guerra", "war", "guerre", "krieg", "войн", "eleccion", "election", "wahl", "выбор", "eleicao") && s.WatchedBgsFactions.Count > 0)
             chunks.Add($"EliteBGS Watchlist: {string.Join(" | ", s.WatchedBgsFactions.Take(6).Select(static f => $"{f.FactionName}@{f.SystemName}: {f.InfluenceDisplay} ({f.State})"))}");
-        if (AiTextUtilities.ContainsAny(p, "dssa") && s.NearestDssaCarriers.Count > 0)
+        if (cfg?.EnableEdastroDssa != false && AiTextUtilities.ContainsAny(p, "dssa") && s.NearestDssaCarriers.Count > 0)
             chunks.Add($"DSSA cercanos en caché: {string.Join(" | ", s.NearestDssaCarriers.Take(4).Select(static c => $"{c.Callsign} {c.Name} en {c.SystemName} ({c.DistanceDisplay})"))}");
         if (AiTextUtilities.ContainsAny(p, "plataforma", "landing pad", "donde aterrizo", "bahia", "aire d atterrissage", "landeplatz", "посадочн", "pista"))
             chunks.Add(_queryExecutor.QueryLandingPadReport(s));
@@ -886,7 +889,7 @@ internal sealed class AiPromptBuilder
                 "hablar", "speak", "fuente", "font", "idioma", "language",
                 "integrac", "edsm", "spansh", "ardent", "galpedia", "dssa", "canonn", "discord", "bgs", "eddn", "inara", "capi");
         if (hasConfigIntent || hasChangeVerbWithDomain)
-            chunks.Insert(0, _proposalManager.QueryAppConfigAudit());
+            chunks.Insert(0, _proposalManager.QueryAppConfigAudit(hideLocation: privacyDesktop && privacy.HideLocation));
 
         if (chunks.Count >= 5) return string.Join("\n", chunks.Take(5));
 

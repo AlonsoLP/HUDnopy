@@ -9,6 +9,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http;
@@ -340,29 +341,60 @@ public sealed class SystemHealthMonitorService : IDisposable
 
     private static bool LinuxProcMatchesElite(int pid, byte[]? sharedBuffer = null)
     {
+        byte[]? rented = null;
         try
         {
             string cmdlinePath = $"/proc/{pid}/cmdline";
             if (!File.Exists(cmdlinePath))
                 return false;
             using var fs = new FileStream(cmdlinePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            byte[] buf = sharedBuffer ?? new byte[4096];
-            int read = fs.Read(buf, 0, buf.Length);
-            if (read <= 0)
-                return false;
-            string cmd = System.Text.Encoding.UTF8.GetString(buf, 0, read);
-            return cmd.Contains("EliteDangerous64.exe", StringComparison.OrdinalIgnoreCase) ||
-                   cmd.Contains("EliteDangerous32.exe", StringComparison.OrdinalIgnoreCase);
+            byte[] buf = sharedBuffer ?? (rented = ArrayPool<byte>.Shared.Rent(4096));
+            int read = fs.Read(buf, 0, Math.Min(buf.Length, 4096));
+            return read > 0 && ContainsEliteCmdlineBytes(buf.AsSpan(0, read));
         }
         catch
         {
             return false;
         }
+        finally
+        {
+            if (rented is not null)
+                ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    internal static bool ContainsEliteCmdlineBytes(ReadOnlySpan<byte> rawCmdline) =>
+        ContainsAsciiIgnoreCase(rawCmdline, "EliteDangerous64.exe"u8) ||
+        ContainsAsciiIgnoreCase(rawCmdline, "EliteDangerous32.exe"u8);
+
+    private static bool ContainsAsciiIgnoreCase(ReadOnlySpan<byte> haystack, ReadOnlySpan<byte> needle)
+    {
+        if (needle.IsEmpty || haystack.Length < needle.Length)
+            return false;
+
+        int maxStart = haystack.Length - needle.Length;
+        for (int i = 0; i <= maxStart; i++)
+        {
+            bool match = true;
+            for (int j = 0; j < needle.Length; j++)
+            {
+                if (ToLowerAscii(haystack[i + j]) != ToLowerAscii(needle[j]))
+                {
+                    match = false;
+                    break;
+                }
+            }
+            if (match)
+                return true;
+        }
+        return false;
+
+        static byte ToLowerAscii(byte b) => (byte)(b is >= (byte)'A' and <= (byte)'Z' ? b + 32 : b);
     }
 
     private static Process? FindLinuxEliteProcessByCmdline()
     {
-        byte[] sharedBuffer = new byte[4096];
+        byte[] sharedBuffer = ArrayPool<byte>.Shared.Rent(4096);
         try
         {
             foreach (string dir in Directory.EnumerateDirectories("/proc"))
@@ -380,6 +412,10 @@ public sealed class SystemHealthMonitorService : IDisposable
         catch
         {
             // Ignore unreadable /proc entries.
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(sharedBuffer);
         }
         return null;
     }

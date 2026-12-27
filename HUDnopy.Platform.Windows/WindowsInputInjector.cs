@@ -21,6 +21,8 @@ namespace HUDnopy.Platform.Windows;
 /// </summary>
 public sealed class WindowsInputInjector : IInputInjector
 {
+    private static readonly string[] EliteProcessNames = ["EliteDangerous64", "EliteDangerous32", "EliteDangerous"];
+
     /// <inheritdoc />
     public bool IsSupported => OperatingSystem.IsWindows();
 
@@ -30,7 +32,7 @@ public sealed class WindowsInputInjector : IInputInjector
         if (!OperatingSystem.IsWindows())
             return false;
 
-        foreach (string processName in new[] { "EliteDangerous64", "EliteDangerous32", "EliteDangerous" })
+        foreach (string processName in EliteProcessNames)
         {
             Process[] procs;
             try

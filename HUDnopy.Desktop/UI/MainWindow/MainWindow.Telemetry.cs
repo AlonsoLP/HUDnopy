@@ -814,41 +814,47 @@ public partial class MainWindow
 
     private ShipIntegritySnapshot? _lastShipIntegritySnap;
     private string _lastShipIntegrityLang = "";
+    private bool _lastShipIntegrityHidden;
 
     private void UpdateShipIntegrityUi(ShipIntegritySnapshot snap)
     {
+        var privacySettings = _streamerPrivacy.GetSettingsSnapshot();
+        bool hideTargets = StreamerPrivacyService.ShouldRedact(privacySettings, "desktop") && privacySettings.HideTargetsAndCmdr;
         if (ReferenceEquals(snap, _lastShipIntegritySnap) &&
-            string.Equals(_uiLanguage, _lastShipIntegrityLang, StringComparison.Ordinal))
+            string.Equals(_uiLanguage, _lastShipIntegrityLang, StringComparison.Ordinal) &&
+            hideTargets == _lastShipIntegrityHidden)
         {
             return;
         }
         _lastShipIntegritySnap = snap;
         _lastShipIntegrityLang = _uiLanguage;
+        _lastShipIntegrityHidden = hideTargets;
 
+        var masked = StreamerPrivacyService.MaskShipIntegrity(snap, _fileWatcher.State, privacySettings, hideTargets, "desktop");
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
         if (TxtShipIntegritySummary is not null)
-            TxtShipIntegritySummary.Text = $"{snap.StatusSummary} (Last repair: {snap.LastRepairedDisplay})";
+            TxtShipIntegritySummary.Text = $"{masked.StatusSummary} (Last repair: {masked.LastRepairedDisplay})";
 
         if (TxtShipIntegrityBadge is not null)
         {
-            TxtShipIntegrityBadge.Text = snap.DockedReminderActive
+            TxtShipIntegrityBadge.Text = masked.DockedReminderActive
                 ? flight["shipIntegrityDockedBadge"]
-                : snap.NeedsAdvancedMaintenance
-                    ? string.Format(UiCulture, flight["shipIntegrityWearBadge"], snap.EstimatedIntegrityPercent.ToString("0", UiCulture), snap.EffectiveHullResistancePercent.ToString("0", UiCulture))
-                    : string.Format(UiCulture, flight["shipIntegrityOkBadge"], snap.EstimatedIntegrityPercent.ToString("0", UiCulture), snap.EffectiveHullResistancePercent.ToString("0", UiCulture));
-            string brushKey = snap.DockedReminderActive ? "HudDangerBrush" : (snap.NeedsAdvancedMaintenance ? "HudSecondaryBrush" : "HudAccentBrush");
+                : masked.NeedsAdvancedMaintenance
+                    ? string.Format(UiCulture, flight["shipIntegrityWearBadge"], masked.EstimatedIntegrityPercent.ToString("0", UiCulture), masked.EffectiveHullResistancePercent.ToString("0", UiCulture))
+                    : string.Format(UiCulture, flight["shipIntegrityOkBadge"], masked.EstimatedIntegrityPercent.ToString("0", UiCulture), masked.EffectiveHullResistancePercent.ToString("0", UiCulture));
+            string brushKey = masked.DockedReminderActive ? "HudDangerBrush" : (masked.NeedsAdvancedMaintenance ? "HudSecondaryBrush" : "HudAccentBrush");
             TxtShipIntegrityBadge.SetResourceReference(TextBlock.ForegroundProperty, brushKey);
         }
 
         if (BtnTogglePaintGuard is not null)
-            BtnTogglePaintGuard.Opacity = snap.ProtectZeroPaintjob ? 1.0 : 0.72;
+            BtnTogglePaintGuard.Opacity = masked.ProtectZeroPaintjob ? 1.0 : 0.72;
         if (TxtPaintGuardWarning is not null)
         {
-            TxtPaintGuardWarning.Text = snap.PaintGuardMessage;
-            TxtPaintGuardWarning.Visibility = !string.IsNullOrWhiteSpace(snap.PaintGuardMessage) ? Visibility.Visible : Visibility.Collapsed;
+            TxtPaintGuardWarning.Text = masked.PaintGuardMessage;
+            TxtPaintGuardWarning.Visibility = !string.IsNullOrWhiteSpace(masked.PaintGuardMessage) ? Visibility.Visible : Visibility.Collapsed;
             TxtPaintGuardWarning.SetResourceReference(
                 TextBlock.ForegroundProperty,
-                snap.PaintGuardDockedWarningActive ? "HudDangerBrush" : "HudOkBrush");
+                masked.PaintGuardDockedWarningActive ? "HudDangerBrush" : "HudOkBrush");
         }
     }
 
@@ -1717,13 +1723,18 @@ public partial class MainWindow
             gcz.Active ? "HudAccentBrush" : "HudSecondaryBrush");
     }
 
+    private bool _lastChecklistHiddenCredits;
+
     private void UpdateFlightChecklistUi(FlightChecklistSnapshot snap)
     {
         if (LstFlightChecklist is null || TxtChecklistSummary is null)
             return;
-        if (ReferenceEquals(snap, _lastChecklistSnap))
+        bool hideCredits = GetDesktopPrivacyFlags().HideCredits;
+        if (ReferenceEquals(snap, _lastChecklistSnap) && hideCredits == _lastChecklistHiddenCredits)
             return;
         _lastChecklistSnap = snap;
+        _lastChecklistHiddenCredits = hideCredits;
+        snap = StreamerPrivacyService.MaskFlightChecklist(snap, hideCredits);
 
         if (CmbChecklistProfile is not null)
         {
@@ -1786,10 +1797,23 @@ public partial class MainWindow
                 {
                     return;
                 }
-                bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
+                var privacy = GetDesktopPrivacyFlags();
+                bool hideLocation = privacy.HideLocation;
+                bool hideCredits = privacy.HideCredits;
                 ViewActivity.CareerTrophyHeatmapPanel.Visibility = Visibility.Visible;
-                ViewActivity.GridCareerTrophies.ItemsSource = hideLocation
-                    ? snap.Trophies.Select(static t => t with { LocationDisplay = StreamerPrivacyService.RedactedTag }).ToList()
+                ViewActivity.GridCareerTrophies.ItemsSource = (hideLocation || hideCredits)
+                    ? snap.Trophies.Select(t =>
+                    {
+                        bool maskLoc = hideLocation && !string.IsNullOrWhiteSpace(t.LocationDisplay);
+                        bool maskCred = hideCredits && (t.Key.Contains("payout", StringComparison.OrdinalIgnoreCase) || t.Key.Contains("credit", StringComparison.OrdinalIgnoreCase) || t.ValueDisplay.Contains("CR", StringComparison.OrdinalIgnoreCase));
+                        return (maskLoc || maskCred)
+                            ? t with
+                            {
+                                ValueDisplay = maskCred ? StreamerPrivacyService.RedactedTag : t.ValueDisplay,
+                                LocationDisplay = maskLoc ? StreamerPrivacyService.RedactedTag : t.LocationDisplay
+                            }
+                            : t;
+                    }).ToList()
                     : snap.Trophies;
                 ViewActivity.GalaxyHeatmapView.SetHeatmap(hideLocation ? null : snap);
                 SetStatusBarMessage(string.Format(

@@ -159,8 +159,10 @@ public sealed partial class AiCopilotService
         bool allowActions = true,
         CancellationToken ct = default)
     {
+        // Strip <think>/<thinking> blocks before parsing any embedded tags so reasoning traces never execute actions or proposals.
+        string withoutThink = AiTextUtilities.StripThinkBlocks(rawReply);
         // Always strip any residual [[QUERY:...]] tags; extract [[PROPOSE_CONFIG|...]] only when actions are allowed.
-        string sanitized = AiTextUtilities.QueryTagRegex().Replace(rawReply, "").Trim();
+        string sanitized = AiTextUtilities.QueryTagRegex().Replace(withoutThink, "").Trim();
         if (allowActions)
             _proposalManager.ExtractConfigProposals(ref sanitized);
 
@@ -689,14 +691,18 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "DISCORD_BUILD":
+                    if (privacyGlobalActive)
+                    {
+                        actionLogs.Add("🛡 Publicación en Discord bloqueada por Modo Streamer Privacy.");
+                        break;
+                    }
                     if (_discord is not null)
                     {
                         var st = GetEffectiveStateForCopilot();
                         string body = string.Create(CultureInfo.InvariantCulture, $"**Ship:** {st.ShipType} ({st.ShipName} / {st.ShipIdent})\n**Hull:** {st.HullHealth:0}% | **Fuel:** {st.FuelMax:0.0} t | **Cargo:** {st.CargoCapacity} t");
                         if (!string.IsNullOrWhiteSpace(st.LastLoadoutJson))
                         {
-                            string? edsyUrl = ShipLoadoutExportService.BuildEdsyUrl(st.LastLoadoutJson);
-                            string? coriolisUrl = ShipLoadoutExportService.BuildCoriolisUrl(st.LastLoadoutJson);
+                            var (edsyUrl, coriolisUrl) = ShipLoadoutExportService.BuildExportUrls(st.LastLoadoutJson);
                             var linkParts = new List<string>(2);
                             if (!string.IsNullOrWhiteSpace(edsyUrl))
                                 linkParts.Add($"**[Open in EDSY]({edsyUrl})**");
@@ -1002,20 +1008,30 @@ public sealed partial class AiCopilotService
             return true;
 
         bool firstWord = true;
+        var starterLookup = VoiceMacroQuestionStarters.GetAlternateLookup<ReadOnlySpan<char>>();
+        var negationLookup = VoiceMacroNegationWords.GetAlternateLookup<ReadOnlySpan<char>>();
+        ReadOnlySpan<char> prevToken = ReadOnlySpan<char>.Empty;
         foreach (Range r in span.Split(' '))
         {
             ReadOnlySpan<char> token = span[r];
             if (token.IsEmpty)
                 continue;
-            string word = token.ToString();
             if (firstWord)
             {
-                if (VoiceMacroQuestionStarters.Contains(word))
+                if (starterLookup.Contains(token))
                     return true;
                 firstWord = false;
             }
-            if (VoiceMacroNegationWords.Contains(word))
+            if (negationLookup.Contains(token))
                 return true;
+            // English contractions ("don't", "won't", "can't", etc.) split on apostrophe into "<stem> t"
+            if (token.Equals("t", StringComparison.Ordinal) &&
+                prevToken is "don" or "doesn" or "didn" or "won" or "can" or "shouldn" or "wouldn" or "couldn"
+                    or "isn" or "aren" or "wasn" or "weren" or "hasn" or "haven" or "hadn")
+            {
+                return true;
+            }
+            prevToken = token;
         }
 
         return firstWord;
@@ -1068,8 +1084,12 @@ public sealed partial class AiCopilotService
                 int aliasWordCount = CountWords(normAlias);
                 if (inputWordCount <= aliasWordCount + 1 &&
                     (normalizedInput.Equals(normAlias, StringComparison.Ordinal) ||
-                     normalizedInput.StartsWith(normAlias + " ", StringComparison.Ordinal) ||
-                     normalizedInput.EndsWith(" " + normAlias, StringComparison.Ordinal)))
+                     (normalizedInput.Length > normAlias.Length &&
+                      normalizedInput.StartsWith(normAlias, StringComparison.Ordinal) &&
+                      normalizedInput[normAlias.Length] == ' ') ||
+                     (normalizedInput.Length > normAlias.Length &&
+                      normalizedInput.EndsWith(normAlias, StringComparison.Ordinal) &&
+                      normalizedInput[^(normAlias.Length + 1)] == ' ')))
                 {
                     match = macro;
                     break;

@@ -392,12 +392,17 @@ export function renderWebVisionCards(missionScan, pioneerFinds) {
   }
 }
 
+let _trophiesBusy = false;
+
 export async function analyzeWebTrophies() {
+  if (_trophiesBusy) return;
   const btn = document.getElementById('btnWebAnalyzeTrophies');
   const card = document.getElementById('webCareerTrophiesCard');
+  _trophiesBusy = true;
   if (btn) btn.disabled = true;
   try {
-    const resp = await fetch('/api/career/trophies');
+    const resp = await fetchWithTimeout('/api/career/trophies', {}, 60000);
+    if (resp.status === 401) { location.replace('/login'); return; }
     const data = await safeReadJson(resp);
     if (!resp.ok || !data) throw new Error((data && data.message) || `HTTP ${resp.status}`);
     const snap = data?.trophies;
@@ -416,6 +421,7 @@ export async function analyzeWebTrophies() {
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
   } finally {
+    _trophiesBusy = false;
     if (btn) btn.disabled = false;
   }
 }
@@ -430,7 +436,7 @@ export async function scanWebCommanders() {
 export async function switchWebCommander(fid) {
   if (!fid) return;
   try {
-    const res = await postWebJson('/api/commanders/switch', { fid });
+    const res = await postWebJson('/api/commanders/switch', { fid }, { silent: true });
     showToast(`${res?.ok ? '✓' : '⚠'} ${res?.message || fid}`);
   } catch (err) { showToast(`⚠ ${String(err)}`); }
 }
@@ -440,7 +446,7 @@ export async function addWebFieldNote() {
   const text = (inp?.value || '').trim();
   if (!text) return;
   try {
-    const res = await postWebJson('/api/field-notes', { text });
+    const res = await postWebJson('/api/field-notes', { text }, { silent: true });
     if (res?.ok && inp) inp.value = '';
     showToast(`${res?.ok ? '📌' : '⚠'} ${res?.message || ''}`);
   } catch (err) { showToast(`⚠ ${String(err)}`); }
@@ -550,7 +556,7 @@ export async function toggleWebStreamerPrivacy() {
 export async function sendWebCommsPreset(el) {
   const presetId = (el?.dataset?.presetId || '').trim();
   if (!presetId) return;
-  const res = await postWebJson('/api/comms/quick-reply', { presetId });
+  const res = await postWebJson('/api/comms/quick-reply', { presetId }, { silent: true });
   if (res) {
     if (res.commsHub && state.lastPayload) state.lastPayload.commsHub = res.commsHub;
     showToast(res.success ? `💬 ${res.message || presetId}` : `⚠ ${res.message || 'Send failed'}`);
@@ -565,7 +571,7 @@ export async function sendWebCommsCustom() {
   const res = await postWebJson('/api/comms/quick-reply', {
     channel: chEl?.value || '/l',
     message
-  });
+  }, { silent: true });
   if (res) {
     if (res.success && msgEl) msgEl.value = '';
     if (res.commsHub && state.lastPayload) state.lastPayload.commsHub = res.commsHub;
@@ -607,7 +613,7 @@ export async function generateWebDiscoveryCard() {
   const btn = document.getElementById('btnWebGenerateDiscoveryCard');
   if (btn) btn.disabled = true;
   try {
-    const res = await postWebJson('/api/screenshots/discovery-card', {});
+    const res = await postWebJson('/api/screenshots/discovery-card', {}, { silent: true });
     const card = res?.discoveryCard;
     if (res && res.success) {
       if (state.lastPayload) state.lastPayload.hasLatestDiscoveryCard = true;

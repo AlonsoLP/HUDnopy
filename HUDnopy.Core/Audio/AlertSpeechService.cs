@@ -84,9 +84,39 @@ public sealed class AlertSpeechService : IDisposable
 
     public event Action<string>? SpeechFailed;
     public event Action<bool>? SpeakingStateChanged;
+    /// <summary>
+    /// Raised outside internal locks whenever a speech clip has been synthesized to a WAV buffer
+    /// (enabling Web MFD TTS mirroring and headless Linux voice delivery).
+    /// </summary>
+    public event Action<byte[]>? SpeechAudioReady;
+    /// <summary>
+    /// Optional predicate indicating an external audio sink (e.g. connected Web MFD clients) is
+    /// listening so synthesis runs even on platforms without local NAudio WASAPI output.
+    /// </summary>
+    public Func<bool>? HasExternalAudioSink { get; set; }
     public Func<string?>? EffectivePiperVoiceProvider { get; set; }
     public Func<string?>? EffectiveVoiceDspProvider { get; set; }
     public Func<string, string>? TextSanitizer { get; set; }
+
+    internal bool CanDeliverSpeech() =>
+        AudioPlaybackHelper.IsLocalOutputSupported || (HasExternalAudioSink?.Invoke() == true);
+
+    private void RaiseSpeechAudioReady(byte[] wavBytes)
+    {
+        if (wavBytes.Length <= 44)
+            return;
+        foreach (var handler in Delegate.EnumerateInvocationList(SpeechAudioReady))
+        {
+            try
+            {
+                handler(wavBytes);
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("AlertSpeech", $"SpeechAudioReady listener error: {ex.Message}");
+            }
+        }
+    }
 
     internal string ResolveEffectivePiperVoiceId(string? overrideVoiceId = null)
     {
@@ -428,14 +458,38 @@ public sealed class AlertSpeechService : IDisposable
         if (!string.Equals(GetQueueMode(), "tactical", StringComparison.Ordinal))
             return;
 
+        List<SpeechRequest>? candidates = null;
+        lock (_queueLock)
+        {
+            for (int i = 0; i < _pendingRequests.Count; i++)
+            {
+                var req = _pendingRequests[i];
+                if (!req.IsManualPreview && !req.AppendSequential)
+                    (candidates ??= new List<SpeechRequest>()).Add(req);
+            }
+        }
+
+        if (candidates is null)
+            return;
+
+        HashSet<SpeechRequest>? obsoleteSet = null;
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            var req = candidates[i];
+            if (!_alertService.IsAlertStillRelevant(req.AlertId, req.NotificationId))
+                (obsoleteSet ??= new HashSet<SpeechRequest>(ReferenceEqualityComparer.Instance)).Add(req);
+        }
+
+        if (obsoleteSet is null)
+            return;
+
         List<SpeechRequest>? obsolete = null;
         lock (_queueLock)
         {
             for (int i = _pendingRequests.Count - 1; i >= 0; i--)
             {
                 var req = _pendingRequests[i];
-                if (!req.IsManualPreview && !req.AppendSequential &&
-                    !_alertService.IsAlertStillRelevant(req.AlertId, req.NotificationId))
+                if (obsoleteSet.Contains(req))
                 {
                     (obsolete ??= new List<SpeechRequest>()).Add(req);
                     _pendingRequests.RemoveAt(i);
@@ -456,10 +510,16 @@ public sealed class AlertSpeechService : IDisposable
         }
     }
 
-    private TimeSpan GetTransientExpiration()
+    private (string Mode, TimeSpan TransientExpiration) ReadQueueValidationSettings()
     {
         lock (ConfigService.StateSyncRoot)
-            return TimeSpan.FromSeconds(Math.Clamp(_configService.Current.SpeechQueueExpirationSeconds, 2, 15));
+        {
+            string mode = _configService.Current.SpeechQueueMode is "immediate" or "sequential"
+                ? _configService.Current.SpeechQueueMode
+                : "tactical";
+            var expiration = TimeSpan.FromSeconds(Math.Clamp(_configService.Current.SpeechQueueExpirationSeconds, 2, 15));
+            return (mode, expiration);
+        }
     }
 
     private void ClearPendingRequestsLocked(List<SpeechRequest> removed)
@@ -537,7 +597,7 @@ public sealed class AlertSpeechService : IDisposable
 
     private void EnqueueSpeech(SpeechRequest request)
     {
-        if (!OperatingSystem.IsWindows())
+        if (!CanDeliverSpeech())
         {
             request.Dispose();
             return;
@@ -703,28 +763,39 @@ public sealed class AlertSpeechService : IDisposable
             NotifySpeakingState();
             while (!IsDisposed)
             {
+                var (queueMode, transientExpiration) = ReadQueueValidationSettings();
                 SpeechRequest? next = null;
-                List<SpeechRequest>? expired = null;
-                lock (_queueLock)
+                while (!IsDisposed)
                 {
-                    while (_pendingRequests.Count > 0)
+                    SpeechRequest? candidate = null;
+                    lock (_queueLock)
                     {
-                        var candidate = _pendingRequests[0];
-                        _pendingRequests.RemoveAt(0);
-                        if (IsRequestValidToSpeak(candidate))
+                        if (_pendingRequests.Count == 0)
                         {
-                            next = candidate;
-                            _currentRequest = candidate;
+                            _currentRequest = null;
                             break;
                         }
-                        (expired ??= new List<SpeechRequest>()).Add(candidate);
+                        candidate = _pendingRequests[0];
+                        _pendingRequests.RemoveAt(0);
+                        _currentRequest = candidate;
                     }
 
-                    if (next is null)
-                        _currentRequest = null;
+                    if (candidate.IsCancellationRequested || IsDisposed ||
+                        !IsRequestValidToSpeak(candidate, queueMode, transientExpiration))
+                    {
+                        lock (_queueLock)
+                        {
+                            if (ReferenceEquals(_currentRequest, candidate))
+                                _currentRequest = null;
+                        }
+                        CancelAndDisposeRequest(candidate);
+                        continue;
+                    }
+
+                    next = candidate;
+                    break;
                 }
 
-                CancelAndDisposeAll(expired);
                 if (next is null)
                     break;
 
@@ -768,7 +839,7 @@ public sealed class AlertSpeechService : IDisposable
 
     private void TryPreSynthesizeNextQueued()
     {
-        if (IsDisposed || !OperatingSystem.IsWindows())
+        if (IsDisposed || !CanDeliverSpeech())
             return;
 
         string speechEngine;
@@ -781,7 +852,8 @@ public sealed class AlertSpeechService : IDisposable
             lang = cfg.InterfaceLanguage;
             rate = Math.Clamp(cfg.SpeechRate, -5, 5);
         }
-        if (!string.Equals(speechEngine, "piper", StringComparison.OrdinalIgnoreCase))
+        bool usePiper = !OperatingSystem.IsWindows() || string.Equals(speechEngine, "piper", StringComparison.OrdinalIgnoreCase);
+        if (!usePiper)
             return;
 
         SpeechRequest? upcoming = null;
@@ -848,9 +920,9 @@ public sealed class AlertSpeechService : IDisposable
         }
     }
 
-    private bool IsRequestValidToSpeak(SpeechRequest request)
+    private bool IsRequestValidToSpeak(SpeechRequest request, string queueMode, TimeSpan transientExpiration)
     {
-        if (request.IsManualPreview || request.AppendSequential || !string.Equals(GetQueueMode(), "tactical", StringComparison.Ordinal))
+        if (request.IsManualPreview || request.AppendSequential || !string.Equals(queueMode, "tactical", StringComparison.Ordinal))
             return true;
 
         // For ship-status alerts, verify that the condition is still active
@@ -858,12 +930,12 @@ public sealed class AlertSpeechService : IDisposable
             return _alertService.IsAlertStillRelevant(request.AlertId, request.NotificationId);
 
         // For transient activity alerts, verify the entry has not expired while waiting in queue
-        return DateTimeOffset.UtcNow - request.EnqueuedAtUtc <= GetTransientExpiration();
+        return DateTimeOffset.UtcNow - request.EnqueuedAtUtc <= transientExpiration;
     }
 
     private async Task SpeakSingleAsync(SpeechRequest request)
     {
-        if (IsDisposed || request.IsCancellationRequested)
+        if (IsDisposed || request.IsCancellationRequested || !CanDeliverSpeech())
             return;
 
         float initialGain;
@@ -888,11 +960,13 @@ public sealed class AlertSpeechService : IDisposable
             return;
 
         MemoryStream? audioStream = null;
+        byte[]? synthesizedWav = null;
         try
         {
             bool synthesizedWithPiper = false;
 
-            if (string.Equals(speechEngine, "piper", StringComparison.OrdinalIgnoreCase))
+            bool usePiper = !OperatingSystem.IsWindows() || string.Equals(speechEngine, "piper", StringComparison.OrdinalIgnoreCase);
+            if (usePiper)
             {
                 string effectiveVoiceId = ResolveEffectivePiperVoiceId(request.PiperVoiceIdOverride);
                 byte[]? piperWav = request.PreSynthesizedWavTask is not null
@@ -905,12 +979,15 @@ public sealed class AlertSpeechService : IDisposable
                         request.CancellationToken).ConfigureAwait(false);
                 if (piperWav is { Length: > 44 })
                 {
+                    synthesizedWav = piperWav;
                     audioStream = new MemoryStream(piperWav, writable: false);
                     synthesizedWithPiper = true;
                 }
                 else if (!string.IsNullOrWhiteSpace(_piperTts.LastError))
                 {
-                    string msg = $"{_piperTts.LastError} (Windows SAPI fallback)";
+                    string msg = OperatingSystem.IsWindows()
+                        ? $"{_piperTts.LastError} (Windows SAPI fallback)"
+                        : _piperTts.LastError;
                     AppDiagnosticsLogger.Warn("Speech", msg);
                     RaiseSpeechFailed(msg);
                 }
@@ -1009,57 +1086,91 @@ public sealed class AlertSpeechService : IDisposable
             // Now that the current sentence has finished synthesizing, pre-synthesize the next queued sentence outside _queueLock
             TryPreSynthesizeNextQueued();
 
-            using var reader = new WaveFileReader(audioStream);
-            var voiceDsp = new AudioPlaybackHelper.VoiceDspSampleProvider(
-                reader.ToSampleProvider(),
-                ResolveEffectiveVoiceDspMode(request.DspModeOverride),
-                voiceGain,
-                rogerBeepEnabled);
+            if (SpeechAudioReady is not null)
+                RaiseSpeechAudioReady(synthesizedWav ?? audioStream.ToArray());
 
-            using var output = AudioPlaybackHelper.CreateAndInitOutputPlayer(voiceDsp, latencyMs: 80, deviceId: voiceOutputDeviceId);
-
-            var tcs = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            output.PlaybackStopped += (_, e) => tcs.TrySetResult(e.Exception);
-
-            var playGate = new Lock();
-            bool playCancelled = false;
-            bool playStarted = false;
-            using var registration = request.CancellationToken.Register(() =>
+            if (!AudioPlaybackHelper.IsLocalOutputSupported)
             {
-                lock (playGate)
-                {
-                    playCancelled = true;
-                    if (playStarted)
-                    {
-                        try { output.Stop(); } catch { }
-                    }
-                }
-                tcs.TrySetResult(null);
-            });
+                if (!CanDeliverSpeech())
+                    return;
+                await PaceHeadlessSpeechAsync(audioStream, request.CancellationToken).ConfigureAwait(false);
+                return;
+            }
 
-            lock (_voiceVizLock)
-                _activeVoiceProvider = voiceDsp;
+            audioStream.Position = 0;
+            WaveFileReader? reader = new WaveFileReader(audioStream);
+            TimeSpan clipDuration = TimeSpan.Zero;
             try
             {
-                lock (playGate)
-                {
-                    if (playCancelled || request.IsCancellationRequested || IsDisposed)
-                        return;
-                    playStarted = true;
-                    output.Play();
-                }
+                clipDuration = reader.TotalTime;
+                var voiceDsp = new AudioPlaybackHelper.VoiceDspSampleProvider(
+                    reader.ToSampleProvider(),
+                    ResolveEffectiveVoiceDspMode(request.DspModeOverride),
+                    voiceGain,
+                    rogerBeepEnabled);
 
-                Exception? playError = await tcs.Task.ConfigureAwait(false);
-                if (playError != null && !request.IsCancellationRequested)
-                    throw playError;
+                IWavePlayer output;
+                try
+                {
+                    output = AudioPlaybackHelper.CreateAndInitOutputPlayer(voiceDsp, latencyMs: 80, deviceId: voiceOutputDeviceId);
+                }
+                catch (Exception initEx) when (!OperatingSystem.IsWindows() && HasExternalAudioSink?.Invoke() == true)
+                {
+                    reader.Dispose();
+                    reader = null;
+                    AppDiagnosticsLogger.Warn("Speech", $"Local Linux audio output unavailable ({initEx.Message}); pacing Web MFD delivery.");
+                    await PaceDurationAsync(clipDuration, request.CancellationToken).ConfigureAwait(false);
+                    return;
+                }
+                using var ownedOutput = output;
+
+                var tcs = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                output.PlaybackStopped += (_, e) => tcs.TrySetResult(e.Exception);
+
+                var playGate = new Lock();
+                bool playCancelled = false;
+                bool playStarted = false;
+                using var registration = request.CancellationToken.Register(() =>
+                {
+                    lock (playGate)
+                    {
+                        playCancelled = true;
+                        if (playStarted)
+                        {
+                            try { output.Stop(); } catch { }
+                        }
+                    }
+                    tcs.TrySetResult(null);
+                });
+
+                lock (_voiceVizLock)
+                    _activeVoiceProvider = voiceDsp;
+                try
+                {
+                    lock (playGate)
+                    {
+                        if (playCancelled || request.IsCancellationRequested || IsDisposed)
+                            return;
+                        playStarted = true;
+                        output.Play();
+                    }
+
+                    Exception? playError = await tcs.Task.ConfigureAwait(false);
+                    if (playError != null && !request.IsCancellationRequested)
+                        throw playError;
+                }
+                finally
+                {
+                    lock (_voiceVizLock)
+                    {
+                        if (ReferenceEquals(_activeVoiceProvider, voiceDsp))
+                            _activeVoiceProvider = null;
+                    }
+                }
             }
             finally
             {
-                lock (_voiceVizLock)
-                {
-                    if (ReferenceEquals(_activeVoiceProvider, voiceDsp))
-                        _activeVoiceProvider = null;
-                }
+                reader?.Dispose();
             }
         }
         catch (OperationCanceledException)
@@ -1079,5 +1190,32 @@ public sealed class AlertSpeechService : IDisposable
         {
             audioStream?.Dispose();
         }
+    }
+
+    private static async Task PaceHeadlessSpeechAsync(MemoryStream audioStream, CancellationToken cancellationToken)
+    {
+        TimeSpan paceDuration = TimeSpan.Zero;
+        try
+        {
+            audioStream.Position = 0;
+            using var wavInfo = new WaveFileReader(audioStream);
+            paceDuration = wavInfo.TotalTime;
+        }
+        catch
+        {
+        }
+        await PaceDurationAsync(paceDuration, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task PaceDurationAsync(TimeSpan rawDuration, CancellationToken cancellationToken)
+    {
+        // Pace headless TTS delivery by clip duration so multi-sentence COVAS / GalNet queues
+        // do not flood/evict the bounded Web MFD queue or clear SpeakingState prematurely.
+        if (rawDuration <= TimeSpan.Zero)
+            return;
+        TimeSpan paceDuration = rawDuration > TimeSpan.FromSeconds(60)
+            ? TimeSpan.FromSeconds(60)
+            : rawDuration;
+        await Task.Delay(paceDuration, cancellationToken).ConfigureAwait(false);
     }
 }

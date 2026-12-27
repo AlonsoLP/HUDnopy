@@ -1428,6 +1428,8 @@ function renderWebSystemMapOrrery(nodes, svg, makeEl) {
 }
 
 let _lastGalaxyHeatmapSnapshot = null;
+let _lastGalaxyHeatmapRenderedSnapshot = null;
+let _lastGalaxyHeatmapRenderSig = '';
 let _galaxyHeatmapResizeBound = false;
 let _galaxyHeatmapResizeRaf = 0;
 export function renderWebGalaxyHeatmap(snapshot) {
@@ -1452,6 +1454,16 @@ export function renderWebGalaxyHeatmap(snapshot) {
   const h = canvas.clientHeight || 220;
   const targetW = Math.max(1, Math.round(w * dpr));
   const targetH = Math.max(1, Math.round(h * dpr));
+  const css = getComputedStyle(document.body);
+  const accent = css.getPropertyValue('--hud-accent').trim() || '#FF7100';
+  const cells = snapshot?.heatmapCells || snapshot?.HeatmapCells || [];
+  const firstCell = cells.length > 0 ? cells[0] : null;
+  const lastCell = cells.length > 0 ? cells[cells.length - 1] : null;
+  const cellKey = c => c ? `${c.gridX ?? c.GridX ?? 0},${c.gridZ ?? c.GridZ ?? 0}:${c.visits ?? c.Visits ?? 0}` : '';
+  const renderSig = `${targetW}x${targetH}|${dpr}|${accent}|${cells.length}|${cellKey(firstCell)}|${cellKey(lastCell)}`;
+  if (_lastGalaxyHeatmapRenderedSnapshot === snapshot && _lastGalaxyHeatmapRenderSig === renderSig) return;
+  _lastGalaxyHeatmapRenderedSnapshot = snapshot;
+  _lastGalaxyHeatmapRenderSig = renderSig;
   if (canvas.width !== targetW || canvas.height !== targetH) {
     canvas.width = targetW;
     canvas.height = targetH;
@@ -1490,7 +1502,6 @@ export function renderWebGalaxyHeatmap(snapshot) {
     ctx.stroke();
   }
 
-  const cells = snapshot?.heatmapCells || snapshot?.HeatmapCells || [];
   if (cells.length > 0) {
     let maxV = 1;
     for (const c of cells) {
@@ -1500,8 +1511,6 @@ export function renderWebGalaxyHeatmap(snapshot) {
     const cw = Math.max(4, 1000 * rxScale);
     const ch = Math.max(4, 1000 * rzScale);
     const denom = Math.log(1 + maxV);
-    const css = getComputedStyle(document.body);
-    const accent = css.getPropertyValue('--hud-accent').trim() || '#FF7100';
     for (const c of cells) {
       const gx = Number(c.gridX ?? c.GridX ?? 0) * 1000;
       const gz = Number(c.gridZ ?? c.GridZ ?? 0) * 1000;

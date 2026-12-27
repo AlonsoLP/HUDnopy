@@ -15,7 +15,7 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 5
     ignore:
-      # Keep System.Speech and ProtectedData on .NET 10 LTS (10.x) until HUDnopy targets .NET 11+
+      # Keep System.Speech and ProtectedData on the current 11.x line; review major bumps (12.x+) intentionally
       - dependency-name: "System.Speech"
         update-types: ["version-update:semver-major"]
       - dependency-name: "System.Security.Cryptography.ProtectedData"

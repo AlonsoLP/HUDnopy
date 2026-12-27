@@ -420,16 +420,11 @@ internal static partial class Program
                 $"release.yml must contain '{requiredToken}'.");
         }
 
-        string issContent = await File.ReadAllTextAsync(Path.Combine(repoRoot, "installer", "HUDnopy.iss"));
-        foreach (string lang in new[] { "english", "spanish", "french", "german", "russian", "brazilianportuguese" })
-        {
-            string line = issContent
-                .Split('\n')
-                .FirstOrDefault(l => l.TrimStart().StartsWith($"{lang}.RemoveUserDataPrompt=", StringComparison.Ordinal))
-                ?? "";
-            Assert(line.Contains("SQLite", StringComparison.Ordinal),
-                $"installer/HUDnopy.iss {lang}.RemoveUserDataPrompt must mention SQLite databases.");
-        }
+        Assert(!File.Exists(Path.Combine(repoRoot, "installer", "HUDnopy.iss")) &&
+               releaseYml.Contains("HUDnopyApp-win-Setup.exe", StringComparison.Ordinal) &&
+               releaseYml.Contains("releases.win.json", StringComparison.Ordinal) &&
+               releaseYml.Contains("vpk pack", StringComparison.Ordinal),
+            "release.yml must package Velopack delta updates (HUDnopyApp-win-Setup.exe + releases.win.json) instead of Inno Setup.");
 
         // 10. v1.0.1 build-hardening contracts: banned-API analyzers, warnings-as-errors, coverage & satellite trimming
         string buildProps = await File.ReadAllTextAsync(Path.Combine(repoRoot, "Directory.Build.props"));
@@ -706,6 +701,44 @@ internal static partial class Program
                settleCandidate.Events.Count == 0 &&
                settleCandidate.DisposeCount == 1,
             $"Dispose during attach settle delay must abort with zero emitted events (events={settleCandidate?.Events.Count}, disposeCount={settleCandidate?.DisposeCount}).");
+
+        // Block 1 audit regressions: relative PATH rejection (CWE-426) & zero-alloc /proc cmdline matching
+        string relTmpRoot = Path.Combine(Path.GetTempPath(), $"hudnopy-path-audit-{Guid.NewGuid():N}");
+        string relBinDir = Path.Combine(relTmpRoot, "relbin");
+        Directory.CreateDirectory(relBinDir);
+        string prevCwd = Environment.CurrentDirectory;
+        try
+        {
+            File.WriteAllText(Path.Combine(relBinDir, "xdotool"), "#!/bin/sh\n");
+            File.WriteAllText(Path.Combine(relBinDir, "certutil"), "#!/bin/sh\n");
+            Environment.CurrentDirectory = relTmpRoot;
+
+            string relPathEnv = "." + Path.PathSeparator + "relbin";
+            Assert(LinuxInputInjector.ResolveExecutableInPath("xdotool", relPathEnv) is null,
+                "LinuxInputInjector.ResolveExecutableInPath must reject relative PATH entries (CWE-426).");
+            Assert(LinuxCertificateTrustStore.ResolveCertUtilFromPath(relPathEnv) is null,
+                "LinuxCertificateTrustStore.ResolveCertUtilFromPath must reject relative PATH entries (CWE-426).");
+            Assert(LinuxInputInjector.ResolveExecutableInPath("xdotool", relBinDir) == Path.Combine(relBinDir, "xdotool"),
+                "LinuxInputInjector.ResolveExecutableInPath must resolve rooted PATH entries.");
+            Assert(LinuxCertificateTrustStore.ResolveCertUtilFromPath(relBinDir) == Path.Combine(relBinDir, "certutil"),
+                "LinuxCertificateTrustStore.ResolveCertUtilFromPath must resolve rooted PATH entries.");
+        }
+        finally
+        {
+            Environment.CurrentDirectory = prevCwd;
+            try { Directory.Delete(relTmpRoot, recursive: true); } catch { }
+        }
+
+        byte[] proton64 = "wine\0C:\\Program Files\\elitedangerous64.exe\0/autorun"u8.ToArray();
+        byte[] proton32 = "proton\0ELITEDANGEROUS32.EXE\0"u8.ToArray();
+        byte[] unrelated = "/usr/bin/systemd\0--user\0"u8.ToArray();
+        Assert(LinuxInputInjector.ContainsEliteCmdlineBytes(proton64) &&
+               LinuxInputInjector.ContainsEliteCmdlineBytes(proton32) &&
+               !LinuxInputInjector.ContainsEliteCmdlineBytes(unrelated) &&
+               SystemHealthMonitorService.ContainsEliteCmdlineBytes(proton64) &&
+               SystemHealthMonitorService.ContainsEliteCmdlineBytes(proton32) &&
+               !SystemHealthMonitorService.ContainsEliteCmdlineBytes(unrelated),
+            "Zero-alloc ASCII /proc/<pid>/cmdline matchers must match EliteDangerous64/32.exe case-insensitively and reject unrelated cmdlines.");
     }
 
     private sealed class FakeUinputDevice : IUinputDevice

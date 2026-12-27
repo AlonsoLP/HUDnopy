@@ -9,6 +9,7 @@
     <Description>Elite Dangerous telemetry HUD, Web MFD, Fleet Carrier manager, and AI copilot.</Description>
     <ApplicationIcon>..\HUDnopy.ico</ApplicationIcon>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <StartupObject>HUDnopy.Program</StartupObject>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
     <!-- Keep only the WPF framework resource satellites that match HUDnopy's 6 UI languages (en, de, es, fr, pt-BR, ru);
@@ -22,6 +23,10 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="HUDnopy.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Velopack" Version="1.2.161" />
   </ItemGroup>
 
   <ItemGroup>

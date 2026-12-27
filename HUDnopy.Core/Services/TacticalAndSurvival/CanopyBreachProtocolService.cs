@@ -127,6 +127,26 @@ public sealed class CanopyBreachProtocolService : IDisposable
         return (Math.Min(iron / 2, nickel), iron, nickel);
     }
 
+    /// <summary>
+    /// Resets active breach state and cached repair station when switching commander profile.
+    /// </summary>
+    public void ResetForCommanderSwitch()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        lock (_sync)
+        {
+            _active = false;
+            _statusConfirmedBreached = false;
+            _repairSearchAttempted = false;
+            _nearestRepairSystem = "";
+            _nearestRepairStation = "";
+            _nearestRepairDistLy = null;
+        }
+        BuildAndPublishSnapshot(DateTimeOffset.UtcNow);
+    }
+
     public static string FormatMmSs(int totalSeconds)
     {
         int clamped = Math.Max(0, totalSeconds);
@@ -155,13 +175,13 @@ public sealed class CanopyBreachProtocolService : IDisposable
             SignalCountdownLoop();
 
             var snap = BuildAndPublishSnapshot(DateTimeOffset.UtcNow);
-            PublishBreachActivated(snap);
+            PublishBreachActivated(ShouldRedactAlertLocation() ? GetSnapshot(hideLocation: true) : snap);
 
             bool spanshEnabled;
             lock (ConfigService.StateSyncRoot)
                 spanshEnabled = _configService.Current.EnableSpanshSystemData;
 
-            if (spanshEnabled)
+            if (spanshEnabled && !CommunitySyncHelpers.CaptureGlobalPrivacyFlags(_configService).HideLocation)
             {
                 try { _ = RefreshNearestRepairStationAsync(_lifetimeCts.Token); }
                 catch (ObjectDisposedException) { }
@@ -247,10 +267,25 @@ public sealed class CanopyBreachProtocolService : IDisposable
         }
 
         if (activateFromStatus)
+        {
             SignalCountdownLoop();
+            var snap = BuildAndPublishSnapshot(now);
+            PublishBreachActivated(ShouldRedactAlertLocation() ? GetSnapshot(hideLocation: true) : snap);
 
-        if (changed)
+            bool spanshEnabled;
+            lock (ConfigService.StateSyncRoot)
+                spanshEnabled = _configService.Current.EnableSpanshSystemData;
+
+            if (spanshEnabled && !CommunitySyncHelpers.CaptureGlobalPrivacyFlags(_configService).HideLocation)
+            {
+                try { _ = RefreshNearestRepairStationAsync(_lifetimeCts.Token); }
+                catch (ObjectDisposedException) { }
+            }
+        }
+        else if (changed)
+        {
             BuildAndPublishSnapshot(now);
+        }
     }
 
     private void SignalCountdownLoop()
@@ -287,11 +322,16 @@ public sealed class CanopyBreachProtocolService : IDisposable
         {
             CancellationToken effectiveCt = linked.Token;
             bool spanshEnabled;
+            bool hideGlobalLocation;
             lock (ConfigService.StateSyncRoot)
+            {
                 spanshEnabled = _configService.Current.EnableSpanshSystemData;
+                var p = StreamerPrivacyService.CaptureSettings(_configService.Current);
+                hideGlobalLocation = p.Enabled && !string.Equals(p.Scope, "obs-only", StringComparison.OrdinalIgnoreCase) && p.HideLocation;
+            }
 
             var state = _fileWatcher.State;
-            if (!spanshEnabled || string.IsNullOrWhiteSpace(state.CurrentSystem) || state.CurrentSystem == "---")
+            if (!spanshEnabled || hideGlobalLocation || string.IsNullOrWhiteSpace(state.CurrentSystem) || state.CurrentSystem == "---")
             {
                 var spanshSnap = _spansh.State.Snapshot;
                 bool sameSys = spanshSnap is not null &&
@@ -420,6 +460,17 @@ public sealed class CanopyBreachProtocolService : IDisposable
             }
         }
         return next;
+    }
+
+    private bool ShouldRedactAlertLocation()
+    {
+        lock (ConfigService.StateSyncRoot)
+        {
+            var p = StreamerPrivacyService.CaptureSettings(_configService.Current);
+            return p.HideLocation &&
+                   (StreamerPrivacyService.ShouldRedact(p, "alert") ||
+                    StreamerPrivacyService.ShouldRedact(p, "desktop"));
+        }
     }
 
     private void PublishBreachActivated(CanopyBreachSnapshot snap)

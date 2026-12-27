@@ -4,27 +4,23 @@
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
-// Description: Portable on-demand Whisper.cpp offline speech-to-text engine manager
-//              supporting a resident in-memory whisper-server.exe daemon (low-latency
-//              loopback HTTP inference) with whisper-cli.exe fallback.
+// Description: Cross-platform in-process Whisper.net offline speech-to-text engine
+//              manager with GGML model downloads and 6-language Elite prompts.
 // -----------------------------------------------------------------------------
 
 using System;
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Net.Http.Headers;
-using System.Net.Sockets;
-using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Whisper.net;
 
 namespace HUDnopy.Services;
 
@@ -39,21 +35,13 @@ public sealed record WhisperModelInfo(
     int ApproximateSizeMb);
 
 /// <summary>
-/// Manages portable offline Whisper.cpp binaries and GGML models under %LocalAppData%\HUDnopy\whisper\.
-/// Uses a resident localhost whisper-server.exe process (lazy-started on first transcription) to keep
-/// the GGML model warm in RAM (~120-250 ms inference, zero per-utterance disk I/O), with automatic
-/// fallback to whisper-cli.exe if whisper-server.exe is unavailable.
+/// Manages cross-platform in-process offline Whisper transcription (Windows and Linux) via
+/// <c>Whisper.net</c> and on-demand GGML model downloads under <c>whisper/models/</c>.
+/// Keeps the active <see cref="WhisperFactory"/> warm in memory for low-latency inference and
+/// guards native disposal strictly behind the inference lock so concurrent calls can never crash.
 /// </summary>
 public sealed partial class WhisperSttService : IDisposable
 {
-    private const string WhisperReleasesApiUrl =
-        "https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=10";
-    private static readonly string[] FallbackWhisperZipUrls =
-    [
-        "https://github.com/ggml-org/whisper.cpp/releases/download/v1.7.6/whisper-bin-x64.zip",
-        "https://github.com/ggml-org/whisper.cpp/releases/download/v1.7.4/whisper-bin-x64.zip"
-    ];
-
     public static readonly IReadOnlyList<WhisperModelInfo> Catalog = new[]
     {
         new WhisperModelInfo(
@@ -67,33 +55,31 @@ public sealed partial class WhisperSttService : IDisposable
             "Whisper Base (~142 MB · Balanced accuracy, multilingual)",
             "ggml-base.bin",
             "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
-            142)
+            142),
+        new WhisperModelInfo(
+            "small",
+            "Whisper Small Q5 (~190 MB · High accuracy, 6 languages)",
+            "ggml-small-q5_1.bin",
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
+            190)
     };
 
-    private const int MaxZipEntries = 256;
-    private const long MaxZipUncompressedBytes = 250L * 1024 * 1024;
-    private const long MaxZipDownloadBytes = 200L * 1024 * 1024;
     private const long MaxModelDownloadBytes = 600L * 1024 * 1024;
+    private const int TargetSampleRate = 16000;
+    private const int MaxAudioSamples16k = TargetSampleRate * 60; // 60 s cap
 
-    private static readonly string[] CliExeNames = ["whisper-cli.exe", "main.exe"];
-    private static readonly string[] ServerExeNames = ["whisper-server.exe", "server.exe"];
     private static readonly char[] TranscriptWhitespaceChars = ['\r', '\n', '\t', ' '];
 
     private readonly string _rootDir;
     private readonly HttpClient _http;
-    private readonly HttpClient _localHttp;
-    private readonly SemaphoreSlim _serverLock = new(1, 1);
+    private readonly SemaphoreSlim _installLock = new(1, 1);
     private readonly SemaphoreSlim _inferenceLock = new(1, 1);
-    private readonly Lock _serverProcLock = new();
     private readonly CancellationTokenSource _disposeCts = new();
-    private int _serverGeneration;
-    private Process? _serverProcess;
-    private int _serverPort;
+    private WhisperFactory? _cachedFactory;
     private string _loadedModelId = "";
-    private volatile string? _cachedExePath;
-    private volatile string? _cachedServerExePath;
-    private long _lastMissingCliTick;
-    private long _lastMissingServerTick;
+    private sealed record ModelInstalledCacheEntry(string ModelId, bool Installed, long ExpiresTick);
+    private ModelInstalledCacheEntry? _modelCheckCache;
+    private int _evictRequested;
     private int _disposed;
     private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
@@ -106,94 +92,6 @@ public sealed partial class WhisperSttService : IDisposable
             ? HttpClientHeaderDefaults.GetLocalDataPath("whisper")
             : customRootDir;
         _http = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromMinutes(5), allowAutoRedirect: false);
-        _localHttp = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false }, disposeHandler: true)
-        {
-            Timeout = TimeSpan.FromSeconds(25)
-        };
-    }
-
-    private static bool IsValidWhisperBinary(string exePath)
-    {
-        if (!File.Exists(exePath))
-            return false;
-        string? dir = Path.GetDirectoryName(exePath);
-        if (string.IsNullOrEmpty(dir))
-            return false;
-        string fileName = Path.GetFileName(exePath);
-        if (fileName.Equals("main.exe", StringComparison.OrdinalIgnoreCase) ||
-            fileName.Equals("server.exe", StringComparison.OrdinalIgnoreCase))
-            return true;
-        return File.Exists(Path.Combine(dir, "whisper.dll")) ||
-               File.Exists(Path.Combine(dir, "ggml.dll")) ||
-               File.Exists(Path.Combine(dir, "ggml-base.dll"));
-    }
-
-    public string? FindExecutablePath()
-    {
-        if (!string.IsNullOrEmpty(_cachedExePath) && IsValidWhisperBinary(_cachedExePath))
-            return _cachedExePath;
-
-        long missingTick = Volatile.Read(ref _lastMissingCliTick);
-        if (missingTick != 0 && Environment.TickCount64 - missingTick < 5000)
-            return null;
-
-        if (!Directory.Exists(_rootDir))
-        {
-            Volatile.Write(ref _lastMissingCliTick, Environment.TickCount64);
-            return null;
-        }
-        foreach (string exeName in CliExeNames)
-        {
-            try
-            {
-                string? match = Directory.EnumerateFiles(_rootDir, exeName, SearchOption.AllDirectories)
-                    .FirstOrDefault(IsValidWhisperBinary);
-                if (match is not null)
-                {
-                    Volatile.Write(ref _lastMissingCliTick, 0);
-                    return _cachedExePath = match;
-                }
-            }
-            catch
-            {
-            }
-        }
-        Volatile.Write(ref _lastMissingCliTick, Environment.TickCount64);
-        return null;
-    }
-
-    public string? FindServerExecutablePath()
-    {
-        if (!string.IsNullOrEmpty(_cachedServerExePath) && IsValidWhisperBinary(_cachedServerExePath))
-            return _cachedServerExePath;
-
-        long missingTick = Volatile.Read(ref _lastMissingServerTick);
-        if (missingTick != 0 && Environment.TickCount64 - missingTick < 5000)
-            return null;
-
-        if (!Directory.Exists(_rootDir))
-        {
-            Volatile.Write(ref _lastMissingServerTick, Environment.TickCount64);
-            return null;
-        }
-        foreach (string exeName in ServerExeNames)
-        {
-            try
-            {
-                string? match = Directory.EnumerateFiles(_rootDir, exeName, SearchOption.AllDirectories)
-                    .FirstOrDefault(IsValidWhisperBinary);
-                if (match is not null)
-                {
-                    Volatile.Write(ref _lastMissingServerTick, 0);
-                    return _cachedServerExePath = match;
-                }
-            }
-            catch
-            {
-            }
-        }
-        Volatile.Write(ref _lastMissingServerTick, Environment.TickCount64);
-        return null;
     }
 
     public string GetModelPath(string modelId)
@@ -202,13 +100,26 @@ public sealed partial class WhisperSttService : IDisposable
         return Path.Combine(_rootDir, "models", info.FileName);
     }
 
-    public bool IsEngineInstalled() => FindServerExecutablePath() is not null || FindExecutablePath() is not null;
+    /// <summary>
+    /// Returns <c>true</c> because the cross-platform <c>Whisper.net</c> native runtime ships with HUDnopy.
+    /// </summary>
+    public bool IsEngineInstalled() => true;
 
     public bool IsModelInstalled(string modelId)
     {
-        string path = GetModelPath(modelId);
-        return IsValidGgmlModelFile(path, minBytes: 1_000_000);
+        string normalized = ResolveModel(modelId).Id;
+        long now = Environment.TickCount64;
+        var cached = Volatile.Read(ref _modelCheckCache);
+        if (cached is not null && now < cached.ExpiresTick && string.Equals(cached.ModelId, normalized, StringComparison.OrdinalIgnoreCase))
+            return cached.Installed;
+
+        string path = GetModelPath(normalized);
+        bool installed = IsValidGgmlModelFile(path, minBytes: 1_000_000);
+        Volatile.Write(ref _modelCheckCache, new ModelInstalledCacheEntry(normalized, installed, now + 5000));
+        return installed;
     }
+
+    private void InvalidateModelInstalledCache() => Volatile.Write(ref _modelCheckCache, null);
 
     private static bool IsValidGgmlModelFile(string path, long minBytes)
     {
@@ -236,45 +147,47 @@ public sealed partial class WhisperSttService : IDisposable
     public static WhisperModelInfo ResolveModel(string? modelId) =>
         Catalog.FirstOrDefault(m => string.Equals(m.Id, modelId, StringComparison.OrdinalIgnoreCase)) ?? Catalog[0];
 
-    private readonly SemaphoreSlim _installLock = new(1, 1);
-
     /// <summary>
-    /// Stops any running resident whisper-server.exe process and releases its RAM.
+    /// Releases the cached in-memory <see cref="WhisperFactory"/> to free RAM (e.g., on model switch or disable).
+    /// Defers disposal safely if an inference call currently holds the native context.
     /// </summary>
-    public void StopResidentServer() => StopResidentServerCore(expectedGen: null);
-
-    private void StopResidentServerIfGeneration(int expectedGen) => StopResidentServerCore(expectedGen);
-
-    private void StopResidentServerCore(int? expectedGen)
+    public void StopResidentServer()
     {
-        Process? dead;
-        lock (_serverProcLock)
-        {
-            if (expectedGen.HasValue && _serverGeneration != expectedGen.Value)
-                return;
-            _serverGeneration++;
-            dead = _serverProcess;
-            _serverProcess = null;
-            _serverPort = 0;
-            _loadedModelId = "";
-        }
-        if (dead is not null)
+        InvalidateModelInstalledCache();
+        Volatile.Write(ref _evictRequested, 1);
+        bool acquired = false;
+        try { acquired = _inferenceLock.Wait(250); } catch (ObjectDisposedException) { return; }
+        if (acquired)
         {
             try
             {
-                if (!dead.HasExited)
-                {
-                    dead.Kill(entireProcessTree: true);
-                    dead.WaitForExit(400);
-                }
+                DisposeCachedFactoryLocked();
             }
-            catch { }
-            try { dead.Dispose(); } catch { }
+            finally
+            {
+                try { _inferenceLock.Release(); } catch (ObjectDisposedException) { }
+            }
+        }
+        else
+        {
+            Volatile.Write(ref _evictRequested, 1);
+        }
+    }
+
+    private void DisposeCachedFactoryLocked()
+    {
+        Volatile.Write(ref _evictRequested, 0);
+        WhisperFactory? factory = _cachedFactory;
+        _cachedFactory = null;
+        _loadedModelId = "";
+        if (factory is not null)
+        {
+            try { factory.Dispose(); } catch { }
         }
     }
 
     /// <summary>
-    /// Downloads and extracts the portable whisper.cpp Windows x64 binaries and the requested GGML model on demand.
+    /// Downloads the requested GGML model atomically (cross-platform: Windows and Linux).
     /// </summary>
     public async Task<(bool Success, string Message)> EnsureInstalledAsync(
         string modelId,
@@ -296,70 +209,6 @@ public sealed partial class WhisperSttService : IDisposable
             Directory.CreateDirectory(_rootDir);
             Directory.CreateDirectory(Path.Combine(_rootDir, "models"));
 
-            if (!IsEngineInstalled())
-            {
-                if (!OperatingSystem.IsWindows())
-                    return (false, "Automatic Whisper.cpp binary download is currently supported on Windows only.");
-
-                progress?.Report("Resolving latest Whisper.cpp Windows x64 release...");
-                IReadOnlyList<(string Url, string? Sha256)> candidates = await ResolveWhisperZipUrlsAsync(opCt).ConfigureAwait(false);
-                progress?.Report("Downloading Whisper.cpp portable engine...");
-                string zipPath = Path.Combine(_rootDir, "whisper-bin-x64.zip");
-                string zipPartPath = zipPath + ".part";
-                string stagingDir = Path.Combine(_rootDir, $".staging_{Guid.NewGuid():N}");
-                try
-                {
-                    Exception? lastDownloadEx = null;
-                    bool downloaded = false;
-                    foreach (var (zipUrl, expectedSha256) in candidates)
-                    {
-                        opCt.ThrowIfCancellationRequested();
-                        try
-                        {
-                            await DownloadFileAsync(zipUrl, zipPartPath, minBytes: 500_000, MaxZipDownloadBytes, progress, "Engine", opCt).ConfigureAwait(false);
-                            if (!string.IsNullOrEmpty(expectedSha256) && !VerifyFileSha256(zipPartPath, expectedSha256))
-                                throw new InvalidDataException($"SHA-256 digest mismatch for '{zipUrl}'.");
-                            File.Move(zipPartPath, zipPath, overwrite: true);
-                            downloaded = true;
-                            break;
-                        }
-                        catch (OperationCanceledException) when (opCt.IsCancellationRequested)
-                        {
-                            throw;
-                        }
-                        catch (Exception dlEx)
-                        {
-                            lastDownloadEx = dlEx;
-                            AppDiagnosticsLogger.Warn("WhisperSttService", $"Engine download failed from '{zipUrl}': {dlEx.Message}");
-                            try { if (File.Exists(zipPartPath)) File.Delete(zipPartPath); } catch { }
-                        }
-                    }
-
-                    if (!downloaded)
-                        throw lastDownloadEx ?? new HttpRequestException("Unable to download Whisper.cpp binaries.");
-
-                    StopResidentServer();
-                    progress?.Report("Extracting Whisper.cpp...");
-                    await Task.Run(() =>
-                    {
-                        Directory.CreateDirectory(stagingDir);
-                        AudioPlaybackHelper.ExtractZipSafely(zipPath, stagingDir, MaxZipEntries, MaxZipUncompressedBytes);
-                        AudioPlaybackHelper.MergeDirectoryContents(stagingDir, _rootDir);
-                    }, opCt).ConfigureAwait(false);
-
-                    _cachedExePath = null;
-                    _cachedServerExePath = null;
-                    Volatile.Write(ref _lastMissingCliTick, 0);
-                    Volatile.Write(ref _lastMissingServerTick, 0);
-                }
-                finally
-                {
-                    try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true); } catch { }
-                    try { if (File.Exists(zipPartPath)) File.Delete(zipPartPath); } catch { }
-                    try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
-                }
-            }
-
             var model = ResolveModel(modelId);
             string modelPath = GetModelPath(model.Id);
             if (!IsModelInstalled(model.Id))
@@ -372,6 +221,7 @@ public sealed partial class WhisperSttService : IDisposable
                     if (!IsValidGgmlModelFile(tmpPath, minBytes: 1_000_000))
                         throw new InvalidDataException("Downloaded GGML model file failed header integrity verification.");
                     File.Move(tmpPath, modelPath, overwrite: true);
+                    InvalidateModelInstalledCache();
                 }
                 catch
                 {
@@ -380,8 +230,8 @@ public sealed partial class WhisperSttService : IDisposable
                 }
             }
 
-            if (!IsEngineInstalled() || !IsModelInstalled(model.Id))
-                return (false, "Whisper installation incomplete: executable or model not found.");
+            if (!IsModelInstalled(model.Id))
+                return (false, "Whisper installation incomplete: model not found.");
 
             return (true, $"Whisper offline ready ({model.Id}).");
         }
@@ -406,8 +256,10 @@ public sealed partial class WhisperSttService : IDisposable
     }
 
     /// <summary>
-    /// Transcribes a 16 kHz PCM WAV buffer completely offline. Prefers the resident in-memory
-    /// whisper-server.exe daemon for low latency and falls back to whisper-cli.exe if needed.
+    /// Transcribes a PCM16 WAV buffer completely offline using the in-process <c>Whisper.net</c> runtime.
+    /// Offloads all I/O, resampling, model loading, and native inference onto the thread pool so UI callers
+    /// never block, enforces a 45-second inference timeout, and awaits <see cref="WhisperProcessor.DisposeAsync"/>
+    /// before releasing the factory lock.
     /// </summary>
     public async Task<(bool Success, string Transcript)> TranscribeWavAsync(
         byte[] wavBytes,
@@ -422,383 +274,245 @@ public sealed partial class WhisperSttService : IDisposable
             return (true, "");
 
         string normalizedModelId = ResolveModel(modelId).Id;
-        if (!IsModelInstalled(normalizedModelId))
-            return (false, "Whisper offline is not installed yet. Click 'Install Whisper' in Settings -> COVAS AI.");
         string modelPath = GetModelPath(normalizedModelId);
-
         string lang = NormalizeWhisperLanguage(uiLanguage);
-        string hint = string.IsNullOrWhiteSpace(promptHint)
-            ? "COVAS, Elite Dangerous, BGS, tick, FSD, Supercruise"
-            : $"{promptHint.Trim()}, Elite Dangerous, BGS, tick, FSD, Supercruise";
+        string hint = BuildLocalizedPromptHint(uiLanguage, promptHint);
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+        linkedCts.CancelAfter(TimeSpan.FromSeconds(45));
         var sttCt = linkedCts.Token;
 
-        try
-        {
-            await _inferenceLock.WaitAsync(sttCt).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (IsDisposed && !ct.IsCancellationRequested)
-        {
-            return (false, "Whisper service is disposed.");
-        }
-
-        try
+        return await Task.Run(async () =>
         {
             if (IsDisposed)
                 return (false, "Whisper service is disposed.");
+            if (!IsModelInstalled(normalizedModelId))
+                return (false, "Whisper offline is not installed yet. Click 'Install Whisper' in Settings -> COVAS AI.");
 
-            // 1. Fast path: resident in-memory whisper-server.exe (zero model reload, zero temp WAV files)
-            if (FindServerExecutablePath() is not null)
+            if (!TryExtractPcm16MonoFloats(wavBytes, out float[] samples16k))
+                return (false, "Invalid WAV audio buffer.");
+            if (samples16k.Length == 0)
+                return (true, "");
+
+            bool lockAcquired = false;
+            try
             {
-                var (ok, transcript, skipCliFallback) = await TryTranscribeViaResidentServerAsync(wavBytes, lang, normalizedModelId, modelPath, hint, sttCt).ConfigureAwait(false);
-                if (ok)
-                    return (true, transcript);
-                if (skipCliFallback)
-                    return (false, transcript);
+                await _inferenceLock.WaitAsync(sttCt).ConfigureAwait(false);
+                lockAcquired = true;
             }
-
-            if (IsDisposed)
+            catch (OperationCanceledException) when (IsDisposed && !ct.IsCancellationRequested)
+            {
                 return (false, "Whisper service is disposed.");
-
-            // 2. Fallback path: one-shot whisper-cli.exe
-            return await TranscribeViaCliAsync(wavBytes, lang, modelPath, hint, sttCt).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (IsDisposed && !ct.IsCancellationRequested)
-        {
-            return (false, "Whisper service is disposed.");
-        }
-        finally
-        {
-            try { _inferenceLock.Release(); } catch (ObjectDisposedException) { }
-        }
-    }
-
-    private async Task<(bool Success, string Transcript, bool SkipCliFallback)> TryTranscribeViaResidentServerAsync(
-        byte[] wavBytes,
-        string lang,
-        string modelId,
-        string modelPath,
-        string promptHint,
-        CancellationToken ct)
-    {
-        int serverGen = 0;
-        try
-        {
-            (int port, serverGen) = await EnsureResidentServerStartedAsync(modelId, modelPath, ct).ConfigureAwait(false);
-            if (port <= 0)
-                return (false, "", false);
-
-            using var content = new MultipartFormDataContent();
-            var wavContent = new ByteArrayContent(wavBytes);
-            wavContent.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
-            content.Add(wavContent, "file", "audio.wav");
-            content.Add(new StringContent("json"), "response_format");
-            content.Add(new StringContent(lang), "language");
-            if (!string.IsNullOrWhiteSpace(promptHint))
-                content.Add(new StringContent(promptHint), "prompt");
-
-            using var resp = await _localHttp.PostAsync($"http://127.0.0.1:{port}/inference", content, ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode)
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                int code = (int)resp.StatusCode;
-                if (code is < 400 or >= 500)
-                    StopResidentServerIfGeneration(serverGen);
-                return (false, "", false);
+                return (false, "Whisper transcription timed out.");
             }
 
-            string body = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 1024 * 1024, ct).ConfigureAwait(false);
-            using var doc = JsonDocument.Parse(body);
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object ||
-                root.TryGetProperty("error", out _) ||
-                !root.TryGetProperty("text", out var tp) ||
-                tp.ValueKind != JsonValueKind.String)
+            try
             {
-                StopResidentServerIfGeneration(serverGen);
-                return (false, "", false);
-            }
+                if (IsDisposed)
+                    return (false, "Whisper service is disposed.");
 
-            string clean = SanitizeTranscript(tp.GetString() ?? "");
-            // An empty/blank-audio transcript is a valid inference result (silence/noise), not a server failure.
-            return (true, clean, false);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (OperationCanceledException)
-        {
-            AppDiagnosticsLogger.Warn("WhisperSttService", "Resident whisper-server inference timed out.");
-            if (serverGen > 0)
-                StopResidentServerIfGeneration(serverGen);
-            return (false, "Whisper transcription timed out.", true);
-        }
-        catch (Exception ex)
-        {
-            AppDiagnosticsLogger.Warn("WhisperSttService", $"Resident whisper-server failed, falling back to CLI: {ex.Message}");
-            if (serverGen > 0)
-                StopResidentServerIfGeneration(serverGen);
-            return (false, "", false);
-        }
-    }
-
-    private async Task<(int Port, int Generation)> EnsureResidentServerStartedAsync(string modelId, string modelPath, CancellationToken ct)
-    {
-        await _serverLock.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            lock (_serverProcLock)
-            {
-                if (_serverProcess is { HasExited: false } &&
-                    _serverPort > 0 &&
-                    string.Equals(_loadedModelId, modelId, StringComparison.OrdinalIgnoreCase))
+                if (_cachedFactory is null || !string.Equals(_loadedModelId, normalizedModelId, StringComparison.OrdinalIgnoreCase))
                 {
-                    return (_serverPort, _serverGeneration);
+                    DisposeCachedFactoryLocked();
+                    _cachedFactory = WhisperFactory.FromPath(modelPath);
+                    _loadedModelId = normalizedModelId;
                 }
-                if (IsDisposed)
-                    return (0, _serverGeneration);
-            }
 
-            StopResidentServer();
-            int myGen;
-            lock (_serverProcLock)
-            {
-                if (IsDisposed)
-                    return (0, _serverGeneration);
-                myGen = _serverGeneration;
-            }
+                var factory = _cachedFactory;
+                int threads = Math.Clamp(Environment.ProcessorCount / 2, 1, 8);
+                var processor = factory.CreateBuilder()
+                    .WithLanguage(lang)
+                    .WithPrompt(hint)
+                    .WithThreads(threads)
+                    .Build();
 
-            string? serverExe = FindServerExecutablePath();
-            if (serverExe is null)
-                return (0, myGen);
-
-            for (int attempt = 0; attempt < 2; attempt++)
-            {
-                int port = AllocateLoopbackPort();
-                var psi = new ProcessStartInfo
-                {
-                    FileName = serverExe,
-                    WorkingDirectory = Path.GetDirectoryName(serverExe) ?? _rootDir,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    StandardOutputEncoding = Encoding.UTF8,
-                    StandardErrorEncoding = Encoding.UTF8,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                psi.ArgumentList.Add("--host");
-                psi.ArgumentList.Add("127.0.0.1");
-                psi.ArgumentList.Add("--port");
-                psi.ArgumentList.Add(port.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                psi.ArgumentList.Add("-l");
-                psi.ArgumentList.Add("auto");
-                psi.ArgumentList.Add("-m");
-                psi.ArgumentList.Add(modelPath);
-
-                var proc = Process.Start(psi);
-                if (proc is null)
-                    return (0, myGen);
-
-                bool promoted = false;
-                bool earlyExit = false;
                 try
                 {
-                    // Drain stdout/stderr asynchronously so buffers never deadlock
-                    proc.BeginOutputReadLine();
-                    proc.BeginErrorReadLine();
-
-                    // Wait for the loopback HTTP listener to respond (up to 12s for cold model load / AV scan)
-                    var sw = Stopwatch.StartNew();
-                    while (sw.ElapsedMilliseconds < 12000 && !proc.HasExited && !ct.IsCancellationRequested && !IsDisposed)
+                    var sb = new StringBuilder();
+                    await foreach (var segment in processor.ProcessAsync(samples16k.AsMemory(), sttCt).ConfigureAwait(false))
                     {
-                        if (await IsServerHttpReadyAsync(port, ct).ConfigureAwait(false))
+                        if (!string.IsNullOrWhiteSpace(segment.Text))
                         {
-                            lock (_serverProcLock)
-                            {
-                                if (IsDisposed || _serverGeneration != myGen || proc.HasExited)
-                                    return (0, myGen);
-                                _serverProcess = proc;
-                                _serverPort = port;
-                                _loadedModelId = modelId;
-                                promoted = true;
-                            }
-                            AppDiagnosticsLogger.Info("WhisperSttService", $"Resident whisper-server ready on 127.0.0.1:{port} ({modelId}).");
-                            return (port, myGen);
+                            if (sb.Length > 0)
+                                sb.Append(' ');
+                            sb.Append(segment.Text.Trim());
                         }
-                        await Task.Delay(100, ct).ConfigureAwait(false);
                     }
 
-                    earlyExit = proc.HasExited;
+                    return (true, SanitizeTranscript(sb.ToString()));
                 }
                 finally
                 {
-                    if (!promoted)
-                    {
-                        try
-                        {
-                            if (!proc.HasExited)
-                            {
-                                proc.Kill(entireProcessTree: true);
-                                proc.WaitForExit(300);
-                            }
-                        }
-                        catch { }
-                        try { proc.Dispose(); } catch { }
-                    }
+                    // Must await DisposeAsync so the native whisper_full worker exits before the factory can be freed.
+                    await processor.DisposeAsync().ConfigureAwait(false);
                 }
-
-                if (!earlyExit)
-                    break;
-            }
-
-            return (0, myGen);
-        }
-        finally
-        {
-            try { _serverLock.Release(); } catch (ObjectDisposedException) { }
-        }
-    }
-
-    private async Task<(bool Success, string Transcript)> TranscribeViaCliAsync(
-        byte[] wavBytes,
-        string lang,
-        string modelPath,
-        string promptHint,
-        CancellationToken ct)
-    {
-        string? exe = FindExecutablePath();
-        if (exe is null)
-            return (false, "Whisper offline executable not found. Click 'Install Whisper' in Settings -> COVAS AI.");
-
-        string tempWav = Path.Combine(Path.GetTempPath(), $"hudnopy_stt_{Guid.NewGuid():N}.wav");
-        try
-        {
-            Process? proc = null;
-            try
-            {
-                await File.WriteAllBytesAsync(tempWav, wavBytes, ct).ConfigureAwait(false);
-
-                string safeHint = promptHint.Replace('\r', ' ').Replace('\n', ' ').Trim();
-                var psi = new ProcessStartInfo
-                {
-                    FileName = exe,
-                    WorkingDirectory = Path.GetDirectoryName(exe) ?? _rootDir,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    StandardOutputEncoding = Encoding.UTF8,
-                    StandardErrorEncoding = Encoding.UTF8,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                psi.ArgumentList.Add("-m");
-                psi.ArgumentList.Add(modelPath);
-                psi.ArgumentList.Add("-f");
-                psi.ArgumentList.Add(tempWav);
-                psi.ArgumentList.Add("-l");
-                psi.ArgumentList.Add(lang);
-                psi.ArgumentList.Add("-nt");
-                psi.ArgumentList.Add("--no-prints");
-                if (!string.IsNullOrWhiteSpace(safeHint))
-                {
-                    psi.ArgumentList.Add("--prompt");
-                    psi.ArgumentList.Add(safeHint);
-                }
-
-                proc = Process.Start(psi);
-                if (proc is null)
-                    return (false, "Failed to start whisper-cli.exe.");
-
-                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeoutCts.CancelAfter(TimeSpan.FromSeconds(25));
-
-                Task<string> stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-                Task<string> stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
-                try
-                {
-                    await Task.WhenAll(proc.WaitForExitAsync(timeoutCts.Token), stdoutTask, stderrTask).ConfigureAwait(false);
-                }
-                catch
-                {
-                    _ = stdoutTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                    _ = stderrTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                    throw;
-                }
-
-                string stdout = await stdoutTask.ConfigureAwait(false);
-                string stderr = await stderrTask.ConfigureAwait(false);
-                if (proc.ExitCode != 0)
-                {
-                    string detail = string.IsNullOrWhiteSpace(stderr) ? $"exit code {proc.ExitCode}" : stderr.Trim();
-                    AppDiagnosticsLogger.Warn("WhisperSttService", $"CLI transcription exited with code {proc.ExitCode}: {detail}");
-                    return (false, $"Whisper CLI error ({proc.ExitCode}).");
-                }
-
-                string clean = SanitizeTranscript(stdout);
-                return (true, clean);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                try { if (proc is { HasExited: false }) proc.Kill(entireProcessTree: true); } catch { }
                 throw;
+            }
+            catch (OperationCanceledException) when (IsDisposed)
+            {
+                return (false, "Whisper service is disposed.");
             }
             catch (OperationCanceledException)
             {
-                // Never leave an orphan whisper-cli.exe consuming CPU after a timeout or cancellation.
-                try { if (proc is { HasExited: false }) proc.Kill(entireProcessTree: true); } catch { }
                 return (false, "Whisper transcription timed out.");
             }
             catch (Exception ex)
             {
-                try { if (proc is { HasExited: false }) proc.Kill(entireProcessTree: true); } catch { }
-                AppDiagnosticsLogger.Warn("WhisperSttService", $"CLI transcription failed: {ex.Message}");
-                return (false, $"Whisper error: {ex.Message}");
+                AppDiagnosticsLogger.Warn("WhisperSttService", $"Whisper.net transcription failed: {ex.Message}");
+                InvalidateModelInstalledCache();
+                DisposeCachedFactoryLocked();
+                return (false, ex.Message);
             }
             finally
             {
-                if (proc is not null)
+                if (lockAcquired)
                 {
-                    try
-                    {
-                        if (!proc.HasExited)
-                        {
-                            try { proc.Kill(entireProcessTree: true); } catch { }
-                            try { proc.WaitForExit(300); } catch { }
-                        }
-                    }
-                    catch { }
-                    try { proc.Dispose(); } catch { }
+                    if (IsDisposed || Volatile.Read(ref _evictRequested) != 0)
+                        DisposeCachedFactoryLocked();
+                    try { _inferenceLock.Release(); } catch (ObjectDisposedException) { }
                 }
             }
-        }
-        finally
-        {
-            try { if (File.Exists(tempWav)) File.Delete(tempWav); } catch { }
-        }
+        }, CancellationToken.None).ConfigureAwait(false);
     }
 
-    private static int AllocateLoopbackPort()
+    /// <summary>
+    /// Parses a standard PCM16 RIFF/WAVE payload (skipping metadata sub-chunks such as <c>LIST</c>,
+    /// <c>JUNK</c>, or <c>fact</c>), downmixes multi-channel audio to mono, and linearly resamples
+    /// to 16 kHz normalized floats bounded at 60 seconds.
+    /// </summary>
+    internal static bool TryExtractPcm16MonoFloats(ReadOnlySpan<byte> wavBytes, out float[] samples16k)
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
-    }
+        samples16k = Array.Empty<float>();
+        if (wavBytes.Length < 44)
+            return false;
+        if (!wavBytes[..4].SequenceEqual("RIFF"u8) || !wavBytes.Slice(8, 4).SequenceEqual("WAVE"u8))
+            return false;
 
-    private async Task<bool> IsServerHttpReadyAsync(int port, CancellationToken ct)
-    {
-        try
+        int audioFormat = 0;
+        int channels = 0;
+        int sampleRate = 0;
+        int bitsPerSample = 0;
+        int dataOffset = -1;
+        int dataLength = 0;
+
+        int pos = 12;
+        while (pos + 8 <= wavBytes.Length)
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(300);
-            using var resp = await _localHttp.GetAsync($"http://127.0.0.1:{port}/", HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
-            return resp.IsSuccessStatusCode;
+            ReadOnlySpan<byte> chunkId = wavBytes.Slice(pos, 4);
+            uint rawChunkSize = BinaryPrimitives.ReadUInt32LittleEndian(wavBytes.Slice(pos + 4, 4));
+            pos += 8;
+
+            long available = wavBytes.Length - pos;
+            if (rawChunkSize > (uint)available)
+            {
+                // Tolerate streaming encoders that write placeholder size 0xFFFFFFFF in the final data chunk.
+                if (chunkId.SequenceEqual("data"u8) && available >= 0)
+                    rawChunkSize = (uint)available;
+                else
+                    return false;
+            }
+
+            int chunkSize = (int)rawChunkSize;
+            if (chunkId.SequenceEqual("fmt "u8))
+            {
+                if (chunkSize < 16)
+                    return false;
+                audioFormat = BinaryPrimitives.ReadUInt16LittleEndian(wavBytes.Slice(pos, 2));
+                channels = BinaryPrimitives.ReadUInt16LittleEndian(wavBytes.Slice(pos + 2, 2));
+                sampleRate = (int)BinaryPrimitives.ReadUInt32LittleEndian(wavBytes.Slice(pos + 4, 4));
+                bitsPerSample = BinaryPrimitives.ReadUInt16LittleEndian(wavBytes.Slice(pos + 14, 2));
+            }
+            else if (chunkId.SequenceEqual("data"u8))
+            {
+                dataOffset = pos;
+                dataLength = chunkSize;
+                break;
+            }
+
+            pos += chunkSize + (chunkSize & 1);
         }
-        catch
+
+        if (audioFormat != 1 || bitsPerSample != 16 || channels is < 1 or > 8 ||
+            sampleRate is < 8000 or > 192000 || dataOffset < 0)
         {
             return false;
         }
+
+        int bytesPerFrame = channels * 2;
+        int totalFrames = dataLength / bytesPerFrame;
+        if (totalFrames <= 0)
+        {
+            samples16k = Array.Empty<float>();
+            return true;
+        }
+
+        // Cap source frames so even high-rate uploads never allocate more than 60 s of 16 kHz audio.
+        long maxSourceFrames = (long)sampleRate * 60;
+        if (totalFrames > maxSourceFrames)
+            totalFrames = (int)maxSourceFrames;
+
+        ReadOnlySpan<byte> pcmSpan = wavBytes.Slice(dataOffset, totalFrames * bytesPerFrame);
+        float[] mono = new float[totalFrames];
+        for (int i = 0; i < totalFrames; i++)
+        {
+            int frameBase = i * bytesPerFrame;
+            if (channels == 1)
+            {
+                mono[i] = BinaryPrimitives.ReadInt16LittleEndian(pcmSpan.Slice(frameBase, 2)) / 32768f;
+            }
+            else
+            {
+                float sum = 0f;
+                for (int ch = 0; ch < channels; ch++)
+                    sum += BinaryPrimitives.ReadInt16LittleEndian(pcmSpan.Slice(frameBase + (ch * 2), 2)) / 32768f;
+                mono[i] = sum / channels;
+            }
+        }
+
+        if (sampleRate == TargetSampleRate)
+        {
+            samples16k = mono;
+            return true;
+        }
+
+        double ratio = (double)sampleRate / TargetSampleRate;
+        int outLen = Math.Min(MaxAudioSamples16k, Math.Max(1, (int)(totalFrames / ratio)));
+        float[] resampled = new float[outLen];
+        for (int i = 0; i < outLen; i++)
+        {
+            double srcPos = i * ratio;
+            int idx = (int)srcPos;
+            double frac = srcPos - idx;
+            float s0 = mono[Math.Min(idx, totalFrames - 1)];
+            float s1 = mono[Math.Min(idx + 1, totalFrames - 1)];
+            resampled[i] = (float)(s0 + ((s1 - s0) * frac));
+        }
+
+        samples16k = resampled;
+        return true;
+    }
+
+    /// <summary>
+    /// Builds a localized Elite Dangerous vocabulary prompt hint for Whisper across all 6 HUDnopy languages.
+    /// </summary>
+    public static string BuildLocalizedPromptHint(string? uiLanguage, string? wakeWord)
+    {
+        string w = string.IsNullOrWhiteSpace(wakeWord) ? "COVAS" : wakeWord.Trim();
+        return NormalizeWhisperLanguage(uiLanguage) switch
+        {
+            "es" => $"{w}, Elite Dangerous, BGS, tick, FSD, Supercrucero, combustible, escudos, plataforma, salto, exobiología, Fleet Carrier",
+            "fr" => $"{w}, Elite Dangerous, BGS, tick, FSD, Supernavigation, carburant, boucliers, aire d'atterrissage, saut, exobiologie, Fleet Carrier",
+            "de" => $"{w}, Elite Dangerous, BGS, Tick, FSA, Supercruise, Treibstoff, Schilde, Landeplatz, Sprung, Exobiologie, Fleet Carrier",
+            "ru" => $"{w}, Elite Dangerous, BGS, тик, FSD, суперкруиз, топливо, щиты, посадочная площадка, прыжок, экзобиология, авионосец",
+            "pt" => $"{w}, Elite Dangerous, BGS, tick, FSD, Supercruzeiro, combustível, escudos, plataforma, salto, exobiologia, Fleet Carrier",
+            _ => $"{w}, Elite Dangerous, BGS, tick, FSD, Supercruise, fuel, shields, landing pad, jump, exobiology, Fleet Carrier"
+        };
     }
 
     internal static string NormalizeWhisperLanguage(string? uiLanguage)
@@ -817,17 +531,6 @@ public sealed partial class WhisperSttService : IDisposable
         return string.Join(' ', stripped.Split(TranscriptWhitespaceChars, StringSplitOptions.RemoveEmptyEntries));
     }
 
-    private static bool IsValidGitHubReleaseUrl(string? url)
-    {
-        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri))
-            return false;
-        if (uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo))
-            return false;
-        return uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) ||
-               uri.Host.EndsWith(".github.com", StringComparison.OrdinalIgnoreCase) ||
-               uri.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
-    }
-
     private static bool IsAllowedDownloadUri(Uri uri)
     {
         if (uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo))
@@ -836,11 +539,8 @@ public sealed partial class WhisperSttService : IDisposable
             return false;
 
         string host = uri.Host;
-        return host.Equals("github.com", StringComparison.OrdinalIgnoreCase) ||
-               host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase) ||
-               host.EndsWith(".github.com", StringComparison.OrdinalIgnoreCase) ||
-               host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase) ||
-               host.Equals("huggingface.co", StringComparison.OrdinalIgnoreCase) ||
+        return host.Equals("huggingface.co", StringComparison.OrdinalIgnoreCase) ||
+               host.EndsWith(".huggingface.co", StringComparison.OrdinalIgnoreCase) ||
                host.EndsWith(".hf.co", StringComparison.OrdinalIgnoreCase);
     }
 
@@ -866,93 +566,6 @@ public sealed partial class WhisperSttService : IDisposable
             return resp;
         }
         throw new HttpRequestException("Too many redirects while downloading Whisper resource.");
-    }
-
-    private static string? ParseSha256Digest(JsonElement asset)
-    {
-        if (!asset.TryGetProperty("digest", out var digestProp) || digestProp.ValueKind != JsonValueKind.String)
-            return null;
-        string? raw = digestProp.GetString();
-        if (string.IsNullOrWhiteSpace(raw) || !raw.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
-            return null;
-        string hex = raw["sha256:".Length..].Trim();
-        return hex.Length == 64 ? hex : null;
-    }
-
-    private static bool VerifyFileSha256(string filePath, string expectedHex)
-    {
-        try
-        {
-            Span<byte> expectedBytes = stackalloc byte[32];
-            if (Convert.FromHexString(expectedHex, expectedBytes, out _, out int written) != OperationStatus.Done || written != 32)
-                return false;
-
-            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            Span<byte> actualBytes = stackalloc byte[32];
-            SHA256.HashData(fs, actualBytes);
-            return CryptographicOperations.FixedTimeEquals(actualBytes, expectedBytes);
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private async Task<IReadOnlyList<(string Url, string? Sha256)>> ResolveWhisperZipUrlsAsync(CancellationToken ct)
-    {
-        var candidates = new List<(string Url, string? Sha256)>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            using var resp = await GetWithValidatedRedirectsAsync(WhisperReleasesApiUrl, ct).ConfigureAwait(false);
-            if (resp.IsSuccessStatusCode)
-            {
-                string json = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 512 * 1024, ct).ConfigureAwait(false);
-                using var doc = JsonDocument.Parse(json);
-                if (doc.RootElement.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var release in doc.RootElement.EnumerateArray())
-                    {
-                        if (release.ValueKind != JsonValueKind.Object)
-                            continue;
-                        bool isDraft = release.TryGetProperty("draft", out var dProp) && dProp.ValueKind == JsonValueKind.True;
-                        bool isPre = release.TryGetProperty("prerelease", out var pProp) && pProp.ValueKind == JsonValueKind.True;
-                        if (isDraft || isPre)
-                            continue;
-                        if (!release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
-                            continue;
-                        foreach (var asset in assets.EnumerateArray())
-                        {
-                            if (asset.ValueKind != JsonValueKind.Object)
-                                continue;
-                            string name = asset.TryGetProperty("name", out var np) && np.ValueKind == JsonValueKind.String ? (np.GetString() ?? "") : "";
-                            string dl = asset.TryGetProperty("browser_download_url", out var dp) && dp.ValueKind == JsonValueKind.String ? (dp.GetString() ?? "") : "";
-                            if (name.Equals("whisper-bin-x64.zip", StringComparison.OrdinalIgnoreCase) &&
-                                IsValidGitHubReleaseUrl(dl) &&
-                                seen.Add(dl))
-                            {
-                                candidates.Add((dl, ParseSha256Digest(asset)));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            AppDiagnosticsLogger.Warn("WhisperSttService", $"GitHub release lookup failed, using fallback URLs: {ex.Message}");
-        }
-
-        foreach (string fb in FallbackWhisperZipUrls)
-        {
-            if (seen.Add(fb))
-                candidates.Add((fb, null));
-        }
-        return candidates;
     }
 
     private async Task DownloadFileAsync(string url, string destinationPath, long minBytes, long maxBytes, IProgress<string>? progress, string label, CancellationToken ct)
@@ -1009,15 +622,16 @@ public sealed partial class WhisperSttService : IDisposable
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
         try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { }
         bool locked = false;
-        try { locked = _inferenceLock.Wait(500); } catch (ObjectDisposedException) { }
+        try { locked = _inferenceLock.Wait(TimeSpan.FromSeconds(3)); } catch (ObjectDisposedException) { }
         if (locked)
         {
             try
             {
-                StopResidentServer();
+                DisposeCachedFactoryLocked();
             }
             finally
             {
@@ -1026,9 +640,10 @@ public sealed partial class WhisperSttService : IDisposable
         }
         else
         {
-            StopResidentServer();
+            // Never dispose native WhisperFactory concurrently with an active inference;
+            // TranscribeWavAsync's finally block will release it once IsDisposed is observed.
+            Volatile.Write(ref _evictRequested, 1);
         }
         _http.Dispose();
-        _localHttp.Dispose();
     }
 }

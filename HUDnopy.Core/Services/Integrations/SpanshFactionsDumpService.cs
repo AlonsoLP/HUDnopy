@@ -72,7 +72,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
         [JsonPropertyName("is_controlling")] public bool? IsControlling { get; set; }
     }
 
-    private sealed class BoundedTimeoutStream(Stream inner, long maxBytes, TimeSpan stallTimeout, CancellationToken ct) : Stream
+    internal sealed class BoundedTimeoutStream(Stream inner, long maxBytes, TimeSpan stallTimeout, CancellationToken ct, bool leaveOpen = false) : Stream
     {
         private readonly CancellationTokenSource? _reusableCts = stallTimeout > TimeSpan.Zero ? CancellationTokenSource.CreateLinkedTokenSource(ct) : null;
         private long _bytesRead;
@@ -151,7 +151,8 @@ public sealed class SpanshFactionsDumpService : IDisposable
             if (disposing)
             {
                 _reusableCts?.Dispose();
-                inner.Dispose();
+                if (!leaveOpen)
+                    inner.Dispose();
             }
             base.Dispose(disposing);
         }
@@ -180,6 +181,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
     private volatile bool _isDownloading;
     private volatile string _lastMessage = "";
     private long _lastManualDownloadTicks;
+    private long _cooldownUntilTicks;
     private int _disposed;
 
     public int GetDownloadCooldownSeconds() =>
@@ -351,6 +353,8 @@ public sealed class SpanshFactionsDumpService : IDisposable
             if (waitSeconds > 0)
                 return (false, GetStatus(), $"Spansh: espera {waitSeconds} s antes de volver a descargar.");
         }
+        if (Interlocked.Read(ref _cooldownUntilTicks) > _timeProvider.GetUtcNow().UtcTicks)
+            return (false, GetStatus(), "Spansh rate-limited (cooldown active).");
 
         CancellationTokenSource? downloadCts = null;
         bool lockTaken = false;
@@ -415,6 +419,8 @@ public sealed class SpanshFactionsDumpService : IDisposable
             }
             else if (!response.IsSuccessStatusCode)
             {
+                if (CommunitySyncHelpers.IsRetryableHttpStatus(response.StatusCode))
+                    CommunitySyncHelpers.ApplyRetryAfterCooldown(response, ref _cooldownUntilTicks, TimeSpan.FromSeconds(60));
                 _lastMessage = $"HTTP {(int)response.StatusCode}";
                 resultMsg = _lastMessage;
             }
@@ -430,9 +436,9 @@ public sealed class SpanshFactionsDumpService : IDisposable
                 int presenceCount = 0;
 
                 await using var rawStream = await response.Content.ReadAsStreamAsync(downloadCts.Token).ConfigureAwait(false);
-                await using var boundedCompressedStream = new BoundedTimeoutStream(rawStream, MaxCompressedDumpBytes, StreamStallTimeout, downloadCts.Token);
-                await using var gzipStream = new GZipStream(boundedCompressedStream, CompressionMode.Decompress);
-                await using var boundedDecompressedStream = new BoundedTimeoutStream(gzipStream, MaxDecompressedDumpBytes, TimeSpan.Zero, downloadCts.Token);
+                await using var boundedCompressedStream = new BoundedTimeoutStream(rawStream, MaxCompressedDumpBytes, StreamStallTimeout, downloadCts.Token, leaveOpen: true);
+                await using var gzipStream = new GZipStream(boundedCompressedStream, CompressionMode.Decompress, leaveOpen: true);
+                await using var boundedDecompressedStream = new BoundedTimeoutStream(gzipStream, MaxDecompressedDumpBytes, TimeSpan.Zero, downloadCts.Token, leaveOpen: true);
 
                 await foreach (SpanshDumpFactionDto? dto in JsonSerializer.DeserializeAsyncEnumerable<SpanshDumpFactionDto>(
                     boundedDecompressedStream, JsonOptions, downloadCts.Token).ConfigureAwait(false))
@@ -480,6 +486,11 @@ public sealed class SpanshFactionsDumpService : IDisposable
                             else
                             {
                                 store.ReplaceAllFactions(records, etag, lastMod, dlUtc, presenceCount);
+                                lock (_metaLock)
+                                {
+                                    _cachedMeta = null;
+                                    _metaLoaded = false;
+                                }
                                 DeleteLegacyFilesBestEffort();
                                 Interlocked.Exchange(ref _lastManualDownloadTicks, _timeProvider.GetUtcNow().UtcTicks);
                                 _lastMessage = $"Indexed {records.Count:N0} factions";
@@ -799,7 +810,9 @@ public sealed class SpanshFactionsDumpService : IDisposable
         if (existingStore is not null && existingStore.GetFactionsMeta() is { FactionCount: > 0 })
             return existingStore;
 
-        if (!File.Exists(_indexPath))
+        if (JournalEventHelpers.IsReparsePointPath(_cacheDir) ||
+            JournalEventHelpers.IsReparsePointPath(_indexPath) ||
+            !File.Exists(_indexPath))
             return null;
 
         // Transparently migrate legacy factions-index.json.gz into SQLite FTS5 while honoring size caps.
@@ -809,15 +822,17 @@ public sealed class SpanshFactionsDumpService : IDisposable
             if (existingStore is not null && existingStore.GetFactionsMeta() is { FactionCount: > 0 })
                 return existingStore;
 
-            if (!File.Exists(_indexPath))
+            if (JournalEventHelpers.IsReparsePointPath(_cacheDir) ||
+                JournalEventHelpers.IsReparsePointPath(_indexPath) ||
+                !File.Exists(_indexPath))
                 return null;
 
             try
             {
                 using var fileStream = new FileStream(_indexPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 32 * 1024);
-                using var gzipStream = new GZipStream(fileStream, CompressionMode.Decompress);
+                using var gzipStream = new GZipStream(fileStream, CompressionMode.Decompress, leaveOpen: true);
                 long maxLocalBytes = MaxLocalIndexDecompressedBytesOverride ?? MaxLocalIndexDecompressedBytes;
-                using var boundedDecompressed = new BoundedTimeoutStream(gzipStream, maxLocalBytes, TimeSpan.Zero, CancellationToken.None);
+                using var boundedDecompressed = new BoundedTimeoutStream(gzipStream, maxLocalBytes, TimeSpan.Zero, CancellationToken.None, leaveOpen: true);
                 var loaded = JsonSerializer.Deserialize<List<SpanshFactionRecord>>(boundedDecompressed, JsonOptions);
                 if (loaded is null || loaded.Count == 0)
                     return null;
@@ -881,7 +896,12 @@ public sealed class SpanshFactionsDumpService : IDisposable
             {
                 lock (_metaLock)
                 {
-                    if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableSpanshFactionsDump)
+                    if (ct.IsCancellationRequested ||
+                        Volatile.Read(ref _disposed) != 0 ||
+                        !_configService.Current.EnableSpanshFactionsDump ||
+                        JournalEventHelpers.IsReparsePointPath(_cacheDir) ||
+                        JournalEventHelpers.IsReparsePointPath(_indexPath) ||
+                        JournalEventHelpers.IsReparsePointPath(_metaPath))
                         return -1;
 
                     File.Move(tmpIndexPath, _indexPath, overwrite: true);
@@ -913,7 +933,9 @@ public sealed class SpanshFactionsDumpService : IDisposable
                 return _cachedMeta;
 
             _metaLoaded = true;
-            if (!File.Exists(_metaPath))
+            if (JournalEventHelpers.IsReparsePointPath(_cacheDir) ||
+                JournalEventHelpers.IsReparsePointPath(_metaPath) ||
+                !File.Exists(_metaPath))
             {
                 _cachedMeta = null;
                 return null;
@@ -950,7 +972,11 @@ public sealed class SpanshFactionsDumpService : IDisposable
             File.WriteAllText(tmpPath, JsonSerializer.Serialize(meta, JsonOptions));
             lock (_metaLock)
             {
-                if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableSpanshFactionsDump)
+                if (ct.IsCancellationRequested ||
+                    Volatile.Read(ref _disposed) != 0 ||
+                    !_configService.Current.EnableSpanshFactionsDump ||
+                    JournalEventHelpers.IsReparsePointPath(_cacheDir) ||
+                    JournalEventHelpers.IsReparsePointPath(_metaPath))
                     return false;
 
                 File.Move(tmpPath, _metaPath, overwrite: true);

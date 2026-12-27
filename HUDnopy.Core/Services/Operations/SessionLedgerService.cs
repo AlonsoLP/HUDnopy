@@ -99,6 +99,12 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
             if (Volatile.Read(ref _disposed) != 0)
                 return;
 
+            lock (_syncLock)
+            {
+                if (string.Equals(_storagePath, targetPath, PathComparison))
+                    return;
+            }
+
             var (newDb, newRepo, loaded, targetHasData) = OpenAndLoadRepository(targetPath, preferLegacyFile: false);
             CommanderHistoryDatabase? oldDb = _historyDb;
             _historyDb = newDb;
@@ -111,7 +117,7 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
                 {
                     _historyDb = oldDb;
                     _repository = oldDb is not null ? new SessionLedgerRepository(oldDb) : null;
-                    newDb.Dispose();
+                    newDb?.Dispose();
                     return;
                 }
 
@@ -135,7 +141,7 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
                 }
             }
 
-            if (entriesToAdopt is not null)
+            if (entriesToAdopt is not null && newRepo is not null)
             {
                 try { newRepo.ReplaceAll(entriesToAdopt); }
                 catch (Exception ex) { AppDiagnosticsLogger.Warn("SessionLedger", $"Failed saving ledger history: {ex.Message}"); }
@@ -726,15 +732,25 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
         return MigrateAndLoadFromRepository(_repository!, legacyJsonPath, preferLegacyFile, out hasData);
     }
 
-    private static (CommanderHistoryDatabase Db, SessionLedgerRepository Repo, List<SessionLedgerHistoryEntry> Entries, bool HasData) OpenAndLoadRepository(
+    private static (CommanderHistoryDatabase? Db, SessionLedgerRepository? Repo, List<SessionLedgerHistoryEntry> Entries, bool HasData) OpenAndLoadRepository(
         string legacyJsonPath,
         bool preferLegacyFile)
     {
         string dbPath = CommanderHistoryDatabase.ResolveDatabasePath(legacyJsonPath, LegacyFileName);
-        var db = new CommanderHistoryDatabase(dbPath);
-        var repo = new SessionLedgerRepository(db);
-        var entries = MigrateAndLoadFromRepository(repo, legacyJsonPath, preferLegacyFile, out bool hasData);
-        return (db, repo, entries, hasData);
+        CommanderHistoryDatabase? db = null;
+        try
+        {
+            db = new CommanderHistoryDatabase(dbPath);
+            var repo = new SessionLedgerRepository(db);
+            var entries = MigrateAndLoadFromRepository(repo, legacyJsonPath, preferLegacyFile, out bool hasData);
+            return (db, repo, entries, hasData);
+        }
+        catch (Exception ex)
+        {
+            db?.Dispose();
+            AppDiagnosticsLogger.Warn("SessionLedger", $"Failed opening ledger SQLite DB '{dbPath}': {ex.Message}");
+            return (null, null, new List<SessionLedgerHistoryEntry>(), File.Exists(legacyJsonPath) || File.Exists(dbPath));
+        }
     }
 
     private static List<SessionLedgerHistoryEntry> MigrateAndLoadFromRepository(
@@ -744,10 +760,11 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
         out bool hasData)
     {
         bool migratedFromLegacy = false;
-        if (File.Exists(legacyJsonPath))
+        bool legacyFileOnDisk = File.Exists(legacyJsonPath);
+        if (legacyFileOnDisk && !JournalEventHelpers.IsReparsePointPath(legacyJsonPath) && (preferLegacyFile || !repo.HasAnyRows()))
         {
             var legacy = ReadHistoryFromDisk(legacyJsonPath);
-            if (legacy is not null && (preferLegacyFile || !repo.HasAnyRows()))
+            if (legacy is not null)
             {
                 try
                 {
@@ -765,13 +782,13 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
         try
         {
             var loaded = repo.LoadHistory();
-            hasData = loaded.Count > 0 || migratedFromLegacy;
+            hasData = loaded.Count > 0 || migratedFromLegacy || legacyFileOnDisk;
             return loaded;
         }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("SessionLedger", $"Failed loading ledger history from SQLite: {ex.Message}");
-            hasData = migratedFromLegacy;
+            hasData = migratedFromLegacy || legacyFileOnDisk;
             return new List<SessionLedgerHistoryEntry>();
         }
     }
@@ -780,7 +797,7 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
     {
         try
         {
-            if (!File.Exists(path))
+            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
                 return null;
             var info = new FileInfo(path);
             if (info.Length <= 0 || info.Length > MaxFileBytes)

@@ -311,15 +311,31 @@ public sealed class CommunitySyncService : IDisposable
         return _edsm.SetSystemCommentAsync(systemName, comment, ct);
     }
 
-    public Task<EdsmSystemIntel?> FetchEdsmSystemIntelAsync(string systemName, CancellationToken ct = default) =>
-        _edsm.FetchSystemIntelAsync(systemName, ct);
+    public Task<EdsmSystemIntel?> FetchEdsmSystemIntelAsync(string systemName, CancellationToken ct = default)
+    {
+        string cleanSys = (systemName ?? "").Trim();
+        if (ShouldPauseEddnOrEdsm(CapturePrivacySettings()) &&
+            string.Equals(cleanSys, _fileWatcher.State.CurrentSystem, StringComparison.OrdinalIgnoreCase))
+        {
+            return Task.FromResult<EdsmSystemIntel?>(null);
+        }
+        return _edsm.FetchSystemIntelAsync(cleanSys, ct);
+    }
 
     /// <summary>
     /// Queries EDSM system existence, known bodies, estimated scan value, and minor factions for a star system.
     /// Gated by AppConfig.EnableEdsmSync.
     /// </summary>
-    public Task<EdsmSystemDiscoveryIntel?> FetchEdsmDiscoveryAndFactionsAsync(string systemName, CancellationToken ct = default) =>
-        _edsm.FetchDiscoveryAndFactionsAsync(systemName, ct);
+    public Task<EdsmSystemDiscoveryIntel?> FetchEdsmDiscoveryAndFactionsAsync(string systemName, CancellationToken ct = default)
+    {
+        string cleanSys = (systemName ?? "").Trim();
+        if (ShouldPauseEddnOrEdsm(CapturePrivacySettings()) &&
+            string.Equals(cleanSys, _fileWatcher.State.CurrentSystem, StringComparison.OrdinalIgnoreCase))
+        {
+            return Task.FromResult<EdsmSystemDiscoveryIntel?>(null);
+        }
+        return _edsm.FetchDiscoveryAndFactionsAsync(cleanSys, ct);
+    }
 
     /// <summary>
     /// Side-effect-free, cached EDSM lookup for a route jump system (discovery status, bodies, stations, economy, security).
@@ -337,8 +353,8 @@ public sealed class CommunitySyncService : IDisposable
     internal Task<(double X, double Y, double Z)?> FetchEdsmCoordinatesAsync(string systemName, CancellationToken ct = default) =>
         _edsm.FetchSystemCoordinatesAsync(systemName, ct);
 
-    internal Task<string> QueryEdsmSystemSummaryAsync(string systemName, CancellationToken ct = default) =>
-        _edsm.QuerySystemSummaryAsync(systemName, ct);
+    internal Task<string> QueryEdsmSystemSummaryAsync(string systemName, CancellationToken ct = default, bool hideLocation = false) =>
+        _edsm.QuerySystemSummaryAsync(systemName, ct, hideLocation);
 
     /// <summary>
     /// Builds a direct Inara web deep-link URL for a system, station, commodity, or commander.
@@ -358,6 +374,8 @@ public sealed class CommunitySyncService : IDisposable
         CancellationToken ct = default)
     {
         var privacy = CapturePrivacySettings();
+        if (string.IsNullOrWhiteSpace(commanderName) && ShouldPauseInara(privacy))
+            return Task.FromResult<(bool, InaraCommanderProfile?, string)>((false, null, "Inara paused (Streamer Privacy)."));
         bool redactCmdr = IsGlobalPrivacyActive(privacy) && privacy.HideTargetsAndCmdr;
         return _inara.FetchCommanderProfileAsync(commanderName, ct, redactCmdr: redactCmdr);
     }

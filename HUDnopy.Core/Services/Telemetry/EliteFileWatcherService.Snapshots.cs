@@ -141,10 +141,13 @@ public partial class EliteFileWatcherService
     /// </summary>
     private bool IsEdsmShipyardLookupPausedByPrivacy()
     {
-        var cfg = _configService.Current;
-        return cfg.StreamerPrivacyEnabled &&
-               string.Equals(StreamerPrivacyService.NormalizeScope(cfg.StreamerPrivacyScope), "global", StringComparison.Ordinal) &&
-               cfg.StreamerPrivacyHideLocation;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            return cfg.StreamerPrivacyEnabled &&
+                   string.Equals(StreamerPrivacyService.NormalizeScope(cfg.StreamerPrivacyScope), "global", StringComparison.Ordinal) &&
+                   cfg.StreamerPrivacyHideLocation;
+        }
     }
 
     private void TryEnsureEdsmShipyardFallback()

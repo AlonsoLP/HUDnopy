@@ -28,6 +28,7 @@ public partial class MainWindow
 {
     private JumpSandboxTelemetrySnapshot? _lastSandboxTel;
     private string _lastSandboxLang = "";
+    private string _lastAstroUiSig = "";
     private string _lastCodexUiSig = "";
     private string _lastLoreUiSig = "";
     private string _lastBuckyballUiSig = "";
@@ -38,33 +39,26 @@ public partial class MainWindow
         if (ViewNavigation.AstrophotographyCard is null || ViewNavigation.GridAstrophotography is null || ViewNavigation.TxtAstrophotographySummary is null)
             return;
 
-        var snap = AstrophotographyService.Evaluate(state, language: _uiLanguage);
+        bool privacyHide = _streamerPrivacy.IsActiveForSurface("desktop") && _streamerPrivacy.GetSettings().HideLocation;
+        var snap = AstrophotographyService.Evaluate(state, language: _uiLanguage, hideLocation: privacyHide);
         bool visible = snap.OpportunityCount > 0;
         ViewNavigation.AstrophotographyCard.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         if (!visible)
         {
-            ViewNavigation.GridAstrophotography.ItemsSource = null;
+            if (_lastAstroUiSig.Length > 0)
+            {
+                _lastAstroUiSig = "";
+                ViewNavigation.GridAstrophotography.ItemsSource = null;
+            }
             return;
         }
 
-        bool privacyHide = _streamerPrivacy.IsActiveForSurface("desktop") && _streamerPrivacy.GetSettings().HideLocation;
-        if (privacyHide)
-        {
-            ViewNavigation.TxtAstrophotographySummary.Text = _streamerPrivacy.RedactFreeText(snap.Summary, state, "desktop");
-            ViewNavigation.GridAstrophotography.ItemsSource = snap.Opportunities
-                .Select(o => o with
-                {
-                    PrimaryBody = StreamerPrivacyService.RedactedTag,
-                    SecondaryBody = StreamerPrivacyService.RedactedTag,
-                    Summary = _streamerPrivacy.RedactFreeText(o.Summary, state, "desktop")
-                })
-                .ToList();
-        }
-        else
-        {
-            ViewNavigation.TxtAstrophotographySummary.Text = snap.Summary;
-            ViewNavigation.GridAstrophotography.ItemsSource = snap.Opportunities;
-        }
+        string sig = $"{_uiLanguage}|{privacyHide}|{snap.Summary}|{snap.OpportunityCount}|{(snap.Opportunities.Count > 0 ? snap.Opportunities[0].Summary : "")}";
+        if (string.Equals(sig, _lastAstroUiSig, StringComparison.Ordinal))
+            return;
+        _lastAstroUiSig = sig;
+        ViewNavigation.TxtAstrophotographySummary.Text = snap.Summary;
+        ViewNavigation.GridAstrophotography.ItemsSource = snap.Opportunities;
     }
 
     private void UpdateCodexTrackerUi()
@@ -543,19 +537,29 @@ public partial class MainWindow
             ViewNavigation.TxtGlideMetrics is not null &&
             ViewNavigation.PbGlideAngle is not null)
         {
-            ViewNavigation.TxtGlideStatusBadge.Text = snap.GlideAdvice;
-            string glideBrush = snap.GlideStatus switch
+            if (hideLocation)
             {
-                "steep" or "sink-rate" => "HudDangerBrush",
-                "shallow" => "HudAccentBrush",
-                "optimal" or "glide-active" => "HudOkBrush",
-                _ => "HudSecondaryBrush"
-            };
-            ViewNavigation.TxtGlideStatusBadge.SetResourceReference(TextBlock.ForegroundProperty, glideBrush);
-            ViewNavigation.TxtGlideMetrics.Text =
-                $"V/S {snap.VerticalSpeedMps.ToString("0", culture)} m/s · FPA {snap.FlightPathAngleDeg.ToString("0.0", culture)}°" +
-                (snap.RequiredGlideAngleDeg is double reqA ? $" · Req {reqA.ToString("0.0", culture)}°" : "");
-            ViewNavigation.PbGlideAngle.Value = Math.Clamp(snap.FlightPathAngleDeg, 0.0, 90.0);
+                ViewNavigation.TxtGlideStatusBadge.Text = StreamerPrivacyService.RedactedTag;
+                ViewNavigation.TxtGlideStatusBadge.SetResourceReference(TextBlock.ForegroundProperty, "HudSecondaryBrush");
+                ViewNavigation.TxtGlideMetrics.Text = StreamerPrivacyService.RedactedTag;
+                ViewNavigation.PbGlideAngle.Value = 0;
+            }
+            else
+            {
+                ViewNavigation.TxtGlideStatusBadge.Text = snap.GlideAdvice;
+                string glideBrush = snap.GlideStatus switch
+                {
+                    "steep" or "sink-rate" => "HudDangerBrush",
+                    "shallow" => "HudAccentBrush",
+                    "optimal" or "glide-active" => "HudOkBrush",
+                    _ => "HudSecondaryBrush"
+                };
+                ViewNavigation.TxtGlideStatusBadge.SetResourceReference(TextBlock.ForegroundProperty, glideBrush);
+                ViewNavigation.TxtGlideMetrics.Text =
+                    $"V/S {snap.VerticalSpeedMps.ToString("0", culture)} m/s · FPA {snap.FlightPathAngleDeg.ToString("0.0", culture)}°" +
+                    (snap.RequiredGlideAngleDeg is double reqA ? $" · Req {reqA.ToString("0.0", culture)}°" : "");
+                ViewNavigation.PbGlideAngle.Value = Math.Clamp(snap.FlightPathAngleDeg, 0.0, 90.0);
+            }
         }
     }
 

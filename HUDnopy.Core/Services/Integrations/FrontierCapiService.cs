@@ -388,7 +388,12 @@ public sealed class FrontierCapiService : IDisposable
                 _tokens = null;
                 _hasSyncedFleetCarrier = false;
             }
-            try { if (File.Exists(_tokenFilePath)) File.Delete(_tokenFilePath); } catch { }
+            try
+            {
+                if (!JournalEventHelpers.IsReparsePointPath(_tokenFilePath) && File.Exists(_tokenFilePath))
+                    File.Delete(_tokenFilePath);
+            }
+            catch { }
         }
         UpdateStatus("Desconectado de Frontier cAPI.");
     }
@@ -655,7 +660,10 @@ public sealed class FrontierCapiService : IDisposable
                                 string cleanLive = HttpClientHeaderDefaults.CleanCommanderName(curState.CommanderName);
                                 if (!string.Equals(cleanCapi, cleanLive, StringComparison.OrdinalIgnoreCase))
                                 {
-                                    pendingStatus = $"Frontier cAPI account mismatch ({cleanCapi} vs {cleanLive}) — skipping sync.";
+                                    var (_, _, hideCmdr, _) = CommunitySyncHelpers.CaptureGlobalPrivacyFlags(_configService);
+                                    pendingStatus = hideCmdr
+                                        ? $"Frontier cAPI account mismatch ({StreamerPrivacyService.RedactedTag}) — skipping sync."
+                                        : $"Frontier cAPI account mismatch ({cleanCapi} vs {cleanLive}) — skipping sync.";
                                     return (false, pendingStatus);
                                 }
                             }
@@ -1093,7 +1101,7 @@ public sealed class FrontierCapiService : IDisposable
             foreach (var c in cargoArr.EnumerateArray())
             {
                 string comm = GetStr(c, "locName") ?? GetStr(c, "commodity") ?? "";
-                int qty = (int)(GetLong(c, "qty") ?? 0);
+                int qty = (int)Math.Clamp(GetLong(c, "qty") ?? 0, 0L, int.MaxValue);
                 if (string.IsNullOrWhiteSpace(comm) || qty <= 0) continue;
                 bool stolen = c.TryGetProperty("stolen", out var st) && st.ValueKind == JsonValueKind.True;
                 string origin = GetStr(c, "originSystem") ?? "";
@@ -1125,8 +1133,8 @@ public sealed class FrontierCapiService : IDisposable
                 if (c.ValueKind != JsonValueKind.Object) continue;
                 string comm = GetStr(c, "locName") ?? GetStr(c, "name") ?? "";
                 if (string.IsNullOrWhiteSpace(comm)) continue;
-                int stock = (int)(GetLong(c, "stock") ?? 0);
-                int demand = (int)(GetLong(c, "demand") ?? 0);
+                int stock = (int)Math.Clamp(GetLong(c, "stock") ?? 0, 0L, int.MaxValue);
+                int demand = (int)Math.Clamp(GetLong(c, "demand") ?? 0, 0L, int.MaxValue);
                 long buyPrice = GetLong(c, "buyPrice") ?? 0;
                 long sellPrice = GetLong(c, "sellPrice") ?? 0;
                 if (stock > 0 && buyPrice > 0)
@@ -1175,7 +1183,7 @@ public sealed class FrontierCapiService : IDisposable
                 {
                     if (itemEl.ValueKind != JsonValueKind.Object) continue;
                     string itemName = GetStr(itemEl, "locName") ?? GetStr(itemEl, "name") ?? key;
-                    int stock = (int)(GetLong(itemEl, "stock") ?? 0);
+                    int stock = (int)Math.Clamp(GetLong(itemEl, "stock") ?? 0, 0L, int.MaxValue);
                     long price = GetLong(itemEl, "price") ?? 0;
                     if (!string.IsNullOrWhiteSpace(itemName) && stock > 0)
                         bartenderOrders.Add(new CarrierMaterialItem { Name = string.IsNullOrWhiteSpace(key) ? itemName : key, DisplayName = itemName, Stock = stock, Demand = 0, Price = price });
@@ -1187,7 +1195,7 @@ public sealed class FrontierCapiService : IDisposable
                 {
                     if (itemEl.ValueKind != JsonValueKind.Object) continue;
                     string itemName = GetStr(itemEl, "locName") ?? GetStr(itemEl, "name") ?? key;
-                    int demand = (int)(GetLong(itemEl, "outstanding") ?? GetLong(itemEl, "total") ?? 0);
+                    int demand = (int)Math.Clamp(GetLong(itemEl, "outstanding") ?? GetLong(itemEl, "total") ?? 0, 0L, int.MaxValue);
                     long price = GetLong(itemEl, "price") ?? 0;
                     if (!string.IsNullOrWhiteSpace(itemName) && demand > 0)
                         bartenderOrders.Add(new CarrierMaterialItem { Name = string.IsNullOrWhiteSpace(key) ? itemName : key, DisplayName = itemName, Stock = 0, Demand = demand, Price = price });
@@ -1454,7 +1462,7 @@ public sealed class FrontierCapiService : IDisposable
                     ExpiryUtc = expiryUtc,
                     CurrentTotal = GetLong(g, "qty") ?? 0,
                     PlayerContribution = GetLong(g, "plr_contribution") ?? 0,
-                    NumContributors = (int)(GetLong(g, "contributors") ?? GetLong(g, "num_contributors") ?? 0),
+                    NumContributors = (int)Math.Clamp(GetLong(g, "contributors") ?? GetLong(g, "num_contributors") ?? 0, 0L, int.MaxValue),
                     TierReached = GetStr(g, "tier_reached") ?? GetStr(g, "current_tier") ?? "",
                     IsComplete = g.TryGetProperty("is_complete", out var cmp) && cmp.ValueKind == JsonValueKind.True
                 });
@@ -1488,8 +1496,8 @@ public sealed class FrontierCapiService : IDisposable
                 MeanPrice = GetLong(c, "meanPrice") ?? 0,
                 Stock = GetLong(c, "stock") ?? 0,
                 Demand = GetLong(c, "demand") ?? 0,
-                StockBracket = (int)(GetLong(c, "stockBracket") ?? 0),
-                DemandBracket = (int)(GetLong(c, "demandBracket") ?? 0)
+                StockBracket = (int)Math.Clamp(GetLong(c, "stockBracket") ?? 0, 0L, int.MaxValue),
+                DemandBracket = (int)Math.Clamp(GetLong(c, "demandBracket") ?? 0, 0L, int.MaxValue)
             });
         }
 
@@ -1589,7 +1597,15 @@ public sealed class FrontierCapiService : IDisposable
         string tempPath = $"{_tokenFilePath}.{Guid.NewGuid():N}.tmp";
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_tokenFilePath)!);
+            string? tokenDir = Path.GetDirectoryName(_tokenFilePath);
+            if (!string.IsNullOrWhiteSpace(tokenDir))
+            {
+                if (JournalEventHelpers.IsReparsePointPath(tokenDir))
+                    return false;
+                Directory.CreateDirectory(tokenDir);
+            }
+            if (JournalEventHelpers.IsReparsePointPath(_tokenFilePath))
+                return false;
             byte[] plain = JsonSerializer.SerializeToUtf8Bytes(tokens);
             try
             {
@@ -1635,6 +1651,8 @@ public sealed class FrontierCapiService : IDisposable
         {
             try
             {
+                if (JournalEventHelpers.IsReparsePointPath(_tokenFilePath))
+                    return;
                 var fi = new FileInfo(_tokenFilePath);
                 if (!fi.Exists || fi.Length == 0 || fi.Length > 256 * 1024)
                 {
