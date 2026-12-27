@@ -19,6 +19,11 @@ velopack-out/
 *.snupkg
 *_wpftmp.csproj
 coverage.cobertura.xml
+*.cobertura.xml
+*.coverage
+*.hudrec.gz
+*.hrec
+HUDnopyApp-win-Setup.exe
 
 # Local runtime configuration, secrets, caches, and user certificates
 config.json
@@ -67,6 +72,8 @@ Replays/
 Recordings/
 DiscoveryCards/
 Plugins/
+Checklists/
+sounds/
 
 # OS metadata
 Thumbs.db

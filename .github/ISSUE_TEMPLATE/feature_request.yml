@@ -27,6 +27,7 @@ body:
         - Web HUD / PWA / OBS Overlay
         - Audio / Alerts / Cockpit Radio / Haptics
         - Controls (.binds) / Control Deck / Macros / Hardware (Stream Deck / OpenTrack / LED UDP)
+        - Linux Headless / SteamOS Proton / MCP Server
         - COVAS AI Copilot / Voice / Vision
         - Plugins / Flight Recorder / Profile Bundle
         - External Integrations (Spansh / EDSM / Inara / cAPI / Galpedia / Raven Colonial / Mobile Push)

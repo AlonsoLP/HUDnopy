@@ -8,7 +8,7 @@ HUDnopy's modular AI Copilot (`HUDnopy.Core/Services/AiCopilot/AiCopilotService.
 
 ```mermaid
 flowchart LR
-  MIC["Mic / PTT / Hands-Free VAD"] --> STT["Offline Whisper STT (tiny / base)"]
+  MIC["Mic / PTT / Hands-Free VAD"] --> STT["In-Process Whisper.net STT (tiny / base / small)"]
   STT --> WAKE{"Wake Word / Follow-Up"}
   WAKE --> ZERO{"Zero-LLM Match?"}
   ZERO -- "Yes (0 tokens)" --> FAST["Instant Local Telemetry Reply"]

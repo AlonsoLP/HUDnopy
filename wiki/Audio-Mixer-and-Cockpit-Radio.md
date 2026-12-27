@@ -65,7 +65,7 @@ Every mode clamps `BiQuadFilter` cutoffs strictly below `0.45 × sampleRate` (pr
 - **ICY Metadata & Auto-Reconnect:** Polls Shoutcast/Icecast `StreamTitle` headers every `22 s` (preserving apostrophes and surviving transient metadata timeouts) and retries stream drops up to 3 times (`2s / 4s / 6s` backoff).
 - **Sleep Timer:** Desktop (`CmbRadioSleepTimer`) & Web (`#webRadioSleepTimer`) dropdowns offer **`Off`, `15 min`, `30 min`, `60 min`** (API accepts `0–240 min`); timer state persists cleanly across station switches.
 - **Control Deck Integration (`5` Virtual Actions):** Bind **`RadioPlayStop`**, **`RadioNextStation`**, **`RadioPrevStation`**, **`RadioVolumeUp`**, or **`RadioVolumeDown`** directly onto any Control Deck tab.
-- **Web HUD Browser Audio Mirror (`#webLocalRadioAudio`):** Streams active **HTTPS** stations directly on your tablet/phone (`CSP media-src 'self' https:;`) honoring `radioMuted`/`masterMuted` and `0%`, and pausing/clearing `src` cleanly whenever stopped or tuned to non-HTTPS streams.
+- **Web HUD Browser Audio Mirror (`#webLocalRadioAudio` & `#webLocalTtsToggle`):** Streams active **HTTPS** radio stations and opt-in offline TTS clips (`GET /api/audio/tts-clip/{id}`) directly on your tablet/phone (`CSP media-src 'self' https: blob:;`) honoring `radioMuted`/`masterMuted` and `0%`, and pausing/clearing `src` cleanly whenever stopped or tuned to non-HTTPS streams.
 
 ---
 

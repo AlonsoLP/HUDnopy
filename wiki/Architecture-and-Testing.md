@@ -1,6 +1,6 @@
 # Architecture, Security Model & Testing
 
-**Contents:** [Data Flow Diagram](#high-level-data-flow) · [Repository Layout](#complete-modular-repository-layout-6-projects) · [Concurrency & Shutdown](#concurrency-snapshot-safety--deterministic-shutdown) · [Security & Storage](#security-architecture-summary--storage-isolation) · [83 CI Test Suites](#automated-verification-83-ci-test-suites---filter----junit)
+**Contents:** [Data Flow Diagram](#high-level-data-flow) · [Repository Layout](#complete-modular-repository-layout-6-projects) · [Concurrency & Shutdown](#concurrency-snapshot-safety--deterministic-shutdown) · [Security & Storage](#security-architecture-summary--storage-isolation) · [85 CI Test Suites](#automated-verification-85-ci-test-suites---filter----junit)
 
 ---
 
@@ -37,23 +37,24 @@ HUDnopy/
 ├── Directory.Build.props                # Single source of truth for Version, Authors, Copyright, License & AssemblyMetadata
 ├── HUDnopy.slnx                         # Solution linking all 6 projects (Core, Platform.{Windows,Linux}, Headless, Desktop, Tests)
 ├── HUDnopy.Platform.Windows/            # Windows OS adapters (net10.0-windows: DPAPI, SendInput, Root Cert Store, Elite paths)
-├── HUDnopy.Platform.Linux/              # Linux/SteamOS adapters (pure net10.0: AES-256-GCM enc:v1:, /dev/uinput/ydotool/xdotool, NSS certutil, Proton 359320 discovery)
+├── HUDnopy.Platform.Linux/              # Linux/SteamOS adapters (pure net10.0: AES-256-GCM enc:v1:, PulseAudio/PipeWire + ffmpeg radio, /dev/uinput/ydotool/xdotool, NSS certutil, Proton 359320 discovery)
 ├── HUDnopy.Headless/                    # Pure net10.0 CLI console host (Web MFD, telemetry, SQLite stores & optional MCP server)
 ├── HUDnopy.Desktop/
-│   ├── HUDnopy.Desktop.csproj           # Desktop WPF executable shell (UseWPF, PublishReadyToRun)
+│   ├── HUDnopy.Desktop.csproj           # Desktop WPF executable shell (UseWPF, Velopack 1.2.161, PublishReadyToRun)
+│   ├── Program.cs                       # VelopackApp.Build().Run() bootstrap prior to WPF startup & single-instance mutex
 │   ├── App.xaml / App.xaml.cs           # Single-instance Mutex, global exception circuit breaker, OnSessionEnding & Core port injection
 │   ├── MainWindow.xaml / .xaml.cs       # Main WPF cockpit shell, BeginUiDispatch, tray lifecycle & safe shutdown
 │   └── UI/
 │       ├── Windows/                     # HudOverlayWindow (WS_EX_TRANSPARENT + VR QoL), FirstRunWizardWindow
-│       ├── Platform/                    # WpfThemeApplier, WpfQrCodeRenderer, WindowsScreenCaptureProvider, WpfScreenshotImageConverter, WpfDiscoveryCardRenderer
+│       ├── Platform/                    # VelopackUpdateService, WpfThemeApplier, WpfQrCodeRenderer, WindowsScreenCaptureProvider, WpfScreenshotImageConverter, WpfDiscoveryCardRenderer
 │       ├── Converters/                  # LocalizationConverters.cs (WPF IValueConverters backed by Core localization catalogs)
 │       ├── MainWindow/                  # 16 modular partials (AiCopilot, AudioAndRadio, DashboardLayout, DeckEditor, DetailInspector, DiagnosticsAndAbout, ExplorationAndLore, Integrations, Localization, Operations, Overlay, SettingsAndAlerts, Spansh, TacticalAndUtilities, Telemetry, WebAndFilters)
 │       ├── Controls/                    # 13 custom controls (SystemMap2D, ExobiologyRadar, RouteStarMap, GalaxyHeatmap, SurfaceSiteSchematic, AvionicsVisualControls, DetailGrid, InputConstraint, NativeColorDialog, SecretInputBox, TableHeader, UiText, WpfTrayIcon)
 │       ├── Themes/                      # Shared WPF styles (SettingsStyles.xaml + DynamicResource accessibility palettes)
 │       └── Views/                       # 5 IHudView modular views: NavigationView, OperationsView, InventoryView, ActivityView + lazy-loaded SettingsView (ViewConfigHost)
 ├── HUDnopy.Core/                        # Pure net10.0 class library (0 WPF/WinForms/System.Drawing dependencies)
-│   ├── HUDnopy.Core.csproj              # AspNetCore.App, Microsoft.Data.Sqlite 11.0.1, NAudio 3.4.0, System.Speech 11.0.1, ProtectedData 11.0.1
-│   ├── Abstractions/                    # PlatformServices + OS/Core ports (ISecretProtector, IInputInjector, ICertificateTrustStore, IElitePathResolver, ICommanderScopedService, IHudThemeApplier, IScreenCaptureProvider, IDiscoveryCardRenderer)
+│   ├── HUDnopy.Core.csproj              # AspNetCore.App, Microsoft.Data.Sqlite 11.0.1, NAudio 3.4.0, System.Speech 11.0.1, ProtectedData 11.0.1, Whisper.net 1.9.6 & Runtime
+│   ├── Abstractions/                    # PlatformServices + OS/Core ports (IAudioOutputBackend, ISecretProtector, IInputInjector, ICertificateTrustStore, IElitePathResolver, ICommanderScopedService, IHudThemeApplier, IScreenCaptureProvider, IDiscoveryCardRenderer)
 │   ├── Storage/                         # Embedded SQLite WAL/FTS5 engine: Sqlite/ (HudnopyDatabase, SchemaMigrations), Indexing/ (JournalIndexStore), Caches/ (SpanshSqliteCacheStore), Repositories/ (CommanderHistoryDatabase, TacticalEncounter, SessionLedger, CommanderHistory)
 │   ├── Audio/                           # AlertSoundService, AlertSpeechService, AudioPlaybackHelper, CockpitRadioService, Piper/Whisper, Soundboard, GalNet Voice & alert-sound-library.json
 │   ├── Catalogs/                        # Static catalogs (ExobiologyVisualGuide, GalacticCodex, LoreRadar, MaterialMetadata, ModuleDisplay, OdysseyMaterial, RareGoodsFinder, ShipPadSize, SurfaceSiteTactical)

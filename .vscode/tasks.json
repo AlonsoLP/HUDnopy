@@ -72,9 +72,24 @@
             "problemMatcher": "$msCompile"
         },
         {
+            "label": "build-headless",
+            "command": "dotnet",
+            "type": "process",
+            "args": [
+                "build",
+                "${workspaceFolder}/HUDnopy.Headless/HUDnopy.Headless.csproj",
+                "-c",
+                "Release",
+                "-warnaserror",
+                "/property:GenerateFullPaths=true",
+                "/consoleloggerparameters:NoSummary"
+            ],
+            "problemMatcher": "$msCompile"
+        },
+        {
             "label": "check-js",
             "type": "shell",
-            "command": "Get-ChildItem -Path Web/app.js, Web/js/*.js, Web/obs-overlay.js | ForEach-Object { Get-Content -Raw $_.FullName | node --input-type=module --check }; foreach ($f in @('Web/sw.js','docs/i18n.js','docs/app.js','docs/callback.js')) { node --check $f }; Get-Content -Raw Web/manifest.json | ConvertFrom-Json | Out-Null",
+            "command": "$ErrorActionPreference = 'Stop'; foreach ($f in (Get-ChildItem -Path Web/app.js, Web/js/*.js, Web/obs-overlay.js)) { Get-Content -Raw $f.FullName | node --input-type=module --check; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }; foreach ($f in @('Web/sw.js','docs/i18n.js','docs/app.js','docs/callback.js')) { node --check $f; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }; Get-Content -Raw Web/manifest.json | ConvertFrom-Json | Out-Null",
             "problemMatcher": []
         }
     ]
