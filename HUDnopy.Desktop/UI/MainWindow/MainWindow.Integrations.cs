@@ -149,6 +149,15 @@ public partial class MainWindow
         UpdateWebUrlListHeight(urls.Length);
 
         RefreshWebCertificateTrustUi();
+        int activePort;
+        lock (ConfigService.StateSyncRoot)
+            activePort = _configService.Current.WebServerPort;
+        if (sv.TxtHardwareApiEndpoint is not null)
+            sv.TxtHardwareApiEndpoint.Text = $"https://127.0.0.1:{activePort}/api/hardware/state  |  /ws/hardware";
+        if (sv.TxtMcpEndpoint is not null)
+            sv.TxtMcpEndpoint.Text = $"https://127.0.0.1:{activePort}/mcp";
+        if (sv.TxtPrometheusEndpoint is not null)
+            sv.TxtPrometheusEndpoint.Text = $"https://127.0.0.1:{activePort}/metrics";
         sv.WebServerOptionsPanel.Visibility = _configService.Current.AutoStartWebServer ? Visibility.Visible : Visibility.Collapsed;
         sv.BtnOpenWebConfig.IsEnabled = _webServer.IsRunning;
         sv.BtnCopyWebUrl.IsEnabled = _webServer.IsRunning;

@@ -167,6 +167,9 @@ public sealed partial class SpanshSystemDataService
             case "repair":
                 filters["services"] = new { value = new[] { "Repair" } };
                 break;
+            case "search_and_rescue":
+                filters["services"] = new { value = new[] { "Search and Rescue" } };
+                break;
             case "tritium":
                 filters["market"] = new object[]
                 {

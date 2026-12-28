@@ -140,6 +140,7 @@ internal sealed class WebRadioOptionsDto
     [JsonPropertyName("squelch")] public bool Squelch { get; init; }
     [JsonPropertyName("combatDuck")] public bool CombatDuck { get; init; }
     [JsonPropertyName("witchspaceStatic")] public bool WitchspaceStatic { get; init; }
+    [JsonPropertyName("autoContext")] public bool AutoContext { get; init; }
 }
 
 internal sealed class WebAudioMixerDto
@@ -431,6 +432,7 @@ internal sealed class WebFullStatePayload
     [JsonPropertyName("autoContextDeck")] public bool AutoContextDeck { get; init; }
     [JsonPropertyName("autoContextDeckTabId")] public required string AutoContextDeckTabId { get; init; }
     [JsonPropertyName("deckTabs")] public required PreSerializedJson DeckTabs { get; init; }
+    [JsonPropertyName("deckConfigRevision")] public long DeckConfigRevision { get; init; }
     [JsonPropertyName("radioStatus")] public RadioStatusSnapshot? RadioStatus { get; init; }
     [JsonPropertyName("radioStations")] public PreSerializedJson? RadioStations { get; init; }
     [JsonPropertyName("radioPresets")] public PreSerializedJson? RadioPresets { get; init; }

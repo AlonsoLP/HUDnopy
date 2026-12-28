@@ -323,6 +323,10 @@
     "ship-integrity-wear": {
       "name": "Износ структурной целостности",
       "description": "Напоминает о Расширенном ремонте после долгого суперкруиза (Repair All не чинит)."
+    },
+    "srv-copilot": {
+      "name": "Копилот ТРП",
+      "description": "Предупреждает до лимита автоухода корабля 2 км, о низком топливе ТРП и о переносе груза перед посадкой."
     }
   },
   "sections": {
@@ -724,7 +728,25 @@
     "shipIntegrityWearTitle": "Структурный износ",
     "shipIntegrityWearBody": "{0}: целостность ~{1}% (корпус {2}%). Откройте Расширенный ремонт.",
     "passengerSecretiveScanTitle": "Риск сканирования пассажиров",
-    "passengerSecretiveScanBody": "Пассажир ({0}) на борту у {1}. Избегайте сканеров."
+    "passengerSecretiveScanBody": "Пассажир ({0}) на борту у {1}. Избегайте сканеров.",
+    "silentRunningAccidentalTitle": "Случайный тихий ход!",
+    "silentRunningAccidental": "Тихий ход включён вне боя и станции. Щиты отключены, нагрев быстро растёт.",
+    "scoReserveWarningTitle": "Предупреждение резерва прыжка SCO",
+    "scoReserveWarning": "Отключите SCO: около {0} с до резерва прыжка ({1} т/с).",
+    "scoHeatWarningTitle": "Перегрев SCO",
+    "scoHeatWarning": "Тепловое предупреждение при активном SCO. Немедленно отключите SCO.",
+    "srvDistanceWarnTitle": "ТРП близко к лимиту корабля",
+    "srvDistanceWarn": "Приближение к лимиту автоухода 2 км ({0} от корабля).",
+    "srvDistanceCritTitle": "Скорый автоуход корабля",
+    "srvDistanceCrit": "Корабль улетит сам на 2000 м ({0}). Возвращайтесь к кораблю.",
+    "srvLowFuelTitle": "Мало топлива ТРП",
+    "srvLowFuel": "Низкий уровень топлива ТРП ({0}). Синтезируйте топливо или вернитесь на корабль.",
+    "srvCargoReminderTitle": "Перенесите груз из ТРП",
+    "srvCargoReminder": "В ТРП {0} т груза. Перенесите груз перед посадкой на корабль.",
+    "sarTurnInTitle": "Доступна служба спасения",
+    "sarTurnInBody": "На борту {0} т груза SAR — на {1} есть контакт Search & Rescue.",
+    "megashipMaintTitle": "Скоро техобслуживание мегакорабля",
+    "megashipMaintBody": "Стыковка на {0} (~{1} ч до техобслуживания в четверг 07:00 UTC). Кочующие мегакорабли могут прыгнуть."
   },
   "coreAlerts": {
     "dangerTitle": "Опасная ситуация",
@@ -1103,7 +1125,11 @@
     "codexCountCol": "Зап.",
     "codexMissingCol": "Отсутствующие цели",
     "loreCategoryCol": "Категория",
-    "loreSiteCol": "Объект лора"
+    "loreSiteCol": "Объект лора",
+    "controlActionCol": "Действие",
+    "controlContextCol": "Контекст",
+    "controlPrimaryCol": "Основная",
+    "controlSecondaryCol": "Вторичная"
   },
   "materials": {
     "title": "Материалы",
@@ -1613,7 +1639,9 @@
     "webLayoutPresetAppliedToast": "Профиль панелей применён: {0}",
     "webLayoutCardVitals": "Состояние корабля",
     "webLayoutCardCapi": "Frontier cAPI",
-    "webLayoutCardRecorder": "Бортовой самописец"
+    "webLayoutCardRecorder": "Бортовой самописец",
+    "spanshSvcSearchAndRescue": "🚑 Search & Rescue",
+    "radioAutoContext": "Авто-DJ по состоянию"
   },
   "spansh": {
     "title": "ДАННЫЕ SPANSH — ТЕКУЩАЯ СИСТЕМА",
@@ -2128,6 +2156,12 @@
     "checkingUpdatesStatus": "Проверка обновлений...",
     "pttHotkeyFailed": "Не удалось зарегистрировать глобальную клавишу PTT '{0}'.",
     "whisperNotInstalled": "Автономная модель Whisper STT не установлена.",
+    "whisperUseGpuVulkan": "Использовать GPU-ускорение Vulkan (opt-in, быстрее для Small Q5)",
+    "whisperVulkanInstallBtn": "⬇ Скачать runtime Vulkan (~37 МБ)",
+    "whisperVulkanReadyBtn": "✓ GPU Vulkan",
+    "whisperVulkanRestartNotice": "Перезапустите HUDnopy для переключения Whisper с CPU на GPU Vulkan.",
+    "whisperVulkanNotInstalled": "Runtime Vulkan не скачан — используется CPU.",
+    "whisperVulkanUnsupported": "GPU-ускорение Vulkan недоступно на этой платформе.",
     "discordWebhookSaved": "URL вебхука Discord сохранён.",
     "piperNotInstalled": "Движок Piper TTS не установлен.",
     "piperVoiceNotDownloaded": "Голос Piper '{0}' не загружен.",
@@ -2276,7 +2310,8 @@
     "journalArchiveConfirmTitle": "Архивировать старые журналы",
     "journalArchiveConfirmBody": "Сжать {0} старых файлов журнала ({1:0.00} МБ) в {2} ежемесячных ZIP-архивов в Archive/?",
     "nightModeBtnTip": "Переключить ночной режим (Cockpit Red Shift)",
-    "nightModeBtnName": "Ночной режим"
+    "nightModeBtnName": "Ночной режим",
+    "prometheusEnableLabel": "Включить метрики Prometheus (/metrics, только loopback)"
   },
   "operations": {
     "marketSearch": "Поиск товара по названию",
@@ -2705,7 +2740,17 @@
     "cqcLogMatchBtn": "➕ Записать матч",
     "cqcAuditDoneToast": "Исторический аудит CQC завершён.",
     "cqcEmptyMatches": "Ручных записей матчей CQC пока нет",
-    "cqcSummaryFmt": "{0} · K/D {1:0.00} · W/L {2:0.00} · {3} убийств · Серия {4} (Макс {5})"
+    "cqcSummaryFmt": "{0} · K/D {1:0.00} · W/L {2:0.00} · {3} убийств · Серия {4} (Макс {5})",
+    "universalCsvBtn": "📥 Экспорт таблицы CSV",
+    "csvDatasetJumps": "История прыжков",
+    "csvDatasetExobiology": "Сканы экзобиологии",
+    "csvDatasetCarrier": "Флот-носитель",
+    "csvDatasetMining": "Сессия добычи",
+    "csvDatasetCargo": "Грузовой отсек",
+    "soundboardCueHighG": "⚙ Перегрузка G",
+    "soundboardCueNeutron": "✦ Нейтрон",
+    "soundboardCueThermal": "🔥 Перегрев",
+    "sarCargoSummary": "🚑 Груз SAR: {0} т (Занятые {1} · Повреждённые {2} · Чёрные ящики {3} · Прочее {4})"
   },
   "deck": {
     "title": "УПРАВЛЕНИЕ И ПАНЕЛЬ КНОПОК ИГРЫ (.BINDS)",
@@ -2764,7 +2809,22 @@
     "categoryDssSlf": "DSS и истребитель",
     "categoryMacros": "Тактические макросы",
     "autoContext": "Автосмена контекста",
-    "confirmDoubleTapTip": "Нажмите дважды для подтверждения"
+    "confirmDoubleTapTip": "Нажмите дважды для подтверждения",
+    "bindsTrainerBtn": "⌨ Шпаргалка управления",
+    "bindsTrainerTitle": "Интерактивный тренажёр раскладки (.binds)",
+    "bindsCtxAll": "Все контексты",
+    "bindsCtxFlight": "Полёт",
+    "bindsCtxCombat": "Бой",
+    "bindsCtxSrv": "ТРП",
+    "bindsCtxOnFoot": "Пешком",
+    "bindsCtxFss": "FSS / DSS",
+    "bindsCtxCamera": "Камера",
+    "bindsDevAll": "Все устройства",
+    "bindsDevHotas": "HOTAS / Джой",
+    "bindsDevKeyboard": "Клавиатура",
+    "bindsDevMouse": "Мышь",
+    "bindsDevGamepad": "Геймпад",
+    "bindsTrainerEmpty": "Нет привязок, соответствующих текущим фильтрам."
   },
   "exploration": {
     "empty": "Тела появятся после обнаружения типа или сигналов с помощью FSS; завершать DSS системы не требуется.",

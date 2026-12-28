@@ -323,6 +323,10 @@
     "ship-integrity-wear": {
       "name": "Strukturelle Integritätsabnutzung",
       "description": "Erinnert beim Andocken an Erweiterte Wartung nach Supercruise (Repair All repariert sie nicht)."
+    },
+    "srv-copilot": {
+      "name": "SRV-Copilot",
+      "description": "Warnt vor dem 2-km-Auto-Startlimit des Schiffs, niedrigem SRV-Treibstoff und offener Frachtübergabe vor dem Einsteigen."
     }
   },
   "sections": {
@@ -724,7 +728,25 @@
     "shipIntegrityWearTitle": "Strukturabnutzung",
     "shipIntegrityWearBody": "{0}: Integrität ~{1}% (Hülle {2}%). Erweiterte Wartung nutzen.",
     "passengerSecretiveScanTitle": "Passagier-Scan-Risiko",
-    "passengerSecretiveScanBody": "{0}-Passagier an Bord bei {1}. Scans vermeiden."
+    "passengerSecretiveScanBody": "{0}-Passagier an Bord bei {1}. Scans vermeiden.",
+    "silentRunningAccidentalTitle": "Versehentliches Silent Running!",
+    "silentRunningAccidental": "Silent Running außerhalb von Kampf oder Station aktiv. Schilde aus und schnelle Hitzeentwicklung.",
+    "scoReserveWarningTitle": "SCO-Sprungreserve-Warnung",
+    "scoReserveWarning": "SCO abschalten: ca. {0} Sekunden bis zur Sprungreserve ({1} T/s).",
+    "scoHeatWarningTitle": "SCO-Hitzewarnung",
+    "scoHeatWarning": "Hitzewarnung bei aktivem Supercruise Overdrive. SCO sofort abschalten.",
+    "srvDistanceWarnTitle": "SRV nahe am Schiffslimit",
+    "srvDistanceWarn": "Näherung an das 2-km-Auto-Startlimit ({0} vom Schiff).",
+    "srvDistanceCritTitle": "Auto-Start des Schiffs steht bevor",
+    "srvDistanceCrit": "Schiff startet bei 2000 m automatisch ({0} entfernt). Zurückkehren.",
+    "srvLowFuelTitle": "SRV-Treibstoff niedrig",
+    "srvLowFuel": "SRV-Treibstoff niedrig ({0}). Treibstoff synthetisieren oder zurückkehren.",
+    "srvCargoReminderTitle": "SRV-Fracht übertragen",
+    "srvCargoReminder": "Sie tragen {0} T im SRV. Fracht vor dem Einsteigen übertragen.",
+    "sarTurnInTitle": "Search & Rescue verfügbar",
+    "sarTurnInBody": "{0} T SAR-Bergung an Bord — {1} bietet einen Search & Rescue-Kontakt.",
+    "megashipMaintTitle": "Wöchentliche Megaship-Wartung",
+    "megashipMaintBody": "Angedockt an {0} (~{1} Std. bis zur Wartung am Donnerstag 07:00 UTC). Wandernde Megaships können springen."
   },
   "coreAlerts": {
     "dangerTitle": "Gefahrensituation",
@@ -1103,7 +1125,11 @@
     "codexCountCol": "Erfasst",
     "codexMissingCol": "Fehlende Ziele",
     "loreCategoryCol": "Kategorie",
-    "loreSiteCol": "Schauplatz"
+    "loreSiteCol": "Schauplatz",
+    "controlActionCol": "Aktion",
+    "controlContextCol": "Kontext",
+    "controlPrimaryCol": "Primär",
+    "controlSecondaryCol": "Sekundär"
   },
   "materials": {
     "title": "Materialien",
@@ -1613,7 +1639,9 @@
     "webLayoutPresetAppliedToast": "Layout-Profil angewendet: {0}",
     "webLayoutCardVitals": "Schiffsstatus",
     "webLayoutCardCapi": "Frontier cAPI",
-    "webLayoutCardRecorder": "Flugschreiber"
+    "webLayoutCardRecorder": "Flugschreiber",
+    "spanshSvcSearchAndRescue": "🚑 Search & Rescue",
+    "radioAutoContext": "Auto-DJ nach Spielstatus"
   },
   "spansh": {
     "title": "SPANSH-DATEN — AKTUELLES SYSTEM",
@@ -2128,6 +2156,12 @@
     "checkingUpdatesStatus": "Suche nach Updates...",
     "pttHotkeyFailed": "Globaler PTT-Hotkey '{0}' konnte nicht registriert werden.",
     "whisperNotInstalled": "Offline-Whisper-STT-Modell ist nicht installiert.",
+    "whisperUseGpuVulkan": "Vulkan-GPU-Beschleunigung nutzen (opt-in, schneller bei Small Q5)",
+    "whisperVulkanInstallBtn": "⬇ Vulkan-Runtime laden (~37 MB)",
+    "whisperVulkanReadyBtn": "✓ Vulkan-GPU",
+    "whisperVulkanRestartNotice": "HUDnopy neu starten, um Whisper von CPU auf Vulkan-GPU umzustellen.",
+    "whisperVulkanNotInstalled": "Vulkan-Runtime noch nicht heruntergeladen — Fallback auf CPU.",
+    "whisperVulkanUnsupported": "Vulkan-GPU-Beschleunigung ist auf dieser Plattform nicht verfügbar.",
     "discordWebhookSaved": "Discord-Webhook-URL gespeichert.",
     "piperNotInstalled": "Piper-TTS-Engine ist nicht installiert.",
     "piperVoiceNotDownloaded": "Piper-Stimme '{0}' ist nicht heruntergeladen.",
@@ -2276,7 +2310,8 @@
     "journalArchiveConfirmTitle": "Alte Journale archivieren",
     "journalArchiveConfirmBody": "{0} alte Journal-Datei(en) ({1:0.00} MB) in {2} monatliche ZIP-Archive unter Archive/ komprimieren?",
     "nightModeBtnTip": "Cockpit-Nachtmodus (Red Shift) umschalten",
-    "nightModeBtnName": "Nachtmodus"
+    "nightModeBtnName": "Nachtmodus",
+    "prometheusEnableLabel": "Prometheus-Metriken aktivieren (/metrics, nur Loopback)"
   },
   "operations": {
     "marketSearch": "Ware nach Namen suchen",
@@ -2705,7 +2740,17 @@
     "cqcLogMatchBtn": "➕ Eintragen",
     "cqcAuditDoneToast": "Historisches CQC-Audit abgeschlossen.",
     "cqcEmptyMatches": "Noch keine manuellen CQC-Matches erfasst",
-    "cqcSummaryFmt": "{0} · K/D {1:0.00} · W/L {2:0.00} · {3} Absch. · Serie {4} (Beste {5})"
+    "cqcSummaryFmt": "{0} · K/D {1:0.00} · W/L {2:0.00} · {3} Absch. · Serie {4} (Beste {5})",
+    "universalCsvBtn": "📥 Tabelle als CSV",
+    "csvDatasetJumps": "Sprungverlauf",
+    "csvDatasetExobiology": "Exobiologie-Scans",
+    "csvDatasetCarrier": "Fleet Carrier",
+    "csvDatasetMining": "Abbau-Sitzung",
+    "csvDatasetCargo": "Frachtraum",
+    "soundboardCueHighG": "⚙ Hoch-G-Stress",
+    "soundboardCueNeutron": "✦ Neutron",
+    "soundboardCueThermal": "🔥 Hitze",
+    "sarCargoSummary": "🚑 SAR-Fracht: {0} T (Belegt {1} · Beschädigt {2} · Blackbox {3} · Sonstiges {4})"
   },
   "deck": {
     "title": "SPIELSTEUERUNG UND TASTENFELD (.BINDS)",
@@ -2764,7 +2809,22 @@
     "categoryDssSlf": "DSS & Jäger (SLF)",
     "categoryMacros": "Taktische Makros",
     "autoContext": "Automatischer Kontextwechsel",
-    "confirmDoubleTapTip": "Zum Bestätigen zweimal tippen"
+    "confirmDoubleTapTip": "Zum Bestätigen zweimal tippen",
+    "bindsTrainerBtn": "⌨ Steuerungsübersicht",
+    "bindsTrainerTitle": "Interaktiver .binds-Steuerungstrainer",
+    "bindsCtxAll": "Alle Kontexte",
+    "bindsCtxFlight": "Flug",
+    "bindsCtxCombat": "Kampf",
+    "bindsCtxSrv": "SRV",
+    "bindsCtxOnFoot": "Zu Fuß",
+    "bindsCtxFss": "FSS / DSS",
+    "bindsCtxCamera": "Kamera",
+    "bindsDevAll": "Alle Geräte",
+    "bindsDevHotas": "HOTAS / Joy",
+    "bindsDevKeyboard": "Tastatur",
+    "bindsDevMouse": "Maus",
+    "bindsDevGamepad": "Gamepad",
+    "bindsTrainerEmpty": "Keine Belegungen passen zu den aktuellen Filtern."
   },
   "exploration": {
     "empty": "Himmelskörper erscheinen, wenn ihr Typ oder Signale mit dem FSS erkannt werden; der DSS des Systems muss nicht abgeschlossen sein.",

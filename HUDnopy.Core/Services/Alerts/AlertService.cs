@@ -62,6 +62,13 @@ public sealed partial class AlertService : IDisposable
     private bool _wasHighGravityActive;
     private bool _wasRouteFuelWarningActive;
     private bool _wasScoWarningActive;
+    private DateTimeOffset _lastScoReserveWarnUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastScoHeatWarnUtc = DateTimeOffset.MinValue;
+    private readonly FlightSafetyCopilotService _flightSafetyCopilot = new();
+    private int _srvDistStage;
+    private bool _wasSrvLowFuelActive;
+    private bool _srvCargoReminderArmed = true;
+    private int _lastSrvCargoTons;
     private bool _wasFsdWearActive;
     private bool _wasOdysseyO2Danger;
     private bool _wasOdysseyHpDanger;
@@ -82,6 +89,7 @@ public sealed partial class AlertService : IDisposable
     private bool _wasScoopingFuel;
     private DateTimeOffset _lastScoopingFuelUtc = DateTimeOffset.MinValue;
     private bool _wasSilentRunningActive;
+    private bool _wasSilentRunningAccidental;
     private bool _wasFlightAssistOffActive;
     private bool _wasCarrierTritiumLowActive;
     private bool _wasShieldsDownInMainShip;
@@ -98,6 +106,12 @@ public sealed partial class AlertService : IDisposable
     public TacticalEncounterService? TacticalEncounters { get; set; }
     public StreamerPrivacyService? StreamerPrivacy { get; set; }
     public ShipIntegrityService? ShipIntegrity { get; set; }
+
+    /// <summary>Latest thread-safe Supercruise Overdrive (SCO) fuel-burn monitor snapshot.</summary>
+    public ScoMonitorSnapshot CurrentSco => _flightSafetyCopilot.CurrentSco;
+
+    /// <summary>Latest thread-safe SRV auto-dismiss / fuel / cargo copilot snapshot.</summary>
+    public SrvCopilotSnapshot CurrentSrv => _flightSafetyCopilot.CurrentSrv;
     private string _lastBulkTaxSignature = "";
     private string _lastShipIntegrityAlertKey = "";
     private string _lastRouteFinalSystem = "";
@@ -111,6 +125,7 @@ public sealed partial class AlertService : IDisposable
     private DateTimeOffset _lastUnderAttackAlertUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastEmergencyDropAlertUtc = DateTimeOffset.MinValue;
     private string _lastFirstDiscoverySystem = "";
+    private string _lastMegashipMaintWarningKey = "";
     private DateTimeOffset? _lastCarrierDepartureNotified5m;
     private DateTimeOffset? _lastCarrierDepartureNotified1m;
     private DateTimeOffset _lastMissionExpiryEvalUtc = DateTimeOffset.MinValue;
@@ -608,6 +623,13 @@ public sealed partial class AlertService : IDisposable
         _wasHighGravityActive = false;
         _wasRouteFuelWarningActive = false;
         _wasScoWarningActive = false;
+        _lastScoReserveWarnUtc = DateTimeOffset.MinValue;
+        _lastScoHeatWarnUtc = DateTimeOffset.MinValue;
+        _srvDistStage = 0;
+        _wasSrvLowFuelActive = false;
+        _srvCargoReminderArmed = true;
+        _lastSrvCargoTons = 0;
+        _flightSafetyCopilot.Reset();
         _wasFsdWearActive = false;
         _wasOdysseyO2Danger = false;
         _wasOdysseyHpDanger = false;
@@ -623,6 +645,7 @@ public sealed partial class AlertService : IDisposable
         _wasScoopingFuel = false;
         _lastScoopingFuelUtc = DateTimeOffset.MinValue;
         _wasSilentRunningActive = false;
+        _wasSilentRunningAccidental = false;
         _wasFlightAssistOffActive = false;
         _wasCarrierTritiumLowActive = false;
         _wasShieldsDownInMainShip = false;
@@ -645,6 +668,7 @@ public sealed partial class AlertService : IDisposable
         _lastEmergencyDropAlertUtc = DateTimeOffset.MinValue;
         _lastThargoidAlertUtc = DateTimeOffset.MinValue;
         _lastFirstDiscoverySystem = "";
+        _lastMegashipMaintWarningKey = "";
         _lastCarrierDepartureNotified5m = null;
         _lastCarrierDepartureNotified1m = null;
         _lastMissionExpiryEvalUtc = DateTimeOffset.MinValue;
@@ -982,9 +1006,9 @@ public sealed partial class AlertService : IDisposable
                 Volatile.Write(ref _activeOrDismissedCount, _activeAlerts.Count + _dismissedConditions.Count);
                 changed = true;
             }
-            else if (existing.Title != title || existing.Message != message)
+            else if (existing.Title != title || existing.Message != message || existing.Severity != severity)
             {
-                _activeAlerts[conditionKey] = existing with { Title = title, Message = message, Localization = localization };
+                _activeAlerts[conditionKey] = existing with { Title = title, Message = message, Severity = severity, Localization = localization };
                 _alertsVersion++;
                 changed = true;
             }

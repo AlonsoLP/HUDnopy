@@ -964,10 +964,29 @@ internal sealed partial class TelemetryStateEngine
 
                 case "LaunchSRV":
                     _inSrvJournal = true;
+                    _state.ShipDismissedInOrbit = false;
+                    bool anchorMissingOrWrongBody =
+                        !_state.LandedShipLatitude.HasValue ||
+                        !_state.LandedShipLongitude.HasValue ||
+                        (!string.IsNullOrWhiteSpace(_state.BodyName) &&
+                         !string.IsNullOrWhiteSpace(_state.LandedShipBodyName) &&
+                         !string.Equals(_state.LandedShipBodyName, _state.BodyName, StringComparison.OrdinalIgnoreCase));
+                    if (anchorMissingOrWrongBody && _state.HasLatLong)
+                    {
+                        _state.LandedShipLatitude = _state.Latitude;
+                        _state.LandedShipLongitude = _state.Longitude;
+                        _state.LandedShipBodyName = _state.BodyName;
+                    }
                     break;
 
                 case "DockSRV":
                     _inSrvJournal = false;
+                    break;
+
+                case "DismissShip":
+                    _state.LandedShipLatitude = null;
+                    _state.LandedShipLongitude = null;
+                    _state.ShipDismissedInOrbit = true;
                     break;
 
                 case "SuitLoadout":
@@ -1073,6 +1092,10 @@ internal sealed partial class TelemetryStateEngine
                     if (evt is "FSDJump" or "CarrierJump")
                     {
                         _inSrvJournal = false;
+                        _state.LandedShipLatitude = null;
+                        _state.LandedShipLongitude = null;
+                        _state.LandedShipBodyName = "";
+                        _state.ShipDismissedInOrbit = false;
                         if (TryGetJournalDouble(root, "JumpDist", out double jumpDist) && jumpDist > 0)
                             _sessionDistanceLy += jumpDist;
                         _state.JumpTargetSystem = "";
@@ -1081,6 +1104,15 @@ internal sealed partial class TelemetryStateEngine
                         _state.JumpTargetIsHazardous = false;
                         _state.IsFsdSupercharged = false;
                         AddLocalizedJournalEntry(evt, "arrival", ts, _state.CurrentSystem);
+                    }
+                    else if (evt == "Location" &&
+                             ReadJsonNullableBool(root, "InSRV") != true &&
+                             ReadJsonNullableBool(root, "Landed") != true)
+                    {
+                        _state.LandedShipLatitude = null;
+                        _state.LandedShipLongitude = null;
+                        _state.LandedShipBodyName = "";
+                        _state.ShipDismissedInOrbit = false;
                     }
                     UpdateRouteFuelAnalysis();
                     _sessionStatsChanged = true;
@@ -1112,6 +1144,10 @@ internal sealed partial class TelemetryStateEngine
                     _state.AssignedLandingPad = null;
                     _state.AssignedLandingStation = "";
                     _state.AssignedLandingStationType = "";
+                    _state.LandedShipLatitude = null;
+                    _state.LandedShipLongitude = null;
+                    _state.LandedShipBodyName = "";
+                    _state.ShipDismissedInOrbit = false;
                     AddLocalizedJournalEntry(evt, "docked", ts, _state.StationName, _state.CurrentSystem);
                     break;
 
@@ -1203,6 +1239,10 @@ internal sealed partial class TelemetryStateEngine
                     _state.StationName = "";
                     _state.DockedStationType = "";
                     _state.DockedStationEconomy = "";
+                    _state.LandedShipLatitude = null;
+                    _state.LandedShipLongitude = null;
+                    _state.LandedShipBodyName = "";
+                    _state.ShipDismissedInOrbit = false;
                     _inSrvJournal = false;
                     foreach (var key in _combatByFaction.Keys.ToList())
                         _combatByFaction[key] = (_combatByFaction[key].Kills, 0);
@@ -1240,6 +1280,10 @@ internal sealed partial class TelemetryStateEngine
                     _state.ApproachBodyName = "";
                     _state.ApproachBodyGravityG = null;
                     _state.BodyName = "";
+                    _state.LandedShipLatitude = null;
+                    _state.LandedShipLongitude = null;
+                    _state.LandedShipBodyName = "";
+                    _state.ShipDismissedInOrbit = false;
                     _activeExoSampleCoords.Clear();
                     ResetExoProjectionCache();
                     _state.ExobiologyTracker = null;
@@ -1301,8 +1345,48 @@ internal sealed partial class TelemetryStateEngine
                     break;
 
                 case "ApproachSettlement":
+                    RecordSurfaceEvent(evt, root, ts);
+                    break;
+
                 case "Touchdown":
+                    {
+                        bool playerControlled = ReadJsonNullableBool(root, "PlayerControlled") != false;
+                        double? tdLat = TryGetJournalDouble(root, "Latitude", out double tla) && double.IsFinite(tla)
+                            ? tla
+                            : (playerControlled && _state.HasLatLong ? _state.Latitude : null);
+                        double? tdLon = TryGetJournalDouble(root, "Longitude", out double tlo) && double.IsFinite(tlo)
+                            ? tlo
+                            : (playerControlled && _state.HasLatLong ? _state.Longitude : null);
+                        if (tdLat.HasValue && tdLon.HasValue)
+                        {
+                            _state.LandedShipLatitude = tdLat;
+                            _state.LandedShipLongitude = tdLon;
+                        }
+                        else if (!playerControlled)
+                        {
+                            _state.LandedShipLatitude = null;
+                            _state.LandedShipLongitude = null;
+                        }
+                        _state.LandedShipBodyName = GetJournalRawText(root, "BodyName", "Body") ?? _state.BodyName;
+                        _state.ShipDismissedInOrbit = false;
+                    }
+                    RecordSurfaceEvent(evt, root, ts);
+                    break;
+
                 case "Liftoff":
+                    if (ReadJsonNullableBool(root, "PlayerControlled") == false)
+                    {
+                        _state.LandedShipLatitude = null;
+                        _state.LandedShipLongitude = null;
+                        _state.ShipDismissedInOrbit = true;
+                    }
+                    else
+                    {
+                        _state.LandedShipLatitude = null;
+                        _state.LandedShipLongitude = null;
+                        _state.LandedShipBodyName = "";
+                        _state.ShipDismissedInOrbit = false;
+                    }
                     RecordSurfaceEvent(evt, root, ts);
                     break;
 
@@ -1395,6 +1479,10 @@ internal sealed partial class TelemetryStateEngine
                         _state.ApproachBodyGravityG = null;
                         _state.DockedStationType = "";
                         _state.DockedStationEconomy = "";
+                        _state.LandedShipLatitude = null;
+                        _state.LandedShipLongitude = null;
+                        _state.LandedShipBodyName = "";
+                        _state.ShipDismissedInOrbit = false;
                     }
                     if (_shipModulesBySlot.Count > 0)
                     {

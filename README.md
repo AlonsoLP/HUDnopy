@@ -30,7 +30,7 @@ Built natively on a pure cross-platform **`.NET 10`** core (zero WinForms), HUDn
 | **Storage & AI Bridge** | Embedded SQLite WAL/FTS5 (`hudnopy-history.db`, `spansh-cache.db`, `JournalIndexStore`) · Opt-In Local MCP Server (`POST /mcp`) |
 | **Voice & Audio** | Warm Piper Neural TTS (Windows & Linux, 14 voices, 6 langs) · In-process `Whisper.net` STT (3 models) · `NAudio 3.4` WASAPI + Linux PulseAudio/PipeWire & `ffmpeg` radio · Web MFD voice/TTS mirror |
 | **Web MFD / PWA** | Installable PWA (`hudnopy-shell-v2`) · 19 acyclic ES modules · 7 synchronized tabs · OBS Browser Source Overlay |
-| **Alerts & i18n** | 81 native alerts (81/81 automatic sound rules) · 100% parity across 6 languages (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`) |
+| **Alerts & i18n** | 82 native alerts (82/82 automatic sound rules) · 100% parity across 6 languages (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`) |
 | **Integrations & Security** | Windows DPAPI / Linux AES-256-GCM (`enc:v1:`) secrets · 12 strictly opt-in integrations · Streamer Privacy · E2EE Wing Sync · `SHA256SUMS.txt` |
 | **Verification** | 85 automated CI regression suites · Dual-OS Release builds (`windows-latest` + `ubuntu-latest`, `-warnaserror`) |
 
@@ -80,7 +80,7 @@ Built natively on a pure cross-platform **`.NET 10`** core (zero WinForms), HUDn
 - Self-signed **ECDSA P-256 HTTPS Web MFD & Installable PWA** (`19` acyclic ES modules, `7` synchronized tabs, Fullscreen `⛶`, Wake Lock `☀`, Brotli/GZip pre-compression, source-generated `WebSnapshotJsonContext` with `32` pre-serialized sections, `hudnopy-shell-v2` SW, ISO QR pairing, Connected Devices & IP Blocklist), plus opt-in **Stream Deck / Loupedeck Hardware API** (`/api/hardware/*`, `144×144` SVG icons, `/ws/hardware`) and **LED/SimHub UDP Bridge**.
 
 ### Settings, Accessibility, Extensibility & Installer
-- **Touch-First Unified Settings** (`10` tabs, `51` accordions + `7` dynamic alert groups), **5 Calibrated Accessibility Palettes** (Okabe-Ito colorblind + WCAG AAA High Contrast), **81 native alerts** (`Popup` vs `Top Banner`, 81/81 auto sound rules), **Game HUD XML Sync & Restore**, **Control Deck Editor** (`★ Favorites`, 6 auto-contexts, `.binds` Vault & Game Launcher), **Portable Profile Bundles**, **Flight Recorder & Offline Replay**, **Zero-Code Declarative Plugins**, **Velopack Binary Delta Auto-Updater** (+ verified SHA-256 fallback), **Diagnostics & Support ZIP**, and per-user Windows x64 Velopack installer / portable ZIP.
+- **Touch-First Unified Settings** (`10` tabs, `51` accordions + `7` dynamic alert groups), **5 Calibrated Accessibility Palettes** (Okabe-Ito colorblind + WCAG AAA High Contrast), **82 native alerts** (`Popup` vs `Top Banner`, 82/82 auto sound rules), **Game HUD XML Sync & Restore**, **Control Deck Editor** (`★ Favorites`, 6 auto-contexts, `.binds` Vault & Game Launcher), **Portable Profile Bundles**, **Flight Recorder & Offline Replay**, **Zero-Code Declarative Plugins**, **Velopack Binary Delta Auto-Updater** (+ verified SHA-256 fallback), **Diagnostics & Support ZIP**, and per-user Windows x64 Velopack installer / portable ZIP.
 
 ---
 
@@ -205,7 +205,7 @@ Detailed user manuals, exact settings catalogs, and technical reference pages li
 - **[Spansh, GalNet & Galpedia](wiki/Spansh-GalNet-and-Galpedia.md)** — 7 Spansh route modes, L1/L2 Multi-System Cache, Opt-In `factions.json.gz` Index (+ EliteBGS fallback), Trade/Mining/Colonisation/Repair/Trader search, GalNet News + Voice Playlist, and Galpedia
 
 ### Voice, Audio, Alerts & Controls
-- **[Alerts System (81 Native Alerts)](wiki/Alerts-System.md)** — Complete 81-alert catalog across 7 groups, Popup vs Top Banner visual routing, Anomaly Predictor settings, 7 presets, configurable thresholds, and 15 built-in sound profiles
+- **[Alerts System (82 Native Alerts)](wiki/Alerts-System.md)** — Complete 82-alert catalog across 7 groups, Popup vs Top Banner visual routing, Anomaly Predictor settings, 7 presets, configurable thresholds, and 15 built-in sound profiles
 - **[Audio Mixer & Cockpit Radio](wiki/Audio-Mixer-and-Cockpit-Radio.md)** — 4-channel WASAPI mixer, Bass Shaker Haptics, Cockpit Acoustic Soundboard (5 cues), Voice DSP, 21 Subspace Radio stations, 24-band FFT spectrum, and Web browser audio mirror
 - **[COVAS AI Copilot & Voice Pipeline](wiki/COVAS-AI-and-Voice.md)** — Ollama/Gemini/OpenAI setup, Token Optimization, Cadet Tutor Mode, Local Chat Translator, Ship COVAS Profiles, Mission/Pioneer Vision, Level 3 Config Auditor (36 whitelisted keys), >20 instant query triggers, 48 `[[QUERY]]`, 46 `[[ACTION]]`, Whisper STT, and 14 Piper voices
 - **[Keybindings, Macros & Control Deck](wiki/Keybindings-and-Control-Deck.md)** — Odyssey `.binds` parsing, `.binds` Vault & Game Launcher, Stream Deck Hardware API & LED UDP Bridge, OpenTrack Head Tracking, Touch Control Deck (`★ Favorites`, 6 auto-contexts), Timed Macros, and hands-free safety

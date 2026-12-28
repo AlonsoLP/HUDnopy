@@ -405,6 +405,7 @@
     <section id="tab-deck" class="tab-view">
       <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:14px;">
         <input id="deckSearch" class="deck-search" style="margin:0;flex:1;" type="search" placeholder="Buscar botones..." aria-label="Buscar botones de la botonera" />
+        <button id="btnWebBindsTrainerToggle" type="button" class="deck-button" style="min-height:38px;padding:6px 12px;" data-action="toggle-binds-trainer" data-deck-key="bindsTrainerBtn">⌨ Controls Trainer</button>
         <label style="display:inline-flex;align-items:center;gap:6px;color:var(--hud-text);font-size:0.84rem;cursor:pointer;">
           <input id="webAutoContextDeck" type="checkbox" data-change-action="toggle-auto-context-deck" />
           <span data-deck-key="autoContext">Cambio contextual automático</span>
@@ -417,6 +418,35 @@
           <input id="webHapticsToggle" type="checkbox" data-change-action="toggle-haptics" />
           <span data-flight-key="webHapticsToggle">Vibración háptica</span>
         </label>
+      </div>
+      <div id="webBindsTrainerCard" class="hud-card" style="margin-bottom:14px;" hidden>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <h3 style="margin:0;"><span data-deck-key="bindsTrainerTitle">Interactive .binds Controls Trainer</span></h3>
+          <span id="webBindsTrainerCount" style="color:var(--hud-muted);font-size:0.82rem;"></span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+          <select id="webBindsContextFilter" data-change-action="binds-trainer-filter-change" style="min-height:38px;min-width:150px;">
+            <option value="all" data-deck-key="bindsCtxAll">All contexts</option>
+            <option value="flight" data-deck-key="bindsCtxFlight">Flight</option>
+            <option value="combat" data-deck-key="bindsCtxCombat">Combat</option>
+            <option value="srv" data-deck-key="bindsCtxSrv">SRV</option>
+            <option value="onfoot" data-deck-key="bindsCtxOnFoot">On foot</option>
+            <option value="fss" data-deck-key="bindsCtxFss">FSS / DSS</option>
+            <option value="camera" data-deck-key="bindsCtxCamera">Camera</option>
+          </select>
+          <select id="webBindsDeviceFilter" data-change-action="binds-trainer-filter-change" style="min-height:38px;min-width:150px;">
+            <option value="all" data-deck-key="bindsDevAll">All devices</option>
+            <option value="hotas" data-deck-key="bindsDevHotas">HOTAS / Joy</option>
+            <option value="keyboard" data-deck-key="bindsDevKeyboard">Keyboard</option>
+            <option value="mouse" data-deck-key="bindsDevMouse">Mouse</option>
+            <option value="gamepad" data-deck-key="bindsDevGamepad">Gamepad</option>
+          </select>
+          <input id="webBindsSearchFilter" type="search" data-input-action="binds-trainer-search-input" placeholder="Filter action or key..." style="flex:1;min-width:180px;min-height:38px;padding:6px 10px;background:#080A0E;color:var(--hud-text);border:1px solid var(--hud-border);" />
+        </div>
+        <div class="table-scroll" style="max-height:320px;"><table class="hud-table">
+          <thead><tr><th data-translation-key="controlActionCol">Action</th><th data-translation-key="controlContextCol">Context</th><th data-translation-key="controlPrimaryCol">Primary</th><th data-translation-key="controlSecondaryCol">Secondary</th></tr></thead>
+          <tbody id="webBindsTrainerBody"></tbody>
+        </table></div>
       </div>
       <div id="deckContainer">
         <div class="hud-card"><h3>Esperando el perfil de controles</h3><p style="color:var(--hud-muted);">La botonera aparecerá cuando la aplicación conecte con el perfil .binds.</p></div>
@@ -956,11 +986,13 @@
         </div>
         <div class="hud-card full-width-card module-section" data-section-title="Servicios Spansh" data-section-key="spansh-services">
           <h3><span data-flight-key="spanshServicesTitle">Buscador de Servicios Cercanos (Spansh)</span></h3>
+          <p id="webSarCargoSummary" style="color:var(--hud-secondary);font-weight:700;font-size:0.86rem;margin-bottom:8px;" hidden></p>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
             <button class="deck-button" style="min-height:42px;padding:0 12px;" data-action="spansh-service" data-arg="material_trader">🔄 Material Trader</button>
             <button class="deck-button" style="min-height:42px;padding:0 12px;" data-action="spansh-service" data-arg="tech_broker">🧬 Tech Broker</button>
             <button class="deck-button" style="min-height:42px;padding:0 12px;" data-action="spansh-service" data-arg="interstellar_factors">⚖ Interstellar Factors</button>
             <button class="deck-button" style="min-height:42px;padding:0 12px;" data-action="spansh-service" data-arg="tritium">⛽ Tritium</button>
+            <button class="deck-button" style="min-height:42px;padding:0 12px;" data-action="spansh-service" data-arg="search_and_rescue" data-flight-key="spanshSvcSearchAndRescue">🚑 Search &amp; Rescue</button>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center;">
             <select id="webSpanshItemType"><option value="module" data-flight-key="spanshTypeModule">Módulo</option><option value="ship" data-flight-key="spanshTypeShip">Nave</option></select>
@@ -1576,6 +1608,7 @@
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webRadioSquelch" type="checkbox" data-change-action="update-radio-options" /> <span data-flight-key="radioSquelch">Tuning Squelch</span></label>
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webRadioCombatDuck" type="checkbox" data-change-action="update-radio-options" /> <span data-flight-key="radioCombatDuck">Combat Duck</span></label>
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webRadioWitchspaceStatic" type="checkbox" data-change-action="update-radio-options" /> <span data-flight-key="radioWitchspaceStatic">Witchspace Static</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;min-height:38px;"><input id="webRadioAutoContext" type="checkbox" data-change-action="update-radio-options" /> <span data-flight-key="radioAutoContext">Auto-DJ by game state</span></label>
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;min-height:38px;"><input id="webLocalRadioToggle" type="checkbox" data-change-action="toggle-local-radio-mirror" /> <span data-flight-key="audioWebLocalRadio">Escuchar radio en este navegador</span></label>
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;min-height:38px;"><input id="webLocalTtsToggle" type="checkbox" data-change-action="toggle-local-tts-mirror" /> <span data-flight-key="audioWebLocalTts">Reproducir voz COVAS/alertas aquí</span></label>
           </div>
@@ -1597,6 +1630,9 @@
               <button type="button" class="deck-button" style="min-height:38px;padding:4px 10px;" data-action="soundboard-preview" data-arg="high_value_scan">🔭 High Scan</button>
               <button type="button" class="deck-button" style="min-height:38px;padding:4px 10px;" data-action="soundboard-preview" data-arg="fsd_ready">⚡ FSD Ready</button>
               <button type="button" class="deck-button" style="min-height:38px;padding:4px 10px;" data-action="soundboard-preview" data-arg="docking_granted">🛬 Docking</button>
+              <button type="button" class="deck-button" style="min-height:38px;padding:4px 10px;" data-action="soundboard-preview" data-arg="high_g_creak" data-operations-key="soundboardCueHighG">⚙ High-G Stress</button>
+              <button type="button" class="deck-button" style="min-height:38px;padding:4px 10px;" data-action="soundboard-preview" data-arg="neutron_crackle" data-operations-key="soundboardCueNeutron">✦ Neutron</button>
+              <button type="button" class="deck-button" style="min-height:38px;padding:4px 10px;" data-action="soundboard-preview" data-arg="thermal_pulse" data-operations-key="soundboardCueThermal">🔥 Thermal</button>
             </div>
           </div>
         </div>
@@ -1652,6 +1688,14 @@
           <button class="deck-button icon-action-btn" data-action="analyze-expedition" data-operations-tooltip-key="expeditionAnalyzeBtn" title="Estadísticas históricas">📊</button>
           <button id="btnWebAnalyzeTrophies" class="deck-button icon-action-btn" style="min-height:38px;" data-action="analyze-trophies" data-operations-tooltip-key="trophiesAnalyzeBtn" title="Trofeos y Mapa de Calor">🏆</button>
           <button id="btnWebExportExpeditionMd" class="deck-button icon-action-btn" data-action="export-expedition-md" data-operations-tooltip-key="expeditionExportMdBtn" title="Informe MD" disabled>📝</button>
+          <select id="webUniversalCsvDataset" style="min-height:38px;min-width:155px;">
+            <option value="jumps" data-operations-key="csvDatasetJumps">Jumps history</option>
+            <option value="exobiology" data-operations-key="csvDatasetExobiology">Exobiology scans</option>
+            <option value="carrier" data-operations-key="csvDatasetCarrier">Fleet Carrier</option>
+            <option value="mining" data-operations-key="csvDatasetMining">Mining session</option>
+            <option value="cargo" data-operations-key="csvDatasetCargo">Cargo hold</option>
+          </select>
+          <button id="btnWebExportUniversalCsv" type="button" class="deck-button" style="min-height:38px;padding:6px 12px;" data-action="export-universal-csv" data-operations-key="universalCsvBtn">📥 Export Table CSV</button>
         </div>
         <p id="webExpeditionSummary" style="color:var(--hud-secondary);font-weight:700;margin-bottom:8px;" hidden></p>
         <div id="webCareerTrophiesCard" hidden style="margin-bottom:12px;padding:10px;background:var(--hud-panel-alt);border:1px solid var(--hud-border);">

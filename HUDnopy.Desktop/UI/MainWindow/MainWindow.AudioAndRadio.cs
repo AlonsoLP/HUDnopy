@@ -110,6 +110,7 @@ public partial class MainWindow
             if (ViewActivity.ChkRadioSquelch is not null) ViewActivity.ChkRadioSquelch.IsChecked = _configService.Current.RadioSquelchEnabled;
             if (ViewActivity.ChkRadioCombatDuck is not null) ViewActivity.ChkRadioCombatDuck.IsChecked = _configService.Current.RadioCombatDuckEnabled;
             if (ViewActivity.ChkRadioWitchspaceStatic is not null) ViewActivity.ChkRadioWitchspaceStatic.IsChecked = _configService.Current.RadioWitchspaceStaticEnabled;
+            if (ViewActivity.ChkRadioAutoContext is not null) ViewActivity.ChkRadioAutoContext.IsChecked = _configService.Current.RadioAutoContextEnabled;
         }
         finally
         {
@@ -400,6 +401,7 @@ public partial class MainWindow
         if (ViewActivity.ChkRadioSquelch is not null) ViewActivity.ChkRadioSquelch.Content = fl["radioSquelch"];
         if (ViewActivity.ChkRadioCombatDuck is not null) ViewActivity.ChkRadioCombatDuck.Content = fl["radioCombatDuck"];
         if (ViewActivity.ChkRadioWitchspaceStatic is not null) ViewActivity.ChkRadioWitchspaceStatic.Content = fl["radioWitchspaceStatic"];
+        if (ViewActivity.ChkRadioAutoContext is not null) ViewActivity.ChkRadioAutoContext.Content = fl["radioAutoContext"];
         if (ViewActivity.BtnRadioPrev is not null) ViewActivity.BtnRadioPrev.ToolTip = fl["radioPrevTooltip"];
         if (ViewActivity.BtnRadioNext is not null) ViewActivity.BtnRadioNext.ToolTip = fl["radioNextTooltip"];
         if (ViewActivity.BtnRadioFavorite is not null)
@@ -467,6 +469,8 @@ public partial class MainWindow
                     ViewActivity.ChkRadioCombatDuck.IsChecked = cfgOpts.RadioCombatDuckEnabled;
                 if (ViewActivity.ChkRadioWitchspaceStatic is not null)
                     ViewActivity.ChkRadioWitchspaceStatic.IsChecked = cfgOpts.RadioWitchspaceStaticEnabled;
+                if (ViewActivity.ChkRadioAutoContext is not null)
+                    ViewActivity.ChkRadioAutoContext.IsChecked = cfgOpts.RadioAutoContextEnabled;
             }
             finally
             {
@@ -735,6 +739,7 @@ public partial class MainWindow
             if (ViewActivity.ChkRadioSquelch is not null) _configService.Current.RadioSquelchEnabled = ViewActivity.ChkRadioSquelch.IsChecked == true;
             if (ViewActivity.ChkRadioCombatDuck is not null) _configService.Current.RadioCombatDuckEnabled = ViewActivity.ChkRadioCombatDuck.IsChecked == true;
             if (ViewActivity.ChkRadioWitchspaceStatic is not null) _configService.Current.RadioWitchspaceStaticEnabled = ViewActivity.ChkRadioWitchspaceStatic.IsChecked == true;
+            if (ViewActivity.ChkRadioAutoContext is not null) _configService.Current.RadioAutoContextEnabled = ViewActivity.ChkRadioAutoContext.IsChecked == true;
         }
         TrySaveConfig("Radio Options");
         _cockpitRadio?.RefreshDuckingState();

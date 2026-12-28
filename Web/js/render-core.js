@@ -13,7 +13,7 @@ import { renderWebAudioMixer, renderWebCockpitRadio } from './audio-radio.js';
 import { refreshWebJournalFiles, renderWebGalpedia, renderWebShipLockerFilter } from './operations.js';
 import { renderWebBoxelSurvey } from './ops-exploration.js';
 import { clearWebNearbyRareGoodsForPrivacy, refreshWebNearbyRareGoods, renderWebFlightChecklist, renderWebSurvivalAndGcz } from './ops-tactical.js';
-import { renderWebVisionCards } from './ops-immersion.js';
+import { refreshWebBindsTrainer, renderWebVisionCards } from './ops-immersion.js';
 import { renderWebAvionicsVisuals, renderWebExoRadar, renderWebPlanetaryNav, renderWebRouteStarMap, renderWebSurfaceBookmarks, renderWebSystemMap, updateWebSurfaceGuidance } from './avionics-maps.js';
 import { applyNavigationMenuPosition, renderAlerts, renderHeaderModules, renderMemoized, renderWebBottomStatusBar } from './render-helpers.js';
 import { renderCarrier, renderCarrierTritium, renderCustomDeckTabs, renderMarket, renderMaterials, renderProfile, renderSpansh, renderWebLogbookAndScreenshots, renderWebTimedMacros } from './render-panels.js';
@@ -56,6 +56,11 @@ export function renderState(payload) {
       const deckSearch = document.getElementById('deckSearch');
       deckSearch.placeholder = state.deckTranslations.search;
       deckSearch.setAttribute('aria-label', state.deckTranslations.search);
+      const trainerSearch = document.getElementById('webBindsSearchFilter');
+      if (trainerSearch && state.deckTranslations.search) {
+        trainerSearch.placeholder = state.deckTranslations.search;
+        trainerSearch.setAttribute('aria-label', state.deckTranslations.search);
+      }
       document.querySelectorAll('[data-operations-key]').forEach(element => {
         const value = state.operationsTranslations[element.dataset.operationsKey];
         if (typeof value !== 'string' || !value) {
@@ -145,6 +150,9 @@ export function renderState(payload) {
         element.textContent = value;
         element.lang = state.sectionLanguage;
       });
+      const trainerCardLang = document.getElementById('webBindsTrainerCard');
+      if (trainerCardLang && !trainerCardLang.hidden)
+        refreshWebBindsTrainer(0);
       const wishlistTargetEl = document.getElementById('webWishlistTarget');
       if (wishlistTargetEl && state.materialTranslations?.wishlistTargetTip)
         wishlistTargetEl.title = state.materialTranslations.wishlistTargetTip;
@@ -1768,6 +1776,42 @@ export function renderState(payload) {
     });
   });
 
+  const sarEl = document.getElementById('webSarCargoSummary');
+  if (sarEl) {
+    let occ = 0, dmg = 0, bb = 0, oth = 0;
+    const otherSar = new Set([
+      'wreckagecomponents', 'hostage', 'personaleffects', 'politicalprisoner',
+      'encrypteddatastorage', 'technicalblueprints', 'largeexplorationdatacash',
+      'smallexplorationdatacash', 'ancientcasket', 'ancientorb', 'ancientrelic',
+      'ancienttablet', 'ancienttotem', 'ancienturn', 'prohibitedresearchmaterials',
+      'usscargotradeagreement', 'usscargoexperimentalchemicals', 'usscargomilitaryplans',
+      'usscargoprototypetech', 'usscargorebeltransmissions', 'usscargotechnicalblueprints',
+      'usscargotradedata', 'usscargodiplomaticbag'
+    ]);
+    for (const item of cargo) {
+      const cnt = Number(item?.Count) || 0;
+      if (cnt <= 0) continue;
+      const k = String(item?.Name || '').trim().toLowerCase();
+      if (k === 'occupiedcryopod') occ += cnt;
+      else if (k === 'damagedescapepod') dmg += cnt;
+      else if (k === 'usscargoblackbox') bb += cnt;
+      else if (otherSar.has(k) || k.startsWith('thargoidtissuesample')) oth += cnt;
+    }
+    const tot = occ + dmg + bb + oth;
+    if (tot > 0) {
+      const tmpl = (operations && operations.sarCargoSummary) || '🚑 SAR cargo aboard: {0} T (Occupied {1} · Damaged {2} · Black boxes {3} · Other {4})';
+      sarEl.textContent = tmpl
+        .replace('{0}', String(tot))
+        .replace('{1}', String(occ))
+        .replace('{2}', String(dmg))
+        .replace('{3}', String(bb))
+        .replace('{4}', String(oth));
+      sarEl.hidden = false;
+    } else {
+      sarEl.hidden = true;
+    }
+  }
+
   const bulkTax = payload.bulkSalesTax;
   const bulkTaxCard = document.getElementById('webBulkSalesTaxCard');
   const bulkTaxMarketBanner = document.getElementById('webMarketBulkTaxBanner');
@@ -2112,6 +2156,13 @@ export function renderState(payload) {
   // Control deck
   if (Array.isArray(payload.deckTabs)) {
     renderCustomDeckTabs(payload.deckTabs);
+    const rev = payload.deckConfigRevision;
+    if (rev !== undefined && rev !== state.lastDeckTrainerRev) {
+      state.lastDeckTrainerRev = rev;
+      const trainerCardRev = document.getElementById('webBindsTrainerCard');
+      if (trainerCardRev && !trainerCardRev.hidden)
+        refreshWebBindsTrainer(0);
+    }
   }
   renderWebTimedMacros(payload);
   renderWebLogbookAndScreenshots(payload);

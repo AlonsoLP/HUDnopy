@@ -270,7 +270,202 @@ public sealed partial class CockpitRadioService : IDisposable
     private string _nowPlaying = "";
     private string _signalState = "standby";
     private string _statusMessage = "Standby";
+    private string _autoContextCandidate = "";
+    private string _lastAppliedAutoContextKey = "";
+    private DateTimeOffset _autoContextCandidateSinceUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastAutoContextSwitchUtc = DateTimeOffset.MinValue;
+    private int _autoContextSwitching;
     private volatile bool _disposed;
+
+    internal const double AutoContextHysteresisSeconds = 12.0;
+    internal const double AutoContextCooldownSeconds = 20.0;
+
+    /// <summary>Bypasses the 12 s stability hysteresis and 20 s cooldown during unit tests.</summary>
+    internal bool BypassAutoContextHysteresisForTests { get; set; }
+
+    /// <summary>Optional hook overriding <see cref="PlayAsync"/> during deterministic offline tests.</summary>
+    internal Func<string, Task>? AutoSwitchOverrideForTests { get; set; }
+
+    /// <summary>Allows unit tests to mark the radio as actively playing without opening a stream.</summary>
+    internal void SetPlayingForTests(bool isPlaying, string? stationId = null, string? signalState = null)
+    {
+        lock (_sync)
+        {
+            _isPlaying = isPlaying;
+            if (signalState is not null)
+                _signalState = signalState;
+            else if (!isPlaying)
+                _signalState = "standby";
+            if (!isPlaying && _signalState is not ("connecting" or "reconnecting"))
+                _lastAppliedAutoContextKey = "";
+            if (!string.IsNullOrWhiteSpace(stationId))
+                _currentStationId = stationId;
+        }
+    }
+
+    /// <summary>
+    /// Classifies live ship state into one of the three Auto-DJ radio contexts:
+    /// <c>combat</c>, <c>docked</c>, or <c>exploration</c>.
+    /// </summary>
+    public static string ResolveContextKey(ShipState state, bool inCombatNow = false)
+    {
+        if (inCombatNow ||
+            state.IsInDanger ||
+            state.BeingInterdicted ||
+            (state.InMainShip && state.HardpointsDeployed && !state.Supercruise && !state.Docked))
+        {
+            return "combat";
+        }
+        return state.Docked ? "docked" : "exploration";
+    }
+
+    /// <summary>
+    /// Evaluates contextual Auto-DJ station switching. Strictly opt-in and never starts
+    /// playback when the radio is stopped. Enforces a 12 s stability hysteresis and 20 s cooldown,
+    /// and never reverts a manual station pick until the game context actually changes.
+    /// </summary>
+    public void EvaluateTelemetryContext(ShipState? state, DateTimeOffset nowUtc, bool inCombatNow = false)
+    {
+        if (_disposed || state is null || !state.IsGameDetected || !state.HasStatusTelemetry)
+            return;
+
+        bool enabled;
+        string explorationId, combatId, dockedId;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            enabled = cfg.RadioAutoContextEnabled;
+            explorationId = cfg.RadioContextExplorationStationId;
+            combatId = cfg.RadioContextCombatStationId;
+            dockedId = cfg.RadioContextDockedStationId;
+        }
+
+        if (!enabled)
+        {
+            lock (_sync)
+            {
+                _autoContextCandidate = "";
+                _lastAppliedAutoContextKey = "";
+                _autoContextCandidateSinceUtc = DateTimeOffset.MinValue;
+            }
+            return;
+        }
+
+        bool shouldSwitch = false;
+        long capturedGeneration = 0;
+        string targetStationOut = "";
+        lock (_sync)
+        {
+            if (!_isPlaying)
+            {
+                if (_signalState is not ("connecting" or "reconnecting"))
+                {
+                    _autoContextCandidate = "";
+                    _lastAppliedAutoContextKey = "";
+                    _autoContextCandidateSinceUtc = DateTimeOffset.MinValue;
+                }
+                return;
+            }
+
+            string contextKey = ResolveContextKey(state, inCombatNow || _combatDucked);
+            string targetStationId = contextKey switch
+            {
+                "combat" => combatId,
+                "docked" => dockedId,
+                _ => explorationId
+            };
+
+            if (string.IsNullOrWhiteSpace(targetStationId))
+                return;
+
+            // Do not override a manual station selection while the commander remains in the same context.
+            if (string.Equals(_lastAppliedAutoContextKey, contextKey, StringComparison.Ordinal))
+            {
+                _autoContextCandidate = contextKey;
+                _autoContextCandidateSinceUtc = nowUtc;
+                return;
+            }
+
+            if (string.Equals(_currentStationId, targetStationId, StringComparison.OrdinalIgnoreCase))
+            {
+                _lastAppliedAutoContextKey = contextKey;
+                _autoContextCandidate = contextKey;
+                _autoContextCandidateSinceUtc = nowUtc;
+                return;
+            }
+
+            if (!string.Equals(_autoContextCandidate, contextKey, StringComparison.Ordinal))
+            {
+                _autoContextCandidate = contextKey;
+                _autoContextCandidateSinceUtc = nowUtc;
+                if (!BypassAutoContextHysteresisForTests)
+                    return;
+            }
+
+            if (!BypassAutoContextHysteresisForTests)
+            {
+                if ((nowUtc - _autoContextCandidateSinceUtc).TotalSeconds < AutoContextHysteresisSeconds)
+                    return;
+                if ((nowUtc - _lastAutoContextSwitchUtc).TotalSeconds < AutoContextCooldownSeconds)
+                    return;
+            }
+
+            if (Interlocked.CompareExchange(ref _autoContextSwitching, 1, 0) != 0)
+                return;
+
+            _lastAutoContextSwitchUtc = nowUtc;
+            _lastAppliedAutoContextKey = contextKey;
+            capturedGeneration = Volatile.Read(ref _sessionGeneration);
+            targetStationOut = targetStationId;
+            shouldSwitch = true;
+        }
+
+        if (!shouldSwitch)
+            return;
+
+        if (AutoSwitchOverrideForTests is { } hook)
+        {
+            try
+            {
+                lock (_sync)
+                {
+                    if (!_isPlaying || Volatile.Read(ref _sessionGeneration) != capturedGeneration)
+                        return;
+                    _currentStationId = targetStationOut;
+                }
+                _ = hook(targetStationOut);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _autoContextSwitching, 0);
+            }
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (_disposed)
+                    return;
+                // Abort if the user pressed Stop or manually changed station after releasing _sync.
+                lock (_sync)
+                {
+                    if (!_isPlaying || Volatile.Read(ref _sessionGeneration) != capturedGeneration)
+                        return;
+                }
+                await PlayAsync(targetStationOut).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("CockpitRadio", $"Auto-context switch to '{targetStationOut}' failed: {ex.Message}");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _autoContextSwitching, 0);
+            }
+        });
+    }
 
     public event Action<RadioStatusSnapshot>? StatusChanged;
 
@@ -662,7 +857,7 @@ public sealed partial class CockpitRadioService : IDisposable
 
         string computedFreq = GetFrequencyMhz(station.Id);
 
-        StopInternal(notify: false, preserveSleepTimer: true);
+        StopInternal(notify: false, preserveSleepTimer: true, preserveAutoContext: true, nextSignalState: isReconnect ? "reconnecting" : "connecting");
 
         CancellationTokenSource? prevConnectCts;
         CancellationTokenSource cts = new();
@@ -921,6 +1116,7 @@ public sealed partial class CockpitRadioService : IDisposable
                     }
                     else
                     {
+                        _lastAppliedAutoContextKey = "";
                         _signalState = "error";
                         _statusMessage = $"Signal lost: {station.Name}";
                     }
@@ -1354,7 +1550,7 @@ public sealed partial class CockpitRadioService : IDisposable
         }
     }
 
-    private void StopInternal(bool notify, bool preserveSleepTimer)
+    private void StopInternal(bool notify, bool preserveSleepTimer, bool preserveAutoContext = false, string nextSignalState = "standby")
     {
         CancellationTokenSource? connectCts;
         CancellationTokenSource? icyCts;
@@ -1387,9 +1583,12 @@ public sealed partial class CockpitRadioService : IDisposable
             _reader = null;
 
             _isPlaying = false;
+            if (!preserveAutoContext)
+                _lastAppliedAutoContextKey = "";
             _nowPlaying = "";
-            _signalState = "standby";
-            _statusMessage = "Standby";
+            _signalState = nextSignalState;
+            if (string.Equals(nextSignalState, "standby", StringComparison.Ordinal))
+                _statusMessage = "Standby";
         }
 
         try { connectCts?.Cancel(); } catch { }
@@ -1439,6 +1638,7 @@ public sealed partial class CockpitRadioService : IDisposable
             }
             else
             {
+                _lastAppliedAutoContextKey = "";
                 _signalState = "error";
                 _statusMessage = error is not null ? $"Stream lost: {stationName}" : $"Stream ended: {stationName}";
             }

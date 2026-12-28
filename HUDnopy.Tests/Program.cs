@@ -196,6 +196,7 @@ internal static partial class Program
             await RunTestAsync("83. v1.0.0 Block 3: Pure net10.0 Decoupling, Linux/Windows Adapters & Headless Host", TestV100Block3CrossPlatformDecouplingAsync);
             await RunTestAsync("84. v1.2.0 Block D3: Linux PulseAudio/PipeWire Backend, PulseSimpleWavePlayer & ffmpeg Radio Pipe", TestV120BlockD3LinuxAudioAsync);
             await RunTestAsync("85. v1.2.0 Block D4: Velopack Delta Updater, Ephemeral current\\ Data Protection & Release Contracts", TestV120BlockD4VelopackAsync);
+            await RunTestAsync("86. v1.2.1 Flight Safety & Makers: Prometheus /metrics, SCO, SRV Copilot, Silent Running, Controls Trainer & Universal CSV", TestV121FlightSafetyAndMakersAsync);
         }
         finally
         {

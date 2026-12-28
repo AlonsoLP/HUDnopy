@@ -173,6 +173,9 @@ import {
   controlWebGalnetPlayer,
   copyWebCheatsheetSystem,
   copyWebLogbookFormat,
+  exportWebUniversalCsv,
+  refreshWebBindsTrainer,
+  toggleWebBindsTrainer,
   copyWebPioneerFind,
   deleteWebFieldNote,
   deleteWebLogbookEntry,
@@ -350,6 +353,8 @@ const CLICK_ACTIONS = {
   'radio-preset': el => playWebRadioPreset(el.dataset.stationId || ''),
   'refresh-journal-files': () => refreshWebJournalFiles(),
   'export-journal': el => { if (el.dataset.arg) exportWebJournal(el.dataset.arg); },
+  'export-universal-csv': () => exportWebUniversalCsv(),
+  'toggle-binds-trainer': () => toggleWebBindsTrainer(),
   'analyze-expedition': () => analyzeWebExpedition(),
   'export-expedition-md': () => exportWebExpeditionMarkdown(),
   'toggle-service-health': () => toggleWebServiceHealthOverlay(),
@@ -479,7 +484,8 @@ const CHANGE_ACTIONS = {
   'stored-modules-filter': () => renderWebStoredModulesRows(),
   'jump-sandbox-input': () => recalculateWebJumpSandbox(),
   'toggle-cadet-tutor': async el => { if (await controlWebCadetTutor({ enabled: !!el.checked }) && state.lastPayload) renderState(state.lastPayload); },
-  'toggle-cadet-tts': async el => { if (await controlWebCadetTutor({ speakTts: !!el.checked }) && state.lastPayload) renderState(state.lastPayload); }
+  'toggle-cadet-tts': async el => { if (await controlWebCadetTutor({ speakTts: !!el.checked }) && state.lastPayload) renderState(state.lastPayload); },
+  'binds-trainer-filter-change': () => refreshWebBindsTrainer(0)
 };
 
 const INPUT_ACTIONS = {
@@ -488,7 +494,8 @@ const INPUT_ACTIONS = {
   'cheatsheet-filter': () => refreshWebMaterialCheatsheet(150),
   'nearby-rare-filter': () => refreshWebNearbyRareGoods(150),
   'stored-modules-filter': () => renderWebStoredModulesRows(),
-  'jump-sandbox-input': () => recalculateWebJumpSandbox()
+  'jump-sandbox-input': () => recalculateWebJumpSandbox(),
+  'binds-trainer-search-input': () => refreshWebBindsTrainer(150)
 };
 
 const ENTER_ACTIONS = {

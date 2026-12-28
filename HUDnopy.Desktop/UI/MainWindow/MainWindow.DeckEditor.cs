@@ -1432,6 +1432,40 @@ public partial class MainWindow
                 _deckExportImportBusy = false;
             }
         });
+
+    private void BtnToggleBindsTrainer_Click(object sender, RoutedEventArgs e)
+    {
+        if (BindsTrainerPanel is null)
+            return;
+        bool open = BindsTrainerPanel.Visibility != Visibility.Visible;
+        BindsTrainerPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        if (open)
+            RefreshDesktopBindsTrainer();
+    }
+
+    private void BindsTrainerFilter_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (BindsTrainerPanel?.Visibility == Visibility.Visible)
+            RefreshDesktopBindsTrainer();
+    }
+
+    private void RefreshDesktopBindsTrainer()
+    {
+        if (GridBindsTrainer is null || _bindingsService is null)
+            return;
+        string ctx = (CmbBindsTrainerContext?.SelectedValue as string) ?? ControlsTrainerService.ContextAll;
+        string dev = (CmbBindsTrainerDevice?.SelectedValue as string) ?? ControlsTrainerService.DeviceAll;
+        string q = TxtSearchBinds?.Text?.Trim() ?? "";
+        var snap = ControlsTrainerService.Build(_bindingsService, ctx, dev, q, _uiLanguage);
+        GridBindsTrainer.ItemsSource = snap.Entries;
+        if (TxtBindsTrainerCount is not null)
+        {
+            var deck = Localization.DeckTranslations.ForLanguage(_uiLanguage);
+            TxtBindsTrainerCount.Text = snap.ReturnedCount == 0
+                ? deck["bindsTrainerEmpty"]
+                : $"{snap.PresetName} · {snap.ReturnedCount}/{snap.TotalCount}";
+        }
+    }
 }
 
 

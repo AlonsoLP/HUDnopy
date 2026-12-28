@@ -1420,6 +1420,13 @@
                                                     </ComboBox>
                                                     <Button x:Name="BtnInstallWhisper" Content="⬇ Install Whisper" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="12,6" Margin="0,0,0,4" Click="BtnInstallWhisper_Click" />
                                                 </WrapPanel>
+                                                <WrapPanel Margin="0,4,0,0">
+                                                    <CheckBox x:Name="ChkWhisperUseGpuVulkan" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,12,2" Click="ChkWhisperUseGpuVulkan_Click">
+                                                        <TextBlock Text="Usar aceleración GPU Vulkan (opt-in, más rápido en Small Q5)" local:UiText.Key="whisperUseGpuVulkan" TextWrapping="Wrap" />
+                                                    </CheckBox>
+                                                    <Button x:Name="BtnInstallWhisperVulkan" Content="⬇ Descargar runtime Vulkan (~37 MB)" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="12,6" Margin="0,0,0,2" Click="BtnInstallWhisperVulkan_Click" />
+                                                </WrapPanel>
+                                                <TextBlock x:Name="TxtWhisperBackendStatus" Foreground="{DynamicResource HudMutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,4,0,0" />
                                             </StackPanel>
                                         </Border>
                                     </StackPanel>
@@ -1699,6 +1706,11 @@
                                     <TextBlock Text="Allow MCP write tools (e.g. pin field notes)" local:UiText.Key="mcpWriteToolsEnableLabel" TextWrapping="Wrap" />
                                 </CheckBox>
                                 <TextBox x:Name="TxtMcpEndpoint" IsReadOnly="True" MinHeight="38" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudSecondaryBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="6,4" Margin="0,0,0,8" VerticalContentAlignment="Center" FontFamily="Consolas" FontSize="11.5" />
+                                <Border Height="1" Background="{DynamicResource HudBorderBrush}" Margin="0,2,0,8" />
+                                <CheckBox x:Name="ChkEnablePrometheusMetrics" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,0,4" Click="HardwareSetting_Click">
+                                    <TextBlock Text="Enable Prometheus metrics (/metrics, loopback only)" local:UiText.Key="prometheusEnableLabel" TextWrapping="Wrap" />
+                                </CheckBox>
+                                <TextBox x:Name="TxtPrometheusEndpoint" IsReadOnly="True" MinHeight="38" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudSecondaryBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="6,4" Margin="0,0,0,8" VerticalContentAlignment="Center" FontFamily="Consolas" FontSize="11.5" />
                                 <CheckBox x:Name="ChkEnableHardwareUdp" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,0,6" Click="HardwareSetting_Click">
                                     <TextBlock Text="Enviar paquetes UDP LED locales / LAN" local:UiText.Key="hardwareUdpEnableLabel" />
                                 </CheckBox>

@@ -60,10 +60,12 @@ export function renderWebCockpitRadio(status, stations, presets, opts, fl) {
     const sq = document.getElementById('webRadioSquelch');
     const cd = document.getElementById('webRadioCombatDuck');
     const ws = document.getElementById('webRadioWitchspaceStatic');
+    const ac = document.getElementById('webRadioAutoContext');
     if (ad) ad.checked = !!opts.autoDuck;
     if (sq) sq.checked = !!opts.squelch;
     if (cd) cd.checked = !!opts.combatDuck;
     if (ws) ws.checked = !!opts.witchspaceStatic;
+    if (ac) ac.checked = !!opts.autoContext;
   }
 
   if (status) {
@@ -597,13 +599,15 @@ export async function updateWebRadioOptions() {
   const sq = document.getElementById('webRadioSquelch');
   const cd = document.getElementById('webRadioCombatDuck');
   const ws = document.getElementById('webRadioWitchspaceStatic');
+  const ac = document.getElementById('webRadioAutoContext');
   state.webAudioLocalLockUntil.set('radioOptions', Date.now() + 800);
   return postWebJson('/api/radio', {
     action: 'options',
     autoDuck: ad ? ad.checked : true,
     squelch: sq ? sq.checked : true,
     combatDuck: cd ? cd.checked : true,
-    witchspaceStatic: ws ? ws.checked : true
+    witchspaceStatic: ws ? ws.checked : true,
+    autoContext: ac ? ac.checked : false
   });
 }
 

@@ -323,6 +323,10 @@
     "ship-integrity-wear": {
       "name": "Desgaste de integridade estrutural",
       "description": "Lembra de usar Manutenção Avançada ao atracar após supercruzeiro (Repair All ignora)."
+    },
+    "srv-copilot": {
+      "name": "Copiloto SRV",
+      "description": "Avisa antes do limite de 2 km de decolagem automática da nave, combustível baixo do SRV e carga antes de embarcar."
     }
   },
   "sections": {
@@ -724,7 +728,25 @@
     "shipIntegrityWearTitle": "Desgaste estrutural",
     "shipIntegrityWearBody": "{0}: integridade ~{1}% (casco real {2}%). Use Manutenção Avançada.",
     "passengerSecretiveScanTitle": "Risco de escaneamento",
-    "passengerSecretiveScanBody": "Passageiro {0} a bordo próximo a {1}. Evite escaneamentos."
+    "passengerSecretiveScanBody": "Passageiro {0} a bordo próximo a {1}. Evite escaneamentos.",
+    "silentRunningAccidentalTitle": "Silent Running acidental!",
+    "silentRunningAccidental": "Navegação silenciosa ativada fora de combate ou estação. Escudos desligados e calor subindo rápido.",
+    "scoReserveWarningTitle": "Aviso de reserva de salto SCO",
+    "scoReserveWarning": "Desative o SCO: cerca de {0} s até a reserva de salto ({1} T/s).",
+    "scoHeatWarningTitle": "Alerta térmico SCO",
+    "scoHeatWarning": "Aviso térmico com Supercruise Overdrive ativo. Desative o SCO imediatamente.",
+    "srvDistanceWarnTitle": "SRV próximo ao limite",
+    "srvDistanceWarn": "Aproximando-se do limite de 2 km de partida automática ({0} da nave).",
+    "srvDistanceCritTitle": "Decolagem automática iminente",
+    "srvDistanceCrit": "A nave decola sozinha a 2000 m ({0}). Retorne à nave.",
+    "srvLowFuelTitle": "Combustível baixo no SRV",
+    "srvLowFuel": "Combustível do SRV baixo ({0}). Sintetize combustível ou volte à nave.",
+    "srvCargoReminderTitle": "Transfira a carga do SRV",
+    "srvCargoReminder": "Você carrega {0} T no SRV. Transfira a carga antes de embarcar.",
+    "sarTurnInTitle": "Search & Rescue disponível",
+    "sarTurnInBody": "{0} T de salvamento SAR a bordo — {1} possui contato Search & Rescue.",
+    "megashipMaintTitle": "Manutenção semanal da Megaship",
+    "megashipMaintBody": "Atracado em {0} (~{1} h até a manutenção de quinta 07:00 UTC). Megaships itinerantes podem saltar de sistema."
   },
   "coreAlerts": {
     "dangerTitle": "Situação de perigo",
@@ -1103,7 +1125,11 @@
     "codexCountCol": "Reg.",
     "codexMissingCol": "Alvos pendentes",
     "loreCategoryCol": "Categoria",
-    "loreSiteCol": "Marco histórico"
+    "loreSiteCol": "Marco histórico",
+    "controlActionCol": "Ação",
+    "controlContextCol": "Contexto",
+    "controlPrimaryCol": "Principal",
+    "controlSecondaryCol": "Secundário"
   },
   "materials": {
     "title": "Materiais",
@@ -1613,7 +1639,9 @@
     "webLayoutPresetAppliedToast": "Perfil de painéis aplicado: {0}",
     "webLayoutCardVitals": "Vitais da nave",
     "webLayoutCardCapi": "Frontier cAPI",
-    "webLayoutCardRecorder": "Gravador de voo"
+    "webLayoutCardRecorder": "Gravador de voo",
+    "spanshSvcSearchAndRescue": "🚑 Search & Rescue",
+    "radioAutoContext": "Auto-DJ por estado"
   },
   "spansh": {
     "title": "DADOS DO SPANSH — SISTEMA ATUAL",
@@ -2128,6 +2156,12 @@
     "checkingUpdatesStatus": "Verificando atualizações...",
     "pttHotkeyFailed": "Não foi possível registrar o atalho global PTT '{0}'.",
     "whisperNotInstalled": "O modelo Whisper STT offline não está instalado.",
+    "whisperUseGpuVulkan": "Usar aceleração GPU Vulkan (opt-in, mais rápido no Small Q5)",
+    "whisperVulkanInstallBtn": "⬇ Baixar runtime Vulkan (~37 MB)",
+    "whisperVulkanReadyBtn": "✓ GPU Vulkan",
+    "whisperVulkanRestartNotice": "Reinicie o HUDnopy para mudar o Whisper de CPU para GPU Vulkan.",
+    "whisperVulkanNotInstalled": "Runtime Vulkan ainda não baixado — usando CPU.",
+    "whisperVulkanUnsupported": "A aceleração GPU Vulkan não está disponível nesta plataforma.",
     "discordWebhookSaved": "URL do webhook do Discord salva.",
     "piperNotInstalled": "O motor Piper TTS não está instalado.",
     "piperVoiceNotDownloaded": "A voz Piper '{0}' não foi baixada.",
@@ -2276,7 +2310,8 @@
     "journalArchiveConfirmTitle": "Arquivar Journals Antigos",
     "journalArchiveConfirmBody": "Compactar {0} arquivo(s) antigos ({1:0.00} MB) em {2} arquivo(s) ZIP mensais em Archive/?",
     "nightModeBtnTip": "Alternar Modo Noturno (Cockpit Red Shift)",
-    "nightModeBtnName": "Modo Noturno"
+    "nightModeBtnName": "Modo Noturno",
+    "prometheusEnableLabel": "Ativar métricas Prometheus (/metrics, apenas loopback)"
   },
   "operations": {
     "marketSearch": "Buscar mercadoria pelo nome",
@@ -2705,7 +2740,17 @@
     "cqcLogMatchBtn": "➕ Registrar",
     "cqcAuditDoneToast": "Auditoria histórica de CQC concluída.",
     "cqcEmptyMatches": "Nenhuma partida CQC registrada ainda",
-    "cqcSummaryFmt": "{0} · K/D {1:0.00} · W/L {2:0.00} · {3} abates · Série {4} (Melhor {5})"
+    "cqcSummaryFmt": "{0} · K/D {1:0.00} · W/L {2:0.00} · {3} abates · Série {4} (Melhor {5})",
+    "universalCsvBtn": "📥 Exportar tabela CSV",
+    "csvDatasetJumps": "Histórico de saltos",
+    "csvDatasetExobiology": "Scans de exobiologia",
+    "csvDatasetCarrier": "Porta-naves (Carrier)",
+    "csvDatasetMining": "Sessão de mineração",
+    "csvDatasetCargo": "Porão de carga",
+    "soundboardCueHighG": "⚙ Estresse Alta-G",
+    "soundboardCueNeutron": "✦ Nêutron",
+    "soundboardCueThermal": "🔥 Térmico",
+    "sarCargoSummary": "🚑 Carga SAR a bordo: {0} T (Ocupadas {1} · Danificadas {2} · Caixas-pretas {3} · Outros {4})"
   },
   "deck": {
     "title": "CONTROLES E PAINEL DE BOTÕES DO JOGO (.BINDS)",
@@ -2764,7 +2809,22 @@
     "categoryDssSlf": "DSS e Caça (SLF)",
     "categoryMacros": "Macros Táticas",
     "autoContext": "Troca contextual automática",
-    "confirmDoubleTapTip": "Toque duas vezes para confirmar"
+    "confirmDoubleTapTip": "Toque duas vezes para confirmar",
+    "bindsTrainerBtn": "⌨ Guia de controles",
+    "bindsTrainerTitle": "Treinador interativo de controles (.binds)",
+    "bindsCtxAll": "Todos os contextos",
+    "bindsCtxFlight": "Voo",
+    "bindsCtxCombat": "Combate",
+    "bindsCtxSrv": "SRV",
+    "bindsCtxOnFoot": "A pé",
+    "bindsCtxFss": "FSS / DSS",
+    "bindsCtxCamera": "Câmera",
+    "bindsDevAll": "Todos os dispositivos",
+    "bindsDevHotas": "HOTAS / Joy",
+    "bindsDevKeyboard": "Teclado",
+    "bindsDevMouse": "Mouse",
+    "bindsDevGamepad": "Controle",
+    "bindsTrainerEmpty": "Nenhum controle corresponde aos filtros atuais."
   },
   "exploration": {
     "empty": "Os corpos aparecem quando seu tipo ou sinais são detectados pelo FSS; não é necessário concluir o DSS do sistema.",

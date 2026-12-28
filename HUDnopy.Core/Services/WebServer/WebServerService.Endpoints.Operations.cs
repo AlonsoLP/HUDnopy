@@ -65,6 +65,27 @@ public partial class WebServerService
                 await WriteJsonAsync(context, new { success = true });
             });
 
+            app.MapGet("/api/export/{dataset}.csv", async (HttpContext context, string dataset) =>
+            {
+                var (_, _, hideLoc, hideCarrier, _, hideCredits, _) = GetWebPrivacyFlags();
+                var (ok, fileName, csv) = UniversalCsvExportService.TryExport(dataset, _fileWatcher.State, hideLoc, hideCarrier, hideCredits);
+                if (!ok)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new
+                    {
+                        success = false,
+                        error = "Unsupported export dataset.",
+                        supported = UniversalCsvExportService.SupportedDatasets
+                    }, camelCase: true).ConfigureAwait(false);
+                    return;
+                }
+                context.Response.ContentType = "text/csv; charset=utf-8";
+                context.Response.Headers.CacheControl = "no-store";
+                context.Response.Headers.ContentDisposition = $"attachment; filename=\"{fileName}\"";
+                await context.Response.WriteAsync(csv, System.Text.Encoding.UTF8, context.RequestAborted).ConfigureAwait(false);
+            });
+
             app.MapGet("/api/journal/files", async (HttpContext context) =>
             {
                 string folder = _configService.Current.JournalFolderPath;

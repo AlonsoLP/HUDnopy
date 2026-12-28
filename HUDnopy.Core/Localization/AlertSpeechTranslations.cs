@@ -133,6 +133,7 @@ internal static class AlertSpeechTranslations
             "rebuy-risk" => ActivityAlertTranslations.Format(language, "rebuyRiskWarningBody", "12,500,000 CR", "10,000,000 CR", "1.2x", "2.0"),
             "bulk-sales-tax" => ActivityAlertTranslations.Format(language, "bulkSalesTaxBody", "Platinum", "42.0%", "400", "768"),
             "ship-integrity-wear" => ActivityAlertTranslations.Format(language, "shipIntegrityWearBody", "Asp Explorer", "68", "90"),
+            "srv-copilot" => ActivityAlertTranslations.Format(language, "srvDistanceWarn", "1750 m"),
             _ => $"{definition.Name}. {definition.Description}"
         };
     }

@@ -238,7 +238,7 @@ public partial class WebServerService
                 int? volume;
                 string dspMode;
                 int? sleepMinutes;
-                bool? optAutoDuck, optSquelch, optCombatDuck, optWitchspace;
+                bool? optAutoDuck, optSquelch, optCombatDuck, optWitchspace, optAutoContext;
                 using (var doc = await TryReadJsonBodyAsync(context))
                 {
                     if (doc is null)
@@ -256,6 +256,7 @@ public partial class WebServerService
                     optSquelch = GetOptionalBool(doc.RootElement, "squelch");
                     optCombatDuck = GetOptionalBool(doc.RootElement, "combatDuck");
                     optWitchspace = GetOptionalBool(doc.RootElement, "witchspaceStatic");
+                    optAutoContext = GetOptionalBool(doc.RootElement, "autoContext");
                 }
                 var radio = CockpitRadio;
                 if (radio is null)
@@ -303,6 +304,7 @@ public partial class WebServerService
                         if (optSquelch.HasValue) cfg.RadioSquelchEnabled = optSquelch.Value;
                         if (optCombatDuck.HasValue) cfg.RadioCombatDuckEnabled = optCombatDuck.Value;
                         if (optWitchspace.HasValue) cfg.RadioWitchspaceStaticEnabled = optWitchspace.Value;
+                        if (optAutoContext.HasValue) cfg.RadioAutoContextEnabled = optAutoContext.Value;
                     }
                     _configService.Save();
                     radio.RefreshDuckingState();

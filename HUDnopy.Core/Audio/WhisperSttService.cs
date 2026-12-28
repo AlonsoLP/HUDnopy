@@ -13,14 +13,18 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Whisper.net;
+using Whisper.net.LibraryLoader;
 
 namespace HUDnopy.Services;
 
@@ -65,10 +69,35 @@ public sealed partial class WhisperSttService : IDisposable
     };
 
     private const long MaxModelDownloadBytes = 600L * 1024 * 1024;
+    private const long MinVulkanBinaryBytes = 16L * 1024;
+    private const long MaxVulkanFileBytes = 80L * 1024 * 1024;
+    private const long MaxVulkanTotalExtractedBytes = 100L * 1024 * 1024;
+    private const long MinVulkanNupkgBytes = 5L * 1024 * 1024;
+    private const long MaxVulkanNupkgBytes = 100L * 1024 * 1024;
     private const int TargetSampleRate = 16000;
     private const int MaxAudioSamples16k = TargetSampleRate * 60; // 60 s cap
 
+    private static readonly Lock NativeLoaderLock = new();
     private static readonly char[] TranscriptWhitespaceChars = ['\r', '\n', '\t', ' '];
+    private static int _vulkanLoaderCacheState = -1; // -1 unknown, 0 unavailable, 1 available
+
+    private static readonly string[] WinX64VulkanFiles =
+    [
+        "ggml-base-whisper.dll",
+        "ggml-cpu-whisper.dll",
+        "ggml-vulkan-whisper.dll",
+        "ggml-whisper.dll",
+        "whisper.dll"
+    ];
+
+    private static readonly string[] LinuxVulkanFiles =
+    [
+        "libggml-base-whisper.so",
+        "libggml-cpu-whisper.so",
+        "libggml-vulkan-whisper.so",
+        "libggml-whisper.so",
+        "libwhisper.so"
+    ];
 
     private readonly string _rootDir;
     private readonly HttpClient _http;
@@ -77,11 +106,16 @@ public sealed partial class WhisperSttService : IDisposable
     private readonly CancellationTokenSource _disposeCts = new();
     private WhisperFactory? _cachedFactory;
     private string _loadedModelId = "";
+    private bool _loadedUseGpu;
+    private int _vulkanSessionDisabled;
     private sealed record ModelInstalledCacheEntry(string ModelId, bool Installed, long ExpiresTick);
+    private sealed record VulkanInstalledCacheEntry(string Rid, bool Installed, long ExpiresTick);
     private ModelInstalledCacheEntry? _modelCheckCache;
+    private VulkanInstalledCacheEntry? _vulkanCheckCache;
     private int _evictRequested;
     private int _disposed;
     private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+    public bool IsVulkanSessionFallbackActive => Volatile.Read(ref _vulkanSessionDisabled) != 0;
 
     [GeneratedRegex(@"\[[^\]]*\]|\([^\)]*\)", RegexOptions.CultureInvariant)]
     private static partial Regex BracketNoiseRegex();
@@ -101,9 +135,180 @@ public sealed partial class WhisperSttService : IDisposable
     }
 
     /// <summary>
-    /// Returns <c>true</c> because the cross-platform <c>Whisper.net</c> native runtime ships with HUDnopy.
+    /// Returns <c>true</c> because the cross-platform <c>Whisper.net</c> native CPU runtime ships with HUDnopy.
     /// </summary>
     public bool IsEngineInstalled() => true;
+
+    /// <summary>
+    /// Returns the exact <c>Whisper.net</c> package version used to fetch a matching Vulkan runtime.
+    /// </summary>
+    public static string GetWhisperPackageVersion()
+    {
+        var asm = typeof(WhisperFactory).Assembly;
+        string? infoVer = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(infoVer))
+        {
+            int plusIdx = infoVer.IndexOf('+', StringComparison.Ordinal);
+            string clean = (plusIdx >= 0 ? infoVer[..plusIdx] : infoVer).Trim();
+            if (clean.Length > 0)
+                return clean;
+        }
+        return asm.GetName().Version?.ToString(3) ?? "1.9.6";
+    }
+
+    internal static string? GetCurrentVulkanRid()
+    {
+        if (OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture == Architecture.X64)
+            return "win-x64";
+        if (OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.X64)
+            return "linux-x64";
+        if (OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64)
+            return "linux-arm64";
+        return null;
+    }
+
+    internal static string[] GetExpectedVulkanFiles(string? rid) =>
+        rid switch
+        {
+            "win-x64" => WinX64VulkanFiles,
+            "linux-x64" or "linux-arm64" => LinuxVulkanFiles,
+            _ => Array.Empty<string>()
+        };
+
+    internal static string BuildVulkanPackageDownloadUrl(string version)
+    {
+        string v = (version ?? "").Trim().ToLowerInvariant();
+        if (v.Length == 0 || v.Contains("..", StringComparison.Ordinal) ||
+            !v.All(static c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-'))
+        {
+            throw new ArgumentException($"Invalid Whisper package version: '{version}'.", nameof(version));
+        }
+        return $"https://api.nuget.org/v3-flatcontainer/whisper.net.runtime.vulkan/{v}/whisper.net.runtime.vulkan.{v}.nupkg";
+    }
+
+    /// <summary>
+    /// Returns the versioned directory containing the on-demand Vulkan <c>runtimes/</c> tree.
+    /// </summary>
+    public string GetVulkanRuntimeBaseDirectory() =>
+        Path.Combine(_rootDir, "vulkan", GetWhisperPackageVersion());
+
+    /// <summary>
+    /// Returns the target directory holding the extracted Vulkan native libraries for the active or given RID.
+    /// </summary>
+    public string GetVulkanRuntimeDirectory(string? rid = null)
+    {
+        string resolvedRid = rid ?? GetCurrentVulkanRid() ?? "";
+        return Path.Combine(GetVulkanRuntimeBaseDirectory(), "runtimes", "vulkan", resolvedRid);
+    }
+
+    /// <summary>
+    /// Returns the sentinel path passed to <see cref="RuntimeOptions.LibraryPath"/> so
+    /// <c>Whisper.net</c>'s <c>NativeLibraryLoader</c> resolves <c>{baseDir}/runtimes/vulkan/{rid}/</c>.
+    /// </summary>
+    public string GetVulkanLibraryProbePath() =>
+        Path.Combine(GetVulkanRuntimeBaseDirectory(), "Whisper.net.dll");
+
+    public bool IsVulkanSupportedPlatform => GetCurrentVulkanRid() is not null;
+
+    public RuntimeLibrary? ActiveLoadedBackend => RuntimeOptions.LoadedLibrary;
+
+    public bool NeedsRestartToActivateVulkan(bool useGpuVulkan) =>
+        useGpuVulkan &&
+        IsVulkanRuntimeInstalled() &&
+        RuntimeOptions.LoadedLibrary is RuntimeLibrary loaded &&
+        loaded != RuntimeLibrary.Vulkan;
+
+    /// <summary>
+    /// Probes whether the operating system Vulkan loader library is present without leaking native handles.
+    /// </summary>
+    public static bool IsVulkanLoaderAvailable()
+    {
+        int state = Volatile.Read(ref _vulkanLoaderCacheState);
+        if (state >= 0)
+            return state == 1;
+
+        bool available = false;
+        string loaderName = OperatingSystem.IsWindows() ? "vulkan-1.dll" : "libvulkan.so.1";
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
+        {
+            IntPtr handle = IntPtr.Zero;
+            try
+            {
+                if (NativeLibrary.TryLoad(loaderName, out handle) && handle != IntPtr.Zero)
+                    available = true;
+            }
+            catch
+            {
+                available = false;
+            }
+            finally
+            {
+                if (handle != IntPtr.Zero)
+                    try { NativeLibrary.Free(handle); } catch { }
+            }
+        }
+
+        Volatile.Write(ref _vulkanLoaderCacheState, available ? 1 : 0);
+        return available;
+    }
+
+    public bool IsVulkanRuntimeInstalled(string? ridOverride = null)
+    {
+        string? rid = ridOverride ?? GetCurrentVulkanRid();
+        string[] expected = GetExpectedVulkanFiles(rid);
+        if (string.IsNullOrEmpty(rid) || expected.Length == 0)
+            return false;
+
+        bool useCache = ridOverride is null;
+        long now = Environment.TickCount64;
+        if (useCache)
+        {
+            var cached = Volatile.Read(ref _vulkanCheckCache);
+            if (cached is not null && now < cached.ExpiresTick && string.Equals(cached.Rid, rid, StringComparison.OrdinalIgnoreCase))
+                return cached.Installed;
+        }
+
+        bool installed = CheckVulkanFilesOnDisk(rid, expected);
+        if (useCache)
+            Volatile.Write(ref _vulkanCheckCache, new VulkanInstalledCacheEntry(rid, installed, now + 5000));
+        return installed;
+    }
+
+    private bool CheckVulkanFilesOnDisk(string rid, string[] expected)
+    {
+        try
+        {
+            string baseDir = GetVulkanRuntimeBaseDirectory();
+            string runtimesDir = Path.Combine(baseDir, "runtimes");
+            string vulkanRoot = Path.Combine(runtimesDir, "vulkan");
+            string ridDir = Path.Combine(vulkanRoot, rid);
+            if (JournalEventHelpers.IsReparsePointPath(_rootDir) ||
+                JournalEventHelpers.IsReparsePointPath(baseDir) ||
+                JournalEventHelpers.IsReparsePointPath(runtimesDir) ||
+                JournalEventHelpers.IsReparsePointPath(vulkanRoot) ||
+                JournalEventHelpers.IsReparsePointPath(ridDir) ||
+                !Directory.Exists(ridDir))
+            {
+                return false;
+            }
+
+            foreach (string file in expected)
+            {
+                string fullPath = Path.Combine(ridDir, file);
+                if (!File.Exists(fullPath) || JournalEventHelpers.IsReparsePointPath(fullPath))
+                    return false;
+                if (new FileInfo(fullPath).Length < MinVulkanBinaryBytes)
+                    return false;
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void InvalidateVulkanInstalledCache() => Volatile.Write(ref _vulkanCheckCache, null);
 
     public bool IsModelInstalled(string modelId)
     {
@@ -125,7 +330,7 @@ public sealed partial class WhisperSttService : IDisposable
     {
         try
         {
-            if (!File.Exists(path))
+            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
                 return false;
             var fi = new FileInfo(path);
             if (fi.Length < minBytes)
@@ -180,10 +385,29 @@ public sealed partial class WhisperSttService : IDisposable
         WhisperFactory? factory = _cachedFactory;
         _cachedFactory = null;
         _loadedModelId = "";
+        _loadedUseGpu = false;
         if (factory is not null)
         {
             try { factory.Dispose(); } catch { }
         }
+    }
+
+    internal static (bool TryVulkan, string? LibraryPath, List<RuntimeLibrary> Order) ResolveRuntimeSelection(
+        bool useGpuVulkan,
+        bool vulkanInstalled,
+        bool vulkanLoaderAvailable,
+        bool vulkanSessionDisabled,
+        RuntimeLibrary? alreadyLoaded,
+        string probePath)
+    {
+        bool canUseVulkan = useGpuVulkan &&
+                            vulkanInstalled &&
+                            vulkanLoaderAvailable &&
+                            !vulkanSessionDisabled &&
+                            (alreadyLoaded is null || alreadyLoaded == RuntimeLibrary.Vulkan);
+        return canUseVulkan
+            ? (true, probePath, [RuntimeLibrary.Vulkan, RuntimeLibrary.Cpu])
+            : (false, null, [RuntimeLibrary.Cpu, RuntimeLibrary.CpuNoAvx]);
     }
 
     /// <summary>
@@ -217,7 +441,7 @@ public sealed partial class WhisperSttService : IDisposable
                 string tmpPath = modelPath + ".part";
                 try
                 {
-                    await DownloadFileAsync(model.DownloadUrl, tmpPath, minBytes: 1_000_000, MaxModelDownloadBytes, progress, model.FileName, opCt).ConfigureAwait(false);
+                    await DownloadFileAsync(model.DownloadUrl, tmpPath, minBytes: 1_000_000, MaxModelDownloadBytes, IsAllowedModelDownloadUri, progress, model.FileName, opCt).ConfigureAwait(false);
                     if (!IsValidGgmlModelFile(tmpPath, minBytes: 1_000_000))
                         throw new InvalidDataException("Downloaded GGML model file failed header integrity verification.");
                     File.Move(tmpPath, modelPath, overwrite: true);
@@ -256,16 +480,277 @@ public sealed partial class WhisperSttService : IDisposable
     }
 
     /// <summary>
+    /// Downloads and extracts the matching <c>Whisper.net.Runtime.Vulkan</c> binaries for the current OS/architecture
+    /// on demand from <c>api.nuget.org</c> without inflating release packages for CPU-only users.
+    /// </summary>
+    public async Task<(bool Success, string Message)> EnsureVulkanRuntimeInstalledAsync(
+        IProgress<string>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (IsDisposed)
+            return (false, "Whisper service is disposed.");
+
+        string? rid = GetCurrentVulkanRid();
+        if (rid is null)
+            return (false, "Vulkan GPU acceleration is not supported on this platform.");
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+        var opCt = linkedCts.Token;
+
+        bool lockAcquired = false;
+        string? tmpNupkg = null;
+        try
+        {
+            await _installLock.WaitAsync(opCt).ConfigureAwait(false);
+            lockAcquired = true;
+
+            if (JournalEventHelpers.IsReparsePointPath(_rootDir))
+                return (false, "Whisper data directory cannot be a symbolic link or reparse point.");
+
+            if (IsVulkanRuntimeInstalled())
+            {
+                string loaderNote = IsVulkanLoaderAvailable()
+                    ? ""
+                    : " System Vulkan loader not detected; CPU fallback will be used until GPU drivers/Vulkan loader are installed.";
+                string readyNote = RuntimeOptions.LoadedLibrary is RuntimeLibrary loaded && loaded != RuntimeLibrary.Vulkan
+                    ? $"Whisper Vulkan runtime ready ({rid}). Restart HUDnopy to activate GPU acceleration.{loaderNote}"
+                    : $"Whisper Vulkan runtime ready ({rid}).{loaderNote}";
+                return (true, readyNote);
+            }
+
+            string version = GetWhisperPackageVersion();
+            string vulkanRoot = Path.Combine(_rootDir, "vulkan");
+            string baseDir = GetVulkanRuntimeBaseDirectory();
+            string targetDir = GetVulkanRuntimeDirectory(rid);
+            if (JournalEventHelpers.IsReparsePointPath(vulkanRoot) ||
+                JournalEventHelpers.IsReparsePointPath(baseDir) ||
+                JournalEventHelpers.IsReparsePointPath(targetDir))
+                return (false, "Whisper Vulkan target directory cannot be a symbolic link or reparse point.");
+
+            Directory.CreateDirectory(baseDir);
+            string url = BuildVulkanPackageDownloadUrl(version);
+            string label = $"Whisper.net.Runtime.Vulkan {version}";
+            tmpNupkg = Path.Combine(baseDir, $"vulkan-runtime.{Environment.ProcessId}.{Guid.NewGuid():N}.nupkg.part");
+
+            progress?.Report($"Downloading {label} (~37 MB)...");
+            await DownloadFileAsync(
+                url,
+                tmpNupkg,
+                minBytes: MinVulkanNupkgBytes,
+                maxBytes: MaxVulkanNupkgBytes,
+                hostValidator: IsAllowedVulkanDownloadUri,
+                progress: progress,
+                label: label,
+                ct: opCt).ConfigureAwait(false);
+
+            progress?.Report($"Extracting Vulkan runtime ({rid})...");
+            ExtractVulkanRuntimeFromNupkg(tmpNupkg, targetDir, rid);
+            InvalidateVulkanInstalledCache();
+            PruneOldVulkanRuntimeVersions(version);
+
+            if (!IsVulkanRuntimeInstalled())
+                return (false, "Whisper Vulkan installation incomplete: expected binaries not found.");
+
+            string suffix = RuntimeOptions.LoadedLibrary is RuntimeLibrary active && active != RuntimeLibrary.Vulkan
+                ? " Restart HUDnopy to switch from CPU to Vulkan GPU."
+                : "";
+            if (!IsVulkanLoaderAvailable())
+                suffix += " System Vulkan loader not detected; CPU fallback will be used until GPU drivers/Vulkan loader are installed.";
+            return (true, $"Whisper Vulkan runtime ready ({version}, {rid}).{suffix}");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (IsDisposed)
+        {
+            return (false, "Whisper service is disposed.");
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("WhisperSttService", $"Vulkan runtime install failed: {ex.Message}");
+            return (false, $"Whisper Vulkan install error: {ex.Message}");
+        }
+        finally
+        {
+            if (tmpNupkg is not null)
+                try { if (File.Exists(tmpNupkg)) File.Delete(tmpNupkg); } catch { }
+            if (lockAcquired)
+                try { _installLock.Release(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    /// <summary>
+    /// Extracts strictly the allowlisted <c>build/{rid}/*</c> native binaries from a <c>.nupkg</c> archive
+    /// into a sibling staging directory and swaps them into <paramref name="targetRuntimeDir"/> atomically.
+    /// Rejects Zip-Slip entries, duplicates, reparse points, and oversized or truncated files.
+    /// </summary>
+    internal static void ExtractVulkanRuntimeFromNupkg(string nupkgPath, string targetRuntimeDir, string rid)
+    {
+        string[] expected = GetExpectedVulkanFiles(rid);
+        if (expected.Length == 0)
+            throw new NotSupportedException($"Unsupported Vulkan runtime identifier: '{rid}'.");
+        if (string.IsNullOrWhiteSpace(nupkgPath) || !File.Exists(nupkgPath))
+            throw new FileNotFoundException("Vulkan runtime package not found.", nupkgPath);
+        if (JournalEventHelpers.IsReparsePointPath(nupkgPath))
+            throw new IOException("Vulkan package path cannot be a symbolic link or reparse point.");
+
+        string fullTarget = Path.GetFullPath(targetRuntimeDir);
+        string? parentDir = Path.GetDirectoryName(fullTarget);
+        if (string.IsNullOrEmpty(parentDir))
+            throw new IOException("Invalid Vulkan target runtime directory.");
+        string? ancestor = fullTarget;
+        for (int depth = 0; depth < 5 && !string.IsNullOrEmpty(ancestor); depth++)
+        {
+            if (JournalEventHelpers.IsReparsePointPath(ancestor))
+                throw new IOException("Vulkan target directory cannot traverse a symbolic link or reparse point.");
+            ancestor = Path.GetDirectoryName(ancestor);
+        }
+
+        var allowedMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string file in expected)
+            allowedMap[$"build/{rid}/{file}"] = file;
+
+        Directory.CreateDirectory(parentDir);
+        string stagingDir = $"{fullTarget}.staging.{Guid.NewGuid():N}";
+        string backupDir = $"{fullTarget}.bak.{Guid.NewGuid():N}";
+        Directory.CreateDirectory(stagingDir);
+
+        try
+        {
+            var extracted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            long totalBytes = 0;
+
+            using (var archive = ZipFile.OpenRead(nupkgPath))
+            {
+                foreach (var entry in archive.Entries)
+                {
+                    if (string.IsNullOrEmpty(entry.Name))
+                        continue;
+
+                    string normEntry = entry.FullName.Replace('\\', '/');
+                    if (normEntry.StartsWith('/') || normEntry.Contains("..", StringComparison.Ordinal))
+                        continue;
+
+                    if (!allowedMap.TryGetValue(normEntry, out string? safeFileName))
+                        continue;
+
+                    if (!extracted.Add(safeFileName))
+                        throw new InvalidDataException($"Duplicate Vulkan runtime entry '{safeFileName}'.");
+
+                    if (entry.Length > MaxVulkanFileBytes)
+                        throw new InvalidDataException($"Vulkan runtime entry '{safeFileName}' exceeds size limit.");
+
+                    string destPath = Path.Combine(stagingDir, safeFileName);
+                    long entryWritten = 0;
+                    using var src = entry.Open();
+                    using (var dst = new FileStream(destPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920))
+                    {
+                        byte[] buf = ArrayPool<byte>.Shared.Rent(65536);
+                        try
+                        {
+                            int read;
+                            while ((read = src.Read(buf, 0, buf.Length)) > 0)
+                            {
+                                entryWritten += read;
+                                totalBytes += read;
+                                if (entryWritten > MaxVulkanFileBytes || totalBytes > MaxVulkanTotalExtractedBytes)
+                                    throw new InvalidDataException("Vulkan runtime archive exceeds maximum allowed extracted size.");
+                                dst.Write(buf, 0, read);
+                            }
+                        }
+                        finally
+                        {
+                            ArrayPool<byte>.Shared.Return(buf);
+                        }
+                        dst.Flush(flushToDisk: true);
+                    }
+
+                    if (entryWritten < MinVulkanBinaryBytes)
+                        throw new InvalidDataException($"Vulkan runtime entry '{safeFileName}' is truncated ({entryWritten} bytes).");
+
+                    if (!OperatingSystem.IsWindows())
+                    {
+                        try
+                        {
+                            File.SetUnixFileMode(
+                                destPath,
+                                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                                UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                                UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+                        }
+                        catch
+                        {
+                            // Best-effort on filesystems without POSIX modes
+                        }
+                    }
+                }
+            }
+
+            if (extracted.Count != expected.Length)
+            {
+                string missing = string.Join(", ", expected.Where(f => !extracted.Contains(f)));
+                throw new InvalidDataException($"Vulkan runtime package is missing required files for '{rid}': {missing}.");
+            }
+
+            bool hadExisting = Directory.Exists(fullTarget);
+            if (hadExisting)
+                Directory.Move(fullTarget, backupDir);
+            try
+            {
+                Directory.Move(stagingDir, fullTarget);
+            }
+            catch
+            {
+                if (hadExisting && Directory.Exists(backupDir) && !Directory.Exists(fullTarget))
+                    try { Directory.Move(backupDir, fullTarget); } catch { }
+                throw;
+            }
+            if (hadExisting && Directory.Exists(backupDir))
+                try { Directory.Delete(backupDir, recursive: true); } catch { }
+        }
+        finally
+        {
+            if (Directory.Exists(stagingDir))
+                try { Directory.Delete(stagingDir, recursive: true); } catch { }
+        }
+    }
+
+    private void PruneOldVulkanRuntimeVersions(string activeVersion)
+    {
+        try
+        {
+            string vulkanRoot = Path.Combine(_rootDir, "vulkan");
+            if (!Directory.Exists(vulkanRoot) || JournalEventHelpers.IsReparsePointPath(vulkanRoot))
+                return;
+            foreach (string dir in Directory.EnumerateDirectories(vulkanRoot))
+            {
+                if (JournalEventHelpers.IsReparsePointPath(dir))
+                    continue;
+                string name = Path.GetFileName(dir);
+                if (!string.Equals(name, activeVersion, StringComparison.OrdinalIgnoreCase))
+                    try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup of previous Whisper.net versions
+        }
+    }
+
+    /// <summary>
     /// Transcribes a PCM16 WAV buffer completely offline using the in-process <c>Whisper.net</c> runtime.
     /// Offloads all I/O, resampling, model loading, and native inference onto the thread pool so UI callers
     /// never block, enforces a 45-second inference timeout, and awaits <see cref="WhisperProcessor.DisposeAsync"/>
-    /// before releasing the factory lock.
+    /// before releasing the factory lock. Automatically falls back to CPU if Vulkan GPU acceleration is unavailable
+    /// or fails during initialization.
     /// </summary>
     public async Task<(bool Success, string Transcript)> TranscribeWavAsync(
         byte[] wavBytes,
         string? uiLanguage,
         string modelId,
         string? promptHint = null,
+        bool useGpuVulkan = false,
         CancellationToken ct = default)
     {
         if (IsDisposed)
@@ -314,11 +799,72 @@ public sealed partial class WhisperSttService : IDisposable
                 if (IsDisposed)
                     return (false, "Whisper service is disposed.");
 
-                if (_cachedFactory is null || !string.Equals(_loadedModelId, normalizedModelId, StringComparison.OrdinalIgnoreCase))
+                bool vulkanDisabled = Volatile.Read(ref _vulkanSessionDisabled) != 0;
+                bool wantVulkan = useGpuVulkan &&
+                                  IsVulkanRuntimeInstalled() &&
+                                  IsVulkanLoaderAvailable() &&
+                                  !vulkanDisabled &&
+                                  (RuntimeOptions.LoadedLibrary is null || RuntimeOptions.LoadedLibrary == RuntimeLibrary.Vulkan);
+
+                if (_cachedFactory is null ||
+                    !string.Equals(_loadedModelId, normalizedModelId, StringComparison.OrdinalIgnoreCase) ||
+                    _loadedUseGpu != wantVulkan)
                 {
                     DisposeCachedFactoryLocked();
-                    _cachedFactory = WhisperFactory.FromPath(modelPath);
+                    bool createdWithGpu = false;
+                    lock (NativeLoaderLock)
+                    {
+                        var sel = ResolveRuntimeSelection(
+                            useGpuVulkan,
+                            IsVulkanRuntimeInstalled(),
+                            IsVulkanLoaderAvailable(),
+                            Volatile.Read(ref _vulkanSessionDisabled) != 0,
+                            RuntimeOptions.LoadedLibrary,
+                            GetVulkanLibraryProbePath());
+
+                        if (RuntimeOptions.LoadedLibrary is null)
+                        {
+                            RuntimeOptions.LibraryPath = sel.LibraryPath;
+                            RuntimeOptions.RuntimeLibraryOrder = sel.Order;
+                        }
+
+                        if (sel.TryVulkan)
+                        {
+                            try
+                            {
+                                _cachedFactory = WhisperFactory.FromPath(modelPath, new WhisperFactoryOptions { UseGpu = true });
+                                if (RuntimeOptions.LoadedLibrary == RuntimeLibrary.Vulkan)
+                                {
+                                    createdWithGpu = true;
+                                }
+                                else
+                                {
+                                    Volatile.Write(ref _vulkanSessionDisabled, 1);
+                                    createdWithGpu = false;
+                                }
+                            }
+                            catch (Exception gpuEx)
+                            {
+                                AppDiagnosticsLogger.Warn("WhisperSttService", $"Vulkan GPU init failed, falling back to CPU: {gpuEx.Message}");
+                                Volatile.Write(ref _vulkanSessionDisabled, 1);
+                                DisposeCachedFactoryLocked();
+                                if (RuntimeOptions.LoadedLibrary is null)
+                                {
+                                    RuntimeOptions.LibraryPath = null;
+                                    RuntimeOptions.RuntimeLibraryOrder = [RuntimeLibrary.Cpu, RuntimeLibrary.CpuNoAvx];
+                                }
+                                _cachedFactory = WhisperFactory.FromPath(modelPath, new WhisperFactoryOptions { UseGpu = false });
+                                createdWithGpu = false;
+                            }
+                        }
+                        else
+                        {
+                            _cachedFactory = WhisperFactory.FromPath(modelPath, new WhisperFactoryOptions { UseGpu = false });
+                            createdWithGpu = false;
+                        }
+                    }
                     _loadedModelId = normalizedModelId;
+                    _loadedUseGpu = createdWithGpu;
                 }
 
                 var factory = _cachedFactory;
@@ -531,7 +1077,7 @@ public sealed partial class WhisperSttService : IDisposable
         return string.Join(' ', stripped.Split(TranscriptWhitespaceChars, StringSplitOptions.RemoveEmptyEntries));
     }
 
-    private static bool IsAllowedDownloadUri(Uri uri)
+    internal static bool IsAllowedModelDownloadUri(Uri uri)
     {
         if (uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo))
             return false;
@@ -544,12 +1090,22 @@ public sealed partial class WhisperSttService : IDisposable
                host.EndsWith(".hf.co", StringComparison.OrdinalIgnoreCase);
     }
 
-    private async Task<HttpResponseMessage> GetWithValidatedRedirectsAsync(string url, CancellationToken ct)
+    internal static bool IsAllowedVulkanDownloadUri(Uri uri)
+    {
+        if (uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo))
+            return false;
+        if (IPAddress.TryParse(uri.Host, out _))
+            return false;
+
+        return uri.Host.Equals("api.nuget.org", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task<HttpResponseMessage> GetWithValidatedRedirectsAsync(string url, Func<Uri, bool> hostValidator, CancellationToken ct)
     {
         string currentUrl = url;
         for (int redirectCount = 0; redirectCount < 6; redirectCount++)
         {
-            if (!Uri.TryCreate(currentUrl, UriKind.Absolute, out var uri) || !IsAllowedDownloadUri(uri))
+            if (!Uri.TryCreate(currentUrl, UriKind.Absolute, out var uri) || !hostValidator(uri))
                 throw new HttpRequestException($"Blocked untrusted Whisper download URL: '{currentUrl}'.");
 
             var resp = await _http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
@@ -558,7 +1114,7 @@ public sealed partial class WhisperSttService : IDisposable
             {
                 var nextUri = location.IsAbsoluteUri ? location : new Uri(uri, location);
                 resp.Dispose();
-                if (!IsAllowedDownloadUri(nextUri))
+                if (!hostValidator(nextUri))
                     throw new HttpRequestException($"Blocked untrusted Whisper redirect target: '{nextUri}'.");
                 currentUrl = nextUri.AbsoluteUri;
                 continue;
@@ -568,9 +1124,9 @@ public sealed partial class WhisperSttService : IDisposable
         throw new HttpRequestException("Too many redirects while downloading Whisper resource.");
     }
 
-    private async Task DownloadFileAsync(string url, string destinationPath, long minBytes, long maxBytes, IProgress<string>? progress, string label, CancellationToken ct)
+    private async Task DownloadFileAsync(string url, string destinationPath, long minBytes, long maxBytes, Func<Uri, bool> hostValidator, IProgress<string>? progress, string label, CancellationToken ct)
     {
-        using var resp = await GetWithValidatedRedirectsAsync(url, ct).ConfigureAwait(false);
+        using var resp = await GetWithValidatedRedirectsAsync(url, hostValidator, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
         long? total = resp.Content.Headers.ContentLength;
         if (total > maxBytes)

@@ -244,6 +244,10 @@ public class ShipState
     public double Altitude { get; set; }
     public double Heading { get; set; }
     public double PlanetRadius { get; set; }
+    public double? LandedShipLatitude { get; set; }
+    public double? LandedShipLongitude { get; set; }
+    public string LandedShipBodyName { get; set; } = "";
+    public bool ShipDismissedInOrbit { get; set; }
 
     // Navigation route (NavRoute.json) & recent visited star trail (v0.8.0)
     public List<RouteWaypoint> NavRoute { get; set; } = new();

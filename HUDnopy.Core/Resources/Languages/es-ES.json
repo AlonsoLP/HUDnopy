@@ -323,6 +323,10 @@
     "ship-integrity-wear": {
       "name": "Desgaste de integridad estructural",
       "description": "Recuerda pasar por Mantenimiento Avanzado al atracar tras viajes en supercrucero (Repair All no la repara)."
+    },
+    "srv-copilot": {
+      "name": "Copiloto SRV",
+      "description": "Avisa antes del límite de 2 km de autodespegue de la nave, combustible bajo del SRV y carga pendiente al embarcar."
     }
   },
   "sections": {
@@ -724,7 +728,25 @@
     "shipIntegrityWearTitle": "Desgaste estructural",
     "shipIntegrityWearBody": "{0}: integridad ~{1}% (casco real {2}%). Usa Mantenimiento Avanzado.",
     "passengerSecretiveScanTitle": "Riesgo de escaneo a pasajeros",
-    "passengerSecretiveScanBody": "Pasajero {0} a bordo al aproximar a {1}. Evita escaneos."
+    "passengerSecretiveScanBody": "Pasajero {0} a bordo al aproximar a {1}. Evita escaneos.",
+    "silentRunningAccidentalTitle": "¡Silent Running accidental!",
+    "silentRunningAccidental": "Navegación silenciosa activada fuera de combate o estación. Escudos caídos y calor subiendo rápido.",
+    "scoReserveWarningTitle": "Aviso de reserva de salto SCO",
+    "scoReserveWarning": "Desactiva el SCO: aprox. {0} segundos hasta la reserva de salto ({1} T/s).",
+    "scoHeatWarningTitle": "Alerta térmica SCO",
+    "scoHeatWarning": "Aviso térmico con Supercruise Overdrive activo. Desactiva el SCO inmediatamente.",
+    "srvDistanceWarnTitle": "SRV cerca del límite",
+    "srvDistanceWarn": "Acercándose al límite de autodespegue de 2 km ({0} de la nave).",
+    "srvDistanceCritTitle": "Autodespegue de nave inminente",
+    "srvDistanceCrit": "La nave despega sola a 2000 m ({0}). Regresa o despáchala.",
+    "srvLowFuelTitle": "Combustible bajo en SRV",
+    "srvLowFuel": "Combustible del SRV bajo ({0}). Sintetiza combustible o vuelve a la nave.",
+    "srvCargoReminderTitle": "Transfiere la carga del SRV",
+    "srvCargoReminder": "Llevas {0} T en el SRV. Transfiere la carga antes de embarcar.",
+    "sarTurnInTitle": "Search & Rescue disponible",
+    "sarTurnInBody": "Llevas {0} T de salvamento SAR — {1} dispone de contacto Search & Rescue.",
+    "megashipMaintTitle": "Mantenimiento semanal de Megaship",
+    "megashipMaintBody": "Atracado en {0} (~{1} h para el mantenimiento del jueves 07:00 UTC). Las megaships itinerantes pueden saltar de sistema."
   },
   "coreAlerts": {
     "dangerTitle": "Situación de peligro",
@@ -1103,7 +1125,11 @@
     "codexCountCol": "Reg.",
     "codexMissingCol": "Objetivos pendientes",
     "loreCategoryCol": "Categoría",
-    "loreSiteCol": "Sitio histórico"
+    "loreSiteCol": "Sitio histórico",
+    "controlActionCol": "Acción",
+    "controlContextCol": "Contexto",
+    "controlPrimaryCol": "Principal",
+    "controlSecondaryCol": "Secundario"
   },
   "materials": {
     "title": "Materiales",
@@ -1613,7 +1639,9 @@
     "webLayoutPresetAppliedToast": "Perfil de paneles aplicado: {0}",
     "webLayoutCardVitals": "Vitales de la nave",
     "webLayoutCardCapi": "Frontier cAPI",
-    "webLayoutCardRecorder": "Grabador de vuelo"
+    "webLayoutCardRecorder": "Grabador de vuelo",
+    "spanshSvcSearchAndRescue": "🚑 Search & Rescue",
+    "radioAutoContext": "Auto-DJ según estado"
   },
   "spansh": {
     "title": "DATOS DE SPANSH — SISTEMA ACTUAL",
@@ -2128,6 +2156,12 @@
     "checkingUpdatesStatus": "Comprobando actualizaciones...",
     "pttHotkeyFailed": "No se pudo registrar el atajo global PTT '{0}'.",
     "whisperNotInstalled": "El modelo Whisper STT offline no está instalado.",
+    "whisperUseGpuVulkan": "Usar aceleración GPU Vulkan (opt-in, más rápido en Small Q5)",
+    "whisperVulkanInstallBtn": "⬇ Descargar runtime Vulkan (~37 MB)",
+    "whisperVulkanReadyBtn": "✓ GPU Vulkan",
+    "whisperVulkanRestartNotice": "Reinicia HUDnopy para cambiar Whisper de CPU a GPU Vulkan.",
+    "whisperVulkanNotInstalled": "El runtime Vulkan aún no está descargado — usando CPU.",
+    "whisperVulkanUnsupported": "La aceleración GPU Vulkan no está disponible en esta plataforma.",
     "discordWebhookSaved": "URL de webhook de Discord guardada.",
     "piperNotInstalled": "El motor Piper TTS no está instalado.",
     "piperVoiceNotDownloaded": "La voz Piper '{0}' no está descargada.",
@@ -2276,7 +2310,8 @@
     "journalArchiveConfirmTitle": "Archivar Journals Antiguos",
     "journalArchiveConfirmBody": "¿Comprimir {0} diario(s) antiguos ({1:0.00} MB) en {2} archivo(s) ZIP mensuales dentro de Archive/?",
     "nightModeBtnTip": "Alternar Modo Nocturno (Cockpit Red Shift)",
-    "nightModeBtnName": "Modo Nocturno"
+    "nightModeBtnName": "Modo Nocturno",
+    "prometheusEnableLabel": "Activar métricas Prometheus (/metrics, solo loopback)"
   },
   "operations": {
     "marketSearch": "Buscar mercancía por nombre",
@@ -2705,7 +2740,17 @@
     "cqcLogMatchBtn": "➕ Registrar",
     "cqcAuditDoneToast": "Auditoría histórica de CQC completada.",
     "cqcEmptyMatches": "Sin partidas CQC manuales registradas aún",
-    "cqcSummaryFmt": "{0} · K/D {1:0.00} · W/L {2:0.00} · {3} bajas · Racha {4} (Mejor {5})"
+    "cqcSummaryFmt": "{0} · K/D {1:0.00} · W/L {2:0.00} · {3} bajas · Racha {4} (Mejor {5})",
+    "universalCsvBtn": "📥 Exportar Tabla CSV",
+    "csvDatasetJumps": "Historial de saltos",
+    "csvDatasetExobiology": "Escaneos exobiología",
+    "csvDatasetCarrier": "Portanaves (Carrier)",
+    "csvDatasetMining": "Sesión de minería",
+    "csvDatasetCargo": "Bodega de carga",
+    "soundboardCueHighG": "⚙ Estrés Alta-G",
+    "soundboardCueNeutron": "✦ Neutrón",
+    "soundboardCueThermal": "🔥 Térmico",
+    "sarCargoSummary": "🚑 Carga SAR a bordo: {0} T (Ocupadas {1} · Dañadas {2} · Cajas negras {3} · Otros {4})"
   },
   "deck": {
     "title": "PANEL DE CONTROLES Y BOTONERA ASOCIADA AL JUEGO (.BINDS)",
@@ -2764,7 +2809,22 @@
     "categoryDssSlf": "DSS y Caza (SLF)",
     "categoryMacros": "Macros Tácticas",
     "autoContext": "Cambio contextual automático",
-    "confirmDoubleTapTip": "Pulsa dos veces para confirmar"
+    "confirmDoubleTapTip": "Pulsa dos veces para confirmar",
+    "bindsTrainerBtn": "⌨ Chuleta de controles",
+    "bindsTrainerTitle": "Entrenador interactivo de controles (.binds)",
+    "bindsCtxAll": "Todos los contextos",
+    "bindsCtxFlight": "Vuelo",
+    "bindsCtxCombat": "Combate",
+    "bindsCtxSrv": "SRV",
+    "bindsCtxOnFoot": "A pie",
+    "bindsCtxFss": "FSS / DSS",
+    "bindsCtxCamera": "Cámara",
+    "bindsDevAll": "Todos los dispositivos",
+    "bindsDevHotas": "HOTAS / Joy",
+    "bindsDevKeyboard": "Teclado",
+    "bindsDevMouse": "Ratón",
+    "bindsDevGamepad": "Mando",
+    "bindsTrainerEmpty": "No hay controles que coincidan con los filtros."
   },
   "exploration": {
     "empty": "Los cuerpos aparecerán al detectar su tipo o señales con el FSS; no es necesario completar el DSS del sistema.",

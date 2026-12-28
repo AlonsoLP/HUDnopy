@@ -1239,6 +1239,47 @@ public partial class MainWindow
         ExportJournalCurrentView(asJson: true);
     }
 
+    internal void BtnExportUniversalCsv_Click(object sender, RoutedEventArgs e)
+    {
+        string dataset = (ViewActivity.CmbUniversalCsvDataset?.SelectedValue as string) ?? UniversalCsvExportService.DatasetJumps;
+        var privacy = GetDesktopPrivacyFlags();
+        var (ok, defaultName, csv) = UniversalCsvExportService.TryExport(
+            dataset, _fileWatcher.State, privacy.HideLocation, privacy.HideCarrier, privacy.HideCredits);
+        if (!ok)
+        {
+            SetStatusBarMessage("⚠ Unsupported CSV dataset.");
+            return;
+        }
+
+        var dialog = new Microsoft.Win32.SaveFileDialog
+        {
+            FileName = defaultName,
+            DefaultExt = ".csv",
+            Filter = "CSV (*.csv)|*.csv"
+        };
+        if (dialog.ShowDialog(this) != true)
+            return;
+
+        try
+        {
+            string? parentDir = Path.GetDirectoryName(dialog.FileName);
+            if ((!string.IsNullOrEmpty(parentDir) && JournalEventHelpers.IsReparsePointPath(parentDir)) ||
+                JournalEventHelpers.IsReparsePointPath(dialog.FileName))
+            {
+                SetStatusBarMessage("⚠ Refusing to write to a symlink or reparse point.");
+                return;
+            }
+            // UniversalCsvExportService already prepends the single UTF-8 BOM required by Excel.
+            File.WriteAllText(dialog.FileName, csv, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            SetStatusBarMessage($"✓ {string.Format(OperationsTranslations.ForLanguage(_uiLanguage)["exportSuccess"], Path.GetFileName(dialog.FileName))}");
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("CsvExport", $"Failed to export dataset '{dataset}': {ex.Message}");
+            SetStatusBarMessage($"⚠ {ex.Message}");
+        }
+    }
+
     private void ExportJournalCurrentView(bool asJson)
     {
         var rows = (ViewActivity.GridJournal.ItemsSource as IEnumerable<JournalEntryView>)?.ToList() ?? new List<JournalEntryView>();

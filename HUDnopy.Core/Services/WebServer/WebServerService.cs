@@ -31,6 +31,7 @@ using Microsoft.Extensions.Logging;
 using HUDnopy.Models;
 using HUDnopy.Localization;
 using HUDnopy.Services.Integrations;
+using HUDnopy.Services.Mcp;
 
 namespace HUDnopy.Services;
 
@@ -1118,10 +1119,10 @@ public partial class WebServerService : IDisposable
             if (ReferenceEquals(_sessionLedger, value))
                 return;
             if (_sessionLedger is not null)
-                _sessionLedger.LedgerUpdated -= OnBroadcastRequested;
+                _sessionLedger.LedgerUpdated -= OnSessionLedgerUpdated;
             _sessionLedger = value;
             if (_sessionLedger is not null && Volatile.Read(ref _disposed) == 0)
-                _sessionLedger.LedgerUpdated += OnBroadcastRequested;
+                _sessionLedger.LedgerUpdated += OnSessionLedgerUpdated;
         }
     }
 
@@ -1430,7 +1431,7 @@ public partial class WebServerService : IDisposable
         _bindingsService.BindingsUpdated += OnBindingsUpdated;
         _inputSimulator.MacroRunningChanged += OnMacroRunningChanged;
         _aiCopilot.MetricsChanged += OnBroadcastRequested;
-        _alertService.AlertsChanged += OnBroadcastRequested;
+        _alertService.AlertsChanged += OnAlertsChanged;
         _spanshSystemDataService.StateChanged += OnSpanshStateChanged;
         _configService.ConfigChanged += OnConfigChanged;
         _galaxyStatus.StatusUpdated += OnGalaxyStatusUpdated;
@@ -1528,7 +1529,21 @@ public partial class WebServerService : IDisposable
         Interlocked.Increment(ref _stateRevision);
         _ = BroadcastStateAsync();
     }
-    private void OnShipStateUpdated(ShipState state) => OnBroadcastRequested();
+    private void OnShipStateUpdated(ShipState state)
+    {
+        Volatile.Read(ref _mcpServer)?.NotifyResourceUpdated(McpServerConstants.ResourceShipState);
+        OnBroadcastRequested();
+    }
+    private void OnAlertsChanged()
+    {
+        Volatile.Read(ref _mcpServer)?.NotifyResourceUpdated(McpServerConstants.ResourceAlerts);
+        OnBroadcastRequested();
+    }
+    private void OnSessionLedgerUpdated()
+    {
+        Volatile.Read(ref _mcpServer)?.NotifyResourceUpdated(McpServerConstants.ResourceSessionLedger);
+        OnBroadcastRequested();
+    }
     private void OnBindingsUpdated(List<GameBinding> bindings)
     {
         Interlocked.Increment(ref _deckConfigRevision);
@@ -1540,6 +1555,7 @@ public partial class WebServerService : IDisposable
     private void OnConfigChanged(AppConfig config)
     {
         Interlocked.Increment(ref _deckConfigRevision);
+        Volatile.Read(ref _mcpServer)?.OnConfigChanged(config);
         OnBroadcastRequested();
     }
     private void OnGalaxyStatusUpdated(GalaxyStatusSnapshot snapshot) => OnBroadcastRequested();
@@ -1719,6 +1735,7 @@ public partial class WebServerService : IDisposable
     private async Task StopCoreAsync()
     {
         StopRadioSpectrumTimer();
+        Volatile.Read(ref _mcpServer)?.CloseAllSessions();
         _wingSync?.SetHostEndpointInfo("", "");
         IsRunning = false;
         var appToStop = Interlocked.Exchange(ref _app, null);
@@ -1860,7 +1877,7 @@ public partial class WebServerService : IDisposable
         _bindingsService.BindingsUpdated -= OnBindingsUpdated;
         _inputSimulator.MacroRunningChanged -= OnMacroRunningChanged;
         _aiCopilot.MetricsChanged -= OnBroadcastRequested;
-        _alertService.AlertsChanged -= OnBroadcastRequested;
+        _alertService.AlertsChanged -= OnAlertsChanged;
         _spanshSystemDataService.StateChanged -= OnSpanshStateChanged;
         _configService.ConfigChanged -= OnConfigChanged;
         _galaxyStatus.StatusUpdated -= OnGalaxyStatusUpdated;
@@ -1882,7 +1899,8 @@ public partial class WebServerService : IDisposable
         if (_tacticalEncounters is not null)
             _tacticalEncounters.EncountersChanged -= OnBroadcastRequested;
         if (_sessionLedger is not null)
-            _sessionLedger.LedgerUpdated -= OnBroadcastRequested;
+            _sessionLedger.LedgerUpdated -= OnSessionLedgerUpdated;
+        Interlocked.Exchange(ref _mcpServer, null)?.Dispose();
         if (_flightRecorder is not null)
             _flightRecorder.StatusChanged -= OnBroadcastRequested;
         if (_declarativePlugins is not null)

@@ -791,12 +791,52 @@
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="260" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Grid.Column="0" Text="PANEL DE CONTROLES Y BOTONERA ASOCIADA AL JUEGO (.BINDS)" local:UiText.Key="title" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap" />
-                            <CheckBox x:Name="ChkAutoContextDeck" Grid.Column="1" Content="Cambio contextual automático" local:UiText.Key="autoContext" Foreground="{DynamicResource HudTextBrush}" Focusable="False" VerticalAlignment="Center" Margin="10,0" Click="ChkAutoContextDeck_Click" />
-                            <TextBox x:Name="TxtSearchBinds" Grid.Column="2" MinHeight="38" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" Padding="8,5" Margin="6,0,0,0" TextChanged="TxtSearchBinds_TextChanged" ToolTip="Buscar control por nombre o tecla..." local:UiText.TooltipKey="search" />
+                            <Button x:Name="BtnToggleBindsTrainer" Grid.Column="1" Content="⌨ Controls Trainer" local:UiText.Key="bindsTrainerBtn" Style="{StaticResource HudButtonStyle}" Focusable="False" MinHeight="38" Padding="10,4" Margin="8,0,0,0" Click="BtnToggleBindsTrainer_Click" />
+                            <CheckBox x:Name="ChkAutoContextDeck" Grid.Column="2" Content="Cambio contextual automático" local:UiText.Key="autoContext" Foreground="{DynamicResource HudTextBrush}" Focusable="False" VerticalAlignment="Center" Margin="10,0" Click="ChkAutoContextDeck_Click" />
+                            <TextBox x:Name="TxtSearchBinds" Grid.Column="3" MinHeight="38" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" Padding="8,5" Margin="6,0,0,0" TextChanged="TxtSearchBinds_TextChanged" ToolTip="Buscar control por nombre o tecla..." local:UiText.TooltipKey="search" />
                         </Grid>
+
+                        <Border x:Name="BindsTrainerPanel" DockPanel.Dock="Top" Visibility="Collapsed" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10" Margin="0,0,0,10">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,8">
+                                    <TextBlock x:Name="TxtBindsTrainerTitle" DockPanel.Dock="Left" Text="Interactive .binds Controls Trainer" local:UiText.Key="bindsTrainerTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" Margin="0,0,12,0" />
+                                    <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <ComboBox x:Name="CmbBindsTrainerContext" Width="165" MinHeight="38" Margin="0,0,8,0" SelectedValuePath="Tag" SelectedIndex="0" SelectionChanged="BindsTrainerFilter_Changed">
+                                            <ComboBoxItem Content="All contexts" Tag="all" />
+                                            <ComboBoxItem Content="Flight" Tag="flight" />
+                                            <ComboBoxItem Content="Combat" Tag="combat" />
+                                            <ComboBoxItem Content="SRV" Tag="srv" />
+                                            <ComboBoxItem Content="On foot" Tag="onfoot" />
+                                            <ComboBoxItem Content="FSS / DSS" Tag="fss" />
+                                            <ComboBoxItem Content="Camera" Tag="camera" />
+                                        </ComboBox>
+                                        <ComboBox x:Name="CmbBindsTrainerDevice" Width="165" MinHeight="38" SelectedValuePath="Tag" SelectedIndex="0" SelectionChanged="BindsTrainerFilter_Changed">
+                                            <ComboBoxItem Content="All devices" Tag="all" />
+                                            <ComboBoxItem Content="HOTAS / Joy" Tag="hotas" />
+                                            <ComboBoxItem Content="Keyboard" Tag="keyboard" />
+                                            <ComboBoxItem Content="Mouse" Tag="mouse" />
+                                            <ComboBoxItem Content="Gamepad" Tag="gamepad" />
+                                        </ComboBox>
+                                    </WrapPanel>
+                                </DockPanel>
+                                <TextBlock x:Name="TxtBindsTrainerCount" Foreground="{DynamicResource HudMutedBrush}" FontSize="11.5" Margin="0,0,0,6" />
+                                <DataGrid x:Name="GridBindsTrainer" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" MaxHeight="280"
+                                          Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                          AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
+                                          ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Action" local:TableHeader.Key="controlActionCol" Binding="{Binding DisplayName}" Width="*" MinWidth="180" />
+                                        <DataGridTextColumn Header="Context" local:TableHeader.Key="controlContextCol" Binding="{Binding ContextKey}" Width="105" MinWidth="85" />
+                                        <DataGridTextColumn Header="Primary" local:TableHeader.Key="controlPrimaryCol" Binding="{Binding PrimaryBind}" Width="180" MinWidth="120" />
+                                        <DataGridTextColumn Header="Secondary" local:TableHeader.Key="controlSecondaryCol" Binding="{Binding SecondaryBind}" Width="180" MinWidth="120" />
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </StackPanel>
+                        </Border>
 
                         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                             <StackPanel>

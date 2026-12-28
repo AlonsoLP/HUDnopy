@@ -16,6 +16,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using HUDnopy.Models;
 using HUDnopy.Services;
@@ -463,6 +464,7 @@ internal static partial class Program
         }
 
         cfg.Current.EnableMcpWriteTools = true;
+        cfg.Save();
         using (var allowedWriteReq = MakeMcpRequest(mcpUrl, """{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"pin_field_note","arguments":{"text":"MCP pinned crater"}}}"""))
         using (var allowedWriteRes = await webScope.Http.SendAsync(allowedWriteReq))
         {
@@ -482,7 +484,7 @@ internal static partial class Program
         Assert(operationsCs.Contains("Focusable = false,", StringComparison.Ordinal),
             "MainWindow.Operations.cs must set Focusable = false on Control Deck category buttons.");
         Assert(mainWindowXaml.Contains("x:Name=\"ChkAutoContextDeck\"", StringComparison.Ordinal) &&
-               mainWindowXaml.Contains("ChkAutoContextDeck\" Grid.Column=\"1\" Content=\"Cambio contextual automático\" local:UiText.Key=\"autoContext\" Foreground=\"{DynamicResource HudTextBrush}\" Focusable=\"False\"", StringComparison.Ordinal),
+               mainWindowXaml.Contains("ChkAutoContextDeck\" Grid.Column=\"2\" Content=\"Cambio contextual automático\" local:UiText.Key=\"autoContext\" Foreground=\"{DynamicResource HudTextBrush}\" Focusable=\"False\"", StringComparison.Ordinal),
             "MainWindow.xaml must set Focusable=\"False\" on ChkAutoContextDeck.");
 
         // 9. Block 10 Desktop WPF audit source contracts
@@ -503,5 +505,275 @@ internal static partial class Program
             "MainWindow.xaml must set Focusable=\"False\" on Quick Flight and PIP buttons.");
         Assert(explorationLoreCs.Contains("StreamerPrivacyService.RedactedTag, StringComparison.Ordinal", StringComparison.Ordinal),
             "MainWindow.ExplorationAndLore.cs must resolve redacted surface bookmarks by index + CreatedAt under Streamer Privacy.");
+
+        // 10. MCP Streamable HTTP sessions, SSE notifications, DELETE /mcp, and config-driven teardown
+        static HttpRequestMessage MakeSessionMcpRequest(HttpMethod method, string url, string? body = null, string? sessionId = null, string? origin = null, string? accept = null)
+        {
+            var req = new HttpRequestMessage(method, url);
+            if (body is not null)
+                req.Content = new StringContent(body, Encoding.UTF8, "application/json");
+            if (sessionId is not null)
+                req.Headers.TryAddWithoutValidation(McpServerConstants.SessionIdHeader, sessionId);
+            if (origin is not null)
+                req.Headers.TryAddWithoutValidation("Origin", origin);
+            if (accept is not null)
+                req.Headers.TryAddWithoutValidation("Accept", accept);
+            return req;
+        }
+
+        static async Task<string?> ReadNextSseDataAsync(StreamReader reader, TimeSpan timeout)
+        {
+            using var cts = new CancellationTokenSource(timeout);
+            while (true)
+            {
+                string? line = await reader.ReadLineAsync(cts.Token);
+                if (line is null)
+                    return null;
+                if (line.StartsWith("data: ", StringComparison.Ordinal))
+                    return line["data: ".Length..];
+            }
+        }
+
+        // 10a. Initialize issues Mcp-Session-Id and advertises subscribe + listChanged capabilities
+        string sessionId;
+        using (var initSessReq = MakeSessionMcpRequest(HttpMethod.Post, mcpUrl, """{"jsonrpc":"2.0","id":"s1","method":"initialize","params":{"protocolVersion":"2025-11-25"}}"""))
+        using (var initSessRes = await webScope.Http.SendAsync(initSessReq))
+        {
+            string body = await initSessRes.Content.ReadAsStringAsync();
+            Assert(initSessRes.StatusCode == HttpStatusCode.OK, $"Session initialize failed: {initSessRes.StatusCode}");
+            bool hasSessHeader = initSessRes.Headers.TryGetValues(McpServerConstants.SessionIdHeader, out var vals);
+            Assert(hasSessHeader && vals is not null,
+                "MCP initialize must return Mcp-Session-Id header.");
+            sessionId = vals!.Single();
+            Assert(sessionId.Length == 32 && sessionId.All(char.IsAsciiHexDigitLower),
+                $"Mcp-Session-Id must be 32 lowercase hex chars, got '{sessionId}'.");
+            using var doc = JsonDocument.Parse(body);
+            var caps = doc.RootElement.GetProperty("result").GetProperty("capabilities");
+            Assert(caps.GetProperty("tools").GetProperty("listChanged").GetBoolean() &&
+                   caps.GetProperty("resources").GetProperty("subscribe").GetBoolean(),
+                $"MCP initialize must advertise tools.listChanged=true and resources.subscribe=true: {body}");
+        }
+
+        // 10b. Unknown session -> 404; invalid control/space session -> 400; missing session on subscribe -> 400
+        using (var badSessReq = MakeSessionMcpRequest(HttpMethod.Post, mcpUrl, """{"jsonrpc":"2.0","id":"s2","method":"ping"}""", sessionId: "nonexistent-session"))
+        using (var badSessRes = await webScope.Http.SendAsync(badSessReq))
+        {
+            Assert(badSessRes.StatusCode == HttpStatusCode.NotFound,
+                $"Unknown Mcp-Session-Id must return 404, got {badSessRes.StatusCode}.");
+        }
+        using (var malformedSessReq = MakeSessionMcpRequest(HttpMethod.Post, mcpUrl, """{"jsonrpc":"2.0","id":"s3","method":"ping"}""", sessionId: "bad session id"))
+        using (var malformedSessRes = await webScope.Http.SendAsync(malformedSessReq))
+        {
+            Assert(malformedSessRes.StatusCode == HttpStatusCode.BadRequest,
+                $"Malformed Mcp-Session-Id must return 400, got {malformedSessRes.StatusCode}.");
+        }
+        using (var subNoSessReq = MakeSessionMcpRequest(HttpMethod.Post, mcpUrl, """{"jsonrpc":"2.0","id":"s4","method":"resources/subscribe","params":{"uri":"hudnopy://telemetry/alerts"}}"""))
+        using (var subNoSessRes = await webScope.Http.SendAsync(subNoSessReq))
+        {
+            Assert(subNoSessRes.StatusCode == HttpStatusCode.BadRequest,
+                $"resources/subscribe without Mcp-Session-Id must return 400, got {subNoSessRes.StatusCode}.");
+        }
+
+        // 10c. GET /mcp and DELETE /mcp guards (406, 400, 404, 403)
+        using (var noAcceptReq = MakeSessionMcpRequest(HttpMethod.Get, mcpUrl, sessionId: sessionId, accept: "application/json"))
+        using (var noAcceptRes = await webScope.Http.SendAsync(noAcceptReq))
+        {
+            Assert(noAcceptRes.StatusCode == HttpStatusCode.NotAcceptable,
+                $"GET /mcp without Accept: text/event-stream must return 406, got {noAcceptRes.StatusCode}.");
+        }
+        using (var qZeroReq = MakeSessionMcpRequest(HttpMethod.Get, mcpUrl, sessionId: sessionId, accept: "text/event-stream;q=0"))
+        using (var qZeroRes = await webScope.Http.SendAsync(qZeroReq))
+        {
+            Assert(qZeroRes.StatusCode == HttpStatusCode.NotAcceptable,
+                $"GET /mcp with Accept: text/event-stream;q=0 must return 406, got {qZeroRes.StatusCode}.");
+        }
+        using (var getSlashCorsReq = MakeSessionMcpRequest(HttpMethod.Get, $"{mcpUrl}/", sessionId: sessionId, origin: "https://evil.example", accept: "text/event-stream"))
+        using (var getSlashCorsRes = await webScope.Http.SendAsync(getSlashCorsReq))
+        {
+            Assert(getSlashCorsRes.StatusCode == HttpStatusCode.Forbidden,
+                $"Cross-origin GET /mcp/ must return 403, got {getSlashCorsRes.StatusCode}.");
+        }
+        using (var fetchSiteReq = MakeSessionMcpRequest(HttpMethod.Post, mcpUrl, """{"jsonrpc":"2.0","id":"fs1","method":"ping"}"""))
+        {
+            fetchSiteReq.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "cross-site");
+            using var fetchSiteRes = await webScope.Http.SendAsync(fetchSiteReq);
+            Assert(fetchSiteRes.StatusCode == HttpStatusCode.Forbidden,
+                $"POST /mcp with Sec-Fetch-Site: cross-site must return 403, got {fetchSiteRes.StatusCode}.");
+        }
+        using (var getNoSessReq = MakeSessionMcpRequest(HttpMethod.Get, mcpUrl, accept: "text/event-stream"))
+        using (var getNoSessRes = await webScope.Http.SendAsync(getNoSessReq))
+        {
+            Assert(getNoSessRes.StatusCode == HttpStatusCode.BadRequest,
+                $"GET /mcp without Mcp-Session-Id must return 400, got {getNoSessRes.StatusCode}.");
+        }
+        using (var getUnknownReq = MakeSessionMcpRequest(HttpMethod.Get, mcpUrl, sessionId: "unknown-session", accept: "text/event-stream"))
+        using (var getUnknownRes = await webScope.Http.SendAsync(getUnknownReq))
+        {
+            Assert(getUnknownRes.StatusCode == HttpStatusCode.NotFound,
+                $"GET /mcp with unknown Mcp-Session-Id must return 404, got {getUnknownRes.StatusCode}.");
+        }
+        using (var getCorsReq = MakeSessionMcpRequest(HttpMethod.Get, mcpUrl, sessionId: sessionId, origin: "https://evil.example", accept: "text/event-stream"))
+        using (var getCorsRes = await webScope.Http.SendAsync(getCorsReq))
+        {
+            Assert(getCorsRes.StatusCode == HttpStatusCode.Forbidden,
+                $"Cross-origin GET /mcp must return 403, got {getCorsRes.StatusCode}.");
+        }
+        using (var delCorsReq = MakeSessionMcpRequest(HttpMethod.Delete, mcpUrl, sessionId: sessionId, origin: "https://evil.example"))
+        using (var delCorsRes = await webScope.Http.SendAsync(delCorsReq))
+        {
+            Assert(delCorsRes.StatusCode == HttpStatusCode.Forbidden,
+                $"Cross-origin DELETE /mcp must return 403, got {delCorsRes.StatusCode}.");
+        }
+        using (var delNoSessReq = MakeSessionMcpRequest(HttpMethod.Delete, mcpUrl))
+        using (var delNoSessRes = await webScope.Http.SendAsync(delNoSessReq))
+        {
+            Assert(delNoSessRes.StatusCode == HttpStatusCode.BadRequest,
+                $"DELETE /mcp without Mcp-Session-Id must return 400, got {delNoSessRes.StatusCode}.");
+        }
+        using (var delUnknownReq = MakeSessionMcpRequest(HttpMethod.Delete, mcpUrl, sessionId: "unknown-session"))
+        using (var delUnknownRes = await webScope.Http.SendAsync(delUnknownReq))
+        {
+            Assert(delUnknownRes.StatusCode == HttpStatusCode.NotFound,
+                $"DELETE /mcp with unknown Mcp-Session-Id must return 404, got {delUnknownRes.StatusCode}.");
+        }
+
+        // 10d. Live SSE stream: subscribe -> alert push (URI only, zero PII) -> unsubscribe -> tools/list_changed -> disable closes SSE
+        using (var sseReq = MakeSessionMcpRequest(HttpMethod.Get, mcpUrl, sessionId: sessionId, accept: "text/event-stream"))
+        using (var sseRes = await webScope.Http.SendAsync(sseReq, HttpCompletionOption.ResponseHeadersRead))
+        {
+            Assert(sseRes.StatusCode == HttpStatusCode.OK &&
+                   string.Equals(sseRes.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase),
+                $"GET /mcp SSE open failed: {sseRes.StatusCode} ({sseRes.Content.Headers.ContentType?.MediaType}).");
+
+            using var sseStream = await sseRes.Content.ReadAsStreamAsync();
+            using var sseReader = new StreamReader(sseStream, Encoding.UTF8);
+
+            using (var connCts = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
+            {
+                string? firstLine = await sseReader.ReadLineAsync(connCts.Token);
+                Assert(firstLine == ": connected", $"Expected ': connected' SSE greeting, got '{firstLine}'.");
+            }
+
+            // Per-session SSE limit (MaxSseClientsPerSession = 2) -> 3rd stream returns 429
+            using (var sse2Req = MakeSessionMcpRequest(HttpMethod.Get, mcpUrl, sessionId: sessionId, accept: "text/event-stream"))
+            using (var sse2Res = await webScope.Http.SendAsync(sse2Req, HttpCompletionOption.ResponseHeadersRead))
+            {
+                Assert(sse2Res.StatusCode == HttpStatusCode.OK, $"Second SSE stream on same session failed: {sse2Res.StatusCode}");
+                using var sse3Req = MakeSessionMcpRequest(HttpMethod.Get, mcpUrl, sessionId: sessionId, accept: "text/event-stream");
+                using var sse3Res = await webScope.Http.SendAsync(sse3Req);
+                Assert(sse3Res.StatusCode == HttpStatusCode.TooManyRequests,
+                    $"Exceeding MaxSseClientsPerSession must return 429, got {sse3Res.StatusCode}.");
+            }
+
+            // Unknown URI -> -32602
+            using (var badSubReq = MakeSessionMcpRequest(HttpMethod.Post, mcpUrl, """{"jsonrpc":"2.0","id":"su0","method":"resources/subscribe","params":{"uri":"hudnopy://unknown"}}""", sessionId: sessionId))
+            using (var badSubRes = await webScope.Http.SendAsync(badSubReq))
+            {
+                string body = await badSubRes.Content.ReadAsStringAsync();
+                Assert(body.Contains("-32602", StringComparison.Ordinal), $"Expected -32602 for unknown subscribe URI: {body}");
+            }
+
+            // Subscribe to alerts
+            using (var subReq = MakeSessionMcpRequest(HttpMethod.Post, mcpUrl, """{"jsonrpc":"2.0","id":"su1","method":"resources/subscribe","params":{"uri":"hudnopy://telemetry/alerts"}}""", sessionId: sessionId))
+            using (var subRes = await webScope.Http.SendAsync(subReq))
+            {
+                Assert(subRes.StatusCode == HttpStatusCode.OK, $"resources/subscribe failed: {subRes.StatusCode}");
+            }
+
+            webScope.Stack.Alerts.NotifyPluginAlert("SSE Privacy Check", "CMDR SECRET spotted at Raxxla");
+            string? alertNotif = await ReadNextSseDataAsync(sseReader, TimeSpan.FromSeconds(3));
+            Assert(alertNotif is not null &&
+                   alertNotif.Contains("notifications/resources/updated", StringComparison.Ordinal) &&
+                   alertNotif.Contains(McpServerConstants.ResourceAlerts, StringComparison.Ordinal) &&
+                   !alertNotif.Contains("CMDR SECRET", StringComparison.OrdinalIgnoreCase) &&
+                   !alertNotif.Contains("Raxxla", StringComparison.OrdinalIgnoreCase),
+                $"Expected privacy-safe alerts updated SSE notification, got: {alertNotif}");
+
+            // Unsubscribe from alerts, emit another alert, then toggle EnableMcpWriteTools -> next SSE event must be tools/list_changed
+            using (var unsubReq = MakeSessionMcpRequest(HttpMethod.Post, mcpUrl, """{"jsonrpc":"2.0","id":"su2","method":"resources/unsubscribe","params":{"uri":"hudnopy://telemetry/alerts"}}""", sessionId: sessionId))
+            using (var unsubRes = await webScope.Http.SendAsync(unsubReq))
+            {
+                Assert(unsubRes.StatusCode == HttpStatusCode.OK, $"resources/unsubscribe failed: {unsubRes.StatusCode}");
+            }
+
+            webScope.Stack.Alerts.NotifyPluginAlert("After Unsubscribe", "Should not push");
+            cfg.Current.EnableMcpWriteTools = false;
+            cfg.Save();
+
+            string? toolsChangedNotif = await ReadNextSseDataAsync(sseReader, TimeSpan.FromSeconds(3));
+            Assert(toolsChangedNotif is not null &&
+                   toolsChangedNotif.Contains("notifications/tools/list_changed", StringComparison.Ordinal),
+                $"Expected notifications/tools/list_changed after unsubscribe + config toggle, got: {toolsChangedNotif}");
+
+            // Re-fetching tools/list after tools/list_changed must reflect EnableMcpWriteTools=false in annotations
+            using (var toolsAfterReq = MakeSessionMcpRequest(HttpMethod.Post, mcpUrl, """{"jsonrpc":"2.0","id":"tl1","method":"tools/list"}""", sessionId: sessionId))
+            using (var toolsAfterRes = await webScope.Http.SendAsync(toolsAfterReq))
+            {
+                string toolsAfterBody = await toolsAfterRes.Content.ReadAsStringAsync();
+                using var toolsAfterDoc = JsonDocument.Parse(toolsAfterBody);
+                var pinTool = toolsAfterDoc.RootElement.GetProperty("result").GetProperty("tools")
+                    .EnumerateArray()
+                    .Single(static t => t.GetProperty("name").GetString() == "pin_field_note");
+                Assert(!pinTool.GetProperty("annotations").GetProperty("enabled").GetBoolean(),
+                    $"pin_field_note annotations.enabled must be false after EnableMcpWriteTools=false: {toolsAfterBody}");
+            }
+
+            // Disabling EnableMcpServer must immediately close active SSE stream
+            cfg.Current.EnableMcpServer = false;
+            cfg.Save();
+            string? eofLine = await ReadNextSseDataAsync(sseReader, TimeSpan.FromSeconds(3));
+            Assert(eofLine is null, $"Disabling EnableMcpServer must close SSE stream, got '{eofLine}'.");
+        }
+
+        // Re-enable MCP server -> old session must be gone (404)
+        cfg.Current.EnableMcpServer = true;
+        cfg.Save();
+        using (var staleReq = MakeSessionMcpRequest(HttpMethod.Post, mcpUrl, """{"jsonrpc":"2.0","id":"st1","method":"ping"}""", sessionId: sessionId))
+        using (var staleRes = await webScope.Http.SendAsync(staleReq))
+        {
+            Assert(staleRes.StatusCode == HttpStatusCode.NotFound,
+                $"Session invalidated by EnableMcpServer=false must return 404, got {staleRes.StatusCode}.");
+        }
+
+        // 10e. DELETE /mcp terminates session and closes its live SSE stream immediately
+        string deleteSessionId;
+        using (var initDelReq = MakeSessionMcpRequest(HttpMethod.Post, mcpUrl, """{"jsonrpc":"2.0","id":"d1","method":"initialize","params":{}}"""))
+        using (var initDelRes = await webScope.Http.SendAsync(initDelReq))
+        {
+            bool hasDelHeader = initDelRes.Headers.TryGetValues(McpServerConstants.SessionIdHeader, out var delVals);
+            Assert(initDelRes.StatusCode == HttpStatusCode.OK && hasDelHeader && delVals is not null,
+                "Second MCP initialize failed.");
+            deleteSessionId = delVals!.Single();
+        }
+
+        using (var sseDelReq = MakeSessionMcpRequest(HttpMethod.Get, mcpUrl, sessionId: deleteSessionId, accept: "text/event-stream"))
+        using (var sseDelRes = await webScope.Http.SendAsync(sseDelReq, HttpCompletionOption.ResponseHeadersRead))
+        {
+            Assert(sseDelRes.StatusCode == HttpStatusCode.OK, $"Second SSE open failed: {sseDelRes.StatusCode}");
+            using var sseDelStream = await sseDelRes.Content.ReadAsStreamAsync();
+            using var sseDelReader = new StreamReader(sseDelStream, Encoding.UTF8);
+            using (var connCts = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
+            {
+                string? greeting = await sseDelReader.ReadLineAsync(connCts.Token);
+                Assert(greeting == ": connected", $"Expected ': connected' on second SSE stream, got '{greeting}'.");
+            }
+
+            using (var delReq = MakeSessionMcpRequest(HttpMethod.Delete, mcpUrl, sessionId: deleteSessionId))
+            using (var delRes = await webScope.Http.SendAsync(delReq))
+            {
+                Assert(delRes.StatusCode == HttpStatusCode.NoContent,
+                    $"DELETE /mcp must return 204 No Content, got {delRes.StatusCode}.");
+            }
+
+            string? closedLine = await ReadNextSseDataAsync(sseDelReader, TimeSpan.FromSeconds(3));
+            Assert(closedLine is null, $"DELETE /mcp must close SSE stream, got '{closedLine}'.");
+        }
+
+        using (var delAgainReq = MakeSessionMcpRequest(HttpMethod.Delete, mcpUrl, sessionId: deleteSessionId))
+        using (var delAgainRes = await webScope.Http.SendAsync(delAgainReq))
+        {
+            Assert(delAgainRes.StatusCode == HttpStatusCode.NotFound,
+                $"Second DELETE /mcp for same session must return 404, got {delAgainRes.StatusCode}.");
+        }
     }
 }

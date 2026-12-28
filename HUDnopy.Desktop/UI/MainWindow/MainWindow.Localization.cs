@@ -77,7 +77,7 @@ public partial class MainWindow
         {
             GridShipModules,
             GridCombatFactions, GridMassacreStacks, GridAxKills, GridSlfCrew, GridPostMortemTimeline, GridCqcMatches,
-            GridSessionLedger, GridTacticalEncounters
+            GridSessionLedger, GridTacticalEncounters, GridBindsTrainer
         };
         RegisterTableHeadersFor(
             tables
@@ -337,10 +337,45 @@ public partial class MainWindow
             sv.TxtAlertVoiceStatus.Text = text["searchingVoices"];
     }
 
+    private void UpdateSarCargoSummaryUi(ShipState s)
+    {
+        if (ViewNavigation.TxtSarCargoSummary is not { } sarTxt)
+            return;
+        var sar = SearchAndRescueService.AnalyzeCargo(s);
+        if (sar.HasSarCargo)
+        {
+            string fmt = OperationsTranslations.ForLanguage(_uiLanguage)["sarCargoSummary"];
+            string nextText = string.Format(
+                UiCulture,
+                fmt,
+                sar.TotalSarTons,
+                sar.OccupiedEscapePods,
+                sar.DamagedEscapePods,
+                sar.BlackBoxes,
+                sar.OtherSarTons);
+            if (!string.Equals(sarTxt.Text, nextText, StringComparison.Ordinal))
+                sarTxt.Text = nextText;
+            if (sarTxt.Visibility != Visibility.Visible)
+                sarTxt.Visibility = Visibility.Visible;
+        }
+        else if (sarTxt.Visibility != Visibility.Collapsed)
+        {
+            sarTxt.Visibility = Visibility.Collapsed;
+        }
+    }
+
     private void ApplyOperationsLabels()
     {
         var text = OperationsTranslations.ForLanguage(_uiLanguage);
         var materialText = MaterialTranslations.ForLanguage(_uiLanguage);
+        string[] csvDatasets = { "csvDatasetJumps", "csvDatasetExobiology", "csvDatasetCarrier", "csvDatasetMining", "csvDatasetCargo" };
+        if (ViewActivity.CmbUniversalCsvDataset is not null)
+        {
+            for (int i = 0; i < csvDatasets.Length && i < ViewActivity.CmbUniversalCsvDataset.Items.Count; i++)
+                ((System.Windows.Controls.ComboBoxItem)ViewActivity.CmbUniversalCsvDataset.Items[i]).Content = text[csvDatasets[i]];
+        }
+        if (_fileWatcher is not null)
+            UpdateSarCargoSummaryUi(GetDesktopSanitizedState());
         ViewInventory.TxtMarketSearch.ToolTip = text["marketSearch"];
         ViewActivity.TxtProfileSearch.ToolTip = text["profileSearch"];
         ViewInventory.CmbMarketCategory.ToolTip = materialText["categoryFilter"];
@@ -655,6 +690,18 @@ public partial class MainWindow
     {
         var text = DeckTranslations.ForLanguage(_uiLanguage);
         ApplyTextTree(ViewControls, text);
+        string[] trainerCtxKeys = { "bindsCtxAll", "bindsCtxFlight", "bindsCtxCombat", "bindsCtxSrv", "bindsCtxOnFoot", "bindsCtxFss", "bindsCtxCamera" };
+        if (CmbBindsTrainerContext is not null)
+        {
+            for (int i = 0; i < trainerCtxKeys.Length && i < CmbBindsTrainerContext.Items.Count; i++)
+                ((System.Windows.Controls.ComboBoxItem)CmbBindsTrainerContext.Items[i]).Content = text[trainerCtxKeys[i]];
+        }
+        string[] trainerDevKeys = { "bindsDevAll", "bindsDevHotas", "bindsDevKeyboard", "bindsDevMouse", "bindsDevGamepad" };
+        if (CmbBindsTrainerDevice is not null)
+        {
+            for (int i = 0; i < trainerDevKeys.Length && i < CmbBindsTrainerDevice.Items.Count; i++)
+                ((System.Windows.Controls.ComboBoxItem)CmbBindsTrainerDevice.Items[i]).Content = text[trainerDevKeys[i]];
+        }
         System.Windows.Automation.AutomationProperties.SetName(TxtSearchBinds, text["search"]);
         FilterBindingsDeck();
     }

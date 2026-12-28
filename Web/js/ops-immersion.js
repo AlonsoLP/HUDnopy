@@ -25,6 +25,11 @@ if (typeof window !== 'undefined') {
       try { _cheatsheetAbort.abort(); } catch { }
       _cheatsheetAbort = null;
     }
+    if (_bindsTrainerTimer) { clearTimeout(_bindsTrainerTimer); _bindsTrainerTimer = null; }
+    if (_bindsTrainerAbort) {
+      try { _bindsTrainerAbort.abort(); } catch { }
+      _bindsTrainerAbort = null;
+    }
   });
 }
 
@@ -644,4 +649,101 @@ export async function controlWebCadetTutor(patch) {
     return true;
   }
   return false;
+}
+
+let _bindsTrainerTimer = null;
+let _bindsTrainerAbort = null;
+let _bindsTrainerSeq = 0;
+
+export function toggleWebBindsTrainer() {
+  const card = document.getElementById('webBindsTrainerCard');
+  if (!card) return;
+  card.hidden = !card.hidden;
+  if (!card.hidden) {
+    void refreshWebBindsTrainer(0);
+  } else {
+    if (_bindsTrainerTimer) { clearTimeout(_bindsTrainerTimer); _bindsTrainerTimer = null; }
+    if (_bindsTrainerAbort) {
+      try { _bindsTrainerAbort.abort(); } catch { }
+      _bindsTrainerAbort = null;
+    }
+  }
+}
+
+export function refreshWebBindsTrainer(debounceMs = 0) {
+  if (_bindsTrainerTimer) {
+    clearTimeout(_bindsTrainerTimer);
+    _bindsTrainerTimer = null;
+  }
+  const runFetch = async () => {
+    const body = document.getElementById('webBindsTrainerBody');
+    const countEl = document.getElementById('webBindsTrainerCount');
+    if (!body) return;
+    const ctx = document.getElementById('webBindsContextFilter')?.value || 'all';
+    const dev = document.getElementById('webBindsDeviceFilter')?.value || 'all';
+    const q = (document.getElementById('webBindsSearchFilter')?.value || '').trim();
+    const seq = ++_bindsTrainerSeq;
+    if (_bindsTrainerAbort) {
+      try { _bindsTrainerAbort.abort(); } catch { }
+    }
+    const ac = new AbortController();
+    _bindsTrainerAbort = ac;
+    try {
+      const qs = new URLSearchParams({ context: ctx, device: dev, q });
+      const res = await fetchWithTimeout(`/api/controls/trainer?${qs.toString()}`, { signal: ac.signal, cache: 'no-store' }, 5000);
+      if (!res.ok || seq !== _bindsTrainerSeq) return;
+      const data = await safeReadJson(res);
+      if (!data || seq !== _bindsTrainerSeq) return;
+      const entries = Array.isArray(data.entries) ? data.entries : [];
+      body.textContent = '';
+      if (entries.length === 0) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 4;
+        td.style.color = 'var(--hud-muted)';
+        td.textContent = (state.deckTranslations && state.deckTranslations.bindsTrainerEmpty) || 'No bindings match the current filters.';
+        tr.appendChild(td);
+        body.appendChild(tr);
+      } else {
+        for (const e of entries) {
+          const tr = document.createElement('tr');
+          const tdAct = document.createElement('td');
+          tdAct.textContent = e.displayName || e.actionId || '';
+          const tdCtx = document.createElement('td');
+          tdCtx.textContent = e.contextKey || '';
+          const tdPri = document.createElement('td');
+          tdPri.textContent = e.primaryBind || '—';
+          const tdSec = document.createElement('td');
+          tdSec.textContent = e.secondaryBind || '—';
+          tr.append(tdAct, tdCtx, tdPri, tdSec);
+          body.appendChild(tr);
+        }
+      }
+      if (countEl) {
+        const preset = data.presetName || '';
+        countEl.textContent = `${preset} · ${data.returnedCount ?? entries.length}/${data.totalCount ?? entries.length}`;
+      }
+    } catch { }
+    finally {
+      if (_bindsTrainerAbort === ac) _bindsTrainerAbort = null;
+    }
+  };
+  if (debounceMs > 0)
+    _bindsTrainerTimer = setTimeout(() => { void runFetch(); }, debounceMs);
+  else
+    void runFetch();
+}
+
+export function exportWebUniversalCsv() {
+  const select = document.getElementById('webUniversalCsvDataset');
+  const dataset = (select?.value || 'jumps').trim().toLowerCase();
+  const allowed = new Set(['jumps', 'exobiology', 'carrier', 'mining', 'cargo']);
+  if (!allowed.has(dataset)) return;
+  const link = document.createElement('a');
+  link.href = `/api/export/${encodeURIComponent(dataset)}.csv`;
+  link.download = `hudnopy-${dataset}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  showToast(`📥 hudnopy-${dataset}.csv`);
 }

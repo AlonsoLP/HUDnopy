@@ -323,6 +323,10 @@
     "ship-integrity-wear": {
       "name": "Ship Structural Integrity wear",
       "description": "Reminds to use Advanced Maintenance when docked with supercruise hull wear (unaffected by Repair All)."
+    },
+    "srv-copilot": {
+      "name": "SRV Copilot",
+      "description": "Warns before the 2 km ship auto-dismiss limit, low SRV fuel, and cargo transfer before boarding."
     }
   },
   "sections": {
@@ -724,7 +728,25 @@
     "shipIntegrityWearTitle": "Structural Integrity Wear",
     "shipIntegrityWearBody": "{0}: integrity ~{1}% (effective hull {2}%). Use Advanced Maintenance on station.",
     "passengerSecretiveScanTitle": "Passenger Scan Risk",
-    "passengerSecretiveScanBody": "{0} passenger aboard approaching {1}. Avoid authority scans."
+    "passengerSecretiveScanBody": "{0} passenger aboard approaching {1}. Avoid authority scans.",
+    "silentRunningAccidentalTitle": "Accidental Silent Running!",
+    "silentRunningAccidental": "Silent Running engaged outside combat or station. Shields offline and heat rising rapidly.",
+    "scoReserveWarningTitle": "SCO jump reserve warning",
+    "scoReserveWarning": "Disengage SCO: approximately {0} seconds to jump reserve ({1} T/s).",
+    "scoHeatWarningTitle": "SCO heat warning",
+    "scoHeatWarning": "Thermal warning while Supercruise Overdrive is active. Disengage SCO immediately.",
+    "srvDistanceWarnTitle": "SRV nearing ship limit",
+    "srvDistanceWarn": "Approaching 2 km auto-dismiss range ({0} from ship).",
+    "srvDistanceCritTitle": "SRV auto-dismiss imminent",
+    "srvDistanceCrit": "Ship auto-dismisses at 2000 m ({0} away). Return or recall ship.",
+    "srvLowFuelTitle": "SRV fuel low",
+    "srvLowFuel": "SRV fuel is low ({0}). Synthesize fuel or return to ship.",
+    "srvCargoReminderTitle": "Transfer SRV cargo",
+    "srvCargoReminder": "You are carrying {0} T in the SRV. Transfer cargo before boarding.",
+    "sarTurnInTitle": "Search & Rescue available",
+    "sarTurnInBody": "{0} T of SAR salvage aboard — {1} has a Search & Rescue contact.",
+    "megashipMaintTitle": "Megaship weekly maintenance soon",
+    "megashipMaintBody": "Docked at {0} (~{1} h until Thursday 07:00 UTC maintenance). Itinerant megaships may jump to another system."
   },
   "coreAlerts": {
     "dangerTitle": "Danger",
@@ -1103,7 +1125,11 @@
     "codexCountCol": "Logged",
     "codexMissingCol": "Missing Checklist Targets",
     "loreCategoryCol": "Category",
-    "loreSiteCol": "Landmark"
+    "loreSiteCol": "Landmark",
+    "controlActionCol": "Action",
+    "controlContextCol": "Context",
+    "controlPrimaryCol": "Primary",
+    "controlSecondaryCol": "Secondary"
   },
   "materials": {
     "title": "Materials",
@@ -1613,7 +1639,9 @@
     "webLayoutPresetAppliedToast": "Layout preset applied: {0}",
     "webLayoutCardVitals": "Ship Vitals",
     "webLayoutCardCapi": "Frontier cAPI",
-    "webLayoutCardRecorder": "Flight Recorder"
+    "webLayoutCardRecorder": "Flight Recorder",
+    "spanshSvcSearchAndRescue": "🚑 Search & Rescue",
+    "radioAutoContext": "Auto-DJ by game state"
   },
   "spansh": {
     "title": "SPANSH DATA — CURRENT SYSTEM",
@@ -2128,6 +2156,12 @@
     "checkingUpdatesStatus": "Checking for updates...",
     "pttHotkeyFailed": "Could not register global PTT hotkey '{0}'.",
     "whisperNotInstalled": "Whisper offline STT model is not installed.",
+    "whisperUseGpuVulkan": "Use Vulkan GPU acceleration (opt-in, faster Small Q5)",
+    "whisperVulkanInstallBtn": "⬇ Download Vulkan Runtime (~37 MB)",
+    "whisperVulkanReadyBtn": "✓ Vulkan GPU",
+    "whisperVulkanRestartNotice": "Restart HUDnopy to switch Whisper from CPU to Vulkan GPU.",
+    "whisperVulkanNotInstalled": "Vulkan runtime is not downloaded yet — falling back to CPU.",
+    "whisperVulkanUnsupported": "Vulkan GPU acceleration is unavailable on this platform.",
     "discordWebhookSaved": "Discord webhook URL saved.",
     "piperNotInstalled": "Piper TTS engine is not installed.",
     "piperVoiceNotDownloaded": "Piper voice '{0}' is not downloaded.",
@@ -2276,7 +2310,8 @@
     "journalArchiveConfirmTitle": "Archive Old Journals",
     "journalArchiveConfirmBody": "Compress {0} old journal file(s) ({1:0.00} MB) into {2} monthly ZIP archive(s) inside Archive/?",
     "nightModeBtnTip": "Toggle Cockpit Red Shift (Night Mode)",
-    "nightModeBtnName": "Night Mode"
+    "nightModeBtnName": "Night Mode",
+    "prometheusEnableLabel": "Enable Prometheus metrics (/metrics, loopback only)"
   },
   "operations": {
     "marketSearch": "Search commodities by name",
@@ -2705,7 +2740,17 @@
     "cqcLogMatchBtn": "➕ Log Match",
     "cqcAuditDoneToast": "CQC historical audit complete.",
     "cqcEmptyMatches": "No manual CQC match logs recorded yet",
-    "cqcSummaryFmt": "{0} · K/D {1:0.00} · W/L {2:0.00} · {3} kills · Streak {4} (Best {5})"
+    "cqcSummaryFmt": "{0} · K/D {1:0.00} · W/L {2:0.00} · {3} kills · Streak {4} (Best {5})",
+    "universalCsvBtn": "📥 Export Table CSV",
+    "csvDatasetJumps": "Jumps history",
+    "csvDatasetExobiology": "Exobiology scans",
+    "csvDatasetCarrier": "Fleet Carrier",
+    "csvDatasetMining": "Mining session",
+    "csvDatasetCargo": "Cargo hold",
+    "soundboardCueHighG": "⚙ High-G Stress",
+    "soundboardCueNeutron": "✦ Neutron",
+    "soundboardCueThermal": "🔥 Thermal",
+    "sarCargoSummary": "🚑 SAR cargo aboard: {0} T (Occupied {1} · Damaged {2} · Black boxes {3} · Other {4})"
   },
   "deck": {
     "title": "GAME CONTROLS AND BUTTON PANEL (.BINDS)",
@@ -2764,7 +2809,22 @@
     "categoryDssSlf": "DSS & Fighter (SLF)",
     "categoryMacros": "Tactical Macros",
     "autoContext": "Auto-context switching",
-    "confirmDoubleTapTip": "Tap twice to confirm"
+    "confirmDoubleTapTip": "Tap twice to confirm",
+    "bindsTrainerBtn": "⌨ Controls Trainer",
+    "bindsTrainerTitle": "Interactive .binds Controls Trainer",
+    "bindsCtxAll": "All contexts",
+    "bindsCtxFlight": "Flight",
+    "bindsCtxCombat": "Combat",
+    "bindsCtxSrv": "SRV",
+    "bindsCtxOnFoot": "On foot",
+    "bindsCtxFss": "FSS / DSS",
+    "bindsCtxCamera": "Camera",
+    "bindsDevAll": "All devices",
+    "bindsDevHotas": "HOTAS / Joy",
+    "bindsDevKeyboard": "Keyboard",
+    "bindsDevMouse": "Mouse",
+    "bindsDevGamepad": "Gamepad",
+    "bindsTrainerEmpty": "No bindings match the current filters."
   },
   "exploration": {
     "empty": "Bodies appear when their type or signals are detected with the FSS; completing the system DSS is not required.",

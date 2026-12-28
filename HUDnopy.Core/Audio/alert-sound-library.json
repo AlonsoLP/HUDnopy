@@ -76,6 +76,7 @@
         "overheating": "Alarm",
         "rebuy-risk": "Alarm",
         "ship-integrity-wear": "Warning",
+        "srv-copilot": "Warning",
         "bulk-sales-tax": "TransportCargo",
         "hull-critical": "CombatImpact",
         "emergency-drop": "CombatImpact",

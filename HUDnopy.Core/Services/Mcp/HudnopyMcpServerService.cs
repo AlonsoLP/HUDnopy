@@ -12,61 +12,169 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Channels;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services.Mcp;
 
 /// <summary>
-/// Dispatches MCP JSON-RPC 2.0 requests against live HUDnopy telemetry snapshots and
-/// local SQLite-backed stores while honoring <see cref="StreamerPrivacyService"/> redaction.
+/// Bounded Server-Sent Events subscription attached to an active MCP Streamable HTTP session.
 /// </summary>
-public sealed class HudnopyMcpServerService
+public sealed class McpSseSubscription : IDisposable
 {
-    private const string ResourceShipState = "hudnopy://telemetry/ship-state";
-    private const string ResourceAlerts = "hudnopy://telemetry/alerts";
-    private const string ResourceSessionLedger = "hudnopy://telemetry/session-ledger";
+    private readonly Lock _stateLock = new();
+    private readonly CancellationTokenSource _cts = new();
+    private bool _closed;
+    private bool _disposed;
+
+    internal McpSseSubscription(string sessionId)
+    {
+        SessionId = sessionId;
+        Channel = System.Threading.Channels.Channel.CreateBounded<string>(new BoundedChannelOptions(McpServerConstants.MaxSseQueueDepth)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true,
+            SingleWriter = false
+        });
+        CancellationToken = _cts.Token;
+    }
+
+    internal string SessionId { get; }
+    public ChannelReader<string> Reader => Channel.Reader;
+    public CancellationToken CancellationToken { get; }
+    private Channel<string> Channel { get; }
+
+    internal bool TryEnqueue(string jsonPayload)
+    {
+        lock (_stateLock)
+        {
+            if (_closed)
+                return false;
+        }
+        return Channel.Writer.TryWrite(jsonPayload);
+    }
+
+    internal void Close()
+    {
+        bool shouldCancel;
+        lock (_stateLock)
+        {
+            if (_closed)
+                return;
+            _closed = true;
+            shouldCancel = !_disposed;
+        }
+        Channel.Writer.TryComplete();
+        if (shouldCancel)
+        {
+            try { _cts.Cancel(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_stateLock)
+        {
+            if (_disposed)
+                return;
+            _closed = true;
+            _disposed = true;
+        }
+        Channel.Writer.TryComplete();
+        try { _cts.Cancel(); } catch (ObjectDisposedException) { }
+        _cts.Dispose();
+    }
+}
+
+/// <summary>
+/// Dispatches MCP JSON-RPC 2.0 requests against live HUDnopy telemetry snapshots and
+/// local SQLite-backed stores while honoring <see cref="StreamerPrivacyService"/> redaction
+/// and Streamable HTTP session/SSE notifications.
+/// </summary>
+public sealed class HudnopyMcpServerService : IDisposable
+{
+    private const long ShipStateThrottleMs = 1000;
+    private const long SessionLedgerThrottleMs = 2000;
 
     private static readonly JsonSerializerOptions JsonOptions = HttpClientHeaderDefaults.CamelCaseJsonOptions;
-    private static readonly object[] ToolDefinitions = BuildToolDefinitions();
+    private static readonly object[][] ToolDefinitionSnapshots =
+    [
+        BuildToolDefinitions(writeToolsEnabled: false, spanshDumpEnabled: false),
+        BuildToolDefinitions(writeToolsEnabled: false, spanshDumpEnabled: true),
+        BuildToolDefinitions(writeToolsEnabled: true, spanshDumpEnabled: false),
+        BuildToolDefinitions(writeToolsEnabled: true, spanshDumpEnabled: true)
+    ];
     private static readonly object[] ResourceDefinitions =
     [
         new
         {
-            uri = ResourceShipState,
+            uri = McpServerConstants.ResourceShipState,
             name = "Live Ship State",
             description = "Current sanitized Elite Dangerous ship telemetry snapshot.",
             mimeType = "application/json"
         },
         new
         {
-            uri = ResourceAlerts,
+            uri = McpServerConstants.ResourceAlerts,
             name = "Active Alerts",
             description = "Currently active HUDnopy telemetry and tactical alerts.",
             mimeType = "application/json"
         },
         new
         {
-            uri = ResourceSessionLedger,
+            uri = McpServerConstants.ResourceSessionLedger,
             name = "Session Ledger",
             description = "Live session earnings, CR/h breakdown, and recent archived sessions.",
             mimeType = "application/json"
         }
     ];
 
+    private sealed class McpSession(string id, long nowTick)
+    {
+        public string Id { get; } = id;
+        public long LastActivityTick { get; set; } = nowTick;
+        public HashSet<string> SubscribedResources { get; } = new(StringComparer.Ordinal);
+        public List<McpSseSubscription> Streams { get; } = new();
+    }
+
     private readonly McpRuntimeContext _context;
+    private readonly Lock _sessionLock = new();
+    private readonly Dictionary<string, McpSession> _sessions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _lastResourceNotifyTick = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Timer> _trailingNotifyTimers = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _pendingTrailingUris = new(StringComparer.Ordinal);
+    private int _activeSseCount;
+    private int _disposed;
+    private bool _lastWriteToolsEnabled;
+    private bool _lastSpanshDumpEnabled;
+
+    /// <summary>When <see langword="true"/>, bypasses per-resource notification throttling (used by unit tests).</summary>
+    internal bool BypassThrottleForTests { get; set; }
 
     /// <summary>Creates a new MCP dispatcher backed by <paramref name="context"/>.</summary>
     public HudnopyMcpServerService(McpRuntimeContext context)
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _context.Config.Current;
+            _lastWriteToolsEnabled = cfg.EnableMcpWriteTools;
+            _lastSpanshDumpEnabled = cfg.EnableSpanshFactionsDump;
+        }
     }
 
     /// <summary>
     /// Parses and dispatches a single MCP JSON-RPC 2.0 request or notification.
+    /// Pass <paramref name="sessionId"/> when supplied via <see cref="McpServerConstants.SessionIdHeader"/>.
     /// </summary>
-    public McpDispatchResult HandleJsonRpc(string rawJson)
+    public McpDispatchResult HandleJsonRpc(string rawJson, string? sessionId = null)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return ErrorResult(503, null, McpServerConstants.InternalError, "MCP server is shutting down.");
+
         if (string.IsNullOrWhiteSpace(rawJson))
             return ErrorResult(400, null, McpServerConstants.ParseError, "Parse error: empty request body.");
 
@@ -103,9 +211,14 @@ public sealed class HudnopyMcpServerService
             if (string.IsNullOrWhiteSpace(method))
                 return ErrorResult(400, null, McpServerConstants.InvalidRequest, "Invalid Request: method cannot be empty.");
 
+            string? normalizedSessionId = string.IsNullOrWhiteSpace(sessionId) ? null : sessionId.Trim();
+
             bool hasId = root.TryGetProperty("id", out var idElement) && idElement.ValueKind != JsonValueKind.Undefined;
             if (!hasId)
             {
+                if (normalizedSessionId is not null && !TouchSession(normalizedSessionId))
+                    return ErrorResult(404, null, McpServerConstants.InvalidRequest, "Session not found or expired.");
+
                 // Per MCP Streamable HTTP specification, accepted notifications return 202 with no body.
                 return new McpDispatchResult(202, null);
             }
@@ -124,32 +237,22 @@ public sealed class HudnopyMcpServerService
 
             try
             {
+                if (method == "initialize")
+                    return HandleInitialize(requestId, paramsEl);
+
+                // Validate session if the caller sent Mcp-Session-Id; preserve stateless mode when omitted.
+                if (normalizedSessionId is not null && !TouchSession(normalizedSessionId))
+                    return ErrorResult(404, requestId, McpServerConstants.InvalidRequest, "Session not found or expired.");
+
                 return method switch
                 {
-                    "initialize" => SuccessResult(requestId, new
-                    {
-                        protocolVersion = McpServerConstants.NegotiateProtocolVersion(
-                            paramsEl.ValueKind == JsonValueKind.Object &&
-                            paramsEl.TryGetProperty("protocolVersion", out var requestedVersion) &&
-                            requestedVersion.ValueKind == JsonValueKind.String
-                                ? requestedVersion.GetString()
-                                : null),
-                        capabilities = new
-                        {
-                            tools = new { listChanged = false },
-                            resources = new { subscribe = false, listChanged = false }
-                        },
-                        serverInfo = new
-                        {
-                            name = McpServerConstants.ServerName,
-                            version = HttpClientHeaderDefaults.ProductVersion
-                        }
-                    }),
                     "ping" => SuccessResult(requestId, new { }),
-                    "tools/list" => SuccessResult(requestId, new { tools = ToolDefinitions }),
+                    "tools/list" => SuccessResult(requestId, new { tools = GetCurrentToolDefinitions() }),
                     "tools/call" => HandleToolCall(requestId, paramsEl),
                     "resources/list" => SuccessResult(requestId, new { resources = ResourceDefinitions }),
                     "resources/read" => HandleResourceRead(requestId, paramsEl),
+                    "resources/subscribe" => HandleResourceSubscribe(requestId, paramsEl, normalizedSessionId),
+                    "resources/unsubscribe" => HandleResourceUnsubscribe(requestId, paramsEl, normalizedSessionId),
                     _ => ErrorResult(200, requestId, McpServerConstants.MethodNotFound, $"Method not found: {method}")
                 };
             }
@@ -159,6 +262,549 @@ public sealed class HudnopyMcpServerService
                 return ErrorResult(200, requestId, McpServerConstants.InternalError, "Internal MCP server error.");
             }
         }
+    }
+
+    /// <summary>
+    /// Attempts to open a bounded SSE notification stream for an active session.
+    /// </summary>
+    public McpSseOpenStatus TryOpenSseStream(string sessionId, out McpSseSubscription? subscription)
+    {
+        subscription = null;
+        if (string.IsNullOrWhiteSpace(sessionId))
+            return McpSseOpenStatus.SessionNotFound;
+        if (Volatile.Read(ref _disposed) != 0)
+            return McpSseOpenStatus.Disposed;
+
+        List<McpSseSubscription>? prunedStreams = null;
+        McpSseOpenStatus status;
+        lock (_sessionLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return McpSseOpenStatus.Disposed;
+
+            long nowTick = Environment.TickCount64;
+            prunedStreams = PruneExpiredSessionsLocked(nowTick);
+
+            if (!_sessions.TryGetValue(sessionId, out var session))
+            {
+                status = McpSseOpenStatus.SessionNotFound;
+            }
+            else if (_activeSseCount >= McpServerConstants.MaxSseClients ||
+                     session.Streams.Count >= McpServerConstants.MaxSseClientsPerSession)
+            {
+                status = McpSseOpenStatus.TooManyClients;
+            }
+            else
+            {
+                session.LastActivityTick = nowTick;
+                var created = new McpSseSubscription(sessionId);
+                session.Streams.Add(created);
+                Volatile.Write(ref _activeSseCount, _activeSseCount + 1);
+                subscription = created;
+                status = McpSseOpenStatus.Opened;
+            }
+        }
+
+        CloseStreams(prunedStreams);
+        return status;
+    }
+
+    /// <summary>
+    /// Detaches and closes an SSE stream previously opened via <see cref="TryOpenSseStream"/>.
+    /// Callers must call <see cref="McpSseSubscription.Dispose"/> after exiting the stream read loop.
+    /// </summary>
+    public void ReleaseSseStream(McpSseSubscription subscription)
+    {
+        if (subscription is null)
+            return;
+
+        lock (_sessionLock)
+        {
+            if (_sessions.TryGetValue(subscription.SessionId, out var session))
+            {
+                session.LastActivityTick = Environment.TickCount64;
+                if (session.Streams.Remove(subscription) && _activeSseCount > 0)
+                    Volatile.Write(ref _activeSseCount, _activeSseCount - 1);
+            }
+        }
+
+        subscription.Close();
+    }
+
+    /// <summary>
+    /// Terminates a session by ID and closes all of its attached SSE streams.
+    /// </summary>
+    public bool TerminateSession(string sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId))
+            return false;
+
+        List<McpSseSubscription>? toClose = null;
+        bool removed;
+        lock (_sessionLock)
+        {
+            removed = _sessions.Remove(sessionId, out var session);
+            if (removed && session is not null && session.Streams.Count > 0)
+            {
+                toClose = [.. session.Streams];
+                session.Streams.Clear();
+                Volatile.Write(ref _activeSseCount, Math.Max(0, _activeSseCount - toClose.Count));
+            }
+        }
+
+        CloseStreams(toClose);
+        return removed;
+    }
+
+    /// <summary>
+    /// Closes all active sessions and detaches/completes every SSE stream outside internal locks.
+    /// </summary>
+    public void CloseAllSessions()
+    {
+        List<McpSseSubscription>? toClose = null;
+        List<Timer>? timersToDispose = null;
+        lock (_sessionLock)
+        {
+            if (_trailingNotifyTimers.Count > 0)
+            {
+                timersToDispose = [.. _trailingNotifyTimers.Values];
+                _trailingNotifyTimers.Clear();
+            }
+            _pendingTrailingUris.Clear();
+
+            if (_sessions.Count > 0 || _activeSseCount > 0)
+            {
+                toClose = new List<McpSseSubscription>(_activeSseCount);
+                foreach (var session in _sessions.Values)
+                {
+                    if (session.Streams.Count > 0)
+                    {
+                        toClose.AddRange(session.Streams);
+                        session.Streams.Clear();
+                    }
+                }
+                _sessions.Clear();
+                Volatile.Write(ref _activeSseCount, 0);
+            }
+        }
+
+        DisposeTimers(timersToDispose);
+        CloseStreams(toClose);
+    }
+
+    /// <summary>
+    /// Publishes <c>notifications/resources/updated</c> containing only the resource URI (no telemetry or PII)
+    /// to subscribed SSE clients, honoring per-resource throttling with a trailing-edge flush so final
+    /// state transitions inside a burst are never silently lost.
+    /// </summary>
+    public void NotifyResourceUpdated(string resourceUri)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _activeSseCount) == 0)
+            return;
+        if (!McpServerConstants.IsKnownResourceUri(resourceUri))
+            return;
+
+        long throttleMs = BypassThrottleForTests ? 0 : resourceUri switch
+        {
+            McpServerConstants.ResourceShipState => ShipStateThrottleMs,
+            McpServerConstants.ResourceSessionLedger => SessionLedgerThrottleMs,
+            _ => 0
+        };
+
+        List<McpSseSubscription>? targets = null;
+        List<McpSseSubscription>? prunedStreams = null;
+        Timer? oldTimerToDispose = null;
+        long scheduleDelayMs = 0;
+        long nowTick = Environment.TickCount64;
+
+        lock (_sessionLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0 || _activeSseCount == 0)
+                return;
+
+            prunedStreams = PruneExpiredSessionsLocked(nowTick);
+
+            bool hasSubscribers = false;
+            foreach (var session in _sessions.Values)
+            {
+                if (session.Streams.Count > 0 && session.SubscribedResources.Contains(resourceUri))
+                {
+                    hasSubscribers = true;
+                    break;
+                }
+            }
+
+            if (hasSubscribers)
+            {
+                if (throttleMs > 0 &&
+                    _lastResourceNotifyTick.TryGetValue(resourceUri, out long lastTick) &&
+                    nowTick - lastTick < throttleMs)
+                {
+                    _pendingTrailingUris.Add(resourceUri);
+                    if (!_trailingNotifyTimers.ContainsKey(resourceUri))
+                    {
+                        scheduleDelayMs = Math.Max(15, throttleMs - (nowTick - lastTick));
+                        var timer = new Timer(
+                            static state =>
+                            {
+                                var (self, uri) = ((HudnopyMcpServerService, string))state!;
+                                self.FlushTrailingResourceNotification(uri);
+                            },
+                            (this, resourceUri),
+                            Timeout.Infinite,
+                            Timeout.Infinite);
+                        _trailingNotifyTimers[resourceUri] = timer;
+                        timer.Change(scheduleDelayMs, Timeout.Infinite);
+                    }
+                }
+                else
+                {
+                    _pendingTrailingUris.Remove(resourceUri);
+                    if (_trailingNotifyTimers.Remove(resourceUri, out oldTimerToDispose))
+                        _ = oldTimerToDispose;
+
+                    targets = new List<McpSseSubscription>();
+                    foreach (var session in _sessions.Values)
+                    {
+                        if (session.Streams.Count > 0 && session.SubscribedResources.Contains(resourceUri))
+                            targets.AddRange(session.Streams);
+                    }
+
+                    if (targets.Count > 0)
+                        _lastResourceNotifyTick[resourceUri] = nowTick;
+                }
+            }
+        }
+
+        oldTimerToDispose?.Dispose();
+        CloseStreams(prunedStreams);
+        if (targets is null || targets.Count == 0)
+            return;
+
+        string payload = JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            method = "notifications/resources/updated",
+            @params = new { uri = resourceUri }
+        }, JsonOptions);
+
+        foreach (var stream in targets)
+            stream.TryEnqueue(payload);
+    }
+
+    private void FlushTrailingResourceNotification(string resourceUri)
+    {
+        Timer? timerToDispose = null;
+        bool shouldFlush;
+        lock (_sessionLock)
+        {
+            _trailingNotifyTimers.Remove(resourceUri, out timerToDispose);
+            shouldFlush = _pendingTrailingUris.Remove(resourceUri) &&
+                          Volatile.Read(ref _disposed) == 0 &&
+                          _activeSseCount > 0;
+        }
+        timerToDispose?.Dispose();
+        if (shouldFlush)
+            NotifyResourceUpdated(resourceUri);
+    }
+
+    /// <summary>
+    /// Broadcasts <c>notifications/tools/list_changed</c> to all active SSE streams.
+    /// </summary>
+    public void NotifyToolsListChanged()
+    {
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _activeSseCount) == 0)
+            return;
+
+        List<McpSseSubscription>? targets = null;
+        List<McpSseSubscription>? prunedStreams = null;
+        long nowTick = Environment.TickCount64;
+
+        lock (_sessionLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0 || _activeSseCount == 0)
+                return;
+
+            prunedStreams = PruneExpiredSessionsLocked(nowTick);
+            if (_activeSseCount > 0)
+            {
+                targets = new List<McpSseSubscription>(_activeSseCount);
+                foreach (var session in _sessions.Values)
+                {
+                    if (session.Streams.Count > 0)
+                        targets.AddRange(session.Streams);
+                }
+            }
+        }
+
+        CloseStreams(prunedStreams);
+        if (targets is null || targets.Count == 0)
+            return;
+
+        string payload = JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            method = "notifications/tools/list_changed"
+        }, JsonOptions);
+
+        foreach (var stream in targets)
+            stream.TryEnqueue(payload);
+    }
+
+    /// <summary>
+    /// Reacts to configuration updates: closes all sessions immediately when <c>EnableMcpServer</c> is turned off,
+    /// or broadcasts <c>notifications/tools/list_changed</c> when tool-gating flags change.
+    /// </summary>
+    public void OnConfigChanged(AppConfig config)
+    {
+        bool mcpEnabled, writeToolsEnabled, spanshDumpEnabled;
+        lock (ConfigService.StateSyncRoot)
+        {
+            mcpEnabled = config.EnableMcpServer;
+            writeToolsEnabled = config.EnableMcpWriteTools;
+            spanshDumpEnabled = config.EnableSpanshFactionsDump;
+        }
+
+        bool toolFlagsChanged;
+        lock (_sessionLock)
+        {
+            toolFlagsChanged = writeToolsEnabled != _lastWriteToolsEnabled ||
+                               spanshDumpEnabled != _lastSpanshDumpEnabled;
+            _lastWriteToolsEnabled = writeToolsEnabled;
+            _lastSpanshDumpEnabled = spanshDumpEnabled;
+        }
+
+        if (!mcpEnabled)
+        {
+            CloseAllSessions();
+            return;
+        }
+
+        if (toolFlagsChanged)
+            NotifyToolsListChanged();
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+        CloseAllSessions();
+    }
+
+    private McpDispatchResult HandleInitialize(JsonElement? requestId, JsonElement paramsEl)
+    {
+        string? newSessionId = CreateSession(out List<McpSseSubscription>? evictedStreams);
+        CloseStreams(evictedStreams);
+        if (newSessionId is null)
+            return ErrorResult(503, requestId, McpServerConstants.InternalError, "MCP server is shutting down.");
+
+        var result = SuccessResult(requestId, new
+        {
+            protocolVersion = McpServerConstants.NegotiateProtocolVersion(
+                paramsEl.ValueKind == JsonValueKind.Object &&
+                paramsEl.TryGetProperty("protocolVersion", out var requestedVersion) &&
+                requestedVersion.ValueKind == JsonValueKind.String
+                    ? requestedVersion.GetString()
+                    : null),
+            capabilities = new
+            {
+                tools = new { listChanged = true },
+                resources = new { subscribe = true, listChanged = false }
+            },
+            serverInfo = new
+            {
+                name = McpServerConstants.ServerName,
+                version = HttpClientHeaderDefaults.ProductVersion
+            }
+        });
+
+        return result with { SessionId = newSessionId };
+    }
+
+    private McpDispatchResult HandleResourceSubscribe(JsonElement? requestId, JsonElement paramsEl, string? sessionId)
+    {
+        if (sessionId is null)
+            return ErrorResult(400, requestId, McpServerConstants.InvalidRequest, "Mcp-Session-Id header is required for resources/subscribe.");
+
+        if (paramsEl.ValueKind != JsonValueKind.Object ||
+            !paramsEl.TryGetProperty("uri", out var uriProp) ||
+            uriProp.ValueKind != JsonValueKind.String)
+        {
+            return ErrorResult(200, requestId, McpServerConstants.InvalidParams, "Invalid params: resource uri is required.");
+        }
+
+        string uri = (uriProp.GetString() ?? "").Trim();
+        if (!McpServerConstants.IsKnownResourceUri(uri))
+            return ErrorResult(200, requestId, McpServerConstants.InvalidParams, $"Unknown resource URI: {uri}");
+
+        lock (_sessionLock)
+        {
+            if (!_sessions.TryGetValue(sessionId, out var session))
+                return ErrorResult(404, requestId, McpServerConstants.InvalidRequest, "Session not found or expired.");
+            session.LastActivityTick = Environment.TickCount64;
+            session.SubscribedResources.Add(uri);
+        }
+
+        return SuccessResult(requestId, new { });
+    }
+
+    private McpDispatchResult HandleResourceUnsubscribe(JsonElement? requestId, JsonElement paramsEl, string? sessionId)
+    {
+        if (sessionId is null)
+            return ErrorResult(400, requestId, McpServerConstants.InvalidRequest, "Mcp-Session-Id header is required for resources/unsubscribe.");
+
+        if (paramsEl.ValueKind != JsonValueKind.Object ||
+            !paramsEl.TryGetProperty("uri", out var uriProp) ||
+            uriProp.ValueKind != JsonValueKind.String)
+        {
+            return ErrorResult(200, requestId, McpServerConstants.InvalidParams, "Invalid params: resource uri is required.");
+        }
+
+        string uri = (uriProp.GetString() ?? "").Trim();
+        if (!McpServerConstants.IsKnownResourceUri(uri))
+            return ErrorResult(200, requestId, McpServerConstants.InvalidParams, $"Unknown resource URI: {uri}");
+
+        lock (_sessionLock)
+        {
+            if (!_sessions.TryGetValue(sessionId, out var session))
+                return ErrorResult(404, requestId, McpServerConstants.InvalidRequest, "Session not found or expired.");
+            session.LastActivityTick = Environment.TickCount64;
+            session.SubscribedResources.Remove(uri);
+        }
+
+        return SuccessResult(requestId, new { });
+    }
+
+    private string? CreateSession(out List<McpSseSubscription>? evictedStreams)
+    {
+        evictedStreams = null;
+        string newId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+        lock (_sessionLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return null;
+
+            long nowTick = Environment.TickCount64;
+            evictedStreams = PruneExpiredSessionsLocked(nowTick);
+
+            while (_sessions.Count >= McpServerConstants.MaxSessions)
+            {
+                // Prefer evicting idle sessions without active SSE streams before touching live listeners.
+                McpSession? oldestIdle = null;
+                McpSession? oldestAny = null;
+                foreach (var candidate in _sessions.Values)
+                {
+                    if (oldestAny is null || candidate.LastActivityTick < oldestAny.LastActivityTick)
+                        oldestAny = candidate;
+                    if (candidate.Streams.Count == 0 &&
+                        (oldestIdle is null || candidate.LastActivityTick < oldestIdle.LastActivityTick))
+                    {
+                        oldestIdle = candidate;
+                    }
+                }
+
+                McpSession? victim = oldestIdle ?? oldestAny;
+                if (victim is null)
+                    break;
+
+                _sessions.Remove(victim.Id);
+                if (victim.Streams.Count > 0)
+                {
+                    evictedStreams ??= new List<McpSseSubscription>();
+                    evictedStreams.AddRange(victim.Streams);
+                    Volatile.Write(ref _activeSseCount, Math.Max(0, _activeSseCount - victim.Streams.Count));
+                    victim.Streams.Clear();
+                }
+            }
+
+            _sessions[newId] = new McpSession(newId, nowTick);
+            return newId;
+        }
+    }
+
+    private bool TouchSession(string sessionId)
+    {
+        List<McpSseSubscription>? prunedStreams = null;
+        bool valid;
+        lock (_sessionLock)
+        {
+            long nowTick = Environment.TickCount64;
+            prunedStreams = PruneExpiredSessionsLocked(nowTick);
+            if (_sessions.TryGetValue(sessionId, out var session))
+            {
+                session.LastActivityTick = nowTick;
+                valid = true;
+            }
+            else
+            {
+                valid = false;
+            }
+        }
+
+        CloseStreams(prunedStreams);
+        return valid;
+    }
+
+    private List<McpSseSubscription>? PruneExpiredSessionsLocked(long nowTick)
+    {
+        long timeoutMs = (long)McpServerConstants.SessionIdleTimeout.TotalMilliseconds;
+        List<string>? expiredIds = null;
+        foreach (var session in _sessions.Values)
+        {
+            // Keep sessions with active SSE streams alive; their idle window resumes when the stream closes.
+            if (session.Streams.Count == 0 && nowTick - session.LastActivityTick >= timeoutMs)
+            {
+                expiredIds ??= new List<string>();
+                expiredIds.Add(session.Id);
+            }
+        }
+
+        if (expiredIds is null)
+            return null;
+
+        List<McpSseSubscription>? toClose = null;
+        foreach (var id in expiredIds)
+        {
+            if (_sessions.Remove(id, out var removed) && removed.Streams.Count > 0)
+            {
+                toClose ??= new List<McpSseSubscription>();
+                toClose.AddRange(removed.Streams);
+                Volatile.Write(ref _activeSseCount, Math.Max(0, _activeSseCount - removed.Streams.Count));
+                removed.Streams.Clear();
+            }
+        }
+        return toClose;
+    }
+
+    private static void DisposeTimers(List<Timer>? timers)
+    {
+        if (timers is null)
+            return;
+        foreach (var timer in timers)
+        {
+            try { timer.Dispose(); } catch { }
+        }
+    }
+
+    private object[] GetCurrentToolDefinitions()
+    {
+        bool writeEnabled, spanshEnabled;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _context.Config.Current;
+            writeEnabled = cfg.EnableMcpWriteTools;
+            spanshEnabled = cfg.EnableSpanshFactionsDump;
+        }
+        int idx = (writeEnabled ? 2 : 0) | (spanshEnabled ? 1 : 0);
+        return ToolDefinitionSnapshots[idx];
+    }
+
+    private static void CloseStreams(List<McpSseSubscription>? streams)
+    {
+        if (streams is null)
+            return;
+        foreach (var stream in streams)
+            stream.Close();
     }
 
     private McpDispatchResult HandleToolCall(JsonElement? requestId, JsonElement paramsEl)
@@ -202,9 +848,9 @@ public sealed class HudnopyMcpServerService
         string uri = (uriProp.GetString() ?? "").Trim();
         object? payload = uri switch
         {
-            ResourceShipState => BuildShipStatusPayload(),
-            ResourceAlerts => BuildAlertsPayload(),
-            ResourceSessionLedger => BuildSessionLedgerPayload(),
+            McpServerConstants.ResourceShipState => BuildShipStatusPayload(),
+            McpServerConstants.ResourceAlerts => BuildAlertsPayload(),
+            McpServerConstants.ResourceSessionLedger => BuildSessionLedgerPayload(),
             _ => null
         };
 
@@ -381,7 +1027,7 @@ public sealed class HudnopyMcpServerService
                 name = privacyActive
                     ? StreamerPrivacyService.RedactFreeText(m.Name, rawState, settings, "web")
                     : m.Name,
-                faction = privacyActive && settings.HideTargetsAndCmdr
+                faction = hideLocation || (privacyActive && settings.HideTargetsAndCmdr)
                     ? StreamerPrivacyService.RedactedTag
                     : m.Faction,
                 destinationSystem = hideLocation ? StreamerPrivacyService.RedactedTag : m.DestinationSystem,
@@ -746,7 +1392,7 @@ public sealed class HudnopyMcpServerService
         return defaultValue;
     }
 
-    private static object[] BuildToolDefinitions() =>
+    private static object[] BuildToolDefinitions(bool writeToolsEnabled, bool spanshDumpEnabled) =>
     [
         new
         {
@@ -812,7 +1458,10 @@ public sealed class HudnopyMcpServerService
         new
         {
             name = "search_spansh_factions",
-            description = "Searches the local offline SQLite FTS5 Spansh factions dump (requires EnableSpanshFactionsDump).",
+            description = spanshDumpEnabled
+                ? "Searches the local offline SQLite FTS5 Spansh factions dump."
+                : "Searches the local offline SQLite FTS5 Spansh factions dump (requires EnableSpanshFactionsDump; currently disabled).",
+            annotations = new { readOnlyHint = true, enabled = spanshDumpEnabled },
             inputSchema = new
             {
                 type = "object",
@@ -828,7 +1477,10 @@ public sealed class HudnopyMcpServerService
         new
         {
             name = "pin_field_note",
-            description = "Pins a new field note tagged with current system/body/coordinates (requires EnableMcpWriteTools = true).",
+            description = writeToolsEnabled
+                ? "Pins a new field note tagged with current system/body/coordinates."
+                : "Pins a new field note tagged with current system/body/coordinates (requires EnableMcpWriteTools = true; currently disabled).",
+            annotations = new { readOnlyHint = false, enabled = writeToolsEnabled },
             inputSchema = new
             {
                 type = "object",

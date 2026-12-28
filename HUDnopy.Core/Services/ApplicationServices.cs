@@ -20,6 +20,7 @@ public sealed class ApplicationServices : IDisposable
 {
     private int _disposed;
     private readonly Action<bool>? _onSpeakingStateChanged;
+    private readonly Action<Models.ShipState>? _onRadioAutoContextStateUpdated;
     private readonly Action? _onGalnetArticlesUpdated;
     private readonly Action<string, string>? _onPluginAlertRaised;
     private readonly Action<HUDnopy.Models.BgsWatchChangeEvent>? _onBgsWatchChange;
@@ -229,6 +230,8 @@ public sealed class ApplicationServices : IDisposable
             LoreRadar.NearbyLoreDetected += _onNearbyLoreDetected;
             _onSpeakingStateChanged = isSpeaking => CockpitRadio?.SetDucked(isSpeaking);
             AlertSpeech.SpeakingStateChanged += _onSpeakingStateChanged;
+            _onRadioAutoContextStateUpdated = state => CockpitRadio?.EvaluateTelemetryContext(state, DateTimeOffset.UtcNow);
+            ShipState.StateUpdated += _onRadioAutoContextStateUpdated;
             InputSimulator.IsGameDetected = () => ShipState.State.IsGameDetected;
             SpanshSystemData = new SpanshSystemDataService(Configuration, ShipState);
             CanopyBreach = new CanopyBreachProtocolService(Configuration, ShipState, GameEvents, SpanshSystemData, ShipAutonomy);
@@ -452,6 +455,8 @@ public sealed class ApplicationServices : IDisposable
 
         if (AlertSpeech is not null && _onSpeakingStateChanged is not null)
             AlertSpeech.SpeakingStateChanged -= _onSpeakingStateChanged;
+        if (ShipState is not null && _onRadioAutoContextStateUpdated is not null)
+            ShipState.StateUpdated -= _onRadioAutoContextStateUpdated;
         if (Galnet is not null && _onGalnetArticlesUpdated is not null)
             Galnet.ArticlesUpdated -= _onGalnetArticlesUpdated;
         if (DeclarativePlugins is not null && _onPluginAlertRaised is not null)

@@ -977,11 +977,13 @@
                 <Border x:Name="SpanshServicesCard" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
                     <StackPanel>
                         <TextBlock Text="BUSCADOR DE SERVICIOS CERCANOS (SPANSH)" local:UiText.Key="spanshServicesTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
+                        <TextBlock x:Name="TxtSarCargoSummary" Visibility="Collapsed" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" />
                         <WrapPanel Margin="0,0,0,8">
-                            <Button Content="🔄 Material Trader" local:UiText.Key="spanshSvcMaterialTrader" Tag="material_trader" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,6,6" Click="BtnSearchSpanshService_Click" />
-                            <Button Content="🧬 Tech Broker" local:UiText.Key="spanshSvcTechBroker" Tag="tech_broker" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,6,6" Click="BtnSearchSpanshService_Click" />
-                            <Button Content="⚖ Interstellar Factors" local:UiText.Key="spanshSvcInterstellarFactors" Tag="interstellar_factors" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,6,6" Click="BtnSearchSpanshService_Click" />
-                            <Button Content="⛽ Tritio" local:UiText.Key="spanshSvcTritium" Tag="tritium" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,0,6" Click="BtnSearchSpanshService_Click" />
+                            <Button Content="🔄 Material Trader" local:UiText.Key="spanshSvcMaterialTrader" Tag="material_trader" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="8,4" Margin="0,0,6,6" Click="BtnSearchSpanshService_Click" />
+                            <Button Content="🧬 Tech Broker" local:UiText.Key="spanshSvcTechBroker" Tag="tech_broker" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="8,4" Margin="0,0,6,6" Click="BtnSearchSpanshService_Click" />
+                            <Button Content="⚖ Interstellar Factors" local:UiText.Key="spanshSvcInterstellarFactors" Tag="interstellar_factors" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="8,4" Margin="0,0,6,6" Click="BtnSearchSpanshService_Click" />
+                            <Button Content="⛽ Tritio" local:UiText.Key="spanshSvcTritium" Tag="tritium" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="8,4" Margin="0,0,6,6" Click="BtnSearchSpanshService_Click" />
+                            <Button Content="🚑 Search &amp; Rescue" local:UiText.Key="spanshSvcSearchAndRescue" Tag="search_and_rescue" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="8,4" Margin="0,0,0,6" Click="BtnSearchSpanshService_Click" />
                         </WrapPanel>
                         <WrapPanel Margin="0,0,0,8">
                             <ComboBox x:Name="CmbSpanshItemType" Width="105" SelectedIndex="0" Margin="0,0,6,6">

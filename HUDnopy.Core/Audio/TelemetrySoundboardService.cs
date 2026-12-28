@@ -31,9 +31,14 @@ public sealed class TelemetrySoundboardService : IDisposable
     private bool _lastReplayMode;
     private bool _wasFuelFull;
     private bool _hullCriticalArmed = true;
+    private bool _highGCreakArmed = true;
     private bool _prevFsdCooldown;
     private DateTimeOffset _lastFuelCueUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastHighGCueUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastNeutronCueUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastThermalCueUtc = DateTimeOffset.MinValue;
     private string _lastCuePlayed = "";
+    private string _pendingJumpStarClass = "";
     private SoundboardSnapshot _currentSnapshot = SoundboardSnapshot.Empty;
     private int _disposed;
 
@@ -123,6 +128,12 @@ public sealed class TelemetrySoundboardService : IDisposable
                 double.IsFinite(state.HullHealth) && state.HullHealth > 0 && state.HullHealth <= 30.0;
             bool cooldown = state.HasStatusTelemetry && state.InMainShip && state.FsdCooldown;
 
+            bool inHighGApproach = state.InMainShip && !state.Docked && !state.Landed && !state.Supercruise &&
+                state.ApproachBodyGravityG is double gVal && double.IsFinite(gVal) && gVal >= 2.0;
+            bool clearHighG = !state.InMainShip || state.Docked || state.Landed || state.Supercruise ||
+                !state.ApproachBodyGravityG.HasValue || !double.IsFinite(state.ApproachBodyGravityG.Value) ||
+                state.ApproachBodyGravityG.Value < 1.8;
+
             if (!state.HasStatusTelemetry)
                 return;
 
@@ -132,6 +143,7 @@ public sealed class TelemetrySoundboardService : IDisposable
                 _lastReplayMode = true;
                 _wasFuelFull = fuelFull;
                 _hullCriticalArmed = !hullLow;
+                _highGCreakArmed = !inHighGApproach;
                 _prevFsdCooldown = cooldown;
                 return;
             }
@@ -142,6 +154,7 @@ public sealed class TelemetrySoundboardService : IDisposable
                 _lastReplayMode = inReplay;
                 _wasFuelFull = fuelFull;
                 _hullCriticalArmed = !hullLow;
+                _highGCreakArmed = !inHighGApproach;
                 _prevFsdCooldown = cooldown;
                 return;
             }
@@ -172,6 +185,21 @@ public sealed class TelemetrySoundboardService : IDisposable
                     cueToTrigger = "fuel_scoop_full";
                 }
                 _wasFuelFull = fuelFull;
+            }
+
+            if (inHighGApproach && _highGCreakArmed)
+            {
+                if (enabled && cueToTrigger is null &&
+                    (DateTimeOffset.UtcNow - _lastHighGCueUtc).TotalSeconds >= 45.0)
+                {
+                    _highGCreakArmed = false;
+                    _lastHighGCueUtc = DateTimeOffset.UtcNow;
+                    cueToTrigger = "high_g_creak";
+                }
+            }
+            else if (clearHighG)
+            {
+                _highGCreakArmed = true;
             }
         }
 
@@ -218,6 +246,70 @@ public sealed class TelemetrySoundboardService : IDisposable
             case "DockingGranted":
                 cue = "docking_granted";
                 break;
+
+            case "StartJump":
+            {
+                if (string.Equals(GetString(gameEvent.Data, "JumpType"), "Hyperspace", StringComparison.OrdinalIgnoreCase))
+                {
+                    string sc = GetString(gameEvent.Data, "StarClass");
+                    lock (_sync)
+                        _pendingJumpStarClass = sc;
+                }
+                break;
+            }
+
+            case "LoadGame":
+            case "Died":
+                lock (_sync)
+                    _pendingJumpStarClass = "";
+                break;
+
+            case "JetConeBoost":
+                lock (_sync)
+                {
+                    var now = DateTimeOffset.UtcNow;
+                    if ((now - _lastNeutronCueUtc).TotalSeconds >= 15.0)
+                    {
+                        _lastNeutronCueUtc = now;
+                        cue = "neutron_crackle";
+                    }
+                }
+                break;
+
+            case "FSDJump":
+            {
+                string starClass;
+                lock (_sync)
+                {
+                    starClass = _pendingJumpStarClass;
+                    _pendingJumpStarClass = "";
+                    if (string.IsNullOrWhiteSpace(starClass))
+                        starClass = GetString(gameEvent.Data, "StarClass");
+                    if (string.Equals(starClass, "N", StringComparison.OrdinalIgnoreCase) ||
+                        starClass.StartsWith("D", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var now = DateTimeOffset.UtcNow;
+                        if ((now - _lastNeutronCueUtc).TotalSeconds >= 15.0)
+                        {
+                            _lastNeutronCueUtc = now;
+                            cue = "neutron_crackle";
+                        }
+                    }
+                }
+                break;
+            }
+
+            case "HeatWarning":
+                lock (_sync)
+                {
+                    var now = DateTimeOffset.UtcNow;
+                    if ((now - _lastThermalCueUtc).TotalSeconds >= 15.0)
+                    {
+                        _lastThermalCueUtc = now;
+                        cue = "thermal_pulse";
+                    }
+                }
+                break;
         }
 
         if (cue is not null)
@@ -246,6 +338,15 @@ public sealed class TelemetrySoundboardService : IDisposable
                     break;
                 case "docking_granted":
                     _alertSounds.PlayInstrumentSequence("docking_granted", [(587.33, 80), (880.0, 105)], gapMs: 18, gainScale: gain);
+                    break;
+                case "high_g_creak":
+                    _alertSounds.PlayInstrumentSequence("high_g_creak", [(92.5, 160), (73.42, 220)], gapMs: 28, gainScale: gain * 0.75);
+                    break;
+                case "neutron_crackle":
+                    _alertSounds.PlayInstrumentSequence("neutron_crackle", [(1480.0, 32), (1975.5, 24), (1318.5, 40)], gapMs: 14, gainScale: gain * 0.7);
+                    break;
+                case "thermal_pulse":
+                    _alertSounds.PlayInstrumentSequence("thermal_pulse", [(196.0, 130), (146.83, 180)], gapMs: 20, gainScale: gain * 0.85);
                     break;
             }
         }
@@ -283,7 +384,8 @@ public sealed class TelemetrySoundboardService : IDisposable
         Cues: SoundboardSnapshot.DefaultCues);
 
     private static bool IsKnownCue(string cueId) =>
-        cueId is "fuel_scoop_full" or "hull_critical_30" or "high_value_scan" or "fsd_ready" or "docking_granted";
+        cueId is "fuel_scoop_full" or "hull_critical_30" or "high_value_scan" or "fsd_ready" or "docking_granted"
+            or "high_g_creak" or "neutron_crackle" or "thermal_pulse";
 
     private static string GetString(JsonElement data, string propName)
     {

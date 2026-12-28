@@ -25,6 +25,8 @@ public sealed partial class AlertService
     private static readonly AlertLocalization CockpitBreachLoc = new("cockpitBreach");
     private static readonly ActivityAlertLocalization SilentRunningLoc =
         new("silentRunningTitle", Array.Empty<object>(), "silentRunning");
+    private static readonly ActivityAlertLocalization SilentRunningAccidentalLoc =
+        new("silentRunningAccidentalTitle", Array.Empty<object>(), "silentRunningAccidental");
 
     private void OnStateUpdated(ShipState state)
     {
@@ -521,9 +523,32 @@ public sealed partial class AlertService
         }
         _wasRouteFuelWarningActive = routeFuelWarning;
 
-        bool scoWarning = state.InMainShip && state.SupercruiseOverdriveActive &&
+        var nowUtc = DateTimeOffset.UtcNow;
+        var (scoSnap, srvSnap) = _flightSafetyCopilot.Evaluate(state, nowUtc);
+        bool scoLegacyWarning = state.InMainShip && state.SupercruiseOverdriveActive &&
             (state.OverHeating || (state.HasFuelTelemetry && state.HasFuelCapacity && state.FuelMax > 0 && (state.FuelMain / state.FuelMax) <= 0.25));
-        if (scoWarning && !_wasScoWarningActive)
+        if (scoSnap.Active && scoSnap.ReserveWarningActive)
+        {
+            if (!_wasScoWarningActive || (nowUtc - _lastScoReserveWarnUtc).TotalSeconds >= 15)
+            {
+                _lastScoReserveWarnUtc = nowUtc;
+                string secLabel = scoSnap.SecondsToJumpReserve.HasValue
+                    ? Math.Max(0, Math.Round(scoSnap.SecondsToJumpReserve.Value)).ToString("0", System.Globalization.CultureInfo.InvariantCulture)
+                    : "0";
+                string rateLabel = scoSnap.BurnRateTonsPerSec.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+                NotifyActivity(
+                    "sco-warning",
+                    "SCO jump reserve warning",
+                    $"Disengage SCO: ~{secLabel} s to jump reserve ({rateLabel} T/s).",
+                    AlertSeverity.Critical,
+                    DateTimeOffset.Now,
+                    "scoReserveWarningTitle",
+                    "scoReserveWarning",
+                    secLabel,
+                    rateLabel);
+            }
+        }
+        else if (scoLegacyWarning && !_wasScoWarningActive)
         {
             NotifyActivity(
                 "sco-warning",
@@ -534,10 +559,112 @@ public sealed partial class AlertService
                 "scoWarningTitle",
                 "scoWarning");
         }
-        _wasScoWarningActive = scoWarning;
+        _wasScoWarningActive = scoLegacyWarning || scoSnap.ReserveWarningActive;
 
+        EvaluateSrvCopilotAlerts(srvSnap);
         EvaluateBulkSalesTaxAlert(state);
         EvaluateShipIntegrityAlert(state);
+    }
+
+    private void EvaluateSrvCopilotAlerts(SrvCopilotSnapshot srv)
+    {
+        if (!srv.Active)
+        {
+            _srvDistStage = 0;
+            _wasSrvLowFuelActive = false;
+            _srvCargoReminderArmed = true;
+            _lastSrvCargoTons = 0;
+            return;
+        }
+
+        if (srv.ShipDismissedInOrbit || !srv.DistanceToShipMeters.HasValue)
+        {
+            _srvDistStage = 0;
+        }
+        else
+        {
+            double dist = srv.DistanceToShipMeters.Value;
+            if (dist >= FlightSafetyCopilotService.SrvCriticalDistanceMeters)
+            {
+                if (_srvDistStage < 2)
+                {
+                    _srvDistStage = 2;
+                    string distText = $"{dist:0} m";
+                    NotifyActivity(
+                        "srv-copilot",
+                        "SRV ship auto-dismiss imminent",
+                        $"Ship auto-dismisses at 2000 m ({distText} away).",
+                        AlertSeverity.Critical,
+                        DateTimeOffset.Now,
+                        "srvDistanceCritTitle",
+                        "srvDistanceCrit",
+                        distText);
+                }
+            }
+            else if (dist >= FlightSafetyCopilotService.SrvWarningDistanceMeters)
+            {
+                if (_srvDistStage < 1)
+                {
+                    _srvDistStage = 1;
+                    string distText = $"{dist:0} m";
+                    NotifyActivity(
+                        "srv-copilot",
+                        "SRV nearing auto-dismiss range",
+                        $"Approaching 2 km ship departure limit ({distText} away).",
+                        AlertSeverity.Warning,
+                        DateTimeOffset.Now,
+                        "srvDistanceWarnTitle",
+                        "srvDistanceWarn",
+                        distText);
+                }
+            }
+            else if (dist < 1500.0)
+            {
+                _srvDistStage = 0;
+            }
+
+            if (dist > 120.0 || srv.SrvCargoTons > _lastSrvCargoTons)
+                _srvCargoReminderArmed = true;
+
+            if (srv.CargoTransferReminder && _srvCargoReminderArmed)
+            {
+                _srvCargoReminderArmed = false;
+                NotifyActivity(
+                    "srv-copilot",
+                    "Transfer SRV cargo",
+                    $"Transfer {srv.SrvCargoTons} T of SRV cargo before boarding.",
+                    AlertSeverity.Information,
+                    DateTimeOffset.Now,
+                    "srvCargoReminderTitle",
+                    "srvCargoReminder",
+                    srv.SrvCargoTons.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+        }
+        _lastSrvCargoTons = srv.SrvCargoTons;
+
+        if (srv.LowFuelWarning)
+        {
+            if (!_wasSrvLowFuelActive)
+            {
+                _wasSrvLowFuelActive = true;
+                string pctText = srv.SrvFuelPercent >= 0
+                    ? $"{srv.SrvFuelPercent:0}%"
+                    : "LOW";
+                NotifyActivity(
+                    "srv-copilot",
+                    "SRV fuel low",
+                    $"SRV fuel low ({pctText}). Synthesize fuel or return to ship.",
+                    AlertSeverity.Warning,
+                    DateTimeOffset.Now,
+                    "srvLowFuelTitle",
+                    "srvLowFuel",
+                    pctText);
+            }
+        }
+        else if (srv.SrvFuelPercent > 35.0 || srv.SrvFuelPercent < 0)
+        {
+            _wasSrvLowFuelActive = false;
+        }
     }
 
     private void EvaluateShipIntegrityAlert(ShipState state)
@@ -683,23 +810,34 @@ public sealed partial class AlertService
         }
 
         bool silentRunning = state.SilentRunning && state.InMainShip && !state.Docked && !state.Landed;
+        bool accidentalSilentRunning = silentRunning &&
+            !_inCombatNow &&
+            !_hasIllicitCargoOrPassengers &&
+            !state.HardpointsDeployed &&
+            !state.Supercruise &&
+            string.IsNullOrWhiteSpace(state.StationName);
         if (silentRunning)
         {
+            bool upgradedToAccidental = accidentalSilentRunning && !_wasSilentRunningAccidental;
             SetCondition(
                 "silent-running",
                 true,
-                "Navegación silenciosa activa",
-                "Escudos desactivados y acumulación rápida de calor.",
-                AlertSeverity.Warning,
+                accidentalSilentRunning ? "Accidental Silent Running!" : "Navegación silenciosa activa",
+                accidentalSilentRunning
+                    ? "Silent Running engaged outside combat/station — shields offline and rapid heat build-up."
+                    : "Escudos desactivados y acumulación rápida de calor.",
+                accidentalSilentRunning ? AlertSeverity.Critical : AlertSeverity.Warning,
                 "silent-running",
-                !_wasSilentRunningActive,
-                SilentRunningLoc);
+                !_wasSilentRunningActive || upgradedToAccidental,
+                accidentalSilentRunning ? SilentRunningAccidentalLoc : SilentRunningLoc,
+                forceRenotify: upgradedToAccidental);
         }
         else
         {
             ClearConditionIfActive("silent-running");
         }
         _wasSilentRunningActive = silentRunning;
+        _wasSilentRunningAccidental = accidentalSilentRunning;
 
         bool faOff = state.FlightAssistOff && state.InMainShip && !state.Docked && !state.Landed && !state.Supercruise;
         if (faOff && !_wasFlightAssistOffActive)

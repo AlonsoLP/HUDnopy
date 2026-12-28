@@ -180,6 +180,9 @@ public sealed class StreamerPrivacyService
             masked.Latitude = 0;
             masked.Longitude = 0;
             masked.Heading = 0;
+            masked.LandedShipLatitude = null;
+            masked.LandedShipLongitude = null;
+            masked.LandedShipBodyName = string.IsNullOrWhiteSpace(source.LandedShipBodyName) ? "" : RedactedTag;
             masked.EdsmDiscoveryIntel = null;
 
             if (source.SystemFactions.Count > 0)
@@ -713,6 +716,7 @@ public sealed class StreamerPrivacyService
         if (hideLocation)
         {
             AddToken(tokens, rawState.BodyName);
+            AddToken(tokens, rawState.LandedShipBodyName);
             AddToken(tokens, rawState.ApproachBodyName);
             AddToken(tokens, rawState.StationName);
             AddToken(tokens, rawState.AssignedLandingStation);

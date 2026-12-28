@@ -81,6 +81,10 @@ public sealed partial class AlertService
                 EvaluateHostileSystemAlert(gameEvent);
                 EvaluateHgeCandidateAlert(gameEvent);
             }
+            else if (gameEvent.EventType == "Docked")
+            {
+                EvaluateDockedSarAndMegashipAlerts(gameEvent, nowUtc);
+            }
             else if (gameEvent.EventType == "CommitCrime")
             {
                 string? crimeType = GetJournalText(gameEvent.Data, "CrimeType");
@@ -103,8 +107,32 @@ public sealed partial class AlertService
 
         switch (gameEvent.EventType)
         {
+            case "Location":
+                if (gameEvent.Data.TryGetProperty("Docked", out var locDockedProp) &&
+                    locDockedProp.ValueKind == JsonValueKind.True)
+                {
+                    EvaluateMegashipMaintenanceAlert(gameEvent, nowUtc);
+                }
+                break;
+
             case "HeatWarning":
-                if ((nowUtc - _lastHeatWarningAlertUtc).TotalSeconds >= 20)
+                if (_fileWatcher.State.SupercruiseOverdriveActive)
+                {
+                    if ((nowUtc - _lastScoHeatWarnUtc).TotalSeconds >= 8)
+                    {
+                        _lastScoHeatWarnUtc = nowUtc;
+                        _lastHeatWarningAlertUtc = nowUtc;
+                        NotifyActivity(
+                            "sco-warning",
+                            "SCO heat warning — disengage now",
+                            "Thermal threshold crossed with Supercruise Overdrive active. Disengage SCO immediately.",
+                            AlertSeverity.Critical,
+                            gameEvent.Timestamp,
+                            "scoHeatWarningTitle",
+                            "scoHeatWarning");
+                    }
+                }
+                else if ((nowUtc - _lastHeatWarningAlertUtc).TotalSeconds >= 20)
                 {
                     _lastHeatWarningAlertUtc = nowUtc;
                     NotifyActivity(
@@ -554,6 +582,76 @@ public sealed partial class AlertService
         }
     }
 
+    private void EvaluateDockedSarAndMegashipAlerts(GameJournalEvent gameEvent, DateTimeOffset nowUtc)
+    {
+        if (gameEvent.Data.ValueKind != JsonValueKind.Object)
+            return;
+
+        bool hasSarService = false;
+        if (gameEvent.Data.TryGetProperty("StationServices", out var svcs) && svcs.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var svc in svcs.EnumerateArray())
+            {
+                if (svc.ValueKind == JsonValueKind.String &&
+                    string.Equals(svc.GetString(), "SearchAndRescue", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasSarService = true;
+                    break;
+                }
+            }
+        }
+
+        if (hasSarService)
+        {
+            var sar = SearchAndRescueService.AnalyzeCargo(_fileWatcher.State);
+            if (sar.HasSarCargo)
+            {
+                // Preserve raw StationName so StreamerPrivacyService token matching redacts names with underscores.
+                string station = GetJournalRawText(gameEvent.Data, "StationName") ?? "Station";
+                NotifyActivity(
+                    "cargo-activity",
+                    "Search & Rescue available",
+                    $"{sar.TotalSarTons} T of SAR salvage aboard — {station} has a Search & Rescue contact.",
+                    AlertSeverity.Information,
+                    gameEvent.Timestamp,
+                    "sarTurnInTitle",
+                    "sarTurnInBody",
+                    sar.TotalSarTons.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    station);
+            }
+        }
+
+        EvaluateMegashipMaintenanceAlert(gameEvent, nowUtc);
+    }
+
+    private void EvaluateMegashipMaintenanceAlert(GameJournalEvent gameEvent, DateTimeOffset nowUtc)
+    {
+        string stationType = GetJournalRawText(gameEvent.Data, "StationType") ?? "";
+        string stationName = GetJournalRawText(gameEvent.Data, "StationName") ?? "Megaship";
+        var status = SearchAndRescueService.EvaluateMegashipMaintenance(stationType, stationName, nowUtc);
+        if (!status.WithinWarningWindow)
+            return;
+
+        string dedupKey = $"{stationName}|{status.NextMaintenanceUtc:yyyy-MM-dd}";
+        if (string.Equals(_lastMegashipMaintWarningKey, dedupKey, StringComparison.OrdinalIgnoreCase))
+            return;
+        _lastMegashipMaintWarningKey = dedupKey;
+
+        string hoursStr = Math.Max(1, (int)Math.Ceiling(status.HoursUntilMaintenanceUtc))
+            .ToString(System.Globalization.CultureInfo.InvariantCulture);
+        // Use copilot-safety so routine docking preferences/banners cannot clobber or silence the maintenance warning.
+        NotifyActivity(
+            "copilot-safety",
+            "Megaship weekly maintenance soon",
+            $"Docked at {stationName} (~{hoursStr} h until Thursday 07:00 UTC maintenance). Itinerant megaships may jump to another system.",
+            AlertSeverity.Warning,
+            gameEvent.Timestamp,
+            "megashipMaintTitle",
+            "megashipMaintBody",
+            stationName,
+            hoursStr);
+    }
+
     private void ResetShipScopedTracking(bool clearCanopyAndCombat)
     {
         _warnedDamagedModuleLevel.Clear();
@@ -564,6 +662,7 @@ public sealed partial class AlertService
         _wasLimpetsReminderActive = false;
         _wasShieldsDownInMainShip = false;
         _wasSilentRunningActive = false;
+        _wasSilentRunningAccidental = false;
         _wasFlightAssistOffActive = false;
         _wasCombatGearActive = false;
         _lastFuelPctRounded = null;

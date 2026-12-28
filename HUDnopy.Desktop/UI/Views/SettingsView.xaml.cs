@@ -225,6 +225,8 @@ public partial class SettingsView : System.Windows.Controls.UserControl, IHudVie
     private void CmbAiSttEngine_SelectionChanged(object sender, SelectionChangedEventArgs e) => _host.CmbAiSttEngine_SelectionChanged(sender, e);
     private void CmbWhisperModel_SelectionChanged(object sender, SelectionChangedEventArgs e) => _host.CmbWhisperModel_SelectionChanged(sender, e);
     private void BtnInstallWhisper_Click(object sender, RoutedEventArgs e) => _host.BtnInstallWhisper_Click(sender, e);
+    private void ChkWhisperUseGpuVulkan_Click(object sender, RoutedEventArgs e) => _host.ChkWhisperUseGpuVulkan_Click(sender, e);
+    private void BtnInstallWhisperVulkan_Click(object sender, RoutedEventArgs e) => _host.BtnInstallWhisperVulkan_Click(sender, e);
     private void CmbSpeechEngine_SelectionChanged(object sender, SelectionChangedEventArgs e) => _host.CmbSpeechEngine_SelectionChanged(sender, e);
     private void BtnDownloadPiperVoice_Click(object sender, RoutedEventArgs e) => _host.BtnDownloadPiperVoice_Click(sender, e);
     private void BtnDownloadPiperPack_Click(object sender, RoutedEventArgs e) => _host.BtnDownloadPiperPack_Click(sender, e);

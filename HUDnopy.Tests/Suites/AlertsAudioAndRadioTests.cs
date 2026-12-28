@@ -11,6 +11,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -18,6 +19,7 @@ using HUDnopy.Localization;
 using HUDnopy.Models;
 using HUDnopy.Services;
 using NAudio.Wave;
+using Whisper.net.LibraryLoader;
 
 namespace HUDnopy.Tests;
 
@@ -955,6 +957,106 @@ internal static partial class Program
                 Assert(!WhisperSttService.TryExtractPcm16MonoFloats("NOTAWAVHEADER012345678901234567890123456789012345"u8, out _),
                     "TryExtractPcm16MonoFloats must reject corrupt WAV headers.");
                 defaultWhisper.StopResidentServer();
+            }
+
+            // v1.2.1 Option B: On-demand opt-in Whisper.net Vulkan GPU runtime extraction, host allowlist & CPU fallback policy
+            {
+                Assert(!new AppConfig().WhisperUseGpuVulkan, "AppConfig.WhisperUseGpuVulkan must default to false (strictly opt-in).");
+
+                string pkgVer = WhisperSttService.GetWhisperPackageVersion();
+                Assert(!string.IsNullOrWhiteSpace(pkgVer) && !pkgVer.Contains('+', StringComparison.Ordinal),
+                    $"GetWhisperPackageVersion must return clean SemVer without build metadata (got '{pkgVer}').");
+
+                string vkUrl = WhisperSttService.BuildVulkanPackageDownloadUrl(pkgVer);
+                Assert(vkUrl.StartsWith("https://api.nuget.org/v3-flatcontainer/whisper.net.runtime.vulkan/", StringComparison.Ordinal) &&
+                       WhisperSttService.IsAllowedVulkanDownloadUri(new Uri(vkUrl)) &&
+                       !WhisperSttService.IsAllowedVulkanDownloadUri(new Uri("https://huggingface.co/file.nupkg")) &&
+                       !WhisperSttService.IsAllowedModelDownloadUri(new Uri(vkUrl)) &&
+                       !WhisperSttService.IsAllowedVulkanDownloadUri(new Uri("http://api.nuget.org/pkg.nupkg")) &&
+                       !WhisperSttService.IsAllowedVulkanDownloadUri(new Uri("https://1.2.3.4/pkg.nupkg")),
+                    "Model and Vulkan download host allowlists must remain strictly isolated and HTTPS-only.");
+
+                using var vkScope = new TempTestDir("v121_whisper_vulkan");
+                using var vkSvc = new WhisperSttService(vkScope.Path);
+                string probePath = vkSvc.GetVulkanLibraryProbePath();
+                string? probeDir = Path.GetDirectoryName(probePath);
+                string winTarget = vkSvc.GetVulkanRuntimeDirectory("win-x64");
+                Assert(probeDir is not null &&
+                       string.Equals(Path.GetFullPath(winTarget), Path.GetFullPath(Path.Combine(probeDir, "runtimes", "vulkan", "win-x64")), StringComparison.OrdinalIgnoreCase),
+                    "Vulkan probe path directory must align with Whisper.net NativeLibraryLoader runtimes/vulkan/<rid> layout.");
+
+                string fakeWinPkg = vkScope.Combine("win-vulkan.nupkg");
+                string evilEscaped = vkScope.Combine("evil.dll");
+                using (var z = ZipFile.Open(fakeWinPkg, ZipArchiveMode.Create))
+                {
+                    byte[] payload = new byte[20_000];
+                    foreach (string name in WhisperSttService.GetExpectedVulkanFiles("win-x64"))
+                    {
+                        using var s = z.CreateEntry($"build/win-x64/{name}").Open();
+                        s.Write(payload);
+                    }
+                    // Foreign RID and Zip-Slip traversal entries must be ignored safely
+                    using (var foreign = z.CreateEntry("build/linux-x64/libwhisper.so").Open())
+                        foreign.Write(payload);
+                    using (var slip = z.CreateEntry("build/win-x64/../../evil.dll").Open())
+                        slip.Write(payload);
+                }
+
+                WhisperSttService.ExtractVulkanRuntimeFromNupkg(fakeWinPkg, winTarget, "win-x64");
+                Assert(vkSvc.IsVulkanRuntimeInstalled("win-x64"), "Valid win-x64 Vulkan archive must satisfy IsVulkanRuntimeInstalled.");
+                Assert(!File.Exists(evilEscaped) && Directory.GetFiles(winTarget).Length == 5,
+                    "ExtractVulkanRuntimeFromNupkg must extract only the 5 allowlisted RID binaries and block Zip-Slip.");
+
+                // Linux RID archive check
+                string fakeLinuxPkg = vkScope.Combine("linux-vulkan.nupkg");
+                string linuxTarget = vkSvc.GetVulkanRuntimeDirectory("linux-x64");
+                using (var z = ZipFile.Open(fakeLinuxPkg, ZipArchiveMode.Create))
+                {
+                    byte[] payload = new byte[20_000];
+                    foreach (string name in WhisperSttService.GetExpectedVulkanFiles("linux-x64"))
+                    {
+                        using var s = z.CreateEntry($"build/linux-x64/{name}").Open();
+                        s.Write(payload);
+                    }
+                }
+                WhisperSttService.ExtractVulkanRuntimeFromNupkg(fakeLinuxPkg, linuxTarget, "linux-x64");
+                Assert(vkSvc.IsVulkanRuntimeInstalled("linux-x64"), "Valid linux-x64 Vulkan archive must satisfy IsVulkanRuntimeInstalled.");
+
+                // Truncated/missing file package must fail closed without leaving partial target directory
+                string badPkg = vkScope.Combine("bad-vulkan.nupkg");
+                string badTarget = vkScope.Combine("bad-target", "runtimes", "vulkan", "win-x64");
+                using (var z = ZipFile.Open(badPkg, ZipArchiveMode.Create))
+                {
+                    using var s = z.CreateEntry("build/win-x64/whisper.dll").Open();
+                    s.Write(new byte[128]);
+                }
+                bool threwBad = false;
+                try { WhisperSttService.ExtractVulkanRuntimeFromNupkg(badPkg, badTarget, "win-x64"); }
+                catch (InvalidDataException) { threwBad = true; }
+                Assert(threwBad && !Directory.Exists(badTarget),
+                    "ExtractVulkanRuntimeFromNupkg must reject truncated/incomplete packages without leaving partial output.");
+
+                // Pure runtime selection matrix
+                var selOff = WhisperSttService.ResolveRuntimeSelection(false, true, true, false, null, probePath);
+                var selMissing = WhisperSttService.ResolveRuntimeSelection(true, false, true, false, null, probePath);
+                var selNoLoader = WhisperSttService.ResolveRuntimeSelection(true, true, false, false, null, probePath);
+                var selDisabled = WhisperSttService.ResolveRuntimeSelection(true, true, true, true, null, probePath);
+                var selCpuLocked = WhisperSttService.ResolveRuntimeSelection(true, true, true, false, RuntimeLibrary.Cpu, probePath);
+                var selVkOk = WhisperSttService.ResolveRuntimeSelection(true, true, true, false, null, probePath);
+                var selVkReuse = WhisperSttService.ResolveRuntimeSelection(true, true, true, false, RuntimeLibrary.Vulkan, probePath);
+                bool badVerThrew = false;
+                try { WhisperSttService.BuildVulkanPackageDownloadUrl("../1.9.6"); }
+                catch (ArgumentException) { badVerThrew = true; }
+                Assert(badVerThrew, "BuildVulkanPackageDownloadUrl must reject path-traversal characters.");
+
+                Assert(!selOff.TryVulkan && selOff.LibraryPath is null &&
+                       !selMissing.TryVulkan &&
+                       !selNoLoader.TryVulkan &&
+                       !selDisabled.TryVulkan &&
+                       !selCpuLocked.TryVulkan &&
+                       selVkOk.TryVulkan && selVkOk.LibraryPath == probePath && selVkOk.Order.SequenceEqual([RuntimeLibrary.Vulkan, RuntimeLibrary.Cpu]) &&
+                       selVkReuse.TryVulkan,
+                    "ResolveRuntimeSelection must fall back to CPU unless opt-in, installed, loader-ready, not disabled, and compatible with LoadedLibrary.");
             }
 
             // v1.2.0 Pass-3: AiConfigProposalManager accepts & applies WhisperModelId="small" and AiCopilotService respects pre-cancelled externalCt

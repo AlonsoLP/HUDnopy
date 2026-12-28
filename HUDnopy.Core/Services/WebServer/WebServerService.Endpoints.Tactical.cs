@@ -305,6 +305,45 @@ public partial class WebServerService
                 }, camelCase: true);
             });
 
+            app.MapMethods("/metrics", ["GET", "HEAD"], async context =>
+            {
+                bool promEnabled;
+                lock (ConfigService.StateSyncRoot)
+                    promEnabled = _configService.Current.EnablePrometheusMetrics;
+                if (!promEnabled)
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+                string remoteIp = NormalizeRemoteIp(context.Connection.RemoteIpAddress);
+                if (!IsLoopbackIp(remoteIp))
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return;
+                }
+
+                context.Response.ContentType = PrometheusMetricsBuilder.ContentType;
+                context.Response.Headers.CacheControl = "no-store";
+                if (HttpMethods.IsHead(context.Request.Method))
+                    return;
+
+                var (privacySettings, privacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
+                string payload = PrometheusMetricsBuilder.Build(_fileWatcher.State, _alertService, privacySettings, privacyActive);
+                await context.Response.WriteAsync(payload, Encoding.UTF8, context.RequestAborted).ConfigureAwait(false);
+            });
+
+            app.MapGet("/api/controls/trainer", async (HttpContext context) =>
+            {
+                string ctx = context.Request.Query["context"].ToString();
+                string dev = context.Request.Query["device"].ToString();
+                string q = context.Request.Query["q"].ToString();
+                string lang;
+                lock (ConfigService.StateSyncRoot)
+                    lang = _configService.Current.InterfaceLanguage;
+                var snap = ControlsTrainerService.Build(_bindingsService, ctx, dev, q, lang);
+                await WriteJsonAsync(context, snap, camelCase: true).ConfigureAwait(false);
+            });
+
             app.MapGet("/api/hardware/state", async context =>
             {
                 if (!_configService.Current.EnableHardwareApi)

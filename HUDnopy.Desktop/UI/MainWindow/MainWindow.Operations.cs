@@ -46,6 +46,8 @@ public partial class MainWindow
     private void FilterBindingsDeck()
     {
         RenderResolvedDesktopDeck();
+        if (BindsTrainerPanel?.Visibility == Visibility.Visible)
+            RefreshDesktopBindsTrainer();
     }
 
     internal async void ChkHideUnassignedBindings_Click(object sender, RoutedEventArgs e) =>

@@ -2300,6 +2300,7 @@ public partial class MainWindow
                 sv.ChkAiAutoDisableWhenNoMic.IsChecked = cfg.AiAutoDisableWhenNoMic;
                 sv.ChkAiSpeakReplies.IsChecked = cfg.AiSpeakReplies;
                 sv.CmbWhisperModel.SelectedValue = cfg.WhisperModelId;
+                sv.ChkWhisperUseGpuVulkan.IsChecked = cfg.WhisperUseGpuVulkan;
                 sv.ChkAudioRogerBeep.IsChecked = cfg.AudioRogerBeepEnabled;
                 sv.CmbVoiceDspMode.SelectedValue = cfg.AudioVoiceDspMode;
                 sv.TxtFuelLowThreshold.Text = cfg.FuelLowThresholdPercent.ToString();
@@ -2781,17 +2782,24 @@ public partial class MainWindow
             ObserveBackgroundTask("Whisper Settings Broadcast", _webServer.BroadcastStateAsync());
     }
 
+    private bool _whisperInstallInProgress;
+
     internal async void BtnInstallWhisper_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Whisper Offline Install", async () =>
         {
-            if (_settingsView is not { } sv) return;
+            if (_settingsView is not { } sv || _whisperInstallInProgress) return;
             if (sv.BtnInstallWhisper is null)
                 return;
 
+            _whisperInstallInProgress = true;
             sv.BtnInstallWhisper.IsEnabled = false;
             if (sv.CmbWhisperModel is not null)
                 sv.CmbWhisperModel.IsEnabled = false;
-            string modelId = _configService.Current.WhisperModelId;
+            if (sv.BtnInstallWhisperVulkan is not null)
+                sv.BtnInstallWhisperVulkan.IsEnabled = false;
+            string modelId;
+            lock (ConfigService.StateSyncRoot)
+                modelId = _configService.Current.WhisperModelId;
             var progress = new Progress<string>(msg =>
             {
                 if (_isExplicitExit || Dispatcher.HasShutdownStarted)
@@ -2813,9 +2821,79 @@ public partial class MainWindow
             }
             finally
             {
+                _whisperInstallInProgress = false;
                 if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
                 {
                     sv.BtnInstallWhisper.IsEnabled = true;
+                    if (sv.CmbWhisperModel is not null)
+                        sv.CmbWhisperModel.IsEnabled = true;
+                    if (sv.BtnInstallWhisperVulkan is not null)
+                        sv.BtnInstallWhisperVulkan.IsEnabled = _whisperStt.IsVulkanSupportedPlatform;
+                    RefreshWhisperStatusUi();
+                }
+            }
+        });
+
+    internal void ChkWhisperUseGpuVulkan_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _suppressEvents || _configService is null)
+            return;
+
+        bool enabled = sv.ChkWhisperUseGpuVulkan?.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.WhisperUseGpuVulkan = enabled;
+        TrySaveConfig("Whisper GPU Vulkan");
+        _whisperStt.StopResidentServer();
+
+        var text = SettingsTranslations.ForLanguage(_uiLanguage);
+        if (enabled && !_whisperStt.IsVulkanSupportedPlatform)
+            SetStatusBarMessage($"⚠ {text["whisperVulkanUnsupported"]}");
+        else if (enabled && !_whisperStt.IsVulkanRuntimeInstalled())
+            SetStatusBarMessage($"⚠ {text["whisperVulkanNotInstalled"]}");
+        else if (enabled && _whisperStt.NeedsRestartToActivateVulkan(true))
+            SetStatusBarMessage($"ℹ {text["whisperVulkanRestartNotice"]}");
+
+        RefreshWhisperStatusUi();
+    }
+
+    internal async void BtnInstallWhisperVulkan_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Whisper Vulkan Install", async () =>
+        {
+            if (_settingsView is not { } sv || sv.BtnInstallWhisperVulkan is null || _whisperInstallInProgress)
+                return;
+
+            _whisperInstallInProgress = true;
+            sv.BtnInstallWhisperVulkan.IsEnabled = false;
+            if (sv.BtnInstallWhisper is not null)
+                sv.BtnInstallWhisper.IsEnabled = false;
+            if (sv.CmbWhisperModel is not null)
+                sv.CmbWhisperModel.IsEnabled = false;
+
+            var progress = new Progress<string>(msg =>
+            {
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                SetStatusBarMessage($"🎮 Whisper Vulkan: {msg}");
+            });
+            try
+            {
+                var (ok, msg) = await _whisperStt.EnsureVulkanRuntimeInstalledAsync(progress, _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelled on shutdown
+            }
+            finally
+            {
+                _whisperInstallInProgress = false;
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                {
+                    sv.BtnInstallWhisperVulkan.IsEnabled = _whisperStt.IsVulkanSupportedPlatform;
+                    if (sv.BtnInstallWhisper is not null)
+                        sv.BtnInstallWhisper.IsEnabled = true;
                     if (sv.CmbWhisperModel is not null)
                         sv.CmbWhisperModel.IsEnabled = true;
                     RefreshWhisperStatusUi();
@@ -2828,11 +2906,52 @@ public partial class MainWindow
         if (_settingsView is not { } sv) return;
         if (sv.BtnInstallWhisper is null || _whisperStt is null)
             return;
-        string modelId = _configService.Current.WhisperModelId;
+
+        string modelId;
+        bool useVulkan;
+        lock (ConfigService.StateSyncRoot)
+        {
+            modelId = _configService.Current.WhisperModelId;
+            useVulkan = _configService.Current.WhisperUseGpuVulkan;
+        }
+        var text = SettingsTranslations.ForLanguage(_uiLanguage);
         bool ready = _whisperStt.IsEngineInstalled() && _whisperStt.IsModelInstalled(modelId);
         sv.BtnInstallWhisper.Content = ready
             ? $"✓ Whisper ({modelId})"
-            : SettingsTranslations.ForLanguage(_uiLanguage)["whisperInstallBtn"];
+            : text["whisperInstallBtn"];
+        sv.BtnInstallWhisper.IsEnabled = !_whisperInstallInProgress;
+        if (sv.CmbWhisperModel is not null)
+            sv.CmbWhisperModel.IsEnabled = !_whisperInstallInProgress;
+
+        bool vulkanSupported = _whisperStt.IsVulkanSupportedPlatform;
+        bool vulkanInstalled = vulkanSupported && _whisperStt.IsVulkanRuntimeInstalled();
+        if (sv.BtnInstallWhisperVulkan is not null)
+        {
+            sv.BtnInstallWhisperVulkan.IsEnabled = vulkanSupported && !_whisperInstallInProgress;
+            sv.BtnInstallWhisperVulkan.Content = vulkanInstalled
+                ? text["whisperVulkanReadyBtn"]
+                : text["whisperVulkanInstallBtn"];
+        }
+        if (sv.TxtWhisperBackendStatus is not null)
+        {
+            if (useVulkan && !vulkanSupported)
+                sv.TxtWhisperBackendStatus.Text = $"⚠ {text["whisperVulkanUnsupported"]}";
+            else if (useVulkan && !vulkanInstalled)
+                sv.TxtWhisperBackendStatus.Text = $"⚠ {text["whisperVulkanNotInstalled"]}";
+            else if (_whisperStt.NeedsRestartToActivateVulkan(useVulkan))
+                sv.TxtWhisperBackendStatus.Text = $"ℹ {text["whisperVulkanRestartNotice"]}";
+            else if (useVulkan && !WhisperSttService.IsVulkanLoaderAvailable())
+                sv.TxtWhisperBackendStatus.Text = "Backend: CPU (Vulkan loader unavailable)";
+            else if (useVulkan && _whisperStt.IsVulkanSessionFallbackActive)
+                sv.TxtWhisperBackendStatus.Text = "Backend: CPU (Vulkan init fallback)";
+            else
+            {
+                string backendLabel = _whisperStt.ActiveLoadedBackend is { } loaded
+                    ? loaded.ToString()
+                    : (useVulkan && vulkanInstalled && WhisperSttService.IsVulkanLoaderAvailable() ? "Vulkan" : "CPU");
+                sv.TxtWhisperBackendStatus.Text = $"Backend: {backendLabel}";
+            }
+        }
     }
 
     // =========================================================================

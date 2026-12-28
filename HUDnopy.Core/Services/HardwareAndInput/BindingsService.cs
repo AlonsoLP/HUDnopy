@@ -42,6 +42,12 @@ public class BindingsService
     public string ActivePresetName => _snapshot.ActivePresetName;
     public bool UsingDefaultBindings => _snapshot.UsingDefaultBindings;
 
+    internal (IReadOnlyList<GameBinding> Bindings, string PresetName, bool UsingDefaults) GetTrainerSnapshot()
+    {
+        var snap = _snapshot;
+        return (snap.Bindings, snap.ActivePresetName, snap.UsingDefaultBindings);
+    }
+
     public event Action<List<GameBinding>>? BindingsUpdated;
 
     private record KnownAction(string ActionId, string DisplayName, string Category, string IconGlyph, string DefaultKey, string? DefaultMod = null);

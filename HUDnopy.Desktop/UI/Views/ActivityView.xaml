@@ -90,7 +90,15 @@
                         <Button x:Name="BtnExportJournalJson" Content="{}{}" local:UiText.TooltipKey="exportJson" Style="{StaticResource HudButtonStyle}" MinWidth="38" Padding="8,4" Margin="0,0,6,6" Click="BtnExportJournalJson_Click" />
                         <Button x:Name="BtnAnalyzeExpeditionHistory" Content="📊" local:UiText.TooltipKey="expeditionAnalyzeBtn" Style="{StaticResource HudButtonStyle}" MinWidth="38" Padding="8,4" Margin="0,0,6,6" Click="BtnAnalyzeExpeditionHistory_Click" />
                         <Button x:Name="BtnAnalyzeTrophies" Content="🏆" local:UiText.TooltipKey="trophiesAnalyzeBtn" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="8,4" Margin="0,0,6,6" Click="BtnAnalyzeTrophies_Click" />
-                        <Button x:Name="BtnExportExpeditionMarkdown" Content="📝" local:UiText.TooltipKey="expeditionExportMdBtn" Style="{StaticResource HudButtonStyle}" MinWidth="38" Padding="8,4" Margin="0,0,0,6" IsEnabled="False" Click="BtnExportExpeditionMarkdown_Click" />
+                        <Button x:Name="BtnExportExpeditionMarkdown" Content="📝" local:UiText.TooltipKey="expeditionExportMdBtn" Style="{StaticResource HudButtonStyle}" MinWidth="38" Padding="8,4" Margin="0,0,10,6" IsEnabled="False" Click="BtnExportExpeditionMarkdown_Click" />
+                        <ComboBox x:Name="CmbUniversalCsvDataset" Width="170" MinHeight="38" Margin="0,0,6,6" SelectedValuePath="Tag" SelectedIndex="0">
+                            <ComboBoxItem Content="Jumps history" Tag="jumps" />
+                            <ComboBoxItem Content="Exobiology scans" Tag="exobiology" />
+                            <ComboBoxItem Content="Fleet Carrier" Tag="carrier" />
+                            <ComboBoxItem Content="Mining session" Tag="mining" />
+                            <ComboBoxItem Content="Cargo hold" Tag="cargo" />
+                        </ComboBox>
+                        <Button x:Name="BtnExportUniversalCsv" Content="📥 Export Table CSV" local:UiText.Key="universalCsvBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,6" Click="BtnExportUniversalCsv_Click" />
                     </WrapPanel>
                     <TextBlock x:Name="TxtExpeditionSummary" Visibility="Collapsed" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,6,0,0" />
                     <Border x:Name="CareerTrophyHeatmapPanel" Visibility="Collapsed" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10" Margin="0,8,0,0">
@@ -457,10 +465,11 @@
                         </WrapPanel>
                         <!-- Transceiver Options -->
                         <WrapPanel VerticalAlignment="Center" Margin="0,0,0,8">
-                            <CheckBox x:Name="ChkRadioAutoDuck" Content="Auto-Duck COVAS" local:UiText.Key="radioAutoDuck" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,14,4" Click="ChkRadioAutoDuck_Click" />
-                            <CheckBox x:Name="ChkRadioSquelch" Content="Tuning Squelch" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,14,4" Click="ChkRadioOptions_Click" />
-                            <CheckBox x:Name="ChkRadioCombatDuck" Content="Combat Duck" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,14,4" Click="ChkRadioOptions_Click" />
-                            <CheckBox x:Name="ChkRadioWitchspaceStatic" Content="Witchspace Static" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,0,4" Click="ChkRadioOptions_Click" />
+                            <CheckBox x:Name="ChkRadioAutoDuck" Content="Auto-Duck COVAS" local:UiText.Key="radioAutoDuck" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,14,4" Click="ChkRadioAutoDuck_Click" />
+                            <CheckBox x:Name="ChkRadioSquelch" Content="Tuning Squelch" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,14,4" Click="ChkRadioOptions_Click" />
+                            <CheckBox x:Name="ChkRadioCombatDuck" Content="Combat Duck" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,14,4" Click="ChkRadioOptions_Click" />
+                            <CheckBox x:Name="ChkRadioWitchspaceStatic" Content="Witchspace Static" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,14,4" Click="ChkRadioOptions_Click" />
+                            <CheckBox x:Name="ChkRadioAutoContext" Content="Auto-DJ by game state" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,0,4" Click="ChkRadioOptions_Click" />
                         </WrapPanel>
                         <TextBlock x:Name="TxtRadioStatus" Text="Standby" Foreground="{DynamicResource HudMutedBrush}" FontWeight="SemiBold" FontSize="11.5" TextWrapping="Wrap" />
                         <controls:AudioSpectrumVisualizerControl x:Name="RadioSpectrumVisualizer" Margin="0,10,0,0" />
@@ -469,7 +478,7 @@
                 <Border x:Name="CockpitSoundboardCard" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
                     <StackPanel>
                         <DockPanel Margin="0,0,0,6">
-                            <CheckBox x:Name="ChkCockpitSoundboard" DockPanel.Dock="Right" Content="Activar alertas acústicas de cabina" local:UiText.Key="soundboardEnable" Foreground="{DynamicResource HudTextBrush}" VerticalAlignment="Center" Click="ChkCockpitSoundboard_Click" />
+                            <CheckBox x:Name="ChkCockpitSoundboard" DockPanel.Dock="Right" Content="Activar alertas acústicas de cabina" local:UiText.Key="soundboardEnable" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" VerticalAlignment="Center" Click="ChkCockpitSoundboard_Click" />
                             <TextBlock Text="🔔 SOUNDBOARD ACÚSTICO DE TELEMETRÍA (NAUDIO)" local:UiText.Key="soundboardTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
                         </DockPanel>
                         <WrapPanel Margin="0,4,0,0">
@@ -477,7 +486,10 @@
                             <Button Content="⚠ Hull &lt;=30%" local:UiText.Key="soundboardCueHullCritical" Tag="hull_critical_30" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnPreviewSoundboardCue_Click" />
                             <Button Content="🔭 High Scan" local:UiText.Key="soundboardCueHighScan" Tag="high_value_scan" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnPreviewSoundboardCue_Click" />
                             <Button Content="⚡ FSD Ready" local:UiText.Key="soundboardCueFsdReady" Tag="fsd_ready" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnPreviewSoundboardCue_Click" />
-                            <Button Content="🛬 Docking" local:UiText.Key="soundboardCueDocking" Tag="docking_granted" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,4" Click="BtnPreviewSoundboardCue_Click" />
+                            <Button Content="🛬 Docking" local:UiText.Key="soundboardCueDocking" Tag="docking_granted" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnPreviewSoundboardCue_Click" />
+                            <Button Content="⚙ High-G Stress" local:UiText.Key="soundboardCueHighG" Tag="high_g_creak" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnPreviewSoundboardCue_Click" />
+                            <Button Content="✦ Neutron" local:UiText.Key="soundboardCueNeutron" Tag="neutron_crackle" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnPreviewSoundboardCue_Click" />
+                            <Button Content="🔥 Thermal" local:UiText.Key="soundboardCueThermal" Tag="thermal_pulse" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,4" Click="BtnPreviewSoundboardCue_Click" />
                         </WrapPanel>
                     </StackPanel>
                 </Border>

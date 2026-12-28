@@ -1863,7 +1863,7 @@ public sealed partial class AiCopilotService : IDisposable
                 using (var linkedStt = CancellationTokenSource.CreateLinkedTokenSource(sttScope.Token, externalCt))
                 {
                     (wOk, wTranscript) = await OfflineWhisperStt.TranscribeWavAsync(
-                        wavBytes, cfg.InterfaceLanguage, cfg.WhisperModelId, wakeWord, linkedStt.Token).ConfigureAwait(false);
+                        wavBytes, cfg.InterfaceLanguage, cfg.WhisperModelId, wakeWord, useGpuVulkan: cfg.WhisperUseGpuVulkan, ct: linkedStt.Token).ConfigureAwait(false);
                     sttCancelled = linkedStt.IsCancellationRequested;
                 }
             }

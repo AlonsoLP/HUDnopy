@@ -873,6 +873,7 @@ public partial class WebServerService
             AutoContextDeck = cfg.AutoContextDeck,
             AutoContextDeckTabId = autoContextDeckTabId,
             DeckTabs = resolvedDeck.SerializedTabs,
+            DeckConfigRevision = deckRev,
             RadioStatus = radioStatus,
             RadioStations = radioStationsJson,
             RadioPresets = radioPresetsJson,
@@ -881,7 +882,8 @@ public partial class WebServerService
                 AutoDuck = cfg.RadioAutoDuckEnabled,
                 Squelch = cfg.RadioSquelchEnabled,
                 CombatDuck = cfg.RadioCombatDuckEnabled,
-                WitchspaceStatic = cfg.RadioWitchspaceStaticEnabled
+                WitchspaceStatic = cfg.RadioWitchspaceStaticEnabled,
+                AutoContext = cfg.RadioAutoContextEnabled
             },
             AudioMixer = new WebAudioMixerDto
             {

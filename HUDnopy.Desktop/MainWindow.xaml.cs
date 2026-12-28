@@ -1622,6 +1622,8 @@ public partial class MainWindow : Window
             sv.ChkEnableMcpWriteTools.IsChecked = cfg.EnableMcpWriteTools;
             sv.ChkEnableMcpWriteTools.IsEnabled = cfg.EnableMcpServer;
             sv.TxtMcpEndpoint.Text = $"https://127.0.0.1:{cfg.WebServerPort}/mcp";
+            sv.ChkEnablePrometheusMetrics.IsChecked = cfg.EnablePrometheusMetrics;
+            sv.TxtPrometheusEndpoint.Text = $"https://127.0.0.1:{cfg.WebServerPort}/metrics";
             RefreshFlightRecorderUi();
             RefreshDeclarativePluginsUi();
             RefreshHardwareStatusUi(GetDesktopSanitizedState(), force: true);
@@ -1650,6 +1652,7 @@ public partial class MainWindow : Window
             RefreshAboutRuntimeInfo();
             sv.CmbAiSttEngine.SelectedValue = string.IsNullOrWhiteSpace(cfg.AiSttEngine) ? "auto" : cfg.AiSttEngine;
             sv.CmbWhisperModel.SelectedValue = string.IsNullOrWhiteSpace(cfg.WhisperModelId) ? "tiny" : cfg.WhisperModelId;
+            sv.ChkWhisperUseGpuVulkan.IsChecked = cfg.WhisperUseGpuVulkan;
             RefreshWhisperStatusUi();
             InitializeDeckEditorUi();
             RefreshWebCertificateTrustUi();
@@ -2315,6 +2318,8 @@ public partial class MainWindow : Window
         // Cargo and Journal
         if (!ReferenceEquals(ViewInventory.GridCargo.ItemsSource, s.CargoInventory))
             ViewInventory.GridCargo.ItemsSource = s.CargoInventory;
+
+        UpdateSarCargoSummaryUi(s);
 
         var targetMaterials = s.HasMaterialsTelemetry ? s.MaterialsInventory : null;
         if (!ReferenceEquals(ViewInventory.GridMaterials.ItemsSource, targetMaterials))

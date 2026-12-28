@@ -61,6 +61,7 @@ public partial class ActivityView : System.Windows.Controls.UserControl, IHudVie
     private void BtnRefreshJournalHistory_Click(object sender, RoutedEventArgs e) => _host?.BtnRefreshJournalHistory_Click(sender, e);
     private void BtnExportJournalCsv_Click(object sender, RoutedEventArgs e) => _host?.BtnExportJournalCsv_Click(sender, e);
     private void BtnExportJournalJson_Click(object sender, RoutedEventArgs e) => _host?.BtnExportJournalJson_Click(sender, e);
+    private void BtnExportUniversalCsv_Click(object sender, RoutedEventArgs e) => _host?.BtnExportUniversalCsv_Click(sender, e);
     private void BtnAnalyzeExpeditionHistory_Click(object sender, RoutedEventArgs e) => _host?.BtnAnalyzeExpeditionHistory_Click(sender, e);
     private void BtnAnalyzeTrophies_Click(object sender, RoutedEventArgs e) => _host?.BtnAnalyzeTrophies_Click(sender, e);
     private void BtnExportExpeditionMarkdown_Click(object sender, RoutedEventArgs e) => _host?.BtnExportExpeditionMarkdown_Click(sender, e);

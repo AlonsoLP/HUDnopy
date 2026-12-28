@@ -173,6 +173,7 @@ public class AppConfig
     public bool UseCustomDeckLayout { get; set; } = false;
     public string AiSttEngine { get; set; } = "auto";
     public string WhisperModelId { get; set; } = "tiny";
+    public bool WhisperUseGpuVulkan { get; set; } = false;
     public int RadioVolumePercent { get; set; } = 45;
     public bool RadioAutoDuckEnabled { get; set; } = true;
     public string RadioLastStationId { get; set; } = "sidewinder";
@@ -180,6 +181,10 @@ public class AppConfig
     public bool RadioSquelchEnabled { get; set; } = true;
     public bool RadioCombatDuckEnabled { get; set; } = true;
     public bool RadioWitchspaceStaticEnabled { get; set; } = true;
+    public bool RadioAutoContextEnabled { get; set; }
+    public string RadioContextExplorationStationId { get; set; } = "somafm-deepspaceone";
+    public string RadioContextCombatStationId { get; set; } = "sidewinder";
+    public string RadioContextDockedStationId { get; set; } = "lave";
     // Unified NAudio 3.4 Master Mixer, Device Routing, COVAS Voice DSP & Tactical SFX
     public int AudioMasterVolumePercent { get; set; } = 100;
     public bool AudioMasterMuted { get; set; }
@@ -202,6 +207,8 @@ public class AppConfig
     // Local Model Context Protocol (MCP) Server — strictly opt-in, loopback only, read-only by default
     public bool EnableMcpServer { get; set; }
     public bool EnableMcpWriteTools { get; set; }
+    // Prometheus / OpenMetrics text exposition endpoint (GET /metrics) — strictly opt-in, loopback only
+    public bool EnablePrometheusMetrics { get; set; }
     public string HardwareUdpHost { get; set; } = "127.0.0.1";
     public int HardwareUdpPort { get => field; set => field = Math.Clamp(value, 1024, 65535); } = 4242;
     public List<string> RadioFavoriteIds { get; set; } = new()

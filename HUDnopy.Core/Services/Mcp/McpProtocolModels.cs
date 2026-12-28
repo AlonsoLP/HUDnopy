@@ -42,8 +42,26 @@ public static class McpServerConstants
         "2024-11-05"
     ];
 
+    /// <summary>Name of the HTTP header carrying the MCP Streamable HTTP session identifier.</summary>
+    public const string SessionIdHeader = "Mcp-Session-Id";
+
+    /// <summary>Canonical URI for the live sanitized ship telemetry resource.</summary>
+    public const string ResourceShipState = "hudnopy://telemetry/ship-state";
+
+    /// <summary>Canonical URI for the active telemetry and tactical alerts resource.</summary>
+    public const string ResourceAlerts = "hudnopy://telemetry/alerts";
+
+    /// <summary>Canonical URI for the live session profitability ledger resource.</summary>
+    public const string ResourceSessionLedger = "hudnopy://telemetry/session-ledger";
+
     public const string ServerName = "hudnopy";
     public const int MaxRequestBytes = 64 * 1024;
+    public const int MaxSessions = 16;
+    public const int MaxSseClients = 8;
+    public const int MaxSseClientsPerSession = 2;
+    public const int MaxSseQueueDepth = 32;
+    public static readonly TimeSpan SessionIdleTimeout = TimeSpan.FromMinutes(30);
+    public static readonly TimeSpan SseKeepAliveInterval = TimeSpan.FromSeconds(25);
 
     public const int ParseError = -32700;
     public const int InvalidRequest = -32600;
@@ -61,14 +79,32 @@ public static class McpServerConstants
     /// </summary>
     public static string NegotiateProtocolVersion(string? requestedVersion) =>
         IsSupportedProtocolVersion(requestedVersion) ? requestedVersion! : ProtocolVersion;
+
+    /// <summary>Returns <see langword="true"/> when <paramref name="uri"/> matches one of the exposed telemetry resources.</summary>
+    public static bool IsKnownResourceUri(string? uri) =>
+        string.Equals(uri, ResourceShipState, StringComparison.Ordinal) ||
+        string.Equals(uri, ResourceAlerts, StringComparison.Ordinal) ||
+        string.Equals(uri, ResourceSessionLedger, StringComparison.Ordinal);
 }
 
 /// <summary>
 /// Transport-agnostic result produced by <see cref="HudnopyMcpServerService.HandleJsonRpc"/>.
 /// </summary>
-/// <param name="HttpStatusCode">HTTP status code to return (<c>200</c>, <c>202</c>, or <c>400</c>).</param>
+/// <param name="HttpStatusCode">HTTP status code to return (<c>200</c>, <c>202</c>, <c>400</c>, <c>404</c>, or <c>503</c>).</param>
 /// <param name="ResponseJson">Serialized JSON-RPC 2.0 response payload, or <see langword="null"/> for accepted notifications.</param>
-public sealed record McpDispatchResult(int HttpStatusCode, string? ResponseJson);
+/// <param name="SessionId">Session identifier to echo in <see cref="McpServerConstants.SessionIdHeader"/> when a new session is created.</param>
+public sealed record McpDispatchResult(int HttpStatusCode, string? ResponseJson, string? SessionId = null);
+
+/// <summary>
+/// Result returned when attempting to open a <c>GET /mcp</c> Server-Sent Events stream for a session.
+/// </summary>
+public enum McpSseOpenStatus
+{
+    Opened,
+    SessionNotFound,
+    TooManyClients,
+    Disposed
+}
 
 /// <summary>
 /// Dependency context wired into <see cref="HudnopyMcpServerService"/> without coupling the MCP engine to ASP.NET.

@@ -206,7 +206,10 @@ public sealed record SoundboardSnapshot(
         new("hull_critical_30", "Hull <= 30%", "Hull integrity drops at or below 30%"),
         new("high_value_scan", "High-Value Scan", "ELW, Water/Ammonia World, Terraformable, or Exobiology Analyse"),
         new("fsd_ready", "FSD Cooldown Ready", "FSD cooldown finishes"),
-        new("docking_granted", "Docking Granted", "Station docking permission confirmed")
+        new("docking_granted", "Docking Granted", "Station docking permission confirmed"),
+        new("high_g_creak", "High-G Hull Stress", "Subtle hull stress cue when entering planetary flight >= 2.0 G"),
+        new("neutron_crackle", "Neutron / Jet Cone", "Brief electromagnetic cue on Neutron/White Dwarf arrival or boost"),
+        new("thermal_pulse", "Thermal / SCO Stress", "Low warning pulse on HeatWarning or thermal stress")
     ];
 
     /// <summary>Default snapshot.</summary>

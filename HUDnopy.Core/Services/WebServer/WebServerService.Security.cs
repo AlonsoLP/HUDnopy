@@ -395,7 +395,9 @@ public partial class WebServerService
                 context.Response.Headers.XFrameOptions = "DENY";
                 context.Response.Headers.ContentSecurityPolicy =
                     $"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' https: blob:; connect-src 'self' wss://{context.Request.Host.Value}; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'";
-                if (context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase))
+                bool isMcpRoute = context.Request.Path == "/mcp" || context.Request.Path == "/mcp/";
+                bool isPrometheusRoute = context.Request.Path == "/metrics" || context.Request.Path == "/metrics/";
+                if (context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase) || isMcpRoute || isPrometheusRoute)
                 {
                     string fetchSite = context.Request.Headers["Sec-Fetch-Site"].ToString();
                     if (!string.IsNullOrEmpty(fetchSite) &&
@@ -406,50 +408,68 @@ public partial class WebServerService
                         return;
                     }
                 }
-                bool enableHardwareApi, enableMcpServer, enableWingSync, enableObsOverlay;
+                bool enableHardwareApi, enableMcpServer, enablePrometheusMetrics, enableWingSync, enableObsOverlay;
                 string wingSyncMode;
                 lock (ConfigService.StateSyncRoot)
                 {
                     var cfg = _configService.Current;
                     enableHardwareApi = cfg.EnableHardwareApi;
                     enableMcpServer = cfg.EnableMcpServer;
+                    enablePrometheusMetrics = cfg.EnablePrometheusMetrics;
                     enableWingSync = cfg.EnableWingSync;
                     wingSyncMode = cfg.WingSyncMode;
                     enableObsOverlay = cfg.EnableObsOverlay;
                 }
+                bool isPrometheusLoopbackGet = enablePrometheusMetrics &&
+                    IsLoopbackIp(remoteIp) &&
+                    (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method)) &&
+                    isPrometheusRoute;
                 bool isHardwareLoopbackReadOnly = enableHardwareApi &&
                     IsLoopbackIp(remoteIp) &&
                     HttpMethods.IsGet(context.Request.Method) &&
                     (context.Request.Path == "/api/hardware/state" ||
                      context.Request.Path.StartsWithSegments("/api/hardware/icon", StringComparison.OrdinalIgnoreCase) ||
                      context.Request.Path == "/ws/hardware");
-                bool isMcpPostPath = HttpMethods.IsPost(context.Request.Method) &&
-                    context.Request.Path == "/mcp";
-                bool isMcpLoopbackPost = enableMcpServer &&
+                bool isMcpPath = isMcpRoute &&
+                    (HttpMethods.IsPost(context.Request.Method) ||
+                     HttpMethods.IsGet(context.Request.Method) ||
+                     HttpMethods.IsDelete(context.Request.Method));
+                bool isMcpLoopbackRequest = enableMcpServer &&
                     IsLoopbackIp(remoteIp) &&
-                    isMcpPostPath;
+                    isMcpPath;
                 bool isWingHostWs = enableWingSync &&
                     string.Equals(wingSyncMode, "host", StringComparison.OrdinalIgnoreCase) &&
                     context.WebSockets.IsWebSocketRequest &&
                     context.Request.Path == "/ws/wing" &&
                     string.IsNullOrEmpty(context.Request.Headers.Origin.ToString());
                 if ((!HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method)) ||
-                    context.WebSockets.IsWebSocketRequest)
+                    context.WebSockets.IsWebSocketRequest ||
+                    isMcpPath ||
+                    isPrometheusRoute)
                 {
                     string origin = context.Request.Headers.Origin.ToString();
                     string expectedOrigin = $"https://{context.Request.Host.Value}";
                     bool allowOriginlessHardwareWs = context.Request.Path == "/ws/hardware" &&
                         isHardwareLoopbackReadOnly &&
                         string.IsNullOrEmpty(origin);
-                    bool allowOriginlessMcpPost = isMcpPostPath &&
+                    bool allowOriginlessMcp = isMcpPath &&
                         IsLoopbackIp(remoteIp) &&
                         string.IsNullOrEmpty(origin);
-                    if (!allowOriginlessHardwareWs && !allowOriginlessMcpPost && !isWingHostWs && !string.Equals(origin, expectedOrigin, StringComparison.OrdinalIgnoreCase))
+                    bool allowOriginlessPrometheus = isPrometheusRoute &&
+                        (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method)) &&
+                        IsLoopbackIp(remoteIp) &&
+                        string.IsNullOrEmpty(origin);
+                    if (!allowOriginlessHardwareWs && !allowOriginlessMcp && !allowOriginlessPrometheus && !isWingHostWs && !string.Equals(origin, expectedOrigin, StringComparison.OrdinalIgnoreCase))
                     {
                         context.Response.StatusCode = StatusCodes.Status403Forbidden;
                         return;
                     }
-                    if (!enableMcpServer && allowOriginlessMcpPost)
+                    if (!enableMcpServer && allowOriginlessMcp)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status404NotFound;
+                        return;
+                    }
+                    if (!enablePrometheusMetrics && allowOriginlessPrometheus)
                     {
                         context.Response.StatusCode = StatusCodes.Status404NotFound;
                         return;
@@ -462,7 +482,7 @@ public partial class WebServerService
                      context.Request.Path == "/obs-overlay.js" ||
                      context.Request.Path == "/api/obs-state");
 
-                if (!isObsLoopbackReadOnly && !isHardwareLoopbackReadOnly && !isMcpLoopbackPost && !isWingHostWs && access is not null &&
+                if (!isObsLoopbackReadOnly && !isHardwareLoopbackReadOnly && !isMcpLoopbackRequest && !isPrometheusLoopbackGet && !isWingHostWs && access is not null &&
                     context.Request.Path != "/login" && context.Request.Path != "/favicon.ico" &&
                     context.Request.Path != "/manifest.json" && context.Request.Path != "/sw.js" &&
                     context.Request.Path != "/icon.svg" && context.Request.Path != "/icon-192.png" &&
