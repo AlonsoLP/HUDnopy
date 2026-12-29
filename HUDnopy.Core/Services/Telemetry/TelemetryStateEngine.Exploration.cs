@@ -356,11 +356,12 @@ internal sealed partial class TelemetryStateEngine
         if (!isHistoryRestore)
         {
             var currentSysBodies = GetSystemBodies(systemName);
+            var (anomalyCfg, anomalyLang) = ReadAnomalyConfigSnapshot();
             var anomalyHits = ExobiologyPredictor.UpdateBodyInsights(
                 body,
                 currentSysBodies,
-                _configService.Current,
-                _configService.Current.InterfaceLanguage);
+                anomalyCfg,
+                anomalyLang);
             if (anomalyHits.Any(static h => h.IsHeliumRichBoxel))
                 _state.CurrentBoxelHeliumRich = true;
         }
@@ -1015,11 +1016,10 @@ internal sealed partial class TelemetryStateEngine
         var restoredSysBodies = GetSystemBodies(_state.CurrentSystem);
         if (restoredSysBodies.Count > 0)
         {
-            string lang = _configService.Current.InterfaceLanguage;
-            var cfg = _configService.Current;
+            var (anomalyCfg, anomalyLang) = ReadAnomalyConfigSnapshot();
             foreach (var restoredBody in restoredSysBodies)
             {
-                var hits = ExobiologyPredictor.UpdateBodyInsights(restoredBody, restoredSysBodies, cfg, lang);
+                var hits = ExobiologyPredictor.UpdateBodyInsights(restoredBody, restoredSysBodies, anomalyCfg, anomalyLang);
                 if (hits.Any(static h => h.IsHeliumRichBoxel))
                     _state.CurrentBoxelHeliumRich = true;
             }
@@ -1029,6 +1029,19 @@ internal sealed partial class TelemetryStateEngine
         _state.LastUpdated = _timeProvider.GetUtcNow().UtcDateTime;
         return true;
     }
+
+    private (AppConfig Config, string Language) ReadAnomalyConfigSnapshot() =>
+        ReadConfig(static c => (
+            new AppConfig
+            {
+                EnableAnomalyPredictor = c.EnableAnomalyPredictor,
+                AnomalyHighGravityThresholdG = c.AnomalyHighGravityThresholdG,
+                AnomalyEccentricityThreshold = c.AnomalyEccentricityThreshold,
+                AnomalyEnableShepherdMoons = c.AnomalyEnableShepherdMoons,
+                AnomalyEnableRingGrazing = c.AnomalyEnableRingGrazing,
+                AnomalyEnableHeliumRichBoxel = c.AnomalyEnableHeliumRichBoxel
+            },
+            c.InterfaceLanguage));
 
     internal static (string Key, object?[] Arguments) BuildExplorationJournalSummary(string eventType, JsonElement root)
     {

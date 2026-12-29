@@ -288,11 +288,19 @@ public static class AudioPlaybackHelper
     /// </summary>
     public static void PlayDeckClickSfx(AppConfig cfg)
     {
-        if (!cfg.AudioDeckClickEnabled || !IsLocalOutputSupported)
+        if (!IsLocalOutputSupported)
             return;
 
-        float gain = ComputeChannelGain(cfg, "alerts") * 0.42f;
-        if (gain <= 0.005f)
+        bool enabled;
+        float gain;
+        string deviceId;
+        lock (ConfigService.StateSyncRoot)
+        {
+            enabled = cfg.AudioDeckClickEnabled;
+            gain = enabled ? ComputeChannelGain(cfg, "alerts") * 0.42f : 0f;
+            deviceId = cfg.AudioAlertsOutputDeviceId;
+        }
+        if (!enabled || gain <= 0.005f)
             return;
 
         long nowTick = Environment.TickCount64;
@@ -308,7 +316,6 @@ public static class AudioPlaybackHelper
             return;
         }
 
-        string deviceId = cfg.AudioAlertsOutputDeviceId;
         _ = Task.Run(async () =>
         {
             try
@@ -350,6 +357,8 @@ public static class AudioPlaybackHelper
     internal static void ExtractZipSafely(string zipPath, string destinationDir, int maxEntries, long maxTotalBytes)
     {
         string rootFull = Path.GetFullPath(destinationDir);
+        if (JournalEventHelpers.HasReparsePointInPath(rootFull))
+            throw new IOException($"Refusing to extract archive into reparse-point path '{destinationDir}'.");
         if (!rootFull.EndsWith(Path.DirectorySeparatorChar))
             rootFull += Path.DirectorySeparatorChar;
 
@@ -382,10 +391,16 @@ public static class AudioPlaybackHelper
 
             string? parentDir = Path.GetDirectoryName(destPath);
             if (!string.IsNullOrEmpty(parentDir))
+            {
+                if (JournalEventHelpers.IsReparsePointPath(parentDir))
+                    throw new IOException($"Refusing to extract into reparse-point directory '{parentDir}'.");
                 Directory.CreateDirectory(parentDir);
+            }
+            if (JournalEventHelpers.IsReparsePointPath(destPath))
+                throw new IOException($"Refusing to overwrite reparse-point file '{destPath}'.");
 
             using var entryStream = entry.Open();
-            using var outFs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
+            using var outFs = new FileStream(destPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             int read;
             while ((read = entryStream.Read(buf)) > 0)
             {
@@ -402,6 +417,8 @@ public static class AudioPlaybackHelper
     /// </summary>
     internal static void MergeDirectoryContents(string sourceDir, string destDir)
     {
+        if (JournalEventHelpers.IsReparsePointPath(destDir))
+            throw new IOException($"Refusing to merge into reparse-point directory '{destDir}'.");
         Directory.CreateDirectory(destDir);
         foreach (string subDir in Directory.EnumerateDirectories(sourceDir))
         {
@@ -411,6 +428,8 @@ public static class AudioPlaybackHelper
         foreach (string file in Directory.EnumerateFiles(sourceDir))
         {
             string destFile = Path.Combine(destDir, Path.GetFileName(file));
+            if (JournalEventHelpers.IsReparsePointPath(destFile))
+                throw new IOException($"Refusing to overwrite reparse-point file '{destFile}'.");
             File.Move(file, destFile, overwrite: true);
         }
     }

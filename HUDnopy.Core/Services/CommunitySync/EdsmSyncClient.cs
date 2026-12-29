@@ -662,7 +662,7 @@ internal sealed class EdsmSyncClient
                                 GetDouble(b, "distanceToArrival"),
                                 landable,
                                 GetInt(b, "bodyId"),
-                                gravG.HasValue ? gravG.Value * 9.80665 : null,
+                                gravG.HasValue ? gravG.Value * JournalEventHelpers.StandardGravityMs2 : null,
                                 GetDouble(b, "surfaceTemperature"),
                                 GetStr(b, "atmosphereType"),
                                 HasRings: hasRings));

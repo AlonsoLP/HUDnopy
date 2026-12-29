@@ -283,7 +283,7 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
                 sg.ValueKind == JsonValueKind.Number &&
                 sg.TryGetDouble(out double gMs2) &&
                 double.IsFinite(gMs2) &&
-                (gMs2 / 9.81) >= 1.5)
+                (gMs2 / JournalEventHelpers.StandardGravityMs2) >= 1.5)
                 TryTriggerMilestone("first-high-g", ev.Timestamp);
             return;
         }
@@ -544,19 +544,13 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
     {
         try
         {
+            if (JournalEventHelpers.HasReparsePointInPath(path))
+            {
+                AppDiagnosticsLogger.Warn("CadetTutor", $"Refusing to read state file from reparse-point path '{path}'.");
+                return null;
+            }
             if (!File.Exists(path)) return null;
             var fi = new FileInfo(path);
-            if ((fi.Attributes & FileAttributes.ReparsePoint) != 0)
-            {
-                AppDiagnosticsLogger.Warn("CadetTutor", $"Refusing to read reparse-point state file '{path}'.");
-                return null;
-            }
-            string? dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir) && (new DirectoryInfo(dir).Attributes & FileAttributes.ReparsePoint) != 0)
-            {
-                AppDiagnosticsLogger.Warn("CadetTutor", $"Refusing to read state file from reparse-point directory '{dir}'.");
-                return null;
-            }
             const long maxStateFileBytes = 2L * 1024 * 1024;
             if (fi.Length > maxStateFileBytes)
             {
@@ -576,15 +570,9 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
     {
         try
         {
-            string? dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir) && (new DirectoryInfo(dir).Attributes & FileAttributes.ReparsePoint) != 0)
+            if (JournalEventHelpers.HasReparsePointInPath(path))
             {
-                AppDiagnosticsLogger.Warn("CadetTutor", $"Refusing to write state file into reparse-point directory '{dir}'.");
-                return;
-            }
-            if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-            {
-                AppDiagnosticsLogger.Warn("CadetTutor", $"Refusing to overwrite reparse-point state file '{path}'.");
+                AppDiagnosticsLogger.Warn("CadetTutor", $"Refusing to write state file to reparse-point path '{path}'.");
                 return;
             }
             JournalEventHelpers.AtomicWriteUtf8File(path, json);

@@ -11,6 +11,7 @@
 export const state = {
   lastPayload: null,
   lastDeckRenderKey: null,
+  lastDeckTrainerRev: null,
   hasAlertSnapshot: false,
   sectionLanguage: null,
   sectionTranslations: {},

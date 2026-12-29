@@ -99,7 +99,16 @@ public sealed class LinuxCertificateTrustStore : ICertificateTrustStore
                     trustFlag = "C,,";
             }
 
-            File.WriteAllBytes(tempFile, derCertBytes);
+            var certOpts = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None
+            };
+            if (!OperatingSystem.IsWindows())
+                certOpts.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            using (var fs = new FileStream(tempFile, certOpts))
+                fs.Write(derCertBytes);
             // Remove any stale certificate under the same nickname before installing the new one.
             RunCertUtil("-D", "-d", $"sql:{_nssDbPath}", "-n", CertNickname);
             bool ok = RunCertUtil("-A", "-d", $"sql:{_nssDbPath}", "-n", CertNickname, "-t", trustFlag, "-i", tempFile);

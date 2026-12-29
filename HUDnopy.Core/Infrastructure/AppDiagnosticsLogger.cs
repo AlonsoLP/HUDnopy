@@ -91,10 +91,10 @@ public static partial class AppDiagnosticsLogger
     /// </summary>
     public static event Action? RecentIssuesChanged;
 
-    [GeneratedRegex(@"(""(?:[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|webhook[_-]?url|secret[_-]?key)|token|commander[_-]?name|password|secret|hudnopy-session|session[_-]?code|code[_-]?verifier)""\s*:\s*"")([^""\r\n]+)("")", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(""(?:[A-Za-z0-9_-]*(?:api[_-]?key|token|webhook[_-]?url|secret[_-]?key|rcc[_-]?key)|commander[_-]?name|password|secret|hudnopy-session|session[_-]?code|code[_-]?verifier)""\s*:\s*"")([^""\r\n]+)("")", RegexOptions.IgnoreCase)]
     private static partial Regex JsonQuotedSecretRegex();
 
-    [GeneratedRegex(@"((?:(?<![A-Za-z0-9_])(?:[A-Za-z0-9_-]*secret[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|commander[_-]?name|password|secret|hudnopy-session|session[_-]?code|code[_-]?verifier)|(?<=[?&])(?:code|key)|(?:^|[\s&;,{""'])key)""?\s*[=:]\s*""?)([^\s&;""',}]+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"((?:(?<![A-Za-z0-9_])(?:[A-Za-z0-9_-]*(?:secret[_-]?key|api[_-]?key|token)|commander[_-]?name|password|secret|hudnopy-session|session[_-]?code|code[_-]?verifier)|(?<=[?&])(?:code|key)|(?:^|[\s&;,{""'])key)""?\s*[=:]\s*""?)([^\s&;""',}]+)", RegexOptions.IgnoreCase)]
     private static partial Regex QueryOrKeyValueSecretRegex();
 
     [GeneratedRegex(@"\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|gsk_[A-Za-z0-9_-]{20,})\b")]
@@ -118,7 +118,7 @@ public static partial class AppDiagnosticsLogger
     [GeneratedRegex(@"(https?://(?:ptb\.|canary\.)?discord(?:app)?\.com/api(?:/v\d+)?/webhooks/\d+/)([^\s""']+)", RegexOptions.IgnoreCase)]
     private static partial Regex DiscordWebhookRegex();
 
-    [GeneratedRegex(@"\bbot\d{5,15}:[A-Za-z0-9_-]{20,}(?=$|[\s/""'&?])", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(?:bot\d{5,15}:[A-Za-z0-9_-]{20,}|\d{7,15}:AA[A-Za-z0-9_-]{25,})(?=$|[^A-Za-z0-9_-])", RegexOptions.IgnoreCase)]
     private static partial Regex TelegramBotTokenRegex();
 
     [GeneratedRegex(@"([?&](?:code|key|api_key|token)|rcc[-_]?key)\s*[=:]\s*([^\s&;""',}]+)", RegexOptions.IgnoreCase)]
@@ -357,6 +357,7 @@ public static partial class AppDiagnosticsLogger
                 cfg.OverlayClickThrough,
                 cfg.OverlayOpacity,
                 cfg.EnableHardwareApi,
+                cfg.EnableHardwareActions,
                 cfg.EnableMcpServer,
                 cfg.EnableMcpWriteTools,
                 cfg.EnablePrometheusMetrics,

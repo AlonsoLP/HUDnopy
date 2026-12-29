@@ -1697,7 +1697,16 @@
                                 <CheckBox x:Name="ChkEnableHardwareApi" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,0,4" Click="HardwareSetting_Click">
                                     <TextBlock Text="Activar API Hardware (/api/hardware/state, /ws/hardware)" local:UiText.Key="hardwareApiEnableLabel" TextWrapping="Wrap" />
                                 </CheckBox>
-                                <TextBox x:Name="TxtHardwareApiEndpoint" IsReadOnly="True" MinHeight="38" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudSecondaryBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="6,4" Margin="0,0,0,8" VerticalContentAlignment="Center" FontFamily="Consolas" FontSize="11.5" />
+                                <CheckBox x:Name="ChkEnableHardwareActions" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="18,0,0,4" Click="HardwareSetting_Click">
+                                    <TextBlock Text="Allow Hardware/OpenDeck actions (POST /api/hardware/action, loopback only)" local:UiText.Key="hardwareActionsEnableLabel" TextWrapping="Wrap" />
+                                </CheckBox>
+                                <TextBox x:Name="TxtHardwareApiEndpoint" IsReadOnly="True" MinHeight="38" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudSecondaryBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="6,4" Margin="0,0,0,6" VerticalContentAlignment="Center" FontFamily="Consolas" FontSize="11.5" />
+                                <WrapPanel Margin="0,0,0,4">
+                                    <Button x:Name="BtnInstallOpenDeckPlugin" Content="Install OpenDeck Plugin" local:UiText.Key="openDeckInstallBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="12,6" Margin="0,0,8,6" Click="BtnInstallOpenDeckPlugin_Click" />
+                                    <Button x:Name="BtnInstallElgatoPlugin" Content="Install Elgato Plugin" local:UiText.Key="elgatoInstallBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="12,6" Margin="0,0,8,6" Click="BtnInstallElgatoPlugin_Click" />
+                                    <Button x:Name="BtnExportOpenDeckZip" Content="Export .sdPlugin ZIP" local:UiText.Key="openDeckExportZipBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="12,6" Margin="0,0,0,6" Click="BtnExportOpenDeckZip_Click" />
+                                </WrapPanel>
+                                <TextBlock x:Name="TxtOpenDeckStatus" Foreground="{DynamicResource HudMutedBrush}" FontFamily="Consolas" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6" />
                                 <Border Height="1" Background="{DynamicResource HudBorderBrush}" Margin="0,2,0,8" />
                                 <CheckBox x:Name="ChkEnableMcpServer" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,0,4" Click="McpSetting_Click">
                                     <TextBlock Text="Enable Local MCP Server (POST /mcp, loopback only)" local:UiText.Key="mcpServerEnableLabel" TextWrapping="Wrap" />
@@ -2404,7 +2413,7 @@
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <TextBlock Text="HUDnopy" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="22" VerticalAlignment="Center" Margin="0,0,10,0" />
                                     <Button x:Name="BtnAboutVersion" Style="{StaticResource HudButtonStyle}" Background="{DynamicResource HudAccentDimBrush}" BorderBrush="{DynamicResource HudAccentBrush}" MinHeight="38" Padding="12,4" VerticalAlignment="Center" Click="BtnOpenExternalUrl_Click">
-                                        <TextBlock x:Name="TxtAboutVersion" Text="v1.2.0" Foreground="{DynamicResource HudAccentBrush}" FontFamily="Consolas" FontWeight="Bold" FontSize="12.5" />
+                                        <TextBlock x:Name="TxtAboutVersion" Text="v1.3.0" Foreground="{DynamicResource HudAccentBrush}" FontFamily="Consolas" FontWeight="Bold" FontSize="12.5" />
                                     </Button>
                                 </StackPanel>
                             </DockPanel>

@@ -8,11 +8,12 @@
 // -----------------------------------------------------------------------------
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using HUDnopy.Models;
+using HUDnopy.Services;
 using Microsoft.Data.Sqlite;
 
 namespace HUDnopy.Storage.Sqlite;
@@ -33,8 +34,38 @@ public sealed class HudnopyDatabase : IDisposable
 
     private static readonly string[] DbFileSuffixes = ["", "-wal", "-shm"];
 
-    private static readonly ConcurrentDictionary<string, Lock> PathWriteLocks =
+    private sealed class PathLockEntry
+    {
+        public readonly Lock Gate = new();
+        public int RefCount;
+    }
+
+    private static readonly Lock PathLocksRegistryGate = new();
+    private static readonly Dictionary<string, PathLockEntry> PathWriteLocks =
         new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+    private static Lock AcquirePathLock(string fullPath)
+    {
+        lock (PathLocksRegistryGate)
+        {
+            if (!PathWriteLocks.TryGetValue(fullPath, out var entry))
+            {
+                entry = new PathLockEntry();
+                PathWriteLocks[fullPath] = entry;
+            }
+            entry.RefCount++;
+            return entry.Gate;
+        }
+    }
+
+    private static void ReleasePathLock(string fullPath)
+    {
+        lock (PathLocksRegistryGate)
+        {
+            if (PathWriteLocks.TryGetValue(fullPath, out var entry) && --entry.RefCount <= 0)
+                PathWriteLocks.Remove(fullPath);
+        }
+    }
 
     private readonly string _connectionString;
     private readonly Lock _writeLock;
@@ -66,7 +97,18 @@ public sealed class HudnopyDatabase : IDisposable
         {
             string? dir = Path.GetDirectoryName(DbPath);
             if (!string.IsNullOrWhiteSpace(dir))
+            {
+                if (JournalEventHelpers.IsReparsePointPath(dir))
+                    throw new IOException($"Refusing to use reparse-point database directory '{dir}'.");
                 Directory.CreateDirectory(dir);
+            }
+        }
+
+        foreach (string suffix in DbFileSuffixes)
+        {
+            string candidate = DbPath + suffix;
+            if (JournalEventHelpers.IsReparsePointPath(candidate))
+                throw new IOException($"Refusing to open reparse-point SQLite file '{candidate}'.");
         }
 
         var builder = new SqliteConnectionStringBuilder
@@ -78,23 +120,31 @@ public sealed class HudnopyDatabase : IDisposable
             DefaultTimeout = 5
         };
         _connectionString = builder.ToString();
-        _writeLock = PathWriteLocks.GetOrAdd(DbPath, static _ => new Lock());
+        _writeLock = AcquirePathLock(DbPath);
 
-        if (readOnly)
+        try
         {
-            using var conn = OpenConnection();
-            SchemaVersion = SchemaMigrations.GetCurrentVersion(conn);
-        }
-        else
-        {
-            lock (_writeLock)
+            if (readOnly)
             {
                 using var conn = OpenConnection();
-                ApplyPragmas(conn);
-                SchemaVersion = migrations is { Count: > 0 }
-                    ? SchemaMigrations.ApplyMigrations(conn, migrations)
-                    : SchemaMigrations.GetCurrentVersion(conn);
+                SchemaVersion = SchemaMigrations.GetCurrentVersion(conn);
             }
+            else
+            {
+                lock (_writeLock)
+                {
+                    using var conn = OpenConnection();
+                    ApplyPragmas(conn);
+                    SchemaVersion = migrations is { Count: > 0 }
+                        ? SchemaMigrations.ApplyMigrations(conn, migrations)
+                        : SchemaMigrations.GetCurrentVersion(conn);
+                }
+            }
+        }
+        catch
+        {
+            ReleasePathLock(DbPath);
+            throw;
         }
     }
 
@@ -207,7 +257,7 @@ public sealed class HudnopyDatabase : IDisposable
                     using var cmd = conn.CreateCommand();
                     cmd.CommandText = $"SELECT COUNT(*) FROM \"{tableName}\";";
                     object? val = cmd.ExecuteScalar();
-                    return val is null or DBNull ? 0L : Convert.ToInt64(val);
+                    return val is null or DBNull ? 0L : Convert.ToInt64(val, CultureInfo.InvariantCulture);
                 });
             }
             catch
@@ -248,10 +298,12 @@ public sealed class HudnopyDatabase : IDisposable
     /// </summary>
     public void Dispose()
     {
+        bool didDispose = false;
         lock (_writeLock)
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
                 return;
+            didDispose = true;
             try
             {
                 using var conn = new SqliteConnection(_connectionString);
@@ -262,6 +314,8 @@ public sealed class HudnopyDatabase : IDisposable
                 // Ensure disposal never throws.
             }
         }
+        if (didDispose)
+            ReleasePathLock(DbPath);
     }
 
     private static bool IsSafeIdentifier(string name)

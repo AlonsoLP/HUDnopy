@@ -93,7 +93,7 @@ public static class UnlockRoadmapService
         ]),
         new("eng-dorn", "Engineer", "Etienne Dorn", "Los (Colonia)", "Etienne Dorn", "Martuuk G3+",
         [
-            new("occupiedescapepod", "Occupied Escape Pods", 25, ItemSource.Cargo)
+            new("occupiedcryopod", "Occupied Escape Pod", 25, ItemSource.Cargo)
         ]),
         new("eng-navarro", "Engineer", "Jude Navarro", "On-Foot (Bubble)", "Jude Navarro", "10 Restore/Reactivate Missions",
         [
@@ -348,7 +348,11 @@ public static class UnlockRoadmapService
         keys.Add(trimmed);
         string compact = NormalizeCompact(trimmed);
         if (!string.IsNullOrEmpty(compact))
+        {
             keys.Add(compact);
+            if (compact is "occupiedescapepod" or "occupiedescapepods")
+                keys.Add("occupiedcryopod");
+        }
     }
 
     private static int LookupCount(Dictionary<string, int> counts, string key, string displayName)

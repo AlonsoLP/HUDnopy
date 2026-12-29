@@ -1045,7 +1045,7 @@ public static partial class SystemMapLayoutBuilder
         int indentLevel)
     {
         double radius = ResolveBodyRadiusPx(body, isStar, isRootStar, isMoon);
-        double gravityG = body.SurfaceGravity is double sg && double.IsFinite(sg) ? sg / 9.80665 : 0;
+        double gravityG = body.SurfaceGravity is double sg && double.IsFinite(sg) ? sg / JournalEventHelpers.StandardGravityMs2 : 0;
         bool isHighG = !isStar && body.Landable == true && gravityG >= 1.5;
         bool hasBio = !isStar && body.BiologicalSignalCount > 0;
         bool isTerraformable = !isStar &&

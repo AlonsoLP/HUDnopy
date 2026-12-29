@@ -179,8 +179,19 @@ public sealed partial class DiscordIntegrationService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsHistorical || gameEvent.IsReplay || _fileWatcher.IsReplayMode)
             return;
 
-        var cfg = _configService.Current;
-        if (!cfg.EnableDiscord || string.IsNullOrWhiteSpace(cfg.DiscordWebhookUrl))
+        bool enableDiscord;
+        bool hasWebhookUrl;
+        bool webhookOnElw;
+        bool webhookOnCarrierJump;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            enableDiscord = cfg.EnableDiscord;
+            hasWebhookUrl = !string.IsNullOrWhiteSpace(cfg.DiscordWebhookUrl);
+            webhookOnElw = cfg.DiscordWebhookOnElw;
+            webhookOnCarrierJump = cfg.DiscordWebhookOnCarrierJump;
+        }
+        if (!enableDiscord || !hasWebhookUrl)
             return;
 
         var (hideLocation, hideCarrier, hideTargetsAndCmdr) = GetGlobalPrivacyFlags();
@@ -190,7 +201,7 @@ public sealed partial class DiscordIntegrationService : IDisposable
             : HttpClientHeaderDefaults.CleanCommanderName(state.CommanderName);
         string displaySys = hideLocation ? StreamerPrivacyService.RedactedTag : state.CurrentSystem;
 
-        if (cfg.DiscordWebhookOnElw && gameEvent.EventType == "Scan")
+        if (webhookOnElw && gameEvent.EventType == "Scan")
         {
             string planetClass = JsonElementExtensions.GetStr(gameEvent.Data, "PlanetClass") ?? "";
             if (planetClass.Equals("Earthlike body", StringComparison.OrdinalIgnoreCase))
@@ -203,7 +214,7 @@ public sealed partial class DiscordIntegrationService : IDisposable
                     0x2ECC71);
             }
         }
-        else if (cfg.DiscordWebhookOnElw && gameEvent.EventType == "ScanOrganic")
+        else if (webhookOnElw && gameEvent.EventType == "ScanOrganic")
         {
             string scanType = JsonElementExtensions.GetStr(gameEvent.Data, "ScanType") ?? "";
             if (scanType.Equals("Analyse", StringComparison.OrdinalIgnoreCase))
@@ -218,7 +229,7 @@ public sealed partial class DiscordIntegrationService : IDisposable
                     0x1ABC9C);
             }
         }
-        else if (cfg.DiscordWebhookOnCarrierJump && gameEvent.EventType is "CarrierJumpRequest" or "CarrierJump" or "CarrierJumpCancelled")
+        else if (webhookOnCarrierJump && gameEvent.EventType is "CarrierJumpRequest" or "CarrierJump" or "CarrierJumpCancelled")
         {
             string carrierName = !hideCarrier && state.Carrier is { } fc && !string.IsNullOrWhiteSpace(fc.Name)
                 ? $"{fc.Name} [{fc.Callsign}]"
@@ -435,11 +446,17 @@ public sealed partial class DiscordIntegrationService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return (false, "Discord service disposed.");
 
-        var cfg = _configService.Current;
-        if (!cfg.EnableDiscord)
+        bool enabledInitial;
+        string url;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            enabledInitial = cfg.EnableDiscord;
+            url = (cfg.DiscordWebhookUrl ?? "").Trim();
+        }
+        if (!enabledInitial)
             return (false, "Discord integration is disabled.");
 
-        string url = (cfg.DiscordWebhookUrl ?? "").Trim();
         if (!IsValidDiscordWebhookUrl(url, out var uri))
             return (false, "Invalid Discord Webhook URL (requires https://discord.com/api/webhooks/...).");
 
@@ -456,7 +473,10 @@ public sealed partial class DiscordIntegrationService : IDisposable
 
             if (Volatile.Read(ref _disposed) != 0)
                 return (false, "Discord service disposed.");
-            if (!_configService.Current.EnableDiscord)
+            bool enabledAfterGate;
+            lock (ConfigService.StateSyncRoot)
+                enabledAfterGate = _configService.Current.EnableDiscord;
+            if (!enabledAfterGate)
                 return (false, "Discord integration is disabled.");
 
             long cooldownTicks = Interlocked.Read(ref _webhookCooldownUntilTicks);

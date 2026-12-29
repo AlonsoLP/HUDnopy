@@ -95,6 +95,15 @@ public partial class WebServerService
                 return;
             }
 
+            bool mcpStillEnabled;
+            lock (ConfigService.StateSyncRoot)
+                mcpStillEnabled = _configService.Current.EnableMcpServer;
+            if (!mcpStillEnabled)
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
             var mcpServer = GetOrCreateMcpServer();
             if (mcpServer is null)
             {
@@ -141,6 +150,15 @@ public partial class WebServerService
                 return;
             }
 
+            bool sseStillEnabled;
+            lock (ConfigService.StateSyncRoot)
+                sseStillEnabled = _configService.Current.EnableMcpServer;
+            if (!sseStillEnabled)
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
             var openStatus = server.TryOpenSseStream(sessionId, out var stream);
             if (openStatus != McpSseOpenStatus.Opened || stream is null)
             {
@@ -168,8 +186,20 @@ public partial class WebServerService
                 await WriteSseFrameAsync(context.Response, ": connected\n\n", linkedCt).ConfigureAwait(false);
 
                 var reader = stream.Reader;
+                var batch = new StringBuilder();
                 while (!linkedCt.IsCancellationRequested)
                 {
+                    batch.Clear();
+                    while (reader.TryRead(out string? readyPayload))
+                    {
+                        batch.Append("event: message\ndata: ").Append(readyPayload).Append("\n\n");
+                    }
+                    if (batch.Length > 0)
+                    {
+                        await WriteSseFrameAsync(context.Response, batch.ToString(), linkedCt).ConfigureAwait(false);
+                        continue;
+                    }
+
                     using var keepAliveCts = CancellationTokenSource.CreateLinkedTokenSource(linkedCt);
                     keepAliveCts.CancelAfter(McpServerConstants.SseKeepAliveInterval);
 
@@ -187,7 +217,6 @@ public partial class WebServerService
                     if (!hasItem)
                         break;
 
-                    var batch = new StringBuilder();
                     while (reader.TryRead(out string? payload))
                     {
                         batch.Append("event: message\ndata: ").Append(payload).Append("\n\n");

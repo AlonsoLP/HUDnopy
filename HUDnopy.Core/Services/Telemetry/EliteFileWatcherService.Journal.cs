@@ -34,13 +34,15 @@ public partial class EliteFileWatcherService
                 File.Exists(_currentJournalFile))
             {
                 latestInfo = new FileInfo(_currentJournalFile);
+                if ((latestInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+                    return;
             }
             else
             {
                 latestInfo = FindLatestJournalFileInfo(folder);
                 _lastJournalDirScanTick = Environment.TickCount64;
             }
-            if (latestInfo == null) return;
+            if (latestInfo == null || (latestInfo.Attributes & FileAttributes.ReparsePoint) != 0) return;
             string latest = latestInfo.FullName;
 
             if (_hasCompletedInitialJournalLoad &&
@@ -62,7 +64,9 @@ public partial class EliteFileWatcherService
                 }
                 else
                 {
-                    if (!string.IsNullOrEmpty(_currentJournalFile) && File.Exists(_currentJournalFile))
+                    if (!string.IsNullOrEmpty(_currentJournalFile) &&
+                        File.Exists(_currentJournalFile) &&
+                        !JournalEventHelpers.IsReparsePointPath(_currentJournalFile))
                     {
                         try
                         {
@@ -269,19 +273,35 @@ public partial class EliteFileWatcherService
                     {
                         discardingOverflowLine = false;
                         pendingLine?.SetLength(0);
+                        yield return ("", bufferStart + i + 1);
                         start = i + 1;
                         continue;
                     }
                     string line;
                     if (pendingLine is not null && pendingLine.Length > 0)
                     {
-                        pendingLine.Write(buffer, start, i - start);
+                        int segmentLen = i - start;
+                        if (pendingLine.Length + segmentLen > MaxJournalLineBytes)
+                        {
+                            pendingLine.SetLength(0);
+                            yield return ("", bufferStart + i + 1);
+                            start = i + 1;
+                            continue;
+                        }
+                        pendingLine.Write(buffer, start, segmentLen);
                         line = DecodeTrimmedJournalLine(pendingLine.GetBuffer().AsSpan(0, (int)pendingLine.Length));
                         pendingLine.SetLength(0);
                     }
                     else
                     {
-                        line = DecodeTrimmedJournalLine(buffer.AsSpan(start, i - start));
+                        int segmentLen = i - start;
+                        if (segmentLen > MaxJournalLineBytes)
+                        {
+                            yield return ("", bufferStart + i + 1);
+                            start = i + 1;
+                            continue;
+                        }
+                        line = DecodeTrimmedJournalLine(buffer.AsSpan(start, segmentLen));
                     }
                     yield return (line, bufferStart + i + 1);
                     start = i + 1;
@@ -345,7 +365,7 @@ public partial class EliteFileWatcherService
         if (!string.IsNullOrEmpty(stateFid))
             return stateFid;
 
-        return CommanderProfileService.SanitizeFid(_configService.Current.ActiveCommanderFid);
+        return CommanderProfileService.SanitizeFid(ReadConfig(static c => c.ActiveCommanderFid));
     }
 
     internal static bool TryResolveJournalSessionFid(string folder, string journalPath, out string fid)

@@ -112,6 +112,10 @@ public static class ControlsTrainerService
             string secondaryKind = ClassifyDevice(b.SecondaryDevice);
             string primaryText = FormatBindingSlot(b.PrimaryDevice, b.PrimaryKey, b.PrimaryModifiers, primaryKind);
             string secondaryText = FormatBindingSlot(b.SecondaryDevice, b.SecondaryKey, b.SecondaryModifiers, secondaryKind);
+            if (primaryText.Length == 0)
+                primaryKind = "";
+            if (secondaryText.Length == 0)
+                secondaryKind = "";
 
             if (primaryText.Length == 0 && secondaryText.Length == 0)
                 continue;
@@ -195,8 +199,6 @@ public static class ControlsTrainerService
             actionId.Equals("ToggleDriveAssist", StringComparison.OrdinalIgnoreCase) ||
             actionId.Equals("RecallDismissShip", StringComparison.OrdinalIgnoreCase) ||
             actionId.Equals("VerticalThrustersButton", StringComparison.OrdinalIgnoreCase) ||
-            actionId.Equals("DriveSpeedAxis", StringComparison.OrdinalIgnoreCase) ||
-            actionId.Equals("SteerAxis", StringComparison.OrdinalIgnoreCase) ||
             actionId.Equals("AutoBreakBuggyButton", StringComparison.OrdinalIgnoreCase))
             return ContextSrv;
 
@@ -225,6 +227,7 @@ public static class ControlsTrainerService
             actionId.Contains("Subsystem", StringComparison.OrdinalIgnoreCase) ||
             actionId.Contains("Hostile", StringComparison.OrdinalIgnoreCase) ||
             actionId.Contains("SilentRunning", StringComparison.OrdinalIgnoreCase) ||
+            actionId.Equals("ToggleButtonUpInput", StringComparison.OrdinalIgnoreCase) ||
             actionId.Contains("CycleFireGroup", StringComparison.OrdinalIgnoreCase) ||
             actionId.Contains("IncreaseSystemsPower", StringComparison.OrdinalIgnoreCase) ||
             actionId.Contains("IncreaseEnginesPower", StringComparison.OrdinalIgnoreCase) ||
@@ -272,13 +275,17 @@ public static class ControlsTrainerService
             return "";
 
         string keyLabel = FormatKeyLabel(key);
+        bool hasMod = false;
         if (modifiers is { Count: > 0 })
         {
             var parts = new List<string>(modifiers.Count + 1);
             foreach (string mod in modifiers)
             {
                 if (!string.IsNullOrWhiteSpace(mod))
+                {
                     parts.Add(FormatKeyLabel(mod));
+                    hasMod = true;
+                }
             }
             parts.Add(keyLabel);
             keyLabel = string.Join(" + ", parts);
@@ -288,8 +295,9 @@ public static class ControlsTrainerService
         {
             DeviceKeyboard => keyLabel,
             DeviceMouse => keyLabel.StartsWith("Mouse", StringComparison.OrdinalIgnoreCase) ? keyLabel : $"Mouse {keyLabel}",
-            DeviceGamepad => $"Pad {keyLabel}",
-            _ => keyLabel.StartsWith("Joy", StringComparison.OrdinalIgnoreCase) ||
+            DeviceGamepad => keyLabel.StartsWith("Pad", StringComparison.OrdinalIgnoreCase) ? keyLabel : $"Pad {keyLabel}",
+            _ => hasMod ||
+                 keyLabel.StartsWith("Joy", StringComparison.OrdinalIgnoreCase) ||
                  keyLabel.StartsWith("POV", StringComparison.OrdinalIgnoreCase)
                 ? keyLabel
                 : $"HOTAS {keyLabel}"
@@ -302,6 +310,10 @@ public static class ControlsTrainerService
             return "";
 
         string s = raw.Trim();
+        // BindingsService encodes cross-device modifiers as "{device}:{key}"; strip the device prefix for display.
+        int colonIdx = s.LastIndexOf(':');
+        if (colonIdx >= 0 && colonIdx + 1 < s.Length)
+            s = s[(colonIdx + 1)..];
         return s switch
         {
             "Key_LeftShift" => "LShift",
@@ -326,9 +338,18 @@ public static class ControlsTrainerService
             "Joy_POV2Down" => "POV2 ↓",
             "Joy_POV2Left" => "POV2 ←",
             "Joy_POV2Right" => "POV2 →",
+            "Pad_LBumper" => "LB",
+            "Pad_RBumper" => "RB",
+            "Pad_LTrigger" => "LT",
+            "Pad_RTrigger" => "RT",
+            "Pad_DPadUp" => "D-Pad ↑",
+            "Pad_DPadDown" => "D-Pad ↓",
+            "Pad_DPadLeft" => "D-Pad ←",
+            "Pad_DPadRight" => "D-Pad →",
             _ => s.StartsWith("Key_", StringComparison.Ordinal) ? s[4..]
                : s.StartsWith("Joy_", StringComparison.Ordinal) ? $"Joy {s[4..]}"
                : s.StartsWith("Mouse_", StringComparison.Ordinal) ? $"Mouse {s[6..]}"
+               : s.StartsWith("Pad_", StringComparison.Ordinal) ? s[4..]
                : s
         };
     }

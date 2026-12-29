@@ -473,7 +473,7 @@ public sealed partial class SpanshSystemDataService
     public static List<SpanshRouteWaypoint> ParseSpanshCsvRoute(string filePath)
     {
         var list = new List<SpanshRouteWaypoint>();
-        if (string.IsNullOrWhiteSpace(filePath) || JournalEventHelpers.IsReparsePointPath(filePath) || !File.Exists(filePath))
+        if (string.IsNullOrWhiteSpace(filePath) || JournalEventHelpers.HasReparsePointInPath(filePath) || !File.Exists(filePath))
             return list;
 
         const int MaxCsvColumns = 128;

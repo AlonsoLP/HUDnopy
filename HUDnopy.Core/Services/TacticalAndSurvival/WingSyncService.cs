@@ -1154,9 +1154,27 @@ public sealed class WingSyncService : IDisposable
         double shieldPct = s.ShieldsUp ? 100.0 : 0.0;
         double rawHull = double.IsFinite(s.HullHealth) ? s.HullHealth : 100.0;
         double hullPct = s.HasHullTelemetry ? Math.Clamp(Math.Round(rawHull, 1), 0.0, 100.0) : 100.0;
-        double fuelPct = s.HasFuelCapacity && double.IsFinite(s.FuelMax) && s.FuelMax > 0 && double.IsFinite(s.FuelMain)
-            ? Math.Clamp(Math.Round(s.FuelMain * 100.0 / s.FuelMax, 1), 0.0, 100.0)
-            : (s.HasFuelTelemetry ? 100.0 : 0.0);
+        double fuelPct;
+        if (s.InSRV)
+        {
+            if (s.HasFuelTelemetry && double.IsFinite(s.FuelMain) && s.FuelMain >= 0 && s.FuelMain <= 1.0)
+            {
+                double srvTank = s.HasFuelCapacity && double.IsFinite(s.FuelMax) && s.FuelMax is > 0.1 and <= 1.0
+                    ? s.FuelMax
+                    : FlightSafetyCopilotService.SrvDefaultTankTons;
+                fuelPct = Math.Clamp(Math.Round(s.FuelMain * 100.0 / srvTank, 1), 0.0, 100.0);
+            }
+            else
+            {
+                fuelPct = 0.0;
+            }
+        }
+        else
+        {
+            fuelPct = s.HasFuelCapacity && double.IsFinite(s.FuelMax) && s.FuelMax > 0 && double.IsFinite(s.FuelMain)
+                ? Math.Clamp(Math.Round(s.FuelMain * 100.0 / s.FuelMax, 1), 0.0, 100.0)
+                : (s.HasFuelTelemetry ? 100.0 : 0.0);
+        }
 
         var lastAttack = new DateTimeOffset(Volatile.Read(ref _lastUnderAttackUtcTicks), TimeSpan.Zero);
         bool underAttack = (DateTimeOffset.UtcNow - lastAttack) <= TimeSpan.FromSeconds(10) || s.BeingInterdicted;
@@ -1448,6 +1466,7 @@ public sealed class WingSyncService : IDisposable
         try { Task.WhenAny(_workerTask, Task.Delay(400)).GetAwaiter().GetResult(); } catch { }
         if (_workerTask.IsCompleted)
         {
+            try { hostCts.Dispose(); } catch { }
             try { _workerWake.Dispose(); } catch { }
             try { _lifetimeCts.Dispose(); } catch { }
         }

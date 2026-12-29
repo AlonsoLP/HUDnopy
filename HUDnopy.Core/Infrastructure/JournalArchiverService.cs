@@ -267,8 +267,72 @@ public sealed partial class JournalArchiverService : IDisposable
         if (!includeArchives)
             return null;
 
-        return EnumerateAllJournals(journalFolder, includeArchives: true)
-            .FirstOrDefault(e => string.Equals(e.FileName, fileName, StringComparison.OrdinalIgnoreCase));
+        string archiveDir = Path.Combine(folderFull, ArchiveSubfolderName);
+        if (!Directory.Exists(archiveDir))
+            return null;
+
+        try
+        {
+            var archiveDirInfo = new DirectoryInfo(archiveDir);
+            if ((archiveDirInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+                return null;
+
+            // Short-circuit on first match rather than opening/sorting every ZIP in Archive/.
+            var zipFiles = archiveDirInfo
+                .EnumerateFiles("*.zip")
+                .OrderByDescending(static z => z.Name, StringComparer.OrdinalIgnoreCase)
+                .Take(MaxArchiveZipFiles);
+
+            foreach (var zipInfo in zipFiles)
+            {
+                if ((zipInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+                    continue;
+
+                try
+                {
+                    using var fs = new FileStream(zipInfo.FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    using var archive = new ZipArchive(fs, ZipArchiveMode.Read, leaveOpen: false);
+                    int archiveEntriesSeen = 0;
+                    foreach (var zipEntry in archive.Entries)
+                    {
+                        if (++archiveEntriesSeen > MaxEntriesPerArchive)
+                            break;
+                        if (!string.Equals(zipEntry.Name, fileName, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        if (!string.Equals(zipEntry.FullName, zipEntry.Name, StringComparison.Ordinal) ||
+                            zipEntry.FullName.Contains('/') ||
+                            zipEntry.FullName.Contains('\\'))
+                        {
+                            continue;
+                        }
+                        if (!IsSafeFlatJournalFileName(zipEntry.Name) ||
+                            zipEntry.Length < 0 ||
+                            zipEntry.Length > MaxArchiveEntryDecompressedBytes)
+                        {
+                            continue;
+                        }
+
+                        return new JournalSourceEntry(
+                            zipEntry.Name,
+                            zipEntry.LastWriteTime.ToUniversalTime(),
+                            zipEntry.Length,
+                            null,
+                            zipInfo.FullName,
+                            zipEntry.FullName);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+                {
+                    AppDiagnosticsLogger.Warn("JournalArchiver", $"Skipping unreadable archive '{zipInfo.Name}': {ex.Message}");
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppDiagnosticsLogger.Warn("JournalArchiver", $"Failed searching journal archives: {ex.Message}");
+        }
+
+        return null;
     }
 
     /// <summary>

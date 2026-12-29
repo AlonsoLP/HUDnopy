@@ -67,7 +67,7 @@ public sealed class FieldNotesService : ICommanderScopedService, IDisposable
 
         lock (_ioSync)
         {
-            var (db, repo, loaded, _) = OpenAndLoadRepository(_filePath);
+            var (db, repo, loaded, _) = OpenAndLoadRepositorySafe(_filePath);
             _historyDb = db;
             _repository = repo;
             lock (_sync)
@@ -337,7 +337,6 @@ public sealed class FieldNotesService : ICommanderScopedService, IDisposable
     private static (CommanderHistoryDatabase? Db, CommanderHistoryRepository? Repo, List<FieldNotePersistedItem> Notes, bool HasData) OpenAndLoadRepositorySafe(string legacyJsonPath)
     {
         bool hasLegacyFile = File.Exists(legacyJsonPath);
-        CommanderHistoryDatabase? db = null;
         try
         {
             var res = OpenAndLoadRepository(legacyJsonPath);
@@ -345,7 +344,6 @@ public sealed class FieldNotesService : ICommanderScopedService, IDisposable
         }
         catch (Exception ex)
         {
-            try { db?.Dispose(); } catch { }
             AppDiagnosticsLogger.Warn("FieldNotes", $"Failed opening SQLite database for '{legacyJsonPath}': {ex.Message}");
             return (null, null, new List<FieldNotePersistedItem>(), hasLegacyFile);
         }
@@ -401,7 +399,9 @@ public sealed class FieldNotesService : ICommanderScopedService, IDisposable
     {
         try
         {
-            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
+            if (JournalEventHelpers.HasReparsePointInPath(path))
+                return null;
+            if (!File.Exists(path))
                 return null;
 
             var fi = new FileInfo(path);

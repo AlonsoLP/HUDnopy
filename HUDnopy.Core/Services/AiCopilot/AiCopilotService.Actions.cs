@@ -138,7 +138,10 @@ public sealed partial class AiCopilotService
                 string safeReason = RedactForDisplayIfPrivacyActive(reason);
                 InvokeSafe(CopilotMessageAdded, "COVAS ⏱", safeAlert, nameof(CopilotMessageAdded));
                 InvokeSafe(TimerCompleted, safeReason, safeAlert, nameof(TimerCompleted));
-                if (_configService.Current.AiSpeakReplies)
+                bool speakReplies;
+                lock (ConfigService.StateSyncRoot)
+                    speakReplies = _configService.Current.AiSpeakReplies;
+                if (speakReplies)
                     _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(RedactForTtsBeforeNormalize(alert), language));
             }
             catch (OperationCanceledException)
@@ -166,7 +169,28 @@ public sealed partial class AiCopilotService
         if (allowActions)
             _proposalManager.ExtractConfigProposals(ref sanitized);
 
-        if (!allowActions || !cfg.AiAllowActions || !sanitized.Contains("ACTION", StringComparison.OrdinalIgnoreCase))
+        bool aiAllowActions;
+        string interfaceLanguage;
+        bool aiSpeakReplies;
+        int speechRate;
+        bool enableSpanshSystemData;
+        bool enableEdsmSync;
+        bool enableInaraSync;
+        bool enableAiCopilot;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var current = _configService.Current;
+            aiAllowActions = cfg.AiAllowActions;
+            interfaceLanguage = cfg.InterfaceLanguage;
+            aiSpeakReplies = cfg.AiSpeakReplies;
+            speechRate = cfg.SpeechRate;
+            enableSpanshSystemData = current.EnableSpanshSystemData;
+            enableEdsmSync = current.EnableEdsmSync;
+            enableInaraSync = current.EnableInaraSync;
+            enableAiCopilot = current.EnableAiCopilot;
+        }
+
+        if (!allowActions || !aiAllowActions || !sanitized.Contains("ACTION", StringComparison.OrdinalIgnoreCase))
         {
             string cleanOnly = AiTextUtilities.StripInternalTags(sanitized);
             return (cleanOnly, cleanOnly, false);
@@ -205,16 +229,16 @@ public sealed partial class AiCopilotService
                 case "GALNET_READ":
                     {
                         if (_galnetService.Articles.Count == 0)
-                            await _galnetService.RefreshAsync(cfg.InterfaceLanguage, ct).ConfigureAwait(false);
+                            await _galnetService.RefreshAsync(interfaceLanguage, ct).ConfigureAwait(false);
                         var articlesSnapshot = _galnetService.Articles;
                         int idx = int.TryParse(param, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) ? n - 1 : 0;
                         if (idx >= 0 && idx < articlesSnapshot.Count)
                         {
                             var art = articlesSnapshot[idx];
                             string fullText = $"{art.Title}. {art.Body}";
-                            if (cfg.AiSpeakReplies)
+                            if (aiSpeakReplies)
                             {
-                                _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(fullText, cfg.InterfaceLanguage));
+                                _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(fullText, interfaceLanguage));
                                 Volatile.Write(ref _lastSpokenReply, fullText);
                                 actionSpoke = true;
                             }
@@ -228,7 +252,7 @@ public sealed partial class AiCopilotService
                     }
 
                 case "SPANSH":
-                    if (!_configService.Current.EnableSpanshSystemData)
+                    if (!enableSpanshSystemData)
                     {
                         actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
                         break;
@@ -259,7 +283,7 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "SPANSH_ROUTE":
-                    if (!_configService.Current.EnableSpanshSystemData)
+                    if (!enableSpanshSystemData)
                     {
                         actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
                         break;
@@ -273,7 +297,7 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "SPANSH_ITEM":
-                    if (!_configService.Current.EnableSpanshSystemData)
+                    if (!enableSpanshSystemData)
                     {
                         actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
                         break;
@@ -328,7 +352,7 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "SPANSH_TRADE":
-                    if (!_configService.Current.EnableSpanshSystemData)
+                    if (!enableSpanshSystemData)
                     {
                         actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
                         break;
@@ -338,7 +362,7 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "SPANSH_MINING":
-                    if (!_configService.Current.EnableSpanshSystemData)
+                    if (!enableSpanshSystemData)
                     {
                         actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
                         break;
@@ -351,7 +375,7 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "COLONISATION_SUPPLIER":
-                    if (!_configService.Current.EnableSpanshSystemData)
+                    if (!enableSpanshSystemData)
                     {
                         actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
                         break;
@@ -504,7 +528,7 @@ public sealed partial class AiCopilotService
                     if (tParts.Length >= 1 && double.TryParse(tParts[0].Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double mins) && mins is > 0 and <= 180)
                     {
                         string reason = tParts.Length == 2 && !string.IsNullOrWhiteSpace(tParts[1]) ? tParts[1] : "Temporizador completado";
-                        ScheduleVoiceTimer(TimeSpan.FromMinutes(mins), reason, cfg.InterfaceLanguage);
+                        ScheduleVoiceTimer(TimeSpan.FromMinutes(mins), reason, interfaceLanguage);
                         actionLogs.Add(string.Create(CultureInfo.InvariantCulture, $"⏱ Temporizador programado: {mins:0.#} min — {reason}"));
                     }
                     break;
@@ -521,12 +545,12 @@ public sealed partial class AiCopilotService
                 case "VOICE_RATE":
                     if (AiConfigProposalManager.TryParseFlexibleInt(param, out int delta))
                     {
-                        int targetRate = delta == 0 ? 0 : Math.Clamp(cfg.SpeechRate + delta, -5, 5);
+                        int targetRate = delta == 0 ? 0 : Math.Clamp(speechRate + delta, -5, 5);
                         string sign = targetRate > 0 ? $"+{targetRate}" : targetRate.ToString(CultureInfo.InvariantCulture);
                         _proposalManager.EnqueueConfigProposal(
                             "SpeechRate",
                             targetRate.ToString(CultureInfo.InvariantCulture),
-                            AiConfigProposalManager.FormatLocalizedProposalQuestion(cfg.InterfaceLanguage, "speech_rate", sign));
+                            AiConfigProposalManager.FormatLocalizedProposalQuestion(interfaceLanguage, "speech_rate", sign));
                     }
                     break;
 
@@ -548,7 +572,7 @@ public sealed partial class AiCopilotService
                         }
                         _configService.Save();
                         _fileWatcher.SyncCurrentSystemNote();
-                        if (_configService.Current.EnableEdsmSync)
+                        if (enableEdsmSync)
                         {
                             _ = _communitySync.SetEdsmSystemCommentAsync(sys, param, ct).ContinueWith(
                                 t => AppDiagnosticsLogger.ExternalFailure("AI Copilot EDSM Note", $"Failed updating EDSM comment for {sys}.", t.Exception!.GetBaseException()),
@@ -749,7 +773,7 @@ public sealed partial class AiCopilotService
                         _proposalManager.EnqueueConfigProposal(
                             "AddBgsFaction",
                             fac,
-                            AiConfigProposalManager.FormatLocalizedProposalQuestion(cfg.InterfaceLanguage, "bgs_add", fac));
+                            AiConfigProposalManager.FormatLocalizedProposalQuestion(interfaceLanguage, "bgs_add", fac));
                     }
                     break;
 
@@ -760,12 +784,12 @@ public sealed partial class AiCopilotService
                         _proposalManager.EnqueueConfigProposal(
                             "RemoveBgsFaction",
                             fac,
-                            AiConfigProposalManager.FormatLocalizedProposalQuestion(cfg.InterfaceLanguage, "bgs_remove", fac));
+                            AiConfigProposalManager.FormatLocalizedProposalQuestion(interfaceLanguage, "bgs_remove", fac));
                     }
                     break;
 
                 case "INARA_OPEN":
-                    if (!_configService.Current.EnableInaraSync)
+                    if (!enableInaraSync)
                     {
                         actionLogs.Add("⚠ Inara está desactivado en Ajustes -> Integraciones.");
                         break;
@@ -885,7 +909,7 @@ public sealed partial class AiCopilotService
                     if (Logbook is not null)
                     {
                         string scope = string.IsNullOrWhiteSpace(param) ? "session" : param.Trim();
-                        var (lbOk, lbEntry, lbMsg) = await Logbook.GenerateEntryAsync(scope, useAiNarrative: _configService.Current.EnableAiCopilot, ct: ct).ConfigureAwait(false);
+                        var (lbOk, lbEntry, lbMsg) = await Logbook.GenerateEntryAsync(scope, useAiNarrative: enableAiCopilot, ct: ct).ConfigureAwait(false);
                         actionLogs.Add(lbOk && lbEntry is not null
                             ? string.Create(CultureInfo.InvariantCulture, $"📖 {lbEntry.Title} ({lbEntry.TotalJumps} jumps, {lbEntry.TotalDistanceLy:0.1} LY)")
                             : $"⚠ {lbMsg}");
@@ -918,7 +942,7 @@ public sealed partial class AiCopilotService
                                 _proposalManager.EnqueueConfigProposal(
                                     mappedKey,
                                     enable ? "true" : "false",
-                                    AiConfigProposalManager.FormatLocalizedProposalQuestion(cfg.InterfaceLanguage, enable ? "toggle_on" : "toggle_off", tgParts[0].ToUpperInvariant()));
+                                    AiConfigProposalManager.FormatLocalizedProposalQuestion(interfaceLanguage, enable ? "toggle_on" : "toggle_off", tgParts[0].ToUpperInvariant()));
                             }
                         }
                         break;
@@ -942,14 +966,14 @@ public sealed partial class AiCopilotService
                             _proposalManager.EnqueueConfigProposal(
                                 "RadioVolumePercent",
                                 clamped.ToString(CultureInfo.InvariantCulture),
-                                AiConfigProposalManager.FormatLocalizedProposalQuestion(cfg.InterfaceLanguage, "radio_volume", $"{clamped}%"));
+                                AiConfigProposalManager.FormatLocalizedProposalQuestion(interfaceLanguage, "radio_volume", $"{clamped}%"));
                         }
                         else if (radioArg.Equals("play", StringComparison.OrdinalIgnoreCase) ||
                                  radioArg.Equals("on", StringComparison.OrdinalIgnoreCase))
                         {
-                            if (!OperatingSystem.IsWindows())
+                            if (!AudioPlaybackHelper.IsLocalOutputSupported || !AudioPlaybackHelper.IsRadioStreamDecoderSupported)
                             {
-                                actionLogs.Add("⚠ Cockpit radio playback is currently supported on Windows only.");
+                                actionLogs.Add("⚠ Local cockpit radio playback requires local audio output and Windows Media Foundation or ffmpeg on Linux.");
                                 break;
                             }
                             _ = CockpitRadio.PlayAsync().ContinueWith(
@@ -961,9 +985,9 @@ public sealed partial class AiCopilotService
                         }
                         else
                         {
-                            if (!OperatingSystem.IsWindows())
+                            if (!AudioPlaybackHelper.IsLocalOutputSupported || !AudioPlaybackHelper.IsRadioStreamDecoderSupported)
                             {
-                                actionLogs.Add("⚠ Cockpit radio playback is currently supported on Windows only.");
+                                actionLogs.Add("⚠ Local cockpit radio playback requires local audio output and Windows Media Foundation or ffmpeg on Linux.");
                                 break;
                             }
                             var match = CockpitRadio.GetAllStations().FirstOrDefault(st =>

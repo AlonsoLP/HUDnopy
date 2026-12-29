@@ -85,6 +85,10 @@ public sealed partial class AlertService
             {
                 EvaluateDockedSarAndMegashipAlerts(gameEvent, nowUtc);
             }
+            else if (gameEvent.EventType == "Undocked")
+            {
+                _nearStationNormalSpace = true;
+            }
             else if (gameEvent.EventType == "CommitCrime")
             {
                 string? crimeType = GetJournalText(gameEvent.Data, "CrimeType");
@@ -122,6 +126,7 @@ public sealed partial class AlertService
                     {
                         _lastScoHeatWarnUtc = nowUtc;
                         _lastHeatWarningAlertUtc = nowUtc;
+                        _wasScoWarningActive = true;
                         NotifyActivity(
                             "sco-warning",
                             "SCO heat warning — disengage now",
@@ -148,8 +153,10 @@ public sealed partial class AlertService
                 break;
 
             case "SupercruiseExit":
-                if (string.Equals(GetJournalText(gameEvent.Data, "BodyType"), "Star", StringComparison.OrdinalIgnoreCase) &&
-                    (nowUtc - _lastEmergencyDropAlertUtc).TotalSeconds >= 20)
+                if (string.Equals(GetJournalText(gameEvent.Data, "BodyType"), "Station", StringComparison.OrdinalIgnoreCase))
+                    _nearStationNormalSpace = true;
+                else if (string.Equals(GetJournalText(gameEvent.Data, "BodyType"), "Star", StringComparison.OrdinalIgnoreCase) &&
+                         (nowUtc - _lastEmergencyDropAlertUtc).TotalSeconds >= 20)
                 {
                     _lastEmergencyDropAlertUtc = nowUtc;
                     string body = GetJournalText(gameEvent.Data, "Body") ?? "Star";
@@ -228,6 +235,7 @@ public sealed partial class AlertService
                 break;
 
             case "Died":
+                _nearStationNormalSpace = false;
                 ResetShipScopedTracking(clearCanopyAndCombat: true);
                 ClearCombatAndHazardConditions();
                 break;
@@ -377,9 +385,10 @@ public sealed partial class AlertService
                     bool isFighter = gameEvent.Data.TryGetProperty("Fighter", out var fProp) && fProp.ValueKind == JsonValueKind.True;
                     bool playerPilot = !gameEvent.Data.TryGetProperty("PlayerPilot", out var ppProp) || ppProp.ValueKind != JsonValueKind.False;
                     bool isSrv = _fileWatcher.State.InSRV && playerPilot && !isFighter;
-                    if ((isFighter || isSrv) && TryGetJournalNumber(gameEvent.Data, "Health", out double vehHealth) && vehHealth <= 0.5)
+                    if ((isFighter || isSrv) && TryGetJournalNumber(gameEvent.Data, "Health", out double vehHealth) && vehHealth >= 0 && vehHealth <= 0.5)
                     {
-                        string vehLabel = isFighter ? $"SLF ({vehHealth * 100:0}%)" : $"SRV ({vehHealth * 100:0}%)";
+                        double clampedPct = Math.Clamp(vehHealth, 0.0, 1.0) * 100.0;
+                        string vehLabel = isFighter ? $"SLF ({clampedPct:0}%)" : $"SRV ({clampedPct:0}%)";
                         NotifyActivity(
                             "fighter-srv-damage",
                             "Daños críticos en vehículo",
@@ -559,6 +568,7 @@ public sealed partial class AlertService
 
             case "DockingRequested":
                 {
+                    _nearStationNormalSpace = true;
                     var paxSnap = PassengerAdvisorService.Evaluate(_fileWatcher.State, gameEvent.Timestamp.ToUniversalTime());
                     if (paxSnap.HasWanted || paxSnap.HasSecretive)
                     {
@@ -604,19 +614,20 @@ public sealed partial class AlertService
         if (hasSarService)
         {
             var sar = SearchAndRescueService.AnalyzeCargo(_fileWatcher.State);
-            if (sar.HasSarCargo)
+            int legalSarTons = Math.Max(0, sar.TotalSarTons - sar.StolenSarTons);
+            if (legalSarTons > 0)
             {
                 // Preserve raw StationName so StreamerPrivacyService token matching redacts names with underscores.
                 string station = GetJournalRawText(gameEvent.Data, "StationName") ?? "Station";
                 NotifyActivity(
                     "cargo-activity",
                     "Search & Rescue available",
-                    $"{sar.TotalSarTons} T of SAR salvage aboard — {station} has a Search & Rescue contact.",
+                    $"{legalSarTons} T of SAR salvage aboard — {station} has a Search & Rescue contact.",
                     AlertSeverity.Information,
                     gameEvent.Timestamp,
                     "sarTurnInTitle",
                     "sarTurnInBody",
-                    sar.TotalSarTons.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    legalSarTons.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     station);
             }
         }
@@ -1126,6 +1137,8 @@ public sealed partial class AlertService
         if (arrivalUtc <= nowRef)
             return;
 
+        while (_pendingTransfers.Count >= 64)
+            _pendingTransfers.RemoveAt(0);
         _pendingTransfers.Add((item, station, arrivalUtc));
     }
 

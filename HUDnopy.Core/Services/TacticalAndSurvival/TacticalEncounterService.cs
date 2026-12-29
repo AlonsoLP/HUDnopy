@@ -617,7 +617,7 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
     {
         bool migratedFromLegacy = false;
         bool legacyFileOnDisk = File.Exists(legacyJsonPath);
-        if (legacyFileOnDisk && !JournalEventHelpers.IsReparsePointPath(legacyJsonPath) && (preferLegacyFile || !repo.HasAnyRows()))
+        if (legacyFileOnDisk && !JournalEventHelpers.HasReparsePointInPath(legacyJsonPath) && (preferLegacyFile || !repo.HasAnyRows()))
         {
             var legacyRecords = ReadFromDiskFile(legacyJsonPath);
             if (legacyRecords is not null)
@@ -672,7 +672,7 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
     {
         try
         {
-            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
+            if (!File.Exists(path) || JournalEventHelpers.HasReparsePointInPath(path))
                 return null;
             var info = new FileInfo(path);
             if (info.Length <= 0 || info.Length > MaxFileBytes)

@@ -659,7 +659,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
     {
         try
         {
-            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path)) return null;
+            if (!File.Exists(path) || JournalEventHelpers.HasReparsePointInPath(path)) return null;
             var info = new FileInfo(path);
             if (info.Length <= 0 || info.Length > MaxFileBytes) return null;
             return JsonSerializer.Deserialize<CqcPersistedState>(File.ReadAllText(path), JsonOptions);

@@ -116,9 +116,9 @@ internal sealed class AiPromptBuilder
     /// (enabling automatic Ollama KV cache and Gemini/OpenAI implicit prefix caching), followed by compact
     /// filtered JSON live telemetry and contextually relevant sections + 1-turn pre-injected analytics.
     /// </summary>
-    public string BuildSystemPrompt(AppConfig cfg, ShipState s, string? userPrompt = null, bool allowActions = true)
+    public string BuildSystemPrompt(AppConfig cfg, ShipState s, string? userPrompt = null, bool allowActions = true, ResolvedCovasProfile? resolvedProfile = null)
     {
-        var profile = ShipCovasProfileResolver.ResolveActiveProfile(cfg, s);
+        var profile = resolvedProfile ?? ShipCovasProfileResolver.ResolveActiveProfile(cfg, s);
         string personality = profile.Personality switch
         {
             "tactical" => "Eres un oficial táctico militar conciso y directo a bordo de una nave de Elite Dangerous.",

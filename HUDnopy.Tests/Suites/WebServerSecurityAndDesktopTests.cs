@@ -1964,12 +1964,14 @@ internal static partial class Program
                 // Source-contract check: WebServer hot paths must use source-gen contexts (no untyped BuildFullPayload reflection).
                 string snapshotSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "WebServer", "WebServerService.Snapshot.cs");
                 string endpointsSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "WebServer", "WebServerService.Endpoints.cs");
-                string tacticalEndpointsSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "WebServer", "WebServerService.Endpoints.Tactical.cs");
+                string hardwareEndpointsSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "WebServer", "WebServerService.Endpoints.Hardware.cs");
                 Assert(snapshotSrc.Contains("WebSnapshotJsonContext.Default.WebFullStatePayload", StringComparison.Ordinal) &&
                        snapshotSrc.Contains("CoreJsonContext.Default.HardwareTelemetrySnapshot", StringComparison.Ordinal) &&
                        snapshotSrc.Contains("PreSerializedJson.From(", StringComparison.Ordinal) &&
                        endpointsSrc.Contains("WebSnapshotJsonContext.Default.WebFullStatePayload", StringComparison.Ordinal) &&
-                       tacticalEndpointsSrc.Contains("CoreJsonContext.Default.HardwareTelemetrySnapshot", StringComparison.Ordinal) &&
+                       hardwareEndpointsSrc.Contains("CoreJsonContext.Default.HardwareTelemetrySnapshot", StringComparison.Ordinal) &&
+                       hardwareEndpointsSrc.Contains("CoreJsonContext.Default.HardwareCatalogResponse", StringComparison.Ordinal) &&
+                       hardwareEndpointsSrc.Contains("CoreJsonContext.Default.HardwareActionResult", StringComparison.Ordinal) &&
                        !snapshotSrc.Contains("JsonSerializer.Serialize(writer, BuildFullPayload())", StringComparison.Ordinal) &&
                        !snapshotSrc.Contains("JsonSerializer.SerializeToUtf8Bytes(BuildFullPayload())", StringComparison.Ordinal),
                     "WebServer hot paths must serialize WebFullStatePayload and HardwareTelemetrySnapshot through source-gen contexts.");
@@ -2784,7 +2786,7 @@ internal static partial class Program
             "B10-P3.6: MainWindow.DetailInspector.cs must ignore DataGridRow clicks inside Dashboard cards and subtract current waypoint index for jumpsRemaining.");
 
         Assert(b10TacticalCs.Contains("EmergencyRescueService.BuildSnapshot(GetDesktopSanitizedState(), _canopyBreach.GetSnapshot(hideLoc))", StringComparison.Ordinal) &&
-               b10TacticalCs.Contains("_fieldNotes.AddNote(text, hideSensitiveLocation: GetDesktopPrivacyFlags().HideLocation)", StringComparison.Ordinal),
+               b10TacticalCs.Contains("_fieldNotes.AddNote(text, hideSensitiveLocation: privacy.HideLocation)", StringComparison.Ordinal),
             "B10-P3.7: MainWindow.TacticalAndUtilities.cs must sanitize Fuel Rats / Hull Seals copy and pass hideSensitiveLocation to AddNote.");
 
         // Block 10 pass-3 Desktop privacy, locking, symlink & optimization fixes (B10-P4.1 .. B10-P4.6)
@@ -2837,7 +2839,7 @@ internal static partial class Program
             "B10-P4.4: MainWindow.DetailInspector.cs must mask unsold, commander, and session credits as [HIDDEN].");
 
         string b10OverlayCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.Overlay.cs"));
-        Assert(b10DeckEditorCs.Contains("JournalEventHelpers.IsReparsePointPath(dlg.FileName)", StringComparison.Ordinal) &&
+        Assert(b10DeckEditorCs.Contains("JournalEventHelpers.HasReparsePointInPath(dlg.FileName)", StringComparison.Ordinal) &&
                b10MainWindowCs.Contains("if (privacyNow.HideCredits && ViewActivity.GridCareerTrophies is not null)", StringComparison.Ordinal) &&
                b10MainWindowCs.Contains("RefreshFlightRecorderUi();", StringComparison.Ordinal) &&
                b10MainWindowCs.Contains("currentRoute.Count != s.NavRoute.Count", StringComparison.Ordinal) &&
@@ -2901,18 +2903,18 @@ internal static partial class Program
 
         // 16. Block 11 pass-3 fixes: symlink/empty-path guards, synchronized window ctors, centralized avionics theme hooks, cached CultureInfo (B11-P3.1 .. B11-P3.4)
         Assert(b11DiscoveryCs.Contains("Output discovery card path is empty.", StringComparison.Ordinal) &&
-               b11DiscoveryCs.Contains("JournalEventHelpers.IsReparsePointPath(sourceImagePath)", StringComparison.Ordinal) &&
-               b11DiscoveryCs.Contains("JournalEventHelpers.IsReparsePointPath(outputPngPath)", StringComparison.Ordinal) &&
-               b11DiscoveryCs.Contains("JournalEventHelpers.IsReparsePointPath(outputDirCheck)", StringComparison.Ordinal) &&
+               b11DiscoveryCs.Contains("JournalEventHelpers.HasReparsePointInPath(sourceImagePath)", StringComparison.Ordinal) &&
+               b11DiscoveryCs.Contains("JournalEventHelpers.HasReparsePointInPath(outputPngPath)", StringComparison.Ordinal) &&
+               b11DiscoveryCs.Contains("FileMode.CreateNew", StringComparison.Ordinal) &&
                b11DiscoveryCs.Contains("private static readonly SolidColorBrush BannerBgBrush", StringComparison.Ordinal) &&
                b11DiscoveryCs.Contains("private static readonly SolidColorBrush BannerTextBrush", StringComparison.Ordinal) &&
                b11DiscoveryCs.Contains("private static readonly Typeface TitleTypeface", StringComparison.Ordinal) &&
                b11DiscoveryCs.Contains("private static readonly Typeface SubtitleTypeface", StringComparison.Ordinal) &&
                b11ScreenshotCs.Contains("Output screenshot path is empty.", StringComparison.Ordinal) &&
-               b11ScreenshotCs.Contains("JournalEventHelpers.IsReparsePointPath(sourceBmpPath)", StringComparison.Ordinal) &&
-               b11ScreenshotCs.Contains("JournalEventHelpers.IsReparsePointPath(targetPath)", StringComparison.Ordinal) &&
-               b11ScreenshotCs.Contains("JournalEventHelpers.IsReparsePointPath(targetDirCheck)", StringComparison.Ordinal),
-            "B11-P3.1: WpfDiscoveryCardRenderer and WpfScreenshotImageConverter must validate empty paths, reject reparse points on source/target/directory, and cache frozen static card resources.");
+               b11ScreenshotCs.Contains("JournalEventHelpers.HasReparsePointInPath(sourceBmpPath)", StringComparison.Ordinal) &&
+               b11ScreenshotCs.Contains("JournalEventHelpers.HasReparsePointInPath(targetPath)", StringComparison.Ordinal) &&
+               b11ScreenshotCs.Contains("FileMode.CreateNew", StringComparison.Ordinal),
+            "B11-P3.1: WpfDiscoveryCardRenderer and WpfScreenshotImageConverter must validate empty paths, reject reparse points across the full ancestor chain, write temp files with FileMode.CreateNew, and cache frozen static card resources.");
 
         string b11OverlayCtor = b11OverlayCs[b11OverlayCs.IndexOf("public HudOverlayWindow(", StringComparison.Ordinal)..b11OverlayCs.IndexOf("_txtHeader = new TextBlock", StringComparison.Ordinal)];
         string b11WizardCs = File.ReadAllText(Path.Combine(b11UiRoot, "Windows", "FirstRunWizardWindow.cs"));

@@ -41,34 +41,14 @@ public partial class WebServerService
                         preset = JsonElementExtensions.GetStr(doc.RootElement, "preset") ?? "balanced";
                 }
 
-                if (!await _pipPresetLock.WaitAsync(TimeSpan.FromMilliseconds(250), context.RequestAborted).ConfigureAwait(false))
+                var (pipOk, pipMsg) = await ExecutePipPresetSequenceAsync(preset, context.RequestAborted).ConfigureAwait(false);
+                if (pipMsg == "PIP sequence already in progress.")
                 {
                     context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
-                    await WriteJsonAsync(context, new { success = false, message = "PIP sequence already in progress." }, camelCase: true);
+                    await WriteJsonAsync(context, new { success = false, message = pipMsg }, camelCase: true);
                     return;
                 }
-                try
-                {
-                    IReadOnlyList<string> seq = PipAdvisorEngine.GetPresetSequence(preset);
-                    bool ok = true;
-                    string lastMsg = "";
-                    foreach (string step in seq)
-                    {
-                        var (stepOk, msg) = await _inputSimulator.ExecuteActionAsync(step, context.RequestAborted);
-                        lastMsg = msg;
-                        if (!stepOk)
-                        {
-                            ok = false;
-                            break;
-                        }
-                        await Task.Delay(55, context.RequestAborted);
-                    }
-                    await WriteJsonAsync(context, new { success = ok, preset, message = ok ? preset : lastMsg }, camelCase: true);
-                }
-                finally
-                {
-                    _pipPresetLock.Release();
-                }
+                await WriteJsonAsync(context, new { success = pipOk, preset, message = pipMsg }, camelCase: true);
             });
 
             app.MapGet("/api/tactical/encounters", async (HttpContext context) =>
@@ -305,33 +285,6 @@ public partial class WebServerService
                 }, camelCase: true);
             });
 
-            app.MapMethods("/metrics", ["GET", "HEAD"], async context =>
-            {
-                bool promEnabled;
-                lock (ConfigService.StateSyncRoot)
-                    promEnabled = _configService.Current.EnablePrometheusMetrics;
-                if (!promEnabled)
-                {
-                    context.Response.StatusCode = StatusCodes.Status404NotFound;
-                    return;
-                }
-                string remoteIp = NormalizeRemoteIp(context.Connection.RemoteIpAddress);
-                if (!IsLoopbackIp(remoteIp))
-                {
-                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                    return;
-                }
-
-                context.Response.ContentType = PrometheusMetricsBuilder.ContentType;
-                context.Response.Headers.CacheControl = "no-store";
-                if (HttpMethods.IsHead(context.Request.Method))
-                    return;
-
-                var (privacySettings, privacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
-                string payload = PrometheusMetricsBuilder.Build(_fileWatcher.State, _alertService, privacySettings, privacyActive);
-                await context.Response.WriteAsync(payload, Encoding.UTF8, context.RequestAborted).ConfigureAwait(false);
-            });
-
             app.MapGet("/api/controls/trainer", async (HttpContext context) =>
             {
                 string ctx = context.Request.Query["context"].ToString();
@@ -342,39 +295,6 @@ public partial class WebServerService
                     lang = _configService.Current.InterfaceLanguage;
                 var snap = ControlsTrainerService.Build(_bindingsService, ctx, dev, q, lang);
                 await WriteJsonAsync(context, snap, camelCase: true).ConfigureAwait(false);
-            });
-
-            app.MapGet("/api/hardware/state", async context =>
-            {
-                if (!_configService.Current.EnableHardwareApi)
-                {
-                    context.Response.StatusCode = StatusCodes.Status404NotFound;
-                    return;
-                }
-                var (privacySettings, privacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
-                var safeState = privacyActive && _streamerPrivacy is not null
-                    ? _streamerPrivacy.CreateSanitizedSnapshot(_fileWatcher.State, privacySettings, "web")
-                    : _fileWatcher.State;
-                var dto = HardwareTelemetrySnapshotBuilder.Build(safeState, _configService.Current);
-                await WriteJsonAsync(context, dto, CoreJsonContext.Default.HardwareTelemetrySnapshot);
-            });
-
-            app.MapGet("/api/hardware/icon/{key}", async (HttpContext context, string key) =>
-            {
-                if (!_configService.Current.EnableHardwareApi)
-                {
-                    context.Response.StatusCode = StatusCodes.Status404NotFound;
-                    return;
-                }
-                var (privacySettings, privacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
-                var safeState = privacyActive && _streamerPrivacy is not null
-                    ? _streamerPrivacy.CreateSanitizedSnapshot(_fileWatcher.State, privacySettings, "web")
-                    : _fileWatcher.State;
-                var dto = HardwareTelemetrySnapshotBuilder.Build(safeState, _configService.Current);
-                string svg = HardwareTelemetrySnapshotBuilder.BuildSvgIcon(key, dto);
-                context.Response.ContentType = "image/svg+xml; charset=utf-8";
-                context.Response.Headers.CacheControl = "no-store";
-                await context.Response.WriteAsync(svg, Encoding.UTF8, context.RequestAborted);
             });
 
             app.MapGet("/api/powerplay/tactical", async (HttpContext context) =>

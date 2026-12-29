@@ -1614,10 +1614,12 @@ public partial class MainWindow : Window
             sv.SldHapticGain.Value = hGain;
             sv.TxtHapticGainVal.Text = $"{hGain}%";
             sv.ChkEnableHardwareApi.IsChecked = cfg.EnableHardwareApi;
+            sv.ChkEnableHardwareActions.IsChecked = cfg.EnableHardwareActions;
+            sv.ChkEnableHardwareActions.IsEnabled = cfg.EnableHardwareApi;
             sv.ChkEnableHardwareUdp.IsChecked = cfg.EnableHardwareUdp;
             sv.TxtHardwareUdpHost.Text = cfg.HardwareUdpHost ?? "127.0.0.1";
             sv.TxtHardwareUdpPort.Text = cfg.HardwareUdpPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            sv.TxtHardwareApiEndpoint.Text = $"https://127.0.0.1:{cfg.WebServerPort}/api/hardware/state  |  /ws/hardware";
+            sv.TxtHardwareApiEndpoint.Text = $"https://127.0.0.1:{cfg.WebServerPort}/api/hardware/state  |  /api/hardware/catalog  |  /ws/hardware";
             sv.ChkEnableMcpServer.IsChecked = cfg.EnableMcpServer;
             sv.ChkEnableMcpWriteTools.IsChecked = cfg.EnableMcpWriteTools;
             sv.ChkEnableMcpWriteTools.IsEnabled = cfg.EnableMcpServer;

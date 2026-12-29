@@ -209,7 +209,8 @@ public sealed class FlightSafetyCopilotService
             srvFuelPct = Math.Round(Math.Clamp(state.FuelMain / tankTons * 100.0, 0.0, 100.0), 1);
         }
 
-        int srvCargoTons = Math.Max(0, state.CargoUsed);
+        // Scarab holds up to 4 T (Scorpion 2 T); ignore larger values indicating ship cargo has not switched yet.
+        int srvCargoTons = state.CargoUsed is > 0 and <= 4 ? state.CargoUsed : 0;
         bool nearWarn = distMeters is >= SrvWarningDistanceMeters and < SrvCriticalDistanceMeters;
         bool critWarn = distMeters is >= SrvCriticalDistanceMeters;
         bool lowFuel = state.LowFuel || (srvFuelPct is >= 0 and <= SrvLowFuelPercent);

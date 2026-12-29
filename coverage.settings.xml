@@ -6,7 +6,7 @@
   Copyright:   Copyright (c) 2026 AlonsoLP
   License:     GPL-3.0-only (see LICENSE file in the repository root)
   Description: dotnet-coverage settings for the CI test run. Instruments only the
-               shipping HUDnopy assemblies (Core, Platform.*, Headless, Desktop)
+               shipping HUDnopy assemblies (Core, Platform.*, Headless, OpenDeckBridge, Desktop)
                and excludes the test runner itself so reported rates are meaningful.
 -->
 <Configuration>

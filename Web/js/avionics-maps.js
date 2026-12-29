@@ -71,6 +71,15 @@ export function updateWebSurfaceGuidance(stateArg) {
 
 let _surfaceSyncTimer = null;
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    if (_surfaceSyncTimer) {
+      clearTimeout(_surfaceSyncTimer);
+      _surfaceSyncTimer = null;
+    }
+  });
+}
+
 function scheduleWebSurfaceTargetSync() {
   if (_surfaceSyncTimer) clearTimeout(_surfaceSyncTimer);
   _surfaceSyncTimer = setTimeout(async () => {
@@ -197,6 +206,7 @@ loadWebSurfaceSites();
 async function loadWebSurfaceSites() {
   try {
     const resp = await fetchWithTimeout('/api/surface/tactical-sites', {}, 15000);
+    if (resp.status === 401) { location.replace('/login'); return; }
     if (!resp.ok) return;
     const data = await resp.json();
     const sites = Array.isArray(data.sites) ? data.sites : [];

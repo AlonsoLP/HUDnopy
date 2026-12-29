@@ -373,10 +373,6 @@ public sealed partial class WhisperSttService : IDisposable
                 try { _inferenceLock.Release(); } catch (ObjectDisposedException) { }
             }
         }
-        else
-        {
-            Volatile.Write(ref _evictRequested, 1);
-        }
     }
 
     private void DisposeCachedFactoryLocked()
@@ -430,15 +426,22 @@ public sealed partial class WhisperSttService : IDisposable
             await _installLock.WaitAsync(opCt).ConfigureAwait(false);
             lockAcquired = true;
 
+            string modelsDir = Path.Combine(_rootDir, "models");
+            if (JournalEventHelpers.HasReparsePointInPath(modelsDir))
+                throw new IOException("Whisper model directory cannot traverse a symbolic link or reparse point.");
             Directory.CreateDirectory(_rootDir);
-            Directory.CreateDirectory(Path.Combine(_rootDir, "models"));
+            Directory.CreateDirectory(modelsDir);
 
             var model = ResolveModel(modelId);
             string modelPath = GetModelPath(model.Id);
+            if (JournalEventHelpers.IsReparsePointPath(modelPath))
+                throw new IOException("Whisper model path cannot be a symbolic link or reparse point.");
             if (!IsModelInstalled(model.Id))
             {
                 progress?.Report($"Downloading {model.FileName} (~{model.ApproximateSizeMb} MB)...");
-                string tmpPath = modelPath + ".part";
+                string tmpPath = $"{modelPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.part";
+                if (JournalEventHelpers.IsReparsePointPath(tmpPath))
+                    throw new IOException("Whisper temporary model path cannot be a symbolic link or reparse point.");
                 try
                 {
                     await DownloadFileAsync(model.DownloadUrl, tmpPath, minBytes: 1_000_000, MaxModelDownloadBytes, IsAllowedModelDownloadUri, progress, model.FileName, opCt).ConfigureAwait(false);
@@ -519,13 +522,10 @@ public sealed partial class WhisperSttService : IDisposable
             }
 
             string version = GetWhisperPackageVersion();
-            string vulkanRoot = Path.Combine(_rootDir, "vulkan");
             string baseDir = GetVulkanRuntimeBaseDirectory();
             string targetDir = GetVulkanRuntimeDirectory(rid);
-            if (JournalEventHelpers.IsReparsePointPath(vulkanRoot) ||
-                JournalEventHelpers.IsReparsePointPath(baseDir) ||
-                JournalEventHelpers.IsReparsePointPath(targetDir))
-                return (false, "Whisper Vulkan target directory cannot be a symbolic link or reparse point.");
+            if (JournalEventHelpers.HasReparsePointInPath(targetDir))
+                return (false, "Whisper Vulkan target directory cannot traverse a symbolic link or reparse point.");
 
             Directory.CreateDirectory(baseDir);
             string url = BuildVulkanPackageDownloadUrl(version);
@@ -599,13 +599,8 @@ public sealed partial class WhisperSttService : IDisposable
         string? parentDir = Path.GetDirectoryName(fullTarget);
         if (string.IsNullOrEmpty(parentDir))
             throw new IOException("Invalid Vulkan target runtime directory.");
-        string? ancestor = fullTarget;
-        for (int depth = 0; depth < 5 && !string.IsNullOrEmpty(ancestor); depth++)
-        {
-            if (JournalEventHelpers.IsReparsePointPath(ancestor))
-                throw new IOException("Vulkan target directory cannot traverse a symbolic link or reparse point.");
-            ancestor = Path.GetDirectoryName(ancestor);
-        }
+        if (JournalEventHelpers.HasReparsePointInPath(fullTarget))
+            throw new IOException("Vulkan target directory cannot traverse a symbolic link or reparse point.");
 
         var allowedMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (string file in expected)
@@ -911,6 +906,8 @@ public sealed partial class WhisperSttService : IDisposable
             catch (Exception ex)
             {
                 AppDiagnosticsLogger.Warn("WhisperSttService", $"Whisper.net transcription failed: {ex.Message}");
+                if (_loadedUseGpu)
+                    Volatile.Write(ref _vulkanSessionDisabled, 1);
                 InvalidateModelInstalledCache();
                 DisposeCachedFactoryLocked();
                 return (false, ex.Message);
@@ -1137,7 +1134,7 @@ public sealed partial class WhisperSttService : IDisposable
         try
         {
             await using var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            await using var dst = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+            await using var dst = new FileStream(destinationPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
 
             long downloaded = 0;
             int lastBucket = -1;

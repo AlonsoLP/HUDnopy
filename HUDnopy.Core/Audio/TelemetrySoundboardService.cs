@@ -34,6 +34,7 @@ public sealed class TelemetrySoundboardService : IDisposable
     private bool _highGCreakArmed = true;
     private bool _prevFsdCooldown;
     private DateTimeOffset _lastFuelCueUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastScoopActiveUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastHighGCueUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastNeutronCueUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastThermalCueUtc = DateTimeOffset.MinValue;
@@ -119,23 +120,37 @@ public sealed class TelemetrySoundboardService : IDisposable
         string? cueToTrigger = null;
         lock (_sync)
         {
+            if (!state.IsGameDetected || !state.HasStatusTelemetry)
+            {
+                _hasBaselineState = false;
+                _wasFuelFull = false;
+                _hullCriticalArmed = true;
+                _highGCreakArmed = true;
+                _prevFsdCooldown = false;
+                _lastScoopActiveUtc = DateTimeOffset.MinValue;
+                return;
+            }
+
             bool inReplay = _watcher.IsReplayMode;
-            bool inShipWithFuel = state.HasStatusTelemetry && state.InMainShip &&
+            bool inShipWithFuel = state.InMainShip &&
                 state.HasFuelTelemetry && state.HasFuelCapacity &&
                 double.IsFinite(state.FuelMain) && double.IsFinite(state.FuelMax) && state.FuelMax > 0;
-            bool fuelFull = inShipWithFuel && (state.FuelMain / state.FuelMax) >= 0.99;
-            bool hullLow = state.HasStatusTelemetry && state.HasHullTelemetry &&
+            double fuelRatio = inShipWithFuel ? state.FuelMain / state.FuelMax : 0.0;
+            bool fuelFull = inShipWithFuel && fuelRatio >= 0.99;
+            bool fuelBelowRearm = inShipWithFuel && fuelRatio < 0.94;
+            DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+            if (inShipWithFuel && state.ScoopingFuel && !state.Docked)
+                _lastScoopActiveUtc = nowUtc;
+            bool scoopedRecently = (nowUtc - _lastScoopActiveUtc).TotalSeconds <= 10.0;
+            bool hullLow = state.InMainShip && state.HasHullTelemetry &&
                 double.IsFinite(state.HullHealth) && state.HullHealth > 0 && state.HullHealth <= 30.0;
-            bool cooldown = state.HasStatusTelemetry && state.InMainShip && state.FsdCooldown;
+            bool cooldown = state.InMainShip && state.FsdCooldown;
 
             bool inHighGApproach = state.InMainShip && !state.Docked && !state.Landed && !state.Supercruise &&
                 state.ApproachBodyGravityG is double gVal && double.IsFinite(gVal) && gVal >= 2.0;
             bool clearHighG = !state.InMainShip || state.Docked || state.Landed || state.Supercruise ||
                 !state.ApproachBodyGravityG.HasValue || !double.IsFinite(state.ApproachBodyGravityG.Value) ||
                 state.ApproachBodyGravityG.Value < 1.8;
-
-            if (!state.HasStatusTelemetry)
-                return;
 
             if (inReplay)
             {
@@ -161,13 +176,11 @@ public sealed class TelemetrySoundboardService : IDisposable
 
             if (hullLow && _hullCriticalArmed)
             {
+                _hullCriticalArmed = false;
                 if (enabled)
-                {
-                    _hullCriticalArmed = false;
                     cueToTrigger = "hull_critical_30";
-                }
             }
-            else if (state.HasHullTelemetry && double.IsFinite(state.HullHealth) && state.HullHealth > 35.0)
+            else if (state.InMainShip && state.HasHullTelemetry && double.IsFinite(state.HullHealth) && state.HullHealth > 35.0)
             {
                 _hullCriticalArmed = true;
             }
@@ -178,22 +191,29 @@ public sealed class TelemetrySoundboardService : IDisposable
 
             if (inShipWithFuel)
             {
-                if (fuelFull && !_wasFuelFull && enabled && cueToTrigger is null &&
-                    (DateTimeOffset.UtcNow - _lastFuelCueUtc).TotalSeconds >= 15.0)
+                if (fuelFull && !_wasFuelFull)
                 {
-                    _lastFuelCueUtc = DateTimeOffset.UtcNow;
-                    cueToTrigger = "fuel_scoop_full";
+                    _wasFuelFull = true;
+                    if (!state.Docked && scoopedRecently && enabled && cueToTrigger is null &&
+                        (nowUtc - _lastFuelCueUtc).TotalSeconds >= 15.0)
+                    {
+                        _lastFuelCueUtc = nowUtc;
+                        cueToTrigger = "fuel_scoop_full";
+                    }
                 }
-                _wasFuelFull = fuelFull;
+                else if (fuelBelowRearm)
+                {
+                    _wasFuelFull = false;
+                }
             }
 
             if (inHighGApproach && _highGCreakArmed)
             {
+                _highGCreakArmed = false;
                 if (enabled && cueToTrigger is null &&
-                    (DateTimeOffset.UtcNow - _lastHighGCueUtc).TotalSeconds >= 45.0)
+                    (nowUtc - _lastHighGCueUtc).TotalSeconds >= 45.0)
                 {
-                    _highGCreakArmed = false;
-                    _lastHighGCueUtc = DateTimeOffset.UtcNow;
+                    _lastHighGCueUtc = nowUtc;
                     cueToTrigger = "high_g_creak";
                 }
             }
@@ -212,11 +232,44 @@ public sealed class TelemetrySoundboardService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return;
 
-        if (!ReadConfigSnapshot().Enabled)
-            return;
-
         if (gameEvent.IsHistorical || gameEvent.IsReplay)
             return;
+
+        // Track jump star class and resets even when disabled so enabling mid-jump stays accurate.
+        if (gameEvent.EventType == "StartJump")
+        {
+            if (string.Equals(GetString(gameEvent.Data, "JumpType"), "Hyperspace", StringComparison.OrdinalIgnoreCase))
+            {
+                string sc = GetString(gameEvent.Data, "StarClass");
+                lock (_sync)
+                    _pendingJumpStarClass = sc;
+            }
+            return;
+        }
+        if (gameEvent.EventType is "LoadGame" or "Died" or "ShipyardSwap")
+        {
+            lock (_sync)
+            {
+                _pendingJumpStarClass = "";
+                _hasBaselineState = false;
+                _wasFuelFull = false;
+                _hullCriticalArmed = true;
+                _highGCreakArmed = true;
+                _prevFsdCooldown = false;
+                _lastScoopActiveUtc = DateTimeOffset.MinValue;
+            }
+            return;
+        }
+
+        if (!ReadConfigSnapshot().Enabled)
+        {
+            if (gameEvent.EventType == "FSDJump")
+            {
+                lock (_sync)
+                    _pendingJumpStarClass = "";
+            }
+            return;
+        }
 
         string? cue = null;
         switch (gameEvent.EventType)
@@ -245,23 +298,6 @@ public sealed class TelemetrySoundboardService : IDisposable
 
             case "DockingGranted":
                 cue = "docking_granted";
-                break;
-
-            case "StartJump":
-            {
-                if (string.Equals(GetString(gameEvent.Data, "JumpType"), "Hyperspace", StringComparison.OrdinalIgnoreCase))
-                {
-                    string sc = GetString(gameEvent.Data, "StarClass");
-                    lock (_sync)
-                        _pendingJumpStarClass = sc;
-                }
-                break;
-            }
-
-            case "LoadGame":
-            case "Died":
-                lock (_sync)
-                    _pendingJumpStarClass = "";
                 break;
 
             case "JetConeBoost":

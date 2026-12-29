@@ -186,6 +186,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
 
         if (shouldSpeakNow && resumeArticle is not null)
         {
+            bool idleAfterDispatch = false;
             bool stillCurrent = true;
             try
             {
@@ -201,6 +202,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
                         _alertSpeech is not null && !_alertSpeech.IsSpeaking)
                     {
                         _isPlaying = false;
+                        idleAfterDispatch = true;
                         snap = BuildSnapshotLocked(articles);
                         Volatile.Write(ref _currentSnapshot, snap);
                     }
@@ -208,7 +210,9 @@ public sealed class GalnetVoiceReaderService : IDisposable
             }
             if (stillCurrent)
                 PublishSnapshot(snap);
-            return (true, $"Resumed GalNet: {resumeArticle.Title}");
+            return idleAfterDispatch
+                ? (true, $"GalNet playback finished: {resumeArticle.Title}")
+                : (true, $"Resumed GalNet: {resumeArticle.Title}");
         }
 
         _alertSpeech?.StopSpeaking();

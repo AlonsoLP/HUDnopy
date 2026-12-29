@@ -322,6 +322,7 @@ public partial class MainWindow
         UpdateBindingsProfileInfo();
         UpdateSpeechQueueUi();
         RefreshWebCertificateTrustUi();
+        RefreshOpenDeckStatusUi();
         RefreshObsOverlayUrlUi();
         sv.ChkEnableAnomalyPredictor.Content = text["anomalyEnableLabel"];
         sv.LblAnomalyHighG.Text = text["anomalyHighGLabel"];

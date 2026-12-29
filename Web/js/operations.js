@@ -279,7 +279,7 @@ export async function syncWebRavenColonial() {
   const btn = document.getElementById('btnWebSyncRaven');
   if (btn) btn.disabled = true;
   try {
-    const data = await postWebJson('/api/colonisation/raven-sync', {});
+    const data = await postWebJson('/api/colonisation/raven-sync', {}, { silent: true });
     const stEl = document.getElementById('webRavenStatus');
     if (stEl && data?.message) {
       stEl.textContent = data.message;
@@ -394,7 +394,7 @@ export function importWebSpanshCsv(input) {
     if (wrap) wrap.hidden = rows.length === 0;
     const truncNote = totalDataLines > maxDisplay ? ` (showing first ${maxDisplay} of ${totalDataLines})` : '';
     if (status) status.textContent = `${file.name} (${rows.length})${truncNote}`;
-    if (rows.length > 0 && document.getElementById('webSpanshAutoCopy')?.checked) {
+    if (rows.length > 0 && document.getElementById('webSpanshAutoCopy')?.checked && !isRedactedValue(rows[0].systemName)) {
       copyWebQuickText(rows[0].systemName, null, true);
     }
   };
@@ -788,7 +788,7 @@ export async function planWebShoppingTrip(loadRoute = false) {
   const wrapEl = document.getElementById('webShoppingTripWrap');
   const loadBtn = document.getElementById('btnWebLoadShoppingTripRoute');
   try {
-    const data = await postWebJson('/api/wishlist/shopping-trip', { loadRoute: !!loadRoute });
+    const data = await postWebJson('/api/wishlist/shopping-trip', { loadRoute: !!loadRoute }, { silent: true });
     if (!data || (data.success === false && !data.summaryText)) {
       if (data?.message) showToast(`⚠ ${data.message}`);
       return;

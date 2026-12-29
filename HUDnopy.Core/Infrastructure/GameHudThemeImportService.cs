@@ -593,7 +593,13 @@ public static class GameHudThemeImportService
     {
         string? targetDir = Path.GetDirectoryName(targetPath);
         if (!string.IsNullOrWhiteSpace(targetDir))
+        {
+            if (JournalEventHelpers.IsReparsePointPath(targetDir))
+                throw new IOException($"Refusing to write XML inside reparse-point directory '{targetDir}'.");
             Directory.CreateDirectory(targetDir);
+        }
+        if (JournalEventHelpers.IsReparsePointPath(targetPath))
+            throw new IOException($"Refusing to overwrite reparse-point XML file '{targetPath}'.");
 
         string tmpPath = $"{targetPath}.{Guid.NewGuid():N}.tmp";
         var settings = new XmlWriterSettings
@@ -603,7 +609,7 @@ public static class GameHudThemeImportService
         };
         try
         {
-            using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             using (var xw = XmlWriter.Create(fs, settings))
             {
                 doc.Save(xw);

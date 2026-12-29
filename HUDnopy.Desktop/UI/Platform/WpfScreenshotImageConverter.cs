@@ -43,14 +43,12 @@ public sealed class WpfScreenshotImageConverter : IScreenshotImageConverter
                 errorMessage = "Output screenshot path is empty.";
                 return false;
             }
-            if (JournalEventHelpers.IsReparsePointPath(sourceBmpPath))
+            if (JournalEventHelpers.HasReparsePointInPath(sourceBmpPath))
             {
                 errorMessage = "Source screenshot path cannot be a symbolic link or reparse point.";
                 return false;
             }
-            string? targetDirCheck = Path.GetDirectoryName(targetPath);
-            if (JournalEventHelpers.IsReparsePointPath(targetPath) ||
-                (!string.IsNullOrEmpty(targetDirCheck) && JournalEventHelpers.IsReparsePointPath(targetDirCheck)))
+            if (JournalEventHelpers.HasReparsePointInPath(targetPath))
             {
                 errorMessage = "Output screenshot path cannot traverse a symbolic link or reparse point.";
                 return false;
@@ -106,7 +104,7 @@ public sealed class WpfScreenshotImageConverter : IScreenshotImageConverter
             string tempPath = $"{targetPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
             try
             {
-                using (var outStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var outStream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     encoder.Save(outStream);
                     outStream.Flush(flushToDisk: true);

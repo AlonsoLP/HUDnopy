@@ -339,7 +339,7 @@ public sealed class SystemHealthMonitorService : IDisposable
         }
     }
 
-    private static bool LinuxProcMatchesElite(int pid, byte[]? sharedBuffer = null)
+    internal static bool LinuxProcMatchesElite(int pid, byte[]? sharedBuffer = null)
     {
         byte[]? rented = null;
         try
@@ -347,7 +347,7 @@ public sealed class SystemHealthMonitorService : IDisposable
             string cmdlinePath = $"/proc/{pid}/cmdline";
             if (!File.Exists(cmdlinePath))
                 return false;
-            using var fs = new FileStream(cmdlinePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var fs = new FileStream(cmdlinePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             byte[] buf = sharedBuffer ?? (rented = ArrayPool<byte>.Shared.Rent(4096));
             int read = fs.Read(buf, 0, Math.Min(buf.Length, 4096));
             return read > 0 && ContainsEliteCmdlineBytes(buf.AsSpan(0, read));
@@ -361,6 +361,35 @@ public sealed class SystemHealthMonitorService : IDisposable
             if (rented is not null)
                 ArrayPool<byte>.Shared.Return(rented);
         }
+    }
+
+    internal static bool TryFindLinuxEliteProcessByCmdline(out int matchedPid)
+    {
+        matchedPid = 0;
+        byte[] sharedBuffer = ArrayPool<byte>.Shared.Rent(4096);
+        try
+        {
+            foreach (string dir in Directory.EnumerateDirectories("/proc"))
+            {
+                string name = Path.GetFileName(dir);
+                if (!int.TryParse(name, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int pid))
+                    continue;
+                if (LinuxProcMatchesElite(pid, sharedBuffer))
+                {
+                    matchedPid = pid;
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore unreadable /proc entries.
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(sharedBuffer);
+        }
+        return false;
     }
 
     internal static bool ContainsEliteCmdlineBytes(ReadOnlySpan<byte> rawCmdline) =>

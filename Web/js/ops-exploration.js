@@ -8,7 +8,7 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { copyWebQuickText, isRedactedValue, postWebJson, renderTableRows, runWebTableQuery, showToast } from './utils.js';
+import { copyWebQuickText, downloadWebApiFile, isRedactedValue, postWebJson, renderTableRows, runWebTableQuery, showToast } from './utils.js';
 
 export async function fetchWebNearestDssa() {
   await runWebTableQuery(
@@ -98,7 +98,7 @@ export async function controlWebBuckyball(action) {
 }
 
 export function exportWebBuckyballCsv() {
-  window.open('/api/buckyball/export-csv', '_blank', 'noopener');
+  void downloadWebApiFile('/api/buckyball/export-csv', 'hudnopy-buckyball-splits.csv');
 }
 
 export function applyWebJumpSandboxPreset(preset) {

@@ -1,6 +1,6 @@
 # Installation & Setup
 
-**Contents:** [Prerequisites](#prerequisites) · [Installing or Running from Source](#installing-or-running-from-source) · [Runtime Files & Storage](#runtime-files--localappdatahudnopy-fallback) · [First-Run Wizard](#first-run-wizard--game-paths) · [Themes & EDHM Import](#appearance-themes--game-hud--edhm-importer) · [Multi-CMDR Isolation](#multi-cmdr-fid-isolation-commanderprofileservice--icommander-scoped-service) · [Auto-Updater & Touch Ergonomics](#holographic-settings--about-1-click-auto-updater--touchscreen-ergonomics)
+**Contents:** [Prerequisites](#prerequisites) · [Installing or Running from Source](#installing-or-running-from-source) · [Runtime Files & Storage](#runtime-files--localappdatahudnopy-fallback) · [First-Run Wizard](#first-run-wizard--game-paths) · [Themes & EDHM Import](#appearance-themes--game-hud--edhm-importer) · [Multi-CMDR Isolation](#multi-cmdr-fid-isolation-commanderprofileservice--icommanderscopedservice) · [Auto-Updater & Touch Ergonomics](#holographic-settings--about-1-click-auto-updater--touchscreen-ergonomics)
 
 ---
 
@@ -29,7 +29,7 @@ mkdir -p hudnopy-headless && tar -xzf HUDnopy-v<Version>-linux-x64-headless.tar.
 ./hudnopy-headless/HUDnopy.Headless --help
 ```
 - **Auto-Discovery:** `LinuxElitePathResolver` automatically detects *Elite Dangerous* Proton prefixes (**AppID `359320`**) across native Steam, Flatpak Steam/SteamOS, Snap/XDG paths, and secondary/microSD libraries listed in `libraryfolders.vdf`.
-- **CLI Flags:** `--port <1024-65535>`, `--journals <dir>`, `--binds <dir>`, `--config <file>`, `--lan` (enables PIN-protected LAN access mode `"code"`), `--mcp` (enables loopback local MCP server), `--help`, and `--version`.
+- **CLI Flags:** `--port <1024-65535>`, `--journals <dir>`, `--binds <dir>`, `--config <file>`, `--lan` (enables PIN-protected LAN access mode `"code"`), `--mcp` (enables loopback local MCP server), `--install-opendeck-plugin`, `--export-opendeck-plugin <zip>`, `--help`, and `--version`.
 - **Input & Secrets:** Prefers direct kernel **`/dev/uinput`** injection (zero external tool, works on Wayland, X11, and SteamOS gamescope when the user belongs to group `input` with a udev rule), falling back cleanly to `ydotool` (Wayland) or `xdotool` (X11). Stores TLS trust via user NSS `certutil`, and encrypts secrets locally using `AES-256-GCM` (`enc:v1:`) with a `0600` XDG keystore.
 
 ### Option 3 — Build & Test from Source
@@ -39,7 +39,7 @@ cd HUDnopy
 dotnet run --project HUDnopy.Desktop/HUDnopy.Desktop.csproj
 ```
 
-To produce a Release build and execute all **85 automated test suites** (`HUDnopy.Tests`, zero third-party test framework dependencies):
+To produce a Release build and execute all **87 automated test suites** (`HUDnopy.Tests`, zero third-party test framework dependencies):
 ```powershell
 dotnet build HUDnopy.slnx -c Release -warnaserror
 dotnet run --project HUDnopy.Tests/HUDnopy.Tests.csproj -c Release

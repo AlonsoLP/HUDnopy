@@ -631,7 +631,7 @@ public partial class MainWindow
     internal void ApplyFieldNotesToUi()
     {
         var privacy = GetDesktopPrivacyFlags();
-        bool redactNotes = privacy.HideLocation || privacy.HideTargetsAndCmdr;
+        bool redactNotes = privacy.HideLocation || privacy.HideCarrier || privacy.HideTargetsAndCmdr;
         var snap = _fieldNotes.CurrentSnapshot;
         if (ViewActivity.TxtFieldNotesSummary is not null)
             ViewActivity.TxtFieldNotesSummary.Text = redactNotes ? StreamerPrivacyService.RedactedTag : snap.SummaryText;
@@ -652,10 +652,12 @@ public partial class MainWindow
         RunUi("Add Field Note", () =>
         {
             string text = ViewActivity.TxtNewFieldNote?.Text ?? "";
-            var (ok, _, msg) = _fieldNotes.AddNote(text, hideSensitiveLocation: GetDesktopPrivacyFlags().HideLocation);
+            var privacy = GetDesktopPrivacyFlags();
+            bool redactNotes = privacy.HideLocation || privacy.HideCarrier || privacy.HideTargetsAndCmdr;
+            var (ok, _, msg) = _fieldNotes.AddNote(text, hideSensitiveLocation: privacy.HideLocation);
             if (ok && ViewActivity.TxtNewFieldNote is not null)
                 ViewActivity.TxtNewFieldNote.Text = "";
-            SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+            SetStatusBarMessage(ok ? (redactNotes ? "✓ Note saved." : $"✓ {msg}") : $"⚠ {msg}");
         });
 
     internal void BtnDeleteFieldNote_Click(object sender, RoutedEventArgs e) =>

@@ -108,6 +108,7 @@ Runs cross-platform in-process `Whisper.net` inference on Windows & Linux x64 (z
 - **`tiny`** (`ggml-tiny.bin`, **~75 MB**) — Fastest inference, multilingual
 - **`base`** (`ggml-base.bin`, **~142 MB**) — Balanced accuracy, multilingual
 - **`small`** (`ggml-small-q5_1.bin`, **~190 MB**) — Higher quantized accuracy, multilingual
+- **On-Demand Opt-In Vulkan GPU Acceleration (`WhisperUseGpuVulkan = false`):** Downloads the version-pinned `Whisper.net.Runtime.Vulkan` package strictly on demand from `api.nuget.org` (HTTPS allowlist, Zip-Slip/symlink/size-bomb-safe staging, `win-x64` / `linux-x64` / `linux-arm64` RID filtering), verifies the Vulkan loader before initialization, and falls back to CPU automatically on missing loaders or runtime failures.
 
 ### Warm Piper Neural TTS Daemon (`PiperTtsService.Catalog` — 14 Voices Across 6 Languages)
 Kept warm in RAM with parallel next-sentence pre-synthesis (`~100–150 ms`; engine ~20 MB, ~60 MB per voice; ★ = included in the **6-Language Pack** download; also configurable per ship role via **Ship COVAS Profiles**):

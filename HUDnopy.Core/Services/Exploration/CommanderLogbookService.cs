@@ -312,9 +312,14 @@ public sealed class CommanderLogbookService : ICommanderScopedService
     {
         ArgumentNullException.ThrowIfNull(entry);
         string safeScope = NormalizeScope(entry.Scope);
+        string storageDir;
+        lock (_sync)
+            storageDir = _storageDir;
         string dest = Path.GetFullPath(string.IsNullOrWhiteSpace(targetPath)
-            ? Path.Combine(_storageDir, "Exports", $"Logbook_{entry.CreatedUtc.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture)}_{safeScope}.md")
+            ? Path.Combine(storageDir, "Exports", $"Logbook_{entry.CreatedUtc.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture)}_{safeScope}.md")
             : targetPath.Trim());
+        if (JournalEventHelpers.HasReparsePointInPath(dest))
+            throw new IOException($"Refusing to write logbook export to reparse-point path '{dest}'.");
         lock (_ioSync)
             JournalEventHelpers.AtomicWriteUtf8File(dest, entry.Markdown);
         return dest;
@@ -554,7 +559,7 @@ public sealed class CommanderLogbookService : ICommanderScopedService
                 case "Bounty":
                     s.BountyKills++;
                     if (root.TryGetProperty("TotalReward", out var tr) && tr.ValueKind == JsonValueKind.Number && tr.TryGetInt64(out long reward) && reward > 0)
-                        s.BountyCredits += reward;
+                        s.BountyCredits = JournalEventHelpers.SaturatingAdd(s.BountyCredits, reward, 0, 0);
                     break;
 
                 case "Interdicted":
@@ -768,7 +773,7 @@ public sealed class CommanderLogbookService : ICommanderScopedService
     {
         try
         {
-            if (JournalEventHelpers.IsReparsePointPath(path))
+            if (JournalEventHelpers.HasReparsePointInPath(path))
             {
                 AppDiagnosticsLogger.Warn("Logbook", $"Refusing to read reparse-point logbook file '{path}'.");
                 return null;
@@ -821,6 +826,11 @@ public sealed class CommanderLogbookService : ICommanderScopedService
     {
         try
         {
+            if (JournalEventHelpers.HasReparsePointInPath(path))
+            {
+                AppDiagnosticsLogger.Warn("Logbook", $"Refusing to write reparse-point logbook file '{path}'.");
+                return;
+            }
             JournalEventHelpers.AtomicWriteUtf8File(path, json);
         }
         catch (Exception ex)

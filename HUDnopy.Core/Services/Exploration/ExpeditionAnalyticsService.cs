@@ -240,7 +240,7 @@ public static class ExpeditionAnalyticsService
                     hydrated.ElwBodies.UnionWith(JournalIndexStore.DeserializeStringSet(sqlRow.ElwBodiesJson));
                     hydrated.WwBodies.UnionWith(JournalIndexStore.DeserializeStringSet(sqlRow.WwBodiesJson));
                     hydrated.AwBodies.UnionWith(JournalIndexStore.DeserializeStringSet(sqlRow.AwBodiesJson));
-                    FileStatsCache[fullPath] = new CachedFileStatsEntry(len, mtimeTicks, hydrated);
+                    SetBoundedCacheEntry(FileStatsCache, ref _fileStatsTrimming, fullPath, new CachedFileStatsEntry(len, mtimeTicks, hydrated));
                     partials.Add(hydrated);
                     Interlocked.Increment(ref scannedFiles);
                     Interlocked.Increment(ref cacheHits);
@@ -333,13 +333,13 @@ public static class ExpeditionAnalyticsService
                                 case "MissionCompleted":
                                     local.Missions++;
                                     if (root.TryGetProperty("Reward", out var rew) && rew.ValueKind == JsonValueKind.Number && rew.TryGetInt64(out long rCr) && rCr > 0)
-                                        local.Earnings += rCr;
+                                        local.Earnings = JournalEventHelpers.SaturatingAdd(local.Earnings, rCr, 0, 0);
                                     break;
 
                                 case "SellExplorationData":
                                 case "MultiSellExplorationData":
                                     if (root.TryGetProperty("TotalEarnings", out var te) && te.ValueKind == JsonValueKind.Number && te.TryGetInt64(out long teCr) && teCr > 0)
-                                        local.Earnings += teCr;
+                                        local.Earnings = JournalEventHelpers.SaturatingAdd(local.Earnings, teCr, 0, 0);
                                     break;
 
                                 case "SellOrganicData":
@@ -352,7 +352,7 @@ public static class ExpeditionAnalyticsService
                                             : 0;
                                         if (bioEarnings > 0)
                                         {
-                                            local.Earnings += bioEarnings;
+                                            local.Earnings = JournalEventHelpers.SaturatingAdd(local.Earnings, bioEarnings, 0, 0);
                                         }
                                         else if (root.TryGetProperty("BioData", out var bioData) && bioData.ValueKind == JsonValueKind.Array)
                                         {
@@ -361,9 +361,9 @@ public static class ExpeditionAnalyticsService
                                                 if (bioEntry.ValueKind != JsonValueKind.Object)
                                                     continue;
                                                 if (bioEntry.TryGetProperty("Value", out var val) && val.ValueKind == JsonValueKind.Number && val.TryGetInt64(out long vCr) && vCr > 0)
-                                                    local.Earnings += vCr;
+                                                    local.Earnings = JournalEventHelpers.SaturatingAdd(local.Earnings, vCr, 0, 0);
                                                 if (bioEntry.TryGetProperty("Bonus", out var bon) && bon.ValueKind == JsonValueKind.Number && bon.TryGetInt64(out long bCr) && bCr > 0)
-                                                    local.Earnings += bCr;
+                                                    local.Earnings = JournalEventHelpers.SaturatingAdd(local.Earnings, bCr, 0, 0);
                                             }
                                         }
                                         break;
@@ -371,7 +371,7 @@ public static class ExpeditionAnalyticsService
 
                                 case "RedeemVoucher":
                                     if (root.TryGetProperty("Amount", out var amt) && amt.ValueKind == JsonValueKind.Number && amt.TryGetInt64(out long amtCr) && amtCr > 0)
-                                        local.Earnings += amtCr;
+                                        local.Earnings = JournalEventHelpers.SaturatingAdd(local.Earnings, amtCr, 0, 0);
                                     break;
                             }
                         }
@@ -473,7 +473,7 @@ public static class ExpeditionAnalyticsService
                 awBodies.UnionWith(p.AwBodies);
                 organics += p.Organics;
                 missions += p.Missions;
-                earnings += p.Earnings;
+                earnings = JournalEventHelpers.SaturatingAdd(earnings, p.Earnings, 0, 0);
                 if (p.Earliest.HasValue && (!earliest.HasValue || p.Earliest.Value < earliest.Value)) earliest = p.Earliest;
                 if (p.Latest.HasValue && (!latest.HasValue || p.Latest.Value > latest.Value)) latest = p.Latest;
             }
@@ -985,7 +985,7 @@ public static class ExpeditionAnalyticsService
                                         double gMs2 = ReadDouble(root, "SurfaceGravity");
                                         if (!string.IsNullOrWhiteSpace(body) && gMs2 > 0 && double.IsFinite(gMs2))
                                         {
-                                            double g = gMs2 / 9.80665;
+                                            double g = gMs2 / JournalEventHelpers.StandardGravityMs2;
                                             if (!local.ScanGravitiesG.TryGetValue(body, out double prevG) || g > prevG)
                                                 local.ScanGravitiesG[body] = g;
                                         }
@@ -1032,8 +1032,8 @@ public static class ExpeditionAnalyticsService
                                                     continue;
                                                 long val = ReadLong(b, "Value");
                                                 long bon = ReadLong(b, "Bonus");
-                                                if (val > 0) totalBio += val;
-                                                if (bon > 0) totalBio += bon;
+                                                if (val > 0) totalBio = JournalEventHelpers.SaturatingAdd(totalBio, val, 0, 0);
+                                                if (bon > 0) totalBio = JournalEventHelpers.SaturatingAdd(totalBio, bon, 0, 0);
                                             }
                                         }
                                         RecordPayout(local, totalBio, "Vista Genomics", evTs);

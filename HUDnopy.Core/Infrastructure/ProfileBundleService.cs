@@ -61,7 +61,13 @@ public static class ProfileBundleService
                 : Path.Combine(dataRoot, "Logbook");
         string? outDir = Path.GetDirectoryName(destinationZipPath);
         if (!string.IsNullOrEmpty(outDir))
+        {
+            if (JournalEventHelpers.IsReparsePointPath(outDir))
+                return (false, "Refused to export bundle through a symbolic link or reparse point.", 0);
             Directory.CreateDirectory(outDir);
+        }
+        if (JournalEventHelpers.IsReparsePointPath(destinationZipPath))
+            return (false, "Refused to export bundle through a symbolic link or reparse point.", 0);
 
         string tempZip = $"{destinationZipPath}.{Guid.NewGuid():N}.tmp";
         int fileCount = 0;
@@ -210,10 +216,14 @@ public static class ProfileBundleService
         ArgumentNullException.ThrowIfNull(configService);
         if (string.IsNullOrWhiteSpace(sourceZipPath) || !File.Exists(sourceZipPath))
             return (false, "Bundle file not found.", 0);
+        if (JournalEventHelpers.IsReparsePointPath(sourceZipPath))
+            return (false, "Refused to import bundle from a symbolic link or reparse point.", 0);
 
         string dataRoot = string.IsNullOrWhiteSpace(appDataDir) ? DefaultAppDataDir : appDataDir;
         string fullDataRoot = Path.GetFullPath(dataRoot);
         string dataRootPrefix = Path.TrimEndingDirectorySeparator(fullDataRoot) + Path.DirectorySeparatorChar;
+        if (JournalEventHelpers.IsReparsePointPath(fullDataRoot))
+            return (false, "Refused to import bundle into a symbolic link or reparse point directory.", 0);
         Directory.CreateDirectory(fullDataRoot);
 
         string logbookRoot = !string.IsNullOrWhiteSpace(localDataDir)

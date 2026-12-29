@@ -8,7 +8,7 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { copyWebQuickText, fetchWithTimeout, formatCount, postWebJson, renderTableRows, safeReadJson, showToast } from './utils.js';
+import { copyWebQuickText, downloadWebApiFile, fetchWithTimeout, formatCount, postWebJson, renderTableRows, safeReadJson, showToast } from './utils.js';
 import { renderWebGalaxyHeatmap } from './avionics-maps.js';
 
 import { confirmTwoTapReset } from './ops-tactical.js';
@@ -17,6 +17,9 @@ const _opsInFlight = new Set();
 let _cheatsheetTimer = null;
 let _cheatsheetAbort = null;
 let _cheatsheetSeq = 0;
+let _bindsTrainerTimer = null;
+let _bindsTrainerAbort = null;
+let _bindsTrainerSeq = 0;
 
 if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', () => {
@@ -57,7 +60,7 @@ export async function generateWebLogbook(useAi) {
   if (btnAi) btnAi.disabled = true;
   try {
     const scope = document.getElementById('webLogbookScopeSelect')?.value || 'session';
-    const data = await postWebJson('/api/logbook/generate', { scope, useAi: !!useAi });
+    const data = await postWebJson('/api/logbook/generate', { scope, useAi: !!useAi }, { silent: true });
     if (statusEl) {
       statusEl.textContent = data?.message || (data?.success ? 'OK' : 'Error');
     }
@@ -178,7 +181,7 @@ export async function saveWebTimedMacro() {
     return;
   }
   try {
-    const data = await postWebJson('/api/voice-macros', { action: 'add', triggerPhrase, steps, spokenConfirmation });
+    const data = await postWebJson('/api/voice-macros', { action: 'add', triggerPhrase, steps, spokenConfirmation }, { silent: true });
     if (data?.success) {
       document.getElementById('webMacroTriggerInput').value = '';
       document.getElementById('webMacroStepsInput').value = '';
@@ -194,7 +197,7 @@ export async function saveWebTimedMacro() {
 
 export async function deleteWebTimedMacro(index) {
   try {
-    const data = await postWebJson('/api/voice-macros', { action: 'delete', index: Number(index) });
+    const data = await postWebJson('/api/voice-macros', { action: 'delete', index: Number(index) }, { silent: true });
     showToast(data?.success ? '🗑 Macro removed' : `⚠ ${data?.message || 'Error deleting macro'}`);
   } catch { /* ignore */ }
 }
@@ -211,7 +214,7 @@ export async function scanWebMissionBoard() {
   const btn = document.getElementById('btnWebScanMissionBoard');
   if (btn) btn.disabled = true;
   try {
-    const data = await postWebJson('/api/vision/mission-board', {});
+    const data = await postWebJson('/api/vision/mission-board', {}, { silent: true });
     if (data?.ok) {
       renderWebVisionCards(data.result || null, state.lastPayload?.pioneerFinds || null);
       showToast(`🎯 ${data.summary || 'Mission Board scanned'}`);
@@ -229,7 +232,7 @@ export async function scanWebPioneerShop() {
   const btn = document.getElementById('btnWebScanPioneer');
   if (btn) btn.disabled = true;
   try {
-    const data = await postWebJson('/api/vision/pioneer', {});
+    const data = await postWebJson('/api/vision/pioneer', {}, { silent: true });
     if (data?.ok) {
       const latest = data.result || null;
       const items = latest?.items || latest?.Items || state.lastPayload?.pioneerFinds?.items || [];
@@ -255,7 +258,7 @@ export async function shareWebPioneerDiscord(el) {
   const itemId = el?.dataset?.findId || '';
   if (!itemId) return;
   try {
-    const data = await postWebJson('/api/vision/pioneer-share', { itemId });
+    const data = await postWebJson('/api/vision/pioneer-share', { itemId }, { silent: true });
     showToast(data?.ok ? `📣 ${data.message || 'Sent to Discord'}` : `⚠ ${data?.message || 'Discord disabled'}`);
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
@@ -501,7 +504,12 @@ export function refreshWebMaterialCheatsheet(debounceMs = 0) {
       const resp = await fetch(`/api/materials/cheatsheet?q=${q}&category=${cat}`, ac ? { signal: ac.signal } : undefined);
       if (resp.status === 401) { location.replace('/login'); return; }
       const data = await safeReadJson(resp);
-      if (!resp.ok || !data || seq !== _cheatsheetSeq) return;
+      if (seq !== _cheatsheetSeq) return;
+      if (!resp.ok) {
+        showToast(`⚠ ${(data && data.message) || ('HTTP ' + resp.status)}`);
+        return;
+      }
+      if (!data) return;
       const items = Array.isArray(data?.items) ? data.items : [];
       const body = document.getElementById('webCheatsheetBody');
       if (!body) return;
@@ -526,7 +534,10 @@ export function refreshWebMaterialCheatsheet(debounceMs = 0) {
         tr.append(tdName, tdCat, tdMeth, tdSys, tdTip);
         body.appendChild(tr);
       }
-    } catch { }
+    } catch (err) {
+      if (seq === _cheatsheetSeq && err?.name !== 'AbortError')
+        showToast(`⚠ ${err?.message || err}`);
+    }
     finally {
       if (timer) clearTimeout(timer);
       if (_cheatsheetAbort === ac) _cheatsheetAbort = null;
@@ -651,10 +662,6 @@ export async function controlWebCadetTutor(patch) {
   return false;
 }
 
-let _bindsTrainerTimer = null;
-let _bindsTrainerAbort = null;
-let _bindsTrainerSeq = 0;
-
 export function toggleWebBindsTrainer() {
   const card = document.getElementById('webBindsTrainerCard');
   if (!card) return;
@@ -691,7 +698,12 @@ export function refreshWebBindsTrainer(debounceMs = 0) {
     try {
       const qs = new URLSearchParams({ context: ctx, device: dev, q });
       const res = await fetchWithTimeout(`/api/controls/trainer?${qs.toString()}`, { signal: ac.signal, cache: 'no-store' }, 5000);
-      if (!res.ok || seq !== _bindsTrainerSeq) return;
+      if (res.status === 401) { location.replace('/login'); return; }
+      if (seq !== _bindsTrainerSeq) return;
+      if (!res.ok) {
+        if (countEl) countEl.textContent = `⚠ HTTP ${res.status}`;
+        return;
+      }
       const data = await safeReadJson(res);
       if (!data || seq !== _bindsTrainerSeq) return;
       const entries = Array.isArray(data.entries) ? data.entries : [];
@@ -723,7 +735,10 @@ export function refreshWebBindsTrainer(debounceMs = 0) {
         const preset = data.presetName || '';
         countEl.textContent = `${preset} · ${data.returnedCount ?? entries.length}/${data.totalCount ?? entries.length}`;
       }
-    } catch { }
+    } catch (err) {
+      if (seq === _bindsTrainerSeq && err?.name !== 'AbortError' && countEl)
+        countEl.textContent = `⚠ ${err?.message || err}`;
+    }
     finally {
       if (_bindsTrainerAbort === ac) _bindsTrainerAbort = null;
     }
@@ -739,11 +754,5 @@ export function exportWebUniversalCsv() {
   const dataset = (select?.value || 'jumps').trim().toLowerCase();
   const allowed = new Set(['jumps', 'exobiology', 'carrier', 'mining', 'cargo']);
   if (!allowed.has(dataset)) return;
-  const link = document.createElement('a');
-  link.href = `/api/export/${encodeURIComponent(dataset)}.csv`;
-  link.download = `hudnopy-${dataset}.csv`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  showToast(`📥 hudnopy-${dataset}.csv`);
+  void downloadWebApiFile(`/api/export/${encodeURIComponent(dataset)}.csv`, `hudnopy-${dataset}.csv`);
 }

@@ -1358,7 +1358,7 @@ public partial class MainWindow
                     FileName = "hudnopy-deck-profile.json"
                 };
                 if (dlg.ShowDialog(this) != true) return;
-                if (JournalEventHelpers.IsReparsePointPath(dlg.FileName))
+                if (JournalEventHelpers.HasReparsePointInPath(dlg.FileName))
                 {
                     SetStatusBarMessage("⚠ Symlink/reparse-point destination is not allowed.");
                     return;
@@ -1367,16 +1367,7 @@ public partial class MainWindow
                 if (snapshot.Count == 0)
                     snapshot = DeckLayoutService.CreateDefaultTabs(_bindingsService, _uiLanguage);
                 string json = DeckLayoutService.ExportTabsJson(snapshot);
-                string tempPath = $"{dlg.FileName}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
-                try
-                {
-                    await File.WriteAllTextAsync(tempPath, json, _windowLifetimeCts.Token);
-                    File.Move(tempPath, dlg.FileName, overwrite: true);
-                }
-                finally
-                {
-                    try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
-                }
+                await Task.Run(() => JournalEventHelpers.AtomicWriteUtf8File(dlg.FileName, json), _windowLifetimeCts.Token);
                 if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
                     SetStatusBarMessage($"✓ {string.Format(t["deckExportedStatus"], Path.GetFileName(dlg.FileName))}");
             }
@@ -1400,7 +1391,7 @@ public partial class MainWindow
                     Filter = "JSON files (*.json)|*.json"
                 };
                 if (dlg.ShowDialog(this) != true) return;
-                if (JournalEventHelpers.IsReparsePointPath(dlg.FileName))
+                if (JournalEventHelpers.HasReparsePointInPath(dlg.FileName))
                 {
                     SetStatusBarMessage("⚠ Symlink/reparse-point source is not allowed.");
                     return;

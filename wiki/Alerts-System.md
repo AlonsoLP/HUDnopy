@@ -1,8 +1,8 @@
-# Alerts System (**81 Native Alerts**)
+# Alerts System (**82 Native Alerts**)
 
-**Contents:** [Channels & Visual Styles](#alert-channels-exclusive-visual-styles--thresholds) · [Role Presets & Thresholds](#7-quick-role-presets-mainwindowsettingsandalertscs) · [Anomaly & HGE Predictor](#anomaly--hge-predictor-expanomalypredictor) · [Complete 81-Alert Catalog](#complete-catalog-of-all-81-native-alerts-7-categories)
+**Contents:** [Channels & Visual Styles](#alert-channels-exclusive-visual-styles--thresholds) · [Role Presets & Thresholds](#7-quick-role-presets-mainwindowsettingsandalertscs) · [Anomaly & HGE Predictor](#anomaly--hge-predictor-expanomalypredictor) · [Complete 82-Alert Catalog](#complete-catalog-of-all-82-native-alerts-7-categories)
 
-HUDnopy evaluates **81 stateful and event-driven telemetry rules** (`HUDnopy.Core/Services/Alerts/AlertService.cs`) organized into **7 exclusive collapsible category accordions** under **Settings → Alerts**, complete with live `(active/total)` counts, keyword search (`✕` clear), role presets, and per-alert channel routing.
+HUDnopy evaluates **82 stateful and event-driven telemetry rules** (`HUDnopy.Core/Services/Alerts/AlertService.cs`) organized into **7 exclusive collapsible category accordions** under **Settings → Alerts**, complete with live `(active/total)` counts, keyword search (`✕` clear), role presets, and per-alert channel routing.
 
 ---
 
@@ -12,10 +12,10 @@ HUDnopy evaluates **81 stateful and event-driven telemetry rules** (`HUDnopy.Cor
 Every alert defaults to `VisualEnabled = true`, `SoundEnabled = false`, `VoiceEnabled = false`, and `SoundProfile = "Auto"`:
 - **🗣 Voice (`TTS`):** Speaks localized alert text via Piper Neural TTS or Windows SAPI (gated safely on mute/gain).
 - **🔊 Sound (`Built-in Synth / Custom Audio`):** Click the **`🔊 Sound`** label on any row to expand its inline profile selector and **`▶` preview** button:
-  - **15 Built-In Synthesized Profiles:** `Auto`, `Ping`, `Sonar`, `Chime`, `Warning`, `Alarm`, `CombatLock`, `CombatImpact`, `CombatRedAlert`, `TransportDocking`, `TransportCargo`, `TransportCarrier`, `ExplorationDiscovery`, `ExplorationScan`, `ExplorationSignal`. All **81** native alerts map explicitly to domain-matched rules in `alert-sound-library.json` when set to `Auto`, and Settings sorts sound profile dropdowns cleanly in your active UI culture (`GetProfilesForLanguage`).
+  - **15 Built-In Synthesized Profiles:** `Auto`, `Ping`, `Sonar`, `Chime`, `Warning`, `Alarm`, `CombatLock`, `CombatImpact`, `CombatRedAlert`, `TransportDocking`, `TransportCargo`, `TransportCarrier`, `ExplorationDiscovery`, `ExplorationScan`, `ExplorationSignal`. All **82** native alerts map explicitly to domain-matched rules in `alert-sound-library.json` when set to `Auto`, and Settings sorts sound profile dropdowns cleanly in your active UI culture (`GetProfilesForLanguage`).
   - **Custom Audio Folder Support (`8` exact formats):** Place `.wav`, `.mp3`, `.aif`, `.aiff`, `.m4a`, `.aac`, `.wma`, or `.flac` files in your configured sound directories *(note: `.ogg` is not supported by MediaFoundation/NAudio)*.
 - **👁 Visual (`Popup` vs `Banner`, Mutually Exclusive):**
-  - Click the **`👁 Visual`** label on any enabled alert row to choose between **`Popup`** (floating corner toast with configurable **`3–30 s`** clamp in `AppConfig`, default `10 s`; **67** alerts default to `popup`) and **`Banner`** (persistent top bar visible until resolved or dismissed; **14** alerts default to `banner`), plus **`▶` preview** testing the exact selected style.
+  - Click the **`👁 Visual`** label on any enabled alert row to choose between **`Popup`** (floating corner toast with configurable **`3–30 s`** clamp in `AppConfig`, default `10 s`; **68** alerts default to `popup`) and **`Banner`** (persistent top bar visible until resolved or dismissed; **14** alerts default to `banner`), plus **`▶` preview** testing the exact selected style.
   - Because `VisualStyle` is exclusive per alert, the same event never triggers both a toast popup and a top banner simultaneously.
   - Both Desktop (`AlertStatusBanner`) and Web HUD (`#activeAlertBanner`) support a 1-tap **`×` Dismiss button** (`AlertService.DismissActiveAlert`), suppressing that active condition (`_dismissedConditions`) until the underlying telemetry condition resolves (e.g., refueling above threshold, leaving combat, restoring shields).
 
@@ -29,7 +29,7 @@ Every alert defaults to `VisualEnabled = true`, `SoundEnabled = false`, `VoiceEn
 4. `mining` — **⛏ Mining** *(Cargo full, limpets reminder, prospecting hotspots, wishlist materials, bins)*
 5. `trade` — **🛸 Trade & Carrier** *(Docking pad, docking denied, cargo, missions, carrier jump & Tritium)*
 6. `all` — **✅ All Enabled**
-7. `visual` — **🔇 Visual Only** *(Enables Visual while muting Voice & Sound across all 81 alerts)*
+7. `visual` — **🔇 Visual Only** *(Enables Visual while muting Voice & Sound across all 82 alerts)*
 
 ### 8 Configurable Numeric Thresholds (`ExpAlertThresholds`, 6 Cards)
 Persisted via a `400 ms` debounce timer *(with validated `AppConfig` hard clamps in parentheses)*:
@@ -57,7 +57,7 @@ In addition to general navigation alerts, **Settings → Alerts → Anomaly & HG
 
 ---
 
-## Complete Catalog of All 81 Native Alerts (7 Categories)
+## Complete Catalog of All 82 Native Alerts (7 Categories)
 
 *(Badge tags: **`[Banner]`** = defaults to Top Banner; **`[Popup]`** = defaults to Toast Popup; **`[Condition]`** = 15 persistent condition alerts auto-cleared on resolution & suppressible via `×`.)*
 
@@ -113,7 +113,7 @@ In addition to general navigation alerts, **Settings → Alerts → Anomaly & HG
 | `silent-running` | `Banner` · `Condition` | Silent Running thermal lock engaged |
 | `flight-assist-off` | `Popup` | Flight Assist disengaged in normal space |
 
-### 4. Exploration and Odyssey (`catExploration` — 11)
+### 4. Exploration and Odyssey (`catExploration` — 12)
 | Alert ID | Default Style | Trigger & Notes |
 | --- | --- | --- |
 | `exploration-activity` | `Popup` | FSS/DSS milestone & full-system discovery scans |
@@ -127,6 +127,7 @@ In addition to general navigation alerts, **Settings → Alerts → Anomaly & HG
 | `odyssey-vitals` | `Popup` | Multi-latch Odyssey low Oxygen (`O₂`), low Health, or extreme lethal temperature |
 | `odyssey-temp-warn` | `Popup` | Preventive Odyssey cold/hot suit temperature warning |
 | `odyssey-combat-alert` | `Popup` | Suit shields down or deployed into an On-Foot Conflict Zone |
+| `srv-copilot` | `Popup` | SRV distance auto-dismiss warning (`1,700 m` / `1,920 m`), low SRV fuel, and cargo transfer reminder before boarding |
 
 ### 5. Mining, Cargo and Materials (`catMining` — 8)
 | Alert ID | Default Style | Trigger & Notes |

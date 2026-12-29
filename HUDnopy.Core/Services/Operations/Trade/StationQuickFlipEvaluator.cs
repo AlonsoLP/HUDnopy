@@ -57,7 +57,8 @@ public static class StationQuickFlipEvaluator
             int loadTons = freeCargo > 0
                 ? (int)Math.Min(freeCargo, item.Stock)
                 : (int)Math.Min(100, item.Stock);
-            long loadProfit = discountCr * loadTons;
+            decimal prod = (decimal)discountCr * loadTons;
+            long loadProfit = prod >= long.MaxValue ? long.MaxValue : (long)prod;
             int minDemand = (int)Math.Clamp((long)loadTons * 4, 1, int.MaxValue);
             string commName = item.Name ?? "";
             string dispName = item.DisplayName ?? "";

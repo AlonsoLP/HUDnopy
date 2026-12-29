@@ -9,6 +9,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using HUDnopy.Models;
 using Microsoft.Data.Sqlite;
 
@@ -38,7 +39,7 @@ public sealed class SessionLedgerRepository
         {
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM session_ledger_history LIMIT 1);";
-            return Convert.ToInt64(cmd.ExecuteScalar()) != 0;
+            return Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) != 0;
         });
     }
 
@@ -49,7 +50,7 @@ public sealed class SessionLedgerRepository
         {
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "SELECT COUNT(*) FROM session_ledger_history;";
-            return Convert.ToInt32(cmd.ExecuteScalar());
+            return Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
         });
     }
 
@@ -140,7 +141,7 @@ public sealed class SessionLedgerRepository
             TrimExcessLocked(conn, tx);
 
             if (recordLegacyMigrationFromFile is not null)
-                _db.RecordLegacyMigration(conn, tx, StoreKey, recordLegacyMigrationFromFile, count);
+                _db.RecordLegacyMigration(conn, tx, StoreKey, recordLegacyMigrationFromFile, Math.Min(count, MaxPersistedSessions));
         });
     }
 

@@ -362,7 +362,12 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
             .ToList();
 
         bool hasActivePilot = rows.Any(static r => r.IsActive);
-        long totalWages = hideCredits ? 0 : rows.Sum(static r => r.TotalWagesPaid);
+        long totalWages = 0;
+        if (!hideCredits)
+        {
+            foreach (var r in rows)
+                totalWages = JournalEventHelpers.SaturatingAdd(totalWages, r.TotalWagesPaid, 0, 0);
+        }
         string wagesDisplay = hideCredits
             ? StreamerPrivacyService.RedactedTag
             : string.Create(CultureInfo.InvariantCulture, $"{totalWages:N0} CR");
@@ -581,7 +586,7 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
                         return false;
 
                     var rec = GetOrCreateCrewLocked(wageCrewId, ev.Name, tsUtc);
-                    rec.TotalWagesPaid += wageAmount;
+                    rec.TotalWagesPaid = JournalEventHelpers.SaturatingAdd(rec.TotalWagesPaid, wageAmount, 0, 0);
                     if (tsUtc > rec.LastSeenUtc)
                         rec.LastSeenUtc = tsUtc;
                     return true;
@@ -708,7 +713,7 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
     {
         try
         {
-            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
+            if (!File.Exists(path) || JournalEventHelpers.HasReparsePointInPath(path))
                 return null;
             var info = new FileInfo(path);
             if (info.Length <= 0 || info.Length > MaxFileBytes)

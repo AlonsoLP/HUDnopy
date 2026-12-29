@@ -750,26 +750,17 @@ public sealed partial class GalpediaService : IDisposable
                 string? dir = Path.GetDirectoryName(_cachePath);
                 if (!string.IsNullOrWhiteSpace(dir))
                 {
-                    if (JournalEventHelpers.IsReparsePointPath(dir))
+                    if (JournalEventHelpers.HasReparsePointInPath(dir))
                         return;
                     Directory.CreateDirectory(dir);
                 }
-                if (JournalEventHelpers.IsReparsePointPath(_cachePath))
+                if (JournalEventHelpers.HasReparsePointInPath(_cachePath))
                     return;
                 var persistent = _cache
                     .Where(static kv => kv.Value is not null && kv.Value.Found)
                     .ToDictionary(static kv => kv.Key, static kv => kv.Value, StringComparer.OrdinalIgnoreCase);
                 string json = JsonSerializer.Serialize(persistent);
-                string tempPath = $"{_cachePath}.{Guid.NewGuid():N}.tmp";
-                try
-                {
-                    File.WriteAllText(tempPath, json);
-                    File.Move(tempPath, _cachePath, overwrite: true);
-                }
-                finally
-                {
-                    try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
-                }
+                JournalEventHelpers.AtomicWriteUtf8File(_cachePath, json);
             }
         }
         catch
@@ -782,7 +773,7 @@ public sealed partial class GalpediaService : IDisposable
     {
         try
         {
-            if (JournalEventHelpers.IsReparsePointPath(_cachePath))
+            if (JournalEventHelpers.HasReparsePointInPath(_cachePath))
                 return;
             var info = new FileInfo(_cachePath);
             if (!info.Exists || info.Length == 0 || info.Length > 2 * 1024 * 1024)

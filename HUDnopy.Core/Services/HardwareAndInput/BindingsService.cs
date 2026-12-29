@@ -137,7 +137,10 @@ public class BindingsService
         new("Macro:CombatPosture", "Macro: Postura de combate", "Macros Tácticas", "⚔", "MACRO"),
         new("Macro:EscapePosture", "Macro: Evasión máxima", "Macros Tácticas", "⚡", "MACRO"),
         new("Macro:ExplorationPosture", "Macro: Modo exploración", "Macros Tácticas", "🔭", "MACRO"),
-        new("Macro:SilentEscape", "Macro: Escape silencioso", "Macros Tácticas", "❄", "MACRO")
+        new("Macro:SilentEscape", "Macro: Escape silencioso", "Macros Tácticas", "❄", "MACRO"),
+        new("Macro:TakeoffSequence", "Macro: Secuencia de despegue", "Macros Tácticas", "🛫", "MACRO"),
+        new("Macro:LandingPrep", "Macro: Preparar aterrizaje", "Macros Tácticas", "🛬", "MACRO"),
+        new("Macro:ExplorationFSS", "Macro: Escáner FSS rápido", "Macros Tácticas", "📡", "MACRO")
     };
 
     public BindingsService(ConfigService configService)
@@ -290,7 +293,8 @@ public class BindingsService
                     pathAllowed = candidate.StartsWith(fullFolder, pathComparison);
                 }
 
-                if (pathAllowed && !string.IsNullOrEmpty(candidate) && File.Exists(candidate))
+                if (pathAllowed && !string.IsNullOrEmpty(candidate) && File.Exists(candidate) &&
+                    !JournalEventHelpers.IsReparsePointPath(candidate))
                 {
                     result.Add((candidate, BindsSlotScope.All));
                     return result;
@@ -307,7 +311,9 @@ public class BindingsService
 
         try
         {
-            var allBindsFiles = Directory.GetFiles(folder, "*.binds", new EnumerationOptions { MatchCasing = MatchCasing.CaseInsensitive });
+            var allBindsFiles = Directory.GetFiles(folder, "*.binds", new EnumerationOptions { MatchCasing = MatchCasing.CaseInsensitive })
+                .Where(static p => !JournalEventHelpers.IsReparsePointPath(p))
+                .ToArray();
             if (allBindsFiles.Length == 0)
                 return result;
 
@@ -316,7 +322,7 @@ public class BindingsService
             foreach (var sf in startFiles)
             {
                 string startPath = Path.Combine(folder, sf);
-                if (!File.Exists(startPath))
+                if (!File.Exists(startPath) || JournalEventHelpers.IsReparsePointPath(startPath))
                     continue;
 
                 bool isOdysseyPresetFile = sf.Equals("StartPreset.4.start", StringComparison.OrdinalIgnoreCase);
@@ -395,12 +401,17 @@ public class BindingsService
         return result;
     }
 
+    private const int MaxStartPresetLines = 64;
+    private const long MaxStartPresetBytes = 64 * 1024;
+
     private static List<string> ReadLinesShared(string path, bool preserveEmptyLines = false)
     {
         var lines = new List<string>();
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        if (stream.Length > MaxStartPresetBytes)
+            return lines;
         using var reader = new StreamReader(stream);
-        while (reader.ReadLine() is { } line)
+        while (lines.Count < MaxStartPresetLines && reader.ReadLine() is { } line)
         {
             string trimmed = line.Trim();
             if (preserveEmptyLines || !string.IsNullOrEmpty(trimmed))
@@ -448,9 +459,7 @@ public class BindingsService
         else if (actionName.Contains("Buggy", StringComparison.OrdinalIgnoreCase) ||
                  actionName.Equals("ToggleDriveAssist", StringComparison.OrdinalIgnoreCase) ||
                  actionName.Equals("RecallDismissShip", StringComparison.OrdinalIgnoreCase) ||
-                 actionName.Equals("VerticalThrustersButton", StringComparison.OrdinalIgnoreCase) ||
-                 actionName.Equals("DriveSpeedAxis", StringComparison.OrdinalIgnoreCase) ||
-                 actionName.Equals("SteerAxis", StringComparison.OrdinalIgnoreCase))
+                 actionName.Equals("VerticalThrustersButton", StringComparison.OrdinalIgnoreCase))
         {
             actionScope = BindsSlotScope.Srv;
         }
@@ -487,6 +496,8 @@ public class BindingsService
         out string presetName)
     {
         presetName = "";
+        if (JournalEventHelpers.IsReparsePointPath(filePath))
+            return false;
         try
         {
             using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);

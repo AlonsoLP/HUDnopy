@@ -125,10 +125,7 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
                 jsonToAdopt = JsonSerializer.Serialize(new CodexPersistedState(adoptRegion, adoptScanned, adoptEntries), JsonOptions);
 
             if (jsonToAdopt is not null)
-            {
-                try { JournalEventHelpers.AtomicWriteUtf8File(targetPath, jsonToAdopt); }
-                catch (Exception ex) { AppDiagnosticsLogger.Warn("CodexTracker", $"Failed adopting codex: {ex.Message}"); }
-            }
+                WriteToDiskLocked(targetPath, jsonToAdopt);
         }
 
         PublishChanged();
@@ -462,10 +459,6 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
         return new CodexDiscoveredEntry(region, cat, name, sys, ts);
     }
 
-    private string SerializeLocked() => JsonSerializer.Serialize(
-        new CodexPersistedState(_lastRegion, _historicalFilesScanned, _entries.Values.ToList()),
-        JsonOptions);
-
     private void ApplyPersistedLocked(CodexPersistedState s)
     {
         _lastRegion = GalacticCodexCatalog.NormalizeRegionName(s.LastRegion);
@@ -508,7 +501,8 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
     {
         try
         {
-            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path)) return null;
+            if (JournalEventHelpers.HasReparsePointInPath(path)) return null;
+            if (!File.Exists(path)) return null;
             var fi = new FileInfo(path);
             if (fi.Length > MaxPersistedBytes)
             {
@@ -526,7 +520,15 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
 
     private static void WriteToDiskLocked(string path, string json)
     {
-        try { JournalEventHelpers.AtomicWriteUtf8File(path, json); }
+        try
+        {
+            if (JournalEventHelpers.HasReparsePointInPath(path))
+            {
+                AppDiagnosticsLogger.Warn("CodexTracker", $"Refusing to write reparse-point path '{path}'.");
+                return;
+            }
+            JournalEventHelpers.AtomicWriteUtf8File(path, json);
+        }
         catch (Exception ex) { AppDiagnosticsLogger.Warn("CodexTracker", $"Failed saving '{path}': {ex.Message}"); }
     }
 

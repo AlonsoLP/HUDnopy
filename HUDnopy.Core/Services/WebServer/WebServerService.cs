@@ -114,6 +114,7 @@ public partial class WebServerService : IDisposable
 
         public WebSocket Socket { get; } = socket;
         public SemaphoreSlim SendLock { get; } = new(1, 1);
+        public CancellationTokenSource DisconnectCts { get; } = new();
         public string RemoteAddress { get; } = remoteAddress;
         public string DeviceLabel { get; } = deviceLabel;
         public string? SessionToken { get; } = sessionToken;
@@ -454,6 +455,7 @@ public partial class WebServerService : IDisposable
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private readonly Lock _wsSlotLock = new();
     private readonly Dictionary<string, int> _wsCountByIp = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _hwCountByIp = new(StringComparer.OrdinalIgnoreCase);
     private int _wsActiveCount;
     private int _hwActiveCount;
     private int _disposed;
@@ -1241,6 +1243,7 @@ public partial class WebServerService : IDisposable
     private BackpackTypesCache? _cachedBackpackTypes;
     private SnapshotStatusesCache? _cachedSnapshotStatuses;
     private volatile X509Certificate2? _certificate;
+    private volatile string? _cachedCertificateFingerprint;
     private volatile WebAccessControl? _accessControl;
     private volatile string[] _activeUrls = [];
     private volatile bool _isRunning;
@@ -1265,23 +1268,7 @@ public partial class WebServerService : IDisposable
         private set => _statusMessage = value;
     }
     public string? SessionCode => _accessControl?.Code;
-    public string? CertificateFingerprint
-    {
-        get
-        {
-            var cert = _certificate;
-            if (cert is null)
-                return null;
-            try
-            {
-                return Convert.ToHexString(cert.GetCertHash(HashAlgorithmName.SHA256));
-            }
-            catch (ObjectDisposedException)
-            {
-                return null;
-            }
-        }
-    }
+    public string? CertificateFingerprint => _cachedCertificateFingerprint;
     public bool IsCertificateTrusted => WebHttpsCertificate.IsTrustedInCurrentUserRoot(_certificate);
 
 
@@ -1556,6 +1543,12 @@ public partial class WebServerService : IDisposable
     {
         Interlocked.Increment(ref _deckConfigRevision);
         Volatile.Read(ref _mcpServer)?.OnConfigChanged(config);
+        bool hwEnabled;
+        lock (ConfigService.StateSyncRoot)
+            hwEnabled = _configService.Current.EnableHardwareApi;
+        if (!hwEnabled)
+            CloseHardwareSockets();
+        SyncHardwareDiscoveryFile();
         OnBroadcastRequested();
     }
     private void OnGalaxyStatusUpdated(GalaxyStatusSnapshot snapshot) => OnBroadcastRequested();
@@ -1613,6 +1606,7 @@ public partial class WebServerService : IDisposable
             AcquireCertLease();
             var cert = WebHttpsCertificate.LoadOrCreate(allAddresses);
             _certificate = cert;
+            _cachedCertificateFingerprint = Convert.ToHexString(cert.GetCertHash(HashAlgorithmName.SHA256));
             _accessControl = mode == "code" ? new WebAccessControl() : null;
             var access = _accessControl;
             var urls = new List<string> { $"https://localhost:{port}" };
@@ -1656,6 +1650,7 @@ public partial class WebServerService : IDisposable
                 _app = null;
                 try { await app.DisposeAsync(); } catch { }
                 _certificate = null;
+        _cachedCertificateFingerprint = null;
                 ReleaseCertLease();
                 _accessControl = null;
                 _activeUrls = [];
@@ -1671,6 +1666,7 @@ public partial class WebServerService : IDisposable
                 try { await app.StopAsync(stopTimeout.Token); } catch { }
                 try { await app.DisposeAsync(); } catch { }
                 _certificate = null;
+        _cachedCertificateFingerprint = null;
                 ReleaseCertLease();
                 _accessControl = null;
                 _activeUrls = [];
@@ -1679,6 +1675,8 @@ public partial class WebServerService : IDisposable
             }
 
             IsRunning = true;
+            if (Volatile.Read(ref _disposed) == 0)
+                SyncHardwareDiscoveryFile();
             string? preferredWingBase = _activeUrls.FirstOrDefault(static u =>
                 !u.StartsWith("https://localhost:", StringComparison.OrdinalIgnoreCase) &&
                 !u.StartsWith("https://127.0.0.1:", StringComparison.OrdinalIgnoreCase)) ?? _activeUrls.FirstOrDefault();
@@ -1708,10 +1706,12 @@ public partial class WebServerService : IDisposable
                 try { await appToCleanup.DisposeAsync(); } catch { }
             }
             _certificate = null;
+        _cachedCertificateFingerprint = null;
             ReleaseCertLease();
             _accessControl = null;
             _activeUrls = [];
             try { Interlocked.Exchange(ref _cts, null)?.Dispose(); } catch { }
+            CurrentPort = 0;
             IsRunning = false;
             StatusMessage = $"Error en puerto {port}: {ex.Message}";
             AppDiagnosticsLogger.Error("WebServer", $"Failed to start Kestrel on port {port}.", ex);
@@ -1738,6 +1738,8 @@ public partial class WebServerService : IDisposable
         Volatile.Read(ref _mcpServer)?.CloseAllSessions();
         _wingSync?.SetHostEndpointInfo("", "");
         IsRunning = false;
+        CurrentPort = 0;
+        FlushRadioVolumeConfigSave();
         var appToStop = Interlocked.Exchange(ref _app, null);
         if (appToStop is null && _sockets.IsEmpty && _hardwareSockets.IsEmpty && _cts is null)
             return;
@@ -1785,10 +1787,12 @@ public partial class WebServerService : IDisposable
         finally
         {
             _certificate = null;
+        _cachedCertificateFingerprint = null;
             ReleaseCertLease();
             _accessControl = null;
             _activeUrls = [];
             try { Interlocked.Exchange(ref _cts, null)?.Dispose(); } catch { }
+            CurrentPort = 0;
             IsRunning = false;
             StatusMessage = "Detenido";
             RaiseServerStatusChanged();
@@ -1901,6 +1905,7 @@ public partial class WebServerService : IDisposable
         if (_sessionLedger is not null)
             _sessionLedger.LedgerUpdated -= OnSessionLedgerUpdated;
         Interlocked.Exchange(ref _mcpServer, null)?.Dispose();
+        DisposeRadioVolumeSaveTimer();
         if (_flightRecorder is not null)
             _flightRecorder.StatusChanged -= OnBroadcastRequested;
         if (_declarativePlugins is not null)
@@ -2043,6 +2048,7 @@ public partial class WebServerService : IDisposable
                     finally
                     {
                         _certificate = null;
+        _cachedCertificateFingerprint = null;
                         ReleaseCertLease();
                     }
                 });
@@ -2058,6 +2064,7 @@ public partial class WebServerService : IDisposable
             if (!deferredCertRelease)
             {
                 _certificate = null;
+        _cachedCertificateFingerprint = null;
                 ReleaseCertLease();
             }
             if (locked)

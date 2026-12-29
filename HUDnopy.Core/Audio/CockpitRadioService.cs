@@ -262,7 +262,7 @@ public sealed partial class CockpitRadioService : IDisposable
     private DateTimeOffset? _sleepEndsAtUtc;
     private bool _isPlaying;
     private bool _speechDucked;
-    private bool _combatDucked;
+    private volatile bool _combatDucked;
     private int _reconnectAttempts;
     private string _currentStationId;
     private string _currentStationName = "";
@@ -272,6 +272,7 @@ public sealed partial class CockpitRadioService : IDisposable
     private string _statusMessage = "Standby";
     private string _autoContextCandidate = "";
     private string _lastAppliedAutoContextKey = "";
+    private string _lastEvaluatedContextKey = "";
     private DateTimeOffset _autoContextCandidateSinceUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastAutoContextSwitchUtc = DateTimeOffset.MinValue;
     private int _autoContextSwitching;
@@ -340,6 +341,10 @@ public sealed partial class CockpitRadioService : IDisposable
             dockedId = cfg.RadioContextDockedStationId;
         }
 
+        string contextKey = ResolveContextKey(state, inCombatNow || _combatDucked);
+        lock (_sync)
+            _lastEvaluatedContextKey = contextKey;
+
         if (!enabled)
         {
             lock (_sync)
@@ -367,8 +372,8 @@ public sealed partial class CockpitRadioService : IDisposable
                 return;
             }
 
-            string contextKey = ResolveContextKey(state, inCombatNow || _combatDucked);
-            string targetStationId = contextKey switch
+            string contextKeyLocked = _lastEvaluatedContextKey;
+            string targetStationId = contextKeyLocked switch
             {
                 "combat" => combatId,
                 "docked" => dockedId,
@@ -379,24 +384,24 @@ public sealed partial class CockpitRadioService : IDisposable
                 return;
 
             // Do not override a manual station selection while the commander remains in the same context.
-            if (string.Equals(_lastAppliedAutoContextKey, contextKey, StringComparison.Ordinal))
+            if (string.Equals(_lastAppliedAutoContextKey, contextKeyLocked, StringComparison.Ordinal))
             {
-                _autoContextCandidate = contextKey;
+                _autoContextCandidate = contextKeyLocked;
                 _autoContextCandidateSinceUtc = nowUtc;
                 return;
             }
 
             if (string.Equals(_currentStationId, targetStationId, StringComparison.OrdinalIgnoreCase))
             {
-                _lastAppliedAutoContextKey = contextKey;
-                _autoContextCandidate = contextKey;
+                _lastAppliedAutoContextKey = contextKeyLocked;
+                _autoContextCandidate = contextKeyLocked;
                 _autoContextCandidateSinceUtc = nowUtc;
                 return;
             }
 
-            if (!string.Equals(_autoContextCandidate, contextKey, StringComparison.Ordinal))
+            if (!string.Equals(_autoContextCandidate, contextKeyLocked, StringComparison.Ordinal))
             {
-                _autoContextCandidate = contextKey;
+                _autoContextCandidate = contextKeyLocked;
                 _autoContextCandidateSinceUtc = nowUtc;
                 if (!BypassAutoContextHysteresisForTests)
                     return;
@@ -414,7 +419,7 @@ public sealed partial class CockpitRadioService : IDisposable
                 return;
 
             _lastAutoContextSwitchUtc = nowUtc;
-            _lastAppliedAutoContextKey = contextKey;
+            _lastAppliedAutoContextKey = contextKeyLocked;
             capturedGeneration = Volatile.Read(ref _sessionGeneration);
             targetStationOut = targetStationId;
             shouldSwitch = true;
@@ -454,7 +459,7 @@ public sealed partial class CockpitRadioService : IDisposable
                     if (!_isPlaying || Volatile.Read(ref _sessionGeneration) != capturedGeneration)
                         return;
                 }
-                await PlayAsync(targetStationOut).ConfigureAwait(false);
+                await PlayCoreAsync(targetStationOut, isReconnect: false, isAutoContext: true, expectedGeneration: capturedGeneration).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -550,13 +555,16 @@ public sealed partial class CockpitRadioService : IDisposable
             Interlocked.Increment(ref _sessionGeneration);
             pendingConnectCts = _connectCts;
             _connectCts = null;
-            _currentStationId = station.Id;
-            _currentStationName = station.Name;
-            _currentFrequencyMhz = computedFreq;
-            if (!_isPlaying && _signalState is "standby" or "reconnecting" or "error")
+            if (!_isPlaying)
             {
-                _signalState = "standby";
-                _statusMessage = $"{computedFreq} MHz · {station.Name}";
+                _currentStationId = station.Id;
+                _currentStationName = station.Name;
+                _currentFrequencyMhz = computedFreq;
+                if (_signalState is "standby" or "connecting" or "reconnecting" or "error")
+                {
+                    _signalState = "standby";
+                    _statusMessage = $"{computedFreq} MHz · {station.Name}";
+                }
             }
         }
         if (pendingConnectCts is not null)
@@ -789,7 +797,9 @@ public sealed partial class CockpitRadioService : IDisposable
         switch ((actionId ?? "").Trim())
         {
             case "RadioPlayStop":
-                if (GetStatus().IsPlaying)
+            {
+                var radioSt = GetStatus();
+                if (radioSt.IsPlaying || radioSt.SignalState is "connecting" or "reconnecting")
                 {
                     Stop();
                     return (true, true, "Radio stopped");
@@ -799,6 +809,7 @@ public sealed partial class CockpitRadioService : IDisposable
                     var (ok, msg) = await PlayAsync();
                     return (true, ok, msg);
                 }
+            }
             case "RadioNextStation":
             {
                 var (ok, msg) = await PlayNextAsync();
@@ -833,9 +844,9 @@ public sealed partial class CockpitRadioService : IDisposable
     }
 
     public Task<(bool Success, string Message)> PlayAsync(string? stationId = null) =>
-        PlayCoreAsync(stationId, isReconnect: false);
+        PlayCoreAsync(stationId, isReconnect: false, isAutoContext: false, expectedGeneration: null);
 
-    private async Task<(bool Success, string Message)> PlayCoreAsync(string? stationId, bool isReconnect)
+    private async Task<(bool Success, string Message)> PlayCoreAsync(string? stationId, bool isReconnect, bool isAutoContext = false, long? expectedGeneration = null)
     {
         if (_disposed)
             return (false, "Radio service disposed.");
@@ -843,6 +854,15 @@ public sealed partial class CockpitRadioService : IDisposable
             return (false, "Local audio output is not available on this host (use Web MFD browser radio mirror).");
         if (!AudioPlaybackHelper.IsRadioStreamDecoderSupported)
             return (false, "Local radio playback requires Windows Media Foundation or ffmpeg on Linux (use Web MFD browser radio mirror).");
+
+        if ((isAutoContext || isReconnect) && expectedGeneration.HasValue)
+        {
+            lock (_sync)
+            {
+                if (Volatile.Read(ref _sessionGeneration) != expectedGeneration.Value || (isAutoContext && !_isPlaying))
+                    return (false, isAutoContext ? "Auto-DJ switch superseded." : "Radio reconnect superseded.");
+            }
+        }
 
         var stations = GetAllStations();
         string curId;
@@ -857,9 +877,10 @@ public sealed partial class CockpitRadioService : IDisposable
 
         string computedFreq = GetFrequencyMhz(station.Id);
 
-        StopInternal(notify: false, preserveSleepTimer: true, preserveAutoContext: true, nextSignalState: isReconnect ? "reconnecting" : "connecting");
-
         CancellationTokenSource? prevConnectCts;
+        CancellationTokenSource? oldIcyCts;
+        IWavePlayer? prevOutput;
+        WaveStream? prevReader;
         CancellationTokenSource cts = new();
         CancellationToken connectToken = cts.Token;
         lock (_sync)
@@ -869,8 +890,31 @@ public sealed partial class CockpitRadioService : IDisposable
                 cts.Dispose();
                 return (false, "Radio service disposed.");
             }
+            if (expectedGeneration.HasValue &&
+                (Volatile.Read(ref _sessionGeneration) != expectedGeneration.Value || (isAutoContext && !_isPlaying)))
+            {
+                cts.Dispose();
+                return (false, isAutoContext ? "Auto-DJ switch superseded." : "Radio reconnect superseded.");
+            }
+
+            // Atomically claim the next session generation while capturing prior resources for lock-free teardown.
+            Interlocked.Increment(ref _sessionGeneration);
             prevConnectCts = _connectCts;
             _connectCts = cts;
+            oldIcyCts = _icyCts;
+            _icyCts = null;
+            prevOutput = _output;
+            _output = null;
+            _dspProvider = null;
+            prevReader = _reader;
+            _reader = null;
+            _isPlaying = false;
+
+            if (!isReconnect && !isAutoContext && !string.IsNullOrEmpty(_lastEvaluatedContextKey))
+            {
+                _lastAppliedAutoContextKey = _lastEvaluatedContextKey;
+                _autoContextCandidate = _lastEvaluatedContextKey;
+            }
             _currentStationId = station.Id;
             _currentStationName = station.Name;
             _currentFrequencyMhz = computedFreq;
@@ -880,10 +924,12 @@ public sealed partial class CockpitRadioService : IDisposable
             _signalState = isReconnect ? "reconnecting" : "connecting";
             _statusMessage = isReconnect ? $"Reconnecting {station.Name}..." : $"Tuning {computedFreq} MHz · {station.Name}...";
         }
-        if (prevConnectCts is not null)
-        {
-            try { prevConnectCts.Cancel(); } catch { }
-        }
+        try { prevConnectCts?.Cancel(); } catch { }
+        try { oldIcyCts?.Cancel(); } catch { }
+        try { (prevReader as IAbortableWaveStream)?.Abort(); } catch { }
+        try { prevOutput?.Stop(); } catch { }
+        try { prevOutput?.Dispose(); } catch { }
+        try { prevReader?.Dispose(); } catch { }
         lock (ConfigService.StateSyncRoot)
             _configService.Current.RadioLastStationId = station.Id;
         _configService.Save();
@@ -1000,6 +1046,8 @@ public sealed partial class CockpitRadioService : IDisposable
                 catch
                 {
                     bool concurrentCancel = _disposed || connectToken.IsCancellationRequested;
+                    bool ownedCatchCleanup = false;
+                    bool ownedIcy = false;
                     lock (_sync)
                     {
                         startingPlayback = false;
@@ -1009,15 +1057,25 @@ public sealed partial class CockpitRadioService : IDisposable
                             _dspProvider = null;
                             _reader = null;
                             _isPlaying = false;
+                            ownedCatchCleanup = true;
                         }
                         if (newIcyCts is not null && ReferenceEquals(_icyCts, newIcyCts))
+                        {
                             _icyCts = null;
+                            ownedIcy = true;
+                        }
                     }
-                    try { newIcyCts?.Cancel(); } catch { }
-                    newIcyCts?.Dispose();
-                    try { (reader as IAbortableWaveStream)?.Abort(); } catch { }
-                    try { output.Dispose(); } catch { }
-                    try { reader.Dispose(); } catch { }
+                    if (ownedIcy && newIcyCts is not null)
+                    {
+                        try { newIcyCts.Cancel(); } catch { }
+                        newIcyCts.Dispose();
+                    }
+                    if (ownedCatchCleanup)
+                    {
+                        try { (reader as IAbortableWaveStream)?.Abort(); } catch { }
+                        try { output.Dispose(); } catch { }
+                        try { reader.Dispose(); } catch { }
+                    }
                     if (concurrentCancel)
                         return (false, "Cancelled.");
                     throw;
@@ -1680,7 +1738,7 @@ public sealed partial class CockpitRadioService : IDisposable
             {
                 await Task.Delay(TimeSpan.FromSeconds(2 * attempt)).ConfigureAwait(false);
                 if (!_disposed && Volatile.Read(ref _sessionGeneration) == reconnectGen)
-                    await PlayCoreAsync(stationId, isReconnect: true).ConfigureAwait(false);
+                    await PlayCoreAsync(stationId, isReconnect: true, expectedGeneration: reconnectGen).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

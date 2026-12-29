@@ -626,7 +626,7 @@ public sealed partial class AiCopilotService
                     StreamerPrivacyService.RedactedTag,
                     StreamerPrivacyService.RedactedTag));
             }
-            long total = s.UnsoldCartographyCredits + s.UnsoldExobiologyCredits;
+            long total = JournalEventHelpers.SaturatingAdd(s.UnsoldCartographyCredits, s.UnsoldExobiologyCredits, 0, 0);
             return (true, string.Format(
                 cult,
                 ops["covasInstantUnsold"],
@@ -751,8 +751,8 @@ public sealed partial class AiCopilotService
                 or "play radio" or "start radio" or "turn on radio"
                 or "allume la radio" or "radio an" or "включи радио" or "liga o radio")
             {
-                if (!OperatingSystem.IsWindows())
-                    return (true, "Cockpit radio playback is currently supported on Windows only.");
+                if (!AudioPlaybackHelper.IsLocalOutputSupported || !AudioPlaybackHelper.IsRadioStreamDecoderSupported)
+                    return (true, "Local cockpit radio playback requires local audio output and Windows Media Foundation or ffmpeg on Linux.");
 
                 _ = radio.PlayAsync().ContinueWith(
                     static t => AppDiagnosticsLogger.ExternalFailure("AI Copilot Radio", "Failed starting cockpit radio playback.", t.Exception!.GetBaseException()),

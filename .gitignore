@@ -28,6 +28,9 @@ HUDnopyApp-win-Setup.exe
 # Local runtime configuration, secrets, caches, and user certificates
 config.json
 config.json.bak
+hardware-bridge.json
+*.sdPlugin/
+OpenDeck/
 web-certificate.dat
 frontier_capi.dat
 *.db

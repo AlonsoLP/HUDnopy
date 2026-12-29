@@ -133,7 +133,10 @@ public sealed class FrontierCapiService : IDisposable
 
     public string GetEffectiveClientId()
     {
-        string custom = (_configService.Current.FrontierCapiClientId ?? "").Trim();
+        string raw;
+        lock (ConfigService.StateSyncRoot)
+            raw = _configService.Current.FrontierCapiClientId ?? "";
+        string custom = raw.Trim();
         return Guid.TryParse(custom, out _) ? custom : DefaultClientId;
     }
 
@@ -141,7 +144,18 @@ public sealed class FrontierCapiService : IDisposable
     {
         if (Volatile.Read(ref _disposed) != 0)
             return (false, "Frontier cAPI service disposed.");
-        if (!_configService.Current.EnableFrontierCapi)
+
+        bool enabled;
+        string rawClientId;
+        int rawPort;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            enabled = cfg.EnableFrontierCapi;
+            rawClientId = cfg.FrontierCapiClientId ?? "";
+            rawPort = cfg.FrontierCapiCallbackPort;
+        }
+        if (!enabled)
             return (false, "Frontier cAPI está desactivado.");
         if (Interlocked.CompareExchange(ref _authorizing, 1, 0) != 0)
             return (false, "Autenticación Frontier cAPI ya en curso.");
@@ -149,10 +163,10 @@ public sealed class FrontierCapiService : IDisposable
         try
         {
             long authEpochAtStart = Interlocked.Read(ref _authEpoch);
-            var cfg = _configService.Current;
-            string clientId = GetEffectiveClientId();
+            string trimmedClientId = rawClientId.Trim();
+            string clientId = Guid.TryParse(trimmedClientId, out _) ? trimmedClientId : DefaultClientId;
 
-            int port = Math.Clamp(cfg.FrontierCapiCallbackPort, 1024, 65535);
+            int port = Math.Clamp(rawPort, 1024, 65535);
             string redirectUri = PublicRedirectUri;
             string listenerPrefix = $"http://127.0.0.1:{port}/callback/";
 
@@ -390,7 +404,7 @@ public sealed class FrontierCapiService : IDisposable
             }
             try
             {
-                if (!JournalEventHelpers.IsReparsePointPath(_tokenFilePath) && File.Exists(_tokenFilePath))
+                if (!JournalEventHelpers.HasReparsePointInPath(_tokenFilePath) && File.Exists(_tokenFilePath))
                     File.Delete(_tokenFilePath);
             }
             catch { }
@@ -470,7 +484,12 @@ public sealed class FrontierCapiService : IDisposable
                         }
                         if (cleared)
                         {
-                            try { if (File.Exists(_tokenFilePath)) File.Delete(_tokenFilePath); } catch { }
+                            try
+                            {
+                                if (!JournalEventHelpers.HasReparsePointInPath(_tokenFilePath) && File.Exists(_tokenFilePath))
+                                    File.Delete(_tokenFilePath);
+                            }
+                            catch { }
                         }
                     }
                     pendingStatus = "Frontier cAPI: sesión expirada (reconecta en Ajustes).";
@@ -1107,7 +1126,7 @@ public sealed class FrontierCapiService : IDisposable
                 string origin = GetStr(c, "originSystem") ?? "";
                 if (cargoByCommodity.TryGetValue(comm, out var existing))
                 {
-                    existing.Quantity += qty;
+                    existing.Quantity = (int)Math.Min((long)existing.Quantity + qty, int.MaxValue);
                     if (stolen) existing.Stolen = true;
                 }
                 else
@@ -1394,13 +1413,13 @@ public sealed class FrontierCapiService : IDisposable
                         break;
                     case "MissionCompleted":
                         missions++;
-                        earnedCredits += GetLong(root, "Reward") ?? 0;
+                        earnedCredits = JournalEventHelpers.SaturatingAdd(earnedCredits, GetLong(root, "Reward") ?? 0, 0, 0);
                         break;
                     case "RedeemVoucher":
-                        earnedCredits += GetLong(root, "Amount") ?? 0;
+                        earnedCredits = JournalEventHelpers.SaturatingAdd(earnedCredits, GetLong(root, "Amount") ?? 0, 0, 0);
                         break;
                     case "MultiSellExplorationData" or "SellExplorationData":
-                        earnedCredits += GetLong(root, "TotalEarnings") ?? 0;
+                        earnedCredits = JournalEventHelpers.SaturatingAdd(earnedCredits, GetLong(root, "TotalEarnings") ?? 0, 0, 0);
                         break;
                     case "SellOrganicData":
                         if (root.TryGetProperty("BioData", out var bioArr) && bioArr.ValueKind == JsonValueKind.Array)
@@ -1408,12 +1427,12 @@ public sealed class FrontierCapiService : IDisposable
                             foreach (var bio in bioArr.EnumerateArray())
                             {
                                 if (bio.ValueKind != JsonValueKind.Object) continue;
-                                earnedCredits += (GetLong(bio, "Value") ?? 0) + (GetLong(bio, "Bonus") ?? 0);
+                                earnedCredits = JournalEventHelpers.SaturatingAdd(earnedCredits, GetLong(bio, "Value") ?? 0, GetLong(bio, "Bonus") ?? 0, 0);
                             }
                         }
                         else
                         {
-                            earnedCredits += GetLong(root, "TotalEarnings") ?? 0;
+                            earnedCredits = JournalEventHelpers.SaturatingAdd(earnedCredits, GetLong(root, "TotalEarnings") ?? 0, 0, 0);
                         }
                         break;
                 }
@@ -1600,11 +1619,11 @@ public sealed class FrontierCapiService : IDisposable
             string? tokenDir = Path.GetDirectoryName(_tokenFilePath);
             if (!string.IsNullOrWhiteSpace(tokenDir))
             {
-                if (JournalEventHelpers.IsReparsePointPath(tokenDir))
+                if (JournalEventHelpers.HasReparsePointInPath(tokenDir))
                     return false;
                 Directory.CreateDirectory(tokenDir);
             }
-            if (JournalEventHelpers.IsReparsePointPath(_tokenFilePath))
+            if (JournalEventHelpers.HasReparsePointInPath(_tokenFilePath))
                 return false;
             byte[] plain = JsonSerializer.SerializeToUtf8Bytes(tokens);
             try
@@ -1612,7 +1631,9 @@ public sealed class FrontierCapiService : IDisposable
                 byte[] encrypted = PlatformServices.SecretProtector.Protect(plain);
                 if (OperatingSystem.IsWindows())
                 {
-                    File.WriteAllBytes(tempPath, encrypted);
+                    using var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    fs.Write(encrypted);
+                    fs.Flush(flushToDisk: true);
                 }
                 else
                 {
@@ -1651,7 +1672,7 @@ public sealed class FrontierCapiService : IDisposable
         {
             try
             {
-                if (JournalEventHelpers.IsReparsePointPath(_tokenFilePath))
+                if (JournalEventHelpers.HasReparsePointInPath(_tokenFilePath))
                     return;
                 var fi = new FileInfo(_tokenFilePath);
                 if (!fi.Exists || fi.Length == 0 || fi.Length > 256 * 1024)

@@ -8,7 +8,7 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { copyWebQuickText, fetchWithTimeout, formatCount, formatText, isRedactedValue, postWebJson, safeReadJson, showToast } from './utils.js';
+import { copyWebQuickText, downloadWebApiFile, fetchWithTimeout, formatCount, formatText, isRedactedValue, postWebJson, safeReadJson, showToast } from './utils.js';
 
 export function confirmTwoTapReset(key, promptText) {
   const now = Date.now();
@@ -90,7 +90,7 @@ export async function saveWebWatchlistTag() {
 }
 
 export function exportWebEncountersCsv() {
-  window.open('/api/tactical/encounters/export', '_blank', 'noopener');
+  void downloadWebApiFile('/api/tactical/encounters/export', 'hudnopy-tactical-encounters.csv');
 }
 
 export async function archiveWebSessionLedger() {
@@ -108,7 +108,7 @@ export async function archiveWebSessionLedger() {
 }
 
 export function exportWebSessionLedgerCsv() {
-  window.open('/api/session/ledger/export?format=csv', '_blank', 'noopener');
+  void downloadWebApiFile('/api/session/ledger/export?format=csv', 'hudnopy-session-ledger.csv');
 }
 
 export async function toggleWebFlightRecording() {
@@ -317,7 +317,7 @@ export async function refreshWebCarrierArbitrage() {
   const btn = document.getElementById('btnWebCarrierArbitrage');
   if (btn) btn.disabled = true;
   try {
-    const res = await postWebJson('/api/carrier/arbitrage', {});
+    const res = await postWebJson('/api/carrier/arbitrage', {}, { silent: true });
     showToast(`${res?.ok ? '✓' : '⚠'} ${res?.message || 'Checked'}`);
   } catch (err) {
     showToast(`⚠ ${String(err)}`);

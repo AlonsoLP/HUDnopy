@@ -2606,7 +2606,12 @@ public partial class MainWindow
 
         try
         {
-            File.WriteAllText(dialog.FileName, "# HUDnopy COVAS Chat Log\n\n" + string.Join("\n\n", _aiChatExportLines), System.Text.Encoding.UTF8);
+            if (JournalEventHelpers.HasReparsePointInPath(dialog.FileName))
+            {
+                SetStatusBarMessage("⚠ Refusing to write to a symlink or reparse point.");
+                return;
+            }
+            JournalEventHelpers.AtomicWriteUtf8File(dialog.FileName, "# HUDnopy COVAS Chat Log\n\n" + string.Join("\n\n", _aiChatExportLines));
             SetStatusBarMessage($"✓ {string.Format(OperationsTranslations.ForLanguage(_uiLanguage)["exportSuccess"], Path.GetFileName(dialog.FileName))}");
         }
         catch (Exception ex)
@@ -2941,9 +2946,9 @@ public partial class MainWindow
             else if (_whisperStt.NeedsRestartToActivateVulkan(useVulkan))
                 sv.TxtWhisperBackendStatus.Text = $"ℹ {text["whisperVulkanRestartNotice"]}";
             else if (useVulkan && !WhisperSttService.IsVulkanLoaderAvailable())
-                sv.TxtWhisperBackendStatus.Text = "Backend: CPU (Vulkan loader unavailable)";
+                sv.TxtWhisperBackendStatus.Text = text["whisperVulkanLoaderUnavailable"];
             else if (useVulkan && _whisperStt.IsVulkanSessionFallbackActive)
-                sv.TxtWhisperBackendStatus.Text = "Backend: CPU (Vulkan init fallback)";
+                sv.TxtWhisperBackendStatus.Text = text["whisperVulkanInitFallback"];
             else
             {
                 string backendLabel = _whisperStt.ActiveLoadedBackend is { } loaded

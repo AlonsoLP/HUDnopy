@@ -145,20 +145,47 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.nuget/packages
-          key: ${{ runner.os }}-headless-nuget-${{ hashFiles('HUDnopy.Core/*.csproj', 'HUDnopy.Platform.Linux/*.csproj', 'HUDnopy.Headless/*.csproj', 'Directory.Build.props') }}
+          key: ${{ runner.os }}-headless-nuget-${{ hashFiles('HUDnopy.Core/*.csproj', 'HUDnopy.Platform.Linux/*.csproj', 'HUDnopy.Headless/*.csproj', 'HUDnopy.OpenDeckBridge/*.csproj', 'Directory.Build.props') }}
           restore-keys: |
             ${{ runner.os }}-headless-nuget-
 
       - name: Restore cross-platform projects
-        run: dotnet restore HUDnopy.Headless/HUDnopy.Headless.csproj
+        run: |
+          dotnet restore HUDnopy.Headless/HUDnopy.Headless.csproj
+          dotnet restore HUDnopy.OpenDeckBridge/HUDnopy.OpenDeckBridge.csproj
 
-      - name: Build HUDnopy.Core, HUDnopy.Platform.Linux & HUDnopy.Headless (Release)
+      - name: Build HUDnopy.Core, HUDnopy.Platform.Linux, HUDnopy.Headless & HUDnopy.OpenDeckBridge (Release)
         run: |
           dotnet build HUDnopy.Core/HUDnopy.Core.csproj -c Release --no-restore -warnaserror
           dotnet build HUDnopy.Platform.Linux/HUDnopy.Platform.Linux.csproj -c Release --no-restore -warnaserror
           dotnet build HUDnopy.Headless/HUDnopy.Headless.csproj -c Release --no-restore -warnaserror
+          dotnet build HUDnopy.OpenDeckBridge/HUDnopy.OpenDeckBridge.csproj -c Release --no-restore -warnaserror
 
       - name: Smoke-test HUDnopy.Headless CLI (--version & --help)
         run: |
           dotnet run --project HUDnopy.Headless/HUDnopy.Headless.csproj -c Release --no-build -- --version
           dotnet run --project HUDnopy.Headless/HUDnopy.Headless.csproj -c Release --no-build -- --help
+
+      - name: Validate HUDnopy.OpenDeckBridge NativeAOT publish (linux-x64)
+        run: |
+          set -euo pipefail
+          if ! command -v clang >/dev/null || ! dpkg -s zlib1g-dev >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+          fi
+          dotnet publish HUDnopy.OpenDeckBridge/HUDnopy.OpenDeckBridge.csproj \
+            -c Release \
+            -r linux-x64 \
+            --self-contained true \
+            -warnaserror \
+            -p:PublishAot=true \
+            -p:DebugSymbols=false \
+            -p:StripSymbols=true \
+            -o publish/opendeck-linux
+          set +e
+          ./publish/opendeck-linux/HUDnopy.OpenDeckBridge
+          rc=$?
+          set -e
+          if [ "$rc" -ne 2 ]; then
+            echo "Expected exit code 2 from HUDnopy.OpenDeckBridge with no args, got $rc" >&2
+            exit 1
+          fi

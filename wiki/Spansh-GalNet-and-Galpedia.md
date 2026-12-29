@@ -65,4 +65,4 @@ Located inside **`Navigation → Current System`** (right alongside live system 
 
 ---
 
-[← Operations, Inventory & Fleet Carrier](Operations-Inventory-and-Carrier.md) | [🏠 Wiki Home](Home.md) | [Alerts System (81 Native Alerts) →](Alerts-System.md)
+[← Operations, Inventory & Fleet Carrier](Operations-Inventory-and-Carrier.md) | [🏠 Wiki Home](Home.md) | [Alerts System (82 Native Alerts) →](Alerts-System.md)

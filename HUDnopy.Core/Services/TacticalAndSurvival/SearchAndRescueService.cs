@@ -91,24 +91,28 @@ public static class SearchAndRescueService
             if (item is null || item.Count <= 0 || string.IsNullOrWhiteSpace(item.Name))
                 continue;
 
-            string key = item.Name.Trim().ToLowerInvariant();
+            string key = item.Name.Trim();
             bool matched = false;
-            if (key == "occupiedcryopod")
+            if (string.Equals(key, "occupiedcryopod", StringComparison.OrdinalIgnoreCase))
             {
                 occupied += item.Count;
                 matched = true;
             }
-            else if (key == "damagedescapepod")
+            else if (string.Equals(key, "damagedescapepod", StringComparison.OrdinalIgnoreCase))
             {
                 damaged += item.Count;
                 matched = true;
             }
-            else if (key == "usscargoblackbox")
+            else if (string.Equals(key, "usscargoblackbox", StringComparison.OrdinalIgnoreCase))
             {
                 blackBoxes += item.Count;
                 matched = true;
             }
-            else if (OtherSarItemIds.Contains(key) || key.StartsWith("thargoidtissuesample", StringComparison.OrdinalIgnoreCase))
+            else if (OtherSarItemIds.Contains(key) ||
+                     (key.StartsWith("thargoid", StringComparison.OrdinalIgnoreCase) &&
+                      key.Contains("tissuesample", StringComparison.OrdinalIgnoreCase)) ||
+                     string.Equals(key, "thargoidpod", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(key, "thargoidbiostoragecapsule", StringComparison.OrdinalIgnoreCase))
             {
                 other += item.Count;
                 matched = true;

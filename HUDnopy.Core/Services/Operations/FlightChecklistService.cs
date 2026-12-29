@@ -702,7 +702,7 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
     {
         try
         {
-            if (File.Exists(path) && !JournalEventHelpers.IsReparsePointPath(path))
+            if (File.Exists(path) && !JournalEventHelpers.HasReparsePointInPath(path))
             {
                 var info = new FileInfo(path);
                 if (info.Length > 0 && info.Length <= MaxFileBytes)

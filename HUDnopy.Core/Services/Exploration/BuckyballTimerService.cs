@@ -587,7 +587,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
             string path;
             lock (_syncLock)
                 path = _storagePath;
-            var (db, repo, loaded, _) = OpenAndLoadRepository(path);
+            var (db, repo, loaded, _) = OpenAndLoadRepositorySafe(path);
             _historyDb?.Dispose();
             _historyDb = db;
             _repository = repo;
@@ -666,7 +666,9 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
     {
         try
         {
-            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
+            if (JournalEventHelpers.HasReparsePointInPath(path))
+                return null;
+            if (!File.Exists(path))
                 return null;
             var fi = new FileInfo(path);
             if (fi.Length > MaxPersistedBytes)

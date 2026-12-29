@@ -67,7 +67,7 @@ public sealed partial class AlertService : IDisposable
     private readonly FlightSafetyCopilotService _flightSafetyCopilot = new();
     private int _srvDistStage;
     private bool _wasSrvLowFuelActive;
-    private bool _srvCargoReminderArmed = true;
+    private bool _srvCargoReminderArmed;
     private int _lastSrvCargoTons;
     private bool _wasFsdWearActive;
     private bool _wasOdysseyO2Danger;
@@ -118,6 +118,8 @@ public sealed partial class AlertService : IDisposable
     private bool _hadActiveRoute;
     private volatile bool _inCombatNow;
     private bool _hasIllicitCargoOrPassengers;
+    private bool _hasStealthReason;
+    private volatile bool _nearStationNormalSpace;
     private string _pledgedPower = "";
     private DateTimeOffset _lastHeatWarningAlertUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastHeatDamageAlertUtc = DateTimeOffset.MinValue;
@@ -190,6 +192,50 @@ public sealed partial class AlertService : IDisposable
                 return _cachedAlertsSnapshot;
             }
         }
+    }
+
+    /// <summary>
+    /// Returns live active banner alert counts grouped by severity with zero translation,
+    /// privacy redaction, or list allocations (for Prometheus /metrics and Hardware API).
+    /// </summary>
+    public (int Total, int Info, int Warning, int Critical) GetActiveBannerSeverityCounts()
+    {
+        List<(string AlertId, AlertSeverity Severity)> snapshot;
+        lock (_alertsLock)
+        {
+            if (_activeAlerts.Count == 0)
+                return (0, 0, 0, 0);
+            snapshot = new List<(string, AlertSeverity)>(_activeAlerts.Count);
+            foreach (var alert in _activeAlerts.Values)
+                snapshot.Add((alert.AlertId, alert.Severity));
+        }
+
+        int info = 0;
+        int warning = 0;
+        int critical = 0;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var prefs = _configService.Current.AlertPreferences;
+            if (prefs is null)
+                return (0, 0, 0, 0);
+            foreach (var (alertId, severity) in snapshot)
+            {
+                if (!prefs.TryGetValue(alertId, out var pref) ||
+                    pref is null ||
+                    !pref.VisualEnabled ||
+                    !string.Equals(AlertChannelPreferences.NormalizeVisualStyle(pref.VisualStyle), "banner", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                switch (severity)
+                {
+                    case AlertSeverity.Critical: critical++; break;
+                    case AlertSeverity.Warning: warning++; break;
+                    default: info++; break;
+                }
+            }
+        }
+        return (info + warning + critical, info, warning, critical);
     }
 
     public IReadOnlyList<AlertNotification> ActiveAlerts
@@ -607,6 +653,8 @@ public sealed partial class AlertService : IDisposable
     {
         _inCombatNow = false;
         _hasIllicitCargoOrPassengers = false;
+        _hasStealthReason = false;
+        _nearStationNormalSpace = false;
         _wasExoCanSampleNext = false;
         _exoClearedHysteresis = false;
         _lastExoSamplesCount = 0;
@@ -627,7 +675,7 @@ public sealed partial class AlertService : IDisposable
         _lastScoHeatWarnUtc = DateTimeOffset.MinValue;
         _srvDistStage = 0;
         _wasSrvLowFuelActive = false;
-        _srvCargoReminderArmed = true;
+        _srvCargoReminderArmed = false;
         _lastSrvCargoTons = 0;
         _flightSafetyCopilot.Reset();
         _wasFsdWearActive = false;
@@ -1006,7 +1054,7 @@ public sealed partial class AlertService : IDisposable
                 Volatile.Write(ref _activeOrDismissedCount, _activeAlerts.Count + _dismissedConditions.Count);
                 changed = true;
             }
-            else if (existing.Title != title || existing.Message != message || existing.Severity != severity)
+            else if (existing.Title != title || existing.Message != message)
             {
                 _activeAlerts[conditionKey] = existing with { Title = title, Message = message, Severity = severity, Localization = localization };
                 _alertsVersion++;

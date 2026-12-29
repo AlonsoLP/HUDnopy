@@ -133,7 +133,7 @@ public static class AstrophotographyService
                             // O(1) synodic angular-rate pre-check: skip 60-minute Kepler loop if pair cannot possibly close within EclipseImminentCrossingDeg
                             double rateA = 360.0 / a.OrbitalPeriodSeconds!.Value;
                             double rateB = 360.0 / b.OrbitalPeriodSeconds!.Value;
-                            double maxClosingDeg = (Math.Abs(rateA - rateB) + 0.0) * (LookaheadMinutes * 60.0);
+                            double maxClosingDeg = Math.Abs(rateA - rateB) * (LookaheadMinutes * 60.0);
                             double eccMaxA = a.Eccentricity is double ea && double.IsFinite(ea) ? Math.Clamp(ea, 0.0, 0.95) : 0.0;
                             double eccMaxB = b.Eccentricity is double eb && double.IsFinite(eb) ? Math.Clamp(eb, 0.0, 0.95) : 0.0;
                             // Allow generous periapsis angular-velocity factor for eccentric orbits
@@ -326,11 +326,14 @@ public static class AstrophotographyService
         bool hasImminentEclipse = sorted.Any(static o => o.Kind == "Eclipse");
         if (sorted.Count == 0)
         {
-            return new AstrophotographySnapshot(
+            var emptyResult = new AstrophotographySnapshot(
                 0,
                 false,
                 nav.TryGetValue("astrophotoEmpty", out var emptyMsg) ? emptyMsg : "No orbital alignments or ringed vistas detected yet.",
                 sorted);
+            if (!utcNowOverride.HasValue)
+                Volatile.Write(ref _cachedSnapshot, new CachedAstroEntry(bodies, bodies.Count, lang, hideLocation, bucket30s, emptyResult));
+            return emptyResult;
         }
 
         string fmt = nav.TryGetValue("astrophotoSummaryFmt", out var summaryTpl)

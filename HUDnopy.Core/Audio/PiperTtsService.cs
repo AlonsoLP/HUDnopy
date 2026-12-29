@@ -104,7 +104,7 @@ public sealed class PiperTtsService : IDisposable
 
     private static bool IsValidPiperBinary(string exePath)
     {
-        if (!File.Exists(exePath))
+        if (!File.Exists(exePath) || JournalEventHelpers.IsReparsePointPath(exePath))
             return false;
         string? dir = Path.GetDirectoryName(exePath);
         if (string.IsNullOrEmpty(dir))
@@ -295,10 +295,14 @@ public sealed class PiperTtsService : IDisposable
         string archiveUrl = isWindows ? PiperReleaseZipUrl : PiperLinuxReleaseTarGzUrl;
         string archiveName = isWindows ? "piper_windows_amd64.zip" : "piper_linux_x86_64.tar.gz";
 
+        if (JournalEventHelpers.HasReparsePointInPath(BaseDirectory))
+            return (false, "Piper data directory cannot traverse a symbolic link or reparse point.");
         Directory.CreateDirectory(BaseDirectory);
-        string tempArchive = Path.Combine(BaseDirectory, $"{archiveName}.part");
+        string tempArchive = Path.Combine(BaseDirectory, $"{archiveName}.{Environment.ProcessId}.{Guid.NewGuid():N}.part");
         string finalArchive = Path.Combine(BaseDirectory, archiveName);
         string stagingDir = Path.Combine(BaseDirectory, $".staging_{Guid.NewGuid():N}");
+        if (JournalEventHelpers.IsReparsePointPath(finalArchive))
+            return (false, "Piper archive destination cannot be a symbolic link or reparse point.");
 
         try
         {
@@ -370,7 +374,11 @@ public sealed class PiperTtsService : IDisposable
     /// </summary>
     internal static void ExtractTarGzSafely(string tarGzPath, string destinationDir, int maxEntries, long maxUncompressedBytes)
     {
+        if (JournalEventHelpers.IsReparsePointPath(tarGzPath))
+            throw new IOException("Refusing to extract symbolic link TAR archive.");
         string destFull = Path.GetFullPath(destinationDir);
+        if (JournalEventHelpers.HasReparsePointInPath(destFull))
+            throw new IOException("TAR destination directory cannot traverse a symbolic link or reparse point.");
         if (!destFull.EndsWith(Path.DirectorySeparatorChar))
             destFull += Path.DirectorySeparatorChar;
         var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -439,11 +447,17 @@ public sealed class PiperTtsService : IDisposable
 
                 string? parent = Path.GetDirectoryName(targetPath);
                 if (!string.IsNullOrEmpty(parent))
+                {
+                    if (JournalEventHelpers.IsReparsePointPath(parent))
+                        throw new IOException($"Refusing to extract into reparse-point directory '{parent}'.");
                     Directory.CreateDirectory(parent);
+                }
+                if (JournalEventHelpers.IsReparsePointPath(targetPath))
+                    throw new IOException($"Refusing to overwrite reparse-point file '{targetPath}'.");
 
                 if (entry.DataStream is { } dataStream)
                 {
-                    using var outFs = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920);
+                    using var outFs = new FileStream(targetPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920);
                     int read;
                     while ((read = dataStream.Read(buffer, 0, buffer.Length)) > 0)
                     {
@@ -455,7 +469,7 @@ public sealed class PiperTtsService : IDisposable
                 }
                 else
                 {
-                    File.WriteAllBytes(targetPath, Array.Empty<byte>());
+                    using var emptyFs = new FileStream(targetPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                 }
 
                 extractedRegularFiles.Add(targetPath);
@@ -634,15 +648,20 @@ public sealed class PiperTtsService : IDisposable
         IProgress<string>? progress,
         CancellationToken ct)
     {
+        if (JournalEventHelpers.HasReparsePointInPath(VoicesDirectory))
+            return (false, "Piper voices directory cannot traverse a symbolic link or reparse point.");
         Directory.CreateDirectory(VoicesDirectory);
         string onnxPath = GetVoiceModelPath(voice.Id);
         string jsonPath = onnxPath + ".json";
-        string jsonTempPath = jsonPath + ".part";
+        if (JournalEventHelpers.IsReparsePointPath(onnxPath) || JournalEventHelpers.IsReparsePointPath(jsonPath))
+            return (false, "Piper voice destination cannot be a symbolic link or reparse point.");
+        string onnxTempPath = $"{onnxPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.part";
+        string jsonTempPath = $"{jsonPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.part";
         string onnxUrl = HuggingFaceVoicesBaseUrl + voice.HuggingFaceRelativePath;
         string jsonUrl = onnxUrl + ".json";
 
         progress?.Report($"Descargando {voice.DisplayName} (~60 MB)...");
-        var (okOnnx, errOnnx) = await DownloadFileAtomicallyAsync(onnxUrl, onnxPath + ".part", onnxPath, minBytes: 1_000_000, MaxOnnxDownloadBytes, ct).ConfigureAwait(false);
+        var (okOnnx, errOnnx) = await DownloadFileAtomicallyAsync(onnxUrl, onnxTempPath, onnxPath, minBytes: 1_000_000, MaxOnnxDownloadBytes, ct).ConfigureAwait(false);
         if (!okOnnx)
             return (false, errOnnx);
 
@@ -665,7 +684,7 @@ public sealed class PiperTtsService : IDisposable
     {
         try
         {
-            if (!File.Exists(jsonPath))
+            if (!File.Exists(jsonPath) || JournalEventHelpers.IsReparsePointPath(jsonPath))
                 return false;
 
             string raw = File.ReadAllText(jsonPath, Encoding.UTF8);
@@ -687,16 +706,7 @@ public sealed class PiperTtsService : IDisposable
                     foreach (string key in invalidKeys)
                         map.Remove(key);
 
-                    string tempPath = $"{jsonPath}.{Guid.NewGuid():N}.tmp";
-                    try
-                    {
-                        File.WriteAllText(tempPath, root.ToJsonString(IndentedUnsafeJsonOptions), Utf8NoBom);
-                        File.Move(tempPath, jsonPath, overwrite: true);
-                    }
-                    finally
-                    {
-                        try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
-                    }
+                    JournalEventHelpers.AtomicWriteUtf8File(jsonPath, root.ToJsonString(IndentedUnsafeJsonOptions));
                 }
             }
             return true;
@@ -765,6 +775,9 @@ public sealed class PiperTtsService : IDisposable
     {
         try
         {
+            if (JournalEventHelpers.IsReparsePointPath(tempPath) || JournalEventHelpers.IsReparsePointPath(finalPath))
+                return (false, "Refusing to write to a symbolic link path.");
+
             using var resp = await GetWithValidatedRedirectsAsync(url, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
                 return (false, $"Servidor no disponible (HTTP {(int)resp.StatusCode})");
@@ -779,7 +792,7 @@ public sealed class PiperTtsService : IDisposable
             {
                 long totalRead = 0;
                 await using (var remote = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
-                await using (var local = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+                await using (var local = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
                 {
                     while (true)
                     {

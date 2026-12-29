@@ -57,9 +57,9 @@ internal sealed partial class TelemetryStateEngine
             pipsProp[1].ValueKind == JsonValueKind.Number && pipsProp[1].TryGetInt32(out int p1) &&
             pipsProp[2].ValueKind == JsonValueKind.Number && pipsProp[2].TryGetInt32(out int p2))
         {
-            _state.PipsSys = p0 / 2.0;
-            _state.PipsEng = p1 / 2.0;
-            _state.PipsWep = p2 / 2.0;
+            _state.PipsSys = Math.Clamp(p0, 0, 8) / 2.0;
+            _state.PipsEng = Math.Clamp(p1, 0, 8) / 2.0;
+            _state.PipsWep = Math.Clamp(p2, 0, 8) / 2.0;
         }
 
         if (root.TryGetProperty("FireGroup", out var fgProp) &&
@@ -76,12 +76,12 @@ internal sealed partial class TelemetryStateEngine
             if (fuelProp.TryGetProperty("FuelMain", out var fm) &&
                 fm.ValueKind == JsonValueKind.Number && fm.TryGetDouble(out double fmVal) && double.IsFinite(fmVal))
             {
-                _state.FuelMain = Math.Round(fmVal, 2);
+                _state.FuelMain = Math.Max(0.0, Math.Round(fmVal, 2));
                 hasMain = true;
             }
             if (fuelProp.TryGetProperty("FuelReservoir", out var fr) &&
                 fr.ValueKind == JsonValueKind.Number && fr.TryGetDouble(out double frVal) && double.IsFinite(frVal))
-                _state.FuelReservoir = Math.Round(frVal, 2);
+                _state.FuelReservoir = Math.Max(0.0, Math.Round(frVal, 2));
             _state.HasFuelTelemetry = hasMain;
         }
         else
@@ -92,7 +92,7 @@ internal sealed partial class TelemetryStateEngine
         if (root.TryGetProperty("Cargo", out var cargoProp) &&
             cargoProp.ValueKind == JsonValueKind.Number && cargoProp.TryGetDouble(out double cargoVal) && double.IsFinite(cargoVal))
         {
-            _state.CargoUsed = (int)Math.Round(cargoVal);
+            _state.CargoUsed = Math.Max(0, (int)Math.Round(cargoVal));
             if (_state.CargoUsed <= 0 && !_inSrvJournal && !_state.InSRV)
                 _state.CargoValueAtRiskCredits = 0;
         }
@@ -384,7 +384,7 @@ internal sealed partial class TelemetryStateEngine
                     HasLocalisedName = hasLocalised,
                     DisplayName = hasLocalised
                         ? localised
-                        : ModuleDisplayCatalog.Format(name, _configService.Current.InterfaceLanguage),
+                        : ModuleDisplayCatalog.Format(name, ReadInterfaceLanguage()),
                     BuyPrice = ReadJsonInt64(item, "BuyPrice") ?? 0
                 });
             }
@@ -396,7 +396,7 @@ internal sealed partial class TelemetryStateEngine
 
     public void RelocalizeModuleNames()
     {
-        string lang = _configService.Current.InterfaceLanguage;
+        string lang = ReadInterfaceLanguage();
         if (string.Equals(_lastModuleLocalizationLang, lang, StringComparison.OrdinalIgnoreCase))
             return;
         _lastModuleLocalizationLang = lang;

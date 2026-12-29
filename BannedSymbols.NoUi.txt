@@ -6,7 +6,7 @@
 ; License:     GPL-3.0-only (see LICENSE file in the repository root)
 ; Description: Additional BannedApiAnalyzers (RS0030) deny-list for the headless,
 ;              UI-free projects (HUDnopy.Core, HUDnopy.Platform.Windows,
-;              HUDnopy.Platform.Linux, HUDnopy.Headless). Enforces AGENTS.md rule 3
+;              HUDnopy.Platform.Linux, HUDnopy.Headless, HUDnopy.OpenDeckBridge). Enforces AGENTS.md rule 3
 ;              (no System.Drawing in the core layers) at compile time.
 ; -----------------------------------------------------------------------------
 

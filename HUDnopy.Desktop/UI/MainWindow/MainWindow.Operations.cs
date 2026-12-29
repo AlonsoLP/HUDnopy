@@ -777,8 +777,13 @@ public partial class MainWindow
             };
             if (dlg.ShowDialog(this) != true)
                 return;
+            if (JournalEventHelpers.HasReparsePointInPath(dlg.FileName))
+            {
+                SetStatusBarMessage("⚠ Refusing to write to a symlink or reparse point.");
+                return;
+            }
             var p = GetDesktopPrivacyFlags();
-            File.WriteAllText(dlg.FileName, _tacticalEncounters.ExportCsv(p.HideLocation, p.HideTargetsAndCmdr), System.Text.Encoding.UTF8);
+            JournalEventHelpers.AtomicWriteUtf8File(dlg.FileName, _tacticalEncounters.ExportCsv(p.HideLocation, p.HideTargetsAndCmdr));
             SetStatusBarMessage($"⬇ Exported CSV: {Path.GetFileName(dlg.FileName)}");
         });
 

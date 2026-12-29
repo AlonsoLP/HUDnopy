@@ -214,6 +214,8 @@ public static class UpdateCheckService
             return new(false, "", "", 0, "Destination folder is required.");
 
         string destDirFull = Path.GetFullPath(destinationDirectory);
+        if (JournalEventHelpers.IsReparsePointPath(destDirFull))
+            return new(false, "", "", 0, "Refused to download installer into a symbolic link or reparse point directory.");
         Directory.CreateDirectory(destDirFull);
 
         string rawFileName = Path.GetFileName(new Uri(safeUrl).AbsolutePath);
@@ -229,6 +231,8 @@ public static class UpdateCheckService
         string dirPrefix = destDirFull.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
         if (!destFile.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase))
             return new(false, "", "", 0, "Resolved destination escapes updates directory.");
+        if (JournalEventHelpers.IsReparsePointPath(destFile))
+            return new(false, "", "", 0, "Refused to overwrite a symbolic link or reparse point.");
 
         string partialFile = $"{destFile}.{Guid.NewGuid():N}.partial";
         TryDeleteFile(partialFile);
@@ -254,7 +258,7 @@ public static class UpdateCheckService
             int magicRead = 0;
 
             await using (var remoteStream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
-            await using (var fs = new FileStream(partialFile, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true))
+            await using (var fs = new FileStream(partialFile, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, useAsync: true))
             using (var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
             {
                 byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);

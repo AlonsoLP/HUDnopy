@@ -250,6 +250,9 @@ public partial class SettingsView : System.Windows.Controls.UserControl, IHudVie
     private void SldHapticGain_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e) => _host.SldHapticGain_ValueChanged(sender, e);
     private void BtnTestHaptics_Click(object sender, RoutedEventArgs e) => _host.BtnTestHaptics_Click(sender, e);
     private void HardwareSetting_Click(object sender, RoutedEventArgs e) => _host.HardwareSetting_Click(sender, e);
+    private void BtnInstallOpenDeckPlugin_Click(object sender, RoutedEventArgs e) => _host.BtnInstallOpenDeckPlugin_Click(sender, e);
+    private void BtnInstallElgatoPlugin_Click(object sender, RoutedEventArgs e) => _host.BtnInstallElgatoPlugin_Click(sender, e);
+    private void BtnExportOpenDeckZip_Click(object sender, RoutedEventArgs e) => _host.BtnExportOpenDeckZip_Click(sender, e);
     private void McpSetting_Click(object sender, RoutedEventArgs e) => _host.McpSetting_Click(sender, e);
     private void BtnSaveHardwareSettings_Click(object sender, RoutedEventArgs e) => _host.BtnSaveHardwareSettings_Click(sender, e);
     private void BtnTestHardwareUdp_Click(object sender, RoutedEventArgs e) => _host.BtnTestHardwareUdp_Click(sender, e);

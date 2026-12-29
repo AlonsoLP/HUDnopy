@@ -635,7 +635,7 @@ internal sealed class EddnSyncClient
                     _lastStatus = $"HTTP {code} ({label})";
                     failStatus = _lastStatus;
                 }
-                AppDiagnosticsLogger.Warn("EDDN", $"EDDN rejected '{label}' with HTTP {code}: {errSnippet}");
+                AppDiagnosticsLogger.Warn("EDDN", $"EDDN rejected '{label}' with HTTP {code}: {AppDiagnosticsLogger.SanitizeText(errSnippet)}");
                 _reportStatus($"EDDN {failStatus}");
                 return false;
             }

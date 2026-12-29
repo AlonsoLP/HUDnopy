@@ -36,23 +36,11 @@ public static class PrometheusMetricsBuilder
         bool privacyActive)
     {
         bool hideCredits = privacyActive && privacySettings.HideCredits;
-        var activeAlerts = alerts.Alerts;
-        int infoCount = 0;
-        int warningCount = 0;
-        int criticalCount = 0;
-        foreach (var alert in activeAlerts)
-        {
-            switch (alert.Severity)
-            {
-                case AlertSeverity.Critical: criticalCount++; break;
-                case AlertSeverity.Warning: warningCount++; break;
-                default: infoCount++; break;
-            }
-        }
+        var (totalActiveAlerts, infoCount, warningCount, criticalCount) = alerts.GetActiveBannerSeverityCounts();
 
         double hullPct = state.HasHullTelemetry && double.IsFinite(state.HullHealth)
             ? Math.Clamp(state.HullHealth, 0, 100)
-            : 0;
+            : -1;
         // In SRV mode Status.json switches FuelMain to the ~0.45 T SRV tank while FuelMax stays ship capacity;
         // emit -1 for ship fuel gauges so dashboards never misread SRV fuel as an empty main ship tank.
         bool hasShipFuelView = !state.InSRV;
@@ -82,7 +70,7 @@ public static class PrometheusMetricsBuilder
         WriteGauge(sb, "hudnopy_ship_fuel_main_tons", "Main fuel tank level in tons.", fuelMain);
         WriteGauge(sb, "hudnopy_ship_fuel_max_tons", "Main fuel tank capacity in tons.", fuelMax);
         WriteGauge(sb, "hudnopy_ship_fuel_percent", "Main fuel tank percentage (0-100).", fuelPct);
-        WriteGauge(sb, "hudnopy_ship_cargo_used_tons", "Cargo tons currently loaded.", Math.Max(0, state.CargoUsed));
+        WriteGauge(sb, "hudnopy_ship_cargo_used_tons", "Cargo tons currently loaded (-1 while in SRV).", state.InSRV ? -1 : Math.Max(0, state.CargoUsed));
         WriteGauge(sb, "hudnopy_ship_cargo_capacity_tons", "Ship cargo capacity in tons.", Math.Max(0, state.CargoCapacity));
 
         WriteGauge(sb, "hudnopy_ship_pips_sys", "Power distributor SYS pips (0-4).", FiniteOrZero(state.PipsSys));
@@ -112,7 +100,7 @@ public static class PrometheusMetricsBuilder
         WriteCounter(sb, "hudnopy_session_jumps_total", "Systems visited in the current session.", Math.Max(0, session.SystemsVisited));
         WriteCounter(sb, "hudnopy_session_distance_ly_total", "Distance traveled in light-years during the current session.", Math.Max(0, FiniteOrZero(session.TotalDistanceLy)));
 
-        WriteGauge(sb, "hudnopy_active_alerts_total", "Total active HUDnopy alerts.", activeAlerts.Count);
+        WriteGauge(sb, "hudnopy_active_alerts_total", "Total active HUDnopy alerts.", totalActiveAlerts);
         sb.Append("# HELP hudnopy_active_alerts_by_severity Active HUDnopy alerts grouped by severity.\n");
         sb.Append("# TYPE hudnopy_active_alerts_by_severity gauge\n");
         sb.Append("hudnopy_active_alerts_by_severity{severity=\"info\"} ").Append(infoCount.ToString(CultureInfo.InvariantCulture)).Append('\n');

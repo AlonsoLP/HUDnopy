@@ -132,14 +132,25 @@ internal sealed partial class TelemetryStateEngine
     public void MarkSessionActive() => _state.IsGameDetected = true;
     public void ClearSessionActive() => _state.IsGameDetected = false;
 
-    public bool SyncThemeFromConfig(AppConfig cfg)
+    private T ReadConfig<T>(Func<AppConfig, T> selector)
     {
-        if (string.Equals(_state.ThemeAccentHex, cfg.ThemeAccentHex, StringComparison.Ordinal) &&
-            string.Equals(_state.ThemeSecondaryHex, cfg.ThemeSecondaryHex, StringComparison.Ordinal))
+        lock (ConfigService.StateSyncRoot)
+            return selector(_configService.Current);
+    }
+
+    private string ReadInterfaceLanguage() => ReadConfig(static c => c.InterfaceLanguage);
+
+    public bool SyncThemeFromConfig(AppConfig cfg) =>
+        SyncThemeFromConfig(cfg.ThemeAccentHex, cfg.ThemeSecondaryHex);
+
+    public bool SyncThemeFromConfig(string accentHex, string secondaryHex)
+    {
+        if (string.Equals(_state.ThemeAccentHex, accentHex, StringComparison.Ordinal) &&
+            string.Equals(_state.ThemeSecondaryHex, secondaryHex, StringComparison.Ordinal))
             return false;
 
-        _state.ThemeAccentHex = cfg.ThemeAccentHex;
-        _state.ThemeSecondaryHex = cfg.ThemeSecondaryHex;
+        _state.ThemeAccentHex = accentHex;
+        _state.ThemeSecondaryHex = secondaryHex;
         _stateDirty = true;
         return true;
     }

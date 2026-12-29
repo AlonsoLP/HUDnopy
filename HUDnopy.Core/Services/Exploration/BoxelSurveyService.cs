@@ -260,10 +260,9 @@ public static partial class BoxelSurveyService
                             if (ev is not ("FSDJump" or "Location" or "CarrierJump"))
                                 continue;
                             string? sysName = JsonElementExtensions.GetStr(root, "StarSystem");
-                            if (!string.IsNullOrWhiteSpace(sysName) &&
-                                sysName.StartsWith(boxelPrefix, StringComparison.OrdinalIgnoreCase))
+                            if (MatchesBoxelPrefix(sysName, boxelPrefix))
                             {
-                                visited.Add(sysName);
+                                visited.Add(sysName!);
                             }
                         }
                         catch (JsonException)

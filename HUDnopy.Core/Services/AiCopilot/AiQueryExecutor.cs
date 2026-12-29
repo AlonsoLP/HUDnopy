@@ -458,7 +458,7 @@ internal sealed class AiQueryExecutor
     {
         var s = stateOverride ?? _fileWatcher.State;
         bool hideLocation = IsPrivacyDesktopActive(out var ps) && ps.HideLocation;
-        long totalRisk = s.UnsoldCartographyCredits + s.UnsoldExobiologyCredits;
+        long totalRisk = JournalEventHelpers.SaturatingAdd(s.UnsoldCartographyCredits, s.UnsoldExobiologyCredits, 0, 0);
         string exoActive = s.ExobiologyTracker is { } exo
             ? $" Muestra activa: {exo.Species} en {(hideLocation ? StreamerPrivacyService.RedactedTag : exo.BodyName)} ({exo.SamplesCollected}/3, {(double.IsFinite(exo.CurrentDistanceMeters) ? exo.CurrentDistanceMeters : 0):0}/{(double.IsFinite(exo.RequiredDistanceMeters) ? exo.RequiredDistanceMeters : 0):0} m)."
             : "";
@@ -1114,7 +1114,7 @@ internal sealed class AiQueryExecutor
                 {
                     b.BodyName,
                     b.DistanceFromArrivalLs,
-                    GravityG = b.SurfaceGravity.HasValue ? b.SurfaceGravity.Value / 9.80665 : (double?)null,
+                    GravityG = b.SurfaceGravity.HasValue ? b.SurfaceGravity.Value / JournalEventHelpers.StandardGravityMs2 : (double?)null,
                     Mat = b.Materials.FirstOrDefault(m => m.Name.Contains(elem, StringComparison.OrdinalIgnoreCase))
                 })
                 .Where(static x => x.Mat is not null)
@@ -1158,8 +1158,8 @@ internal sealed class AiQueryExecutor
             if (landables.Count == 0)
                 return $"No hay datos de gravedad de cuerpos aterrizables en {s.CurrentSystem}.";
 
-            var highest = landables.Take(3).Select(static b => $"{b.BodyName} ({b.SurfaceGravity!.Value / 9.80665:0.00} G)");
-            var lowest = landables.TakeLast(3).Reverse().Select(static b => $"{b.BodyName} ({b.SurfaceGravity!.Value / 9.80665:0.00} G)");
+            var highest = landables.Take(3).Select(static b => $"{b.BodyName} ({b.SurfaceGravity!.Value / JournalEventHelpers.StandardGravityMs2:0.00} G)");
+            var lowest = landables.TakeLast(3).Reverse().Select(static b => $"{b.BodyName} ({b.SurfaceGravity!.Value / JournalEventHelpers.StandardGravityMs2:0.00} G)");
             return $"Gravedad en {s.CurrentSystem} ({landables.Count} aterrizables) — Mayor: {string.Join(", ", highest)} | Menor: {string.Join(", ", lowest)}";
         }
 

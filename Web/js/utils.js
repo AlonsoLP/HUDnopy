@@ -564,6 +564,41 @@ export function initWebInputConstraints() {
 }
 
 
+export async function downloadWebApiFile(url, fallbackFilename) {
+  let objUrl = '';
+  try {
+    const res = await fetchWithTimeout(url, { cache: 'no-store' }, 20000);
+    if (res.status === 401) {
+      location.replace('/login');
+      return false;
+    }
+    if (!res.ok) {
+      const errData = await res.json().catch(() => null);
+      showToast(`⚠ ${(errData && errData.message) || ('HTTP ' + res.status)}`);
+      return false;
+    }
+    const blob = await res.blob();
+    objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl;
+    a.download = fallbackFilename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    showToast(`📥 ${fallbackFilename}`);
+    return true;
+  } catch (err) {
+    const isAbort = err && err.name === 'AbortError';
+    showToast(`⚠ ${isAbort ? 'Request timed out.' : (err?.message || err)}`);
+    return false;
+  } finally {
+    if (objUrl) {
+      const toRevoke = objUrl;
+      setTimeout(() => URL.revokeObjectURL(toRevoke), 1000);
+    }
+  }
+}
+
 export function copyWebQuickText(text, customToast, silent = false) {
   if (!text) return;
   const okMsg = customToast || `✓ 📋 ${text}`;

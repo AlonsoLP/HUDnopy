@@ -23,6 +23,8 @@ namespace HUDnopy.Services;
 /// </summary>
 public partial class EliteFileWatcherService
 {
+    private const long MaxSnapshotJsonFileBytes = 32L * 1024 * 1024;
+
     private void ReadStatusJson(string path) =>
         TryReadStampedSnapshot(path, root => _engine.ApplyStatusJson(root), captureKind: "Status");
 
@@ -171,7 +173,7 @@ public partial class EliteFileWatcherService
             return;
         }
 
-        if (!_configService.Current.EnableEdsmSync || IsEdsmShipyardLookupPausedByPrivacy())
+        if (!ReadConfig(static c => c.EnableEdsmSync) || IsEdsmShipyardLookupPausedByPrivacy())
             return;
 
         string key = $"{system}|{station}";
@@ -215,7 +217,7 @@ public partial class EliteFileWatcherService
                     if (ct.IsCancellationRequested ||
                         Volatile.Read(ref _disposed) != 0 ||
                         Volatile.Read(ref _isReplayMode) != 0 ||
-                        !_configService.Current.EnableEdsmSync ||
+                        !ReadConfig(static c => c.EnableEdsmSync) ||
                         IsEdsmShipyardLookupPausedByPrivacy())
                     {
                         return;
@@ -321,7 +323,7 @@ public partial class EliteFileWatcherService
         try
         {
             var info = new FileInfo(path);
-            if (!info.Exists)
+            if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0)
             {
                 _snapshotFileStamps.Remove(path);
                 _pendingSnapshotStamps.Remove(path);
@@ -329,6 +331,13 @@ public partial class EliteFileWatcherService
             }
 
             var current = (info.Length, info.LastWriteTimeUtc.Ticks);
+            if (info.Length > MaxSnapshotJsonFileBytes)
+            {
+                _snapshotFileStamps[path] = current;
+                _pendingSnapshotStamps.Remove(path);
+                return false;
+            }
+
             if (_snapshotFileStamps.TryGetValue(path, out var stamp) &&
                 stamp.Length == current.Length &&
                 stamp.LastWriteUtcTicks == current.Ticks)

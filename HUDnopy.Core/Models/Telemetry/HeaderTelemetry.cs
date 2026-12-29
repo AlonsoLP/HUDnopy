@@ -297,7 +297,11 @@ public static class HeaderTelemetry
 
         if (Need(HeaderModuleMask.Unsold))
         {
-            long unsoldTotal = Math.Max(0, state.UnsoldCartographyCredits) + Math.Max(0, state.UnsoldExobiologyCredits);
+            long unsoldTotal = Services.JournalEventHelpers.SaturatingAdd(
+                state.UnsoldCartographyCredits,
+                state.UnsoldExobiologyCredits,
+                0,
+                0);
             string unsoldText = !hasSession ? "---"
                 : unsoldTotal >= 1_000_000_000 ? $"{(unsoldTotal / 1_000_000_000.0).ToString("0.0", culture)} B CR"
                 : unsoldTotal >= 1_000_000 ? $"{(unsoldTotal / 1_000_000.0).ToString("0.0", culture)} M CR"

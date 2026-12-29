@@ -203,6 +203,7 @@ public class AppConfig
     public string HapticOutputDeviceId { get; set; } = "";
     public int HapticGainPercent { get => field; set => field = Math.Clamp(value, 0, 100); } = 75;
     public bool EnableHardwareApi { get; set; }
+    public bool EnableHardwareActions { get; set; }
     public bool EnableHardwareUdp { get; set; }
     // Local Model Context Protocol (MCP) Server — strictly opt-in, loopback only, read-only by default
     public bool EnableMcpServer { get; set; }

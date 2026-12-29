@@ -198,7 +198,7 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
                 long net = _activityCredits.GetValueOrDefault(key);
                 int count = _activityEvents.GetValueOrDefault(key);
                 long crPerHour = SafeCreditsPerHour(net, billingHours);
-                totalNet += net;
+                totalNet = SaturatingAddSigned(totalNet, net);
                 rows.Add(new SessionLedgerActivityRow
                 {
                     ActivityKey = key,
@@ -267,7 +267,9 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
             {
                 DateTimeOffset endUtc = DateTimeOffset.UtcNow;
                 double elapsedMinutes = Math.Max(1.0, ComputeElapsedMinutesLocked(endUtc));
-                long totalNet = _activityCredits.Values.Sum();
+                long totalNet = 0;
+                foreach (long v in _activityCredits.Values)
+                    totalNet = SaturatingAddSigned(totalNet, v);
                 long crPerHour = SafeCreditsPerHour(totalNet, elapsedMinutes / 60.0);
                 string topActivity = _activityCredits
                     .Where(static kv => kv.Value > 0)
@@ -439,7 +441,7 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
                             rewards.ValueKind == JsonValueKind.Array)
                         {
                             foreach (var r in rewards.EnumerateArray())
-                                reward += JsonElementExtensions.GetLong(r, "Reward") ?? 0;
+                                reward = JournalEventHelpers.SaturatingAdd(reward, JsonElementExtensions.GetLong(r, "Reward") ?? 0, 0, 0);
                         }
                         if (reward > 0)
                         {
@@ -490,8 +492,11 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
                         {
                             foreach (var item in bio.EnumerateArray())
                             {
-                                earned += (JsonElementExtensions.GetLong(item, "Value") ?? 0) +
-                                          (JsonElementExtensions.GetLong(item, "Bonus") ?? 0);
+                                earned = JournalEventHelpers.SaturatingAdd(
+                                    earned,
+                                    JsonElementExtensions.GetLong(item, "Value") ?? 0,
+                                    JsonElementExtensions.GetLong(item, "Bonus") ?? 0,
+                                    0);
                             }
                         }
                         if (earned > 0)
@@ -600,8 +605,8 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
                             if (!string.IsNullOrWhiteSpace(label))
                             {
                                 TouchClockLocked(utc);
-                                _rareMaterialsCollected += count;
-                                _rareMaterials[label] = _rareMaterials.GetValueOrDefault(label) + count;
+                                _rareMaterialsCollected = (int)Math.Min((long)_rareMaterialsCollected + count, int.MaxValue);
+                                _rareMaterials[label] = (int)Math.Min((long)_rareMaterials.GetValueOrDefault(label) + count, int.MaxValue);
                                 updated = true;
                             }
                         }
@@ -621,8 +626,8 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
                                 if (type.Equals("Data", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(disp))
                                 {
                                     TouchClockLocked(utc);
-                                    _rareMaterialsCollected += count;
-                                    _rareMaterials[disp] = _rareMaterials.GetValueOrDefault(disp) + count;
+                                    _rareMaterialsCollected = (int)Math.Min((long)_rareMaterialsCollected + count, int.MaxValue);
+                                    _rareMaterials[disp] = (int)Math.Min((long)_rareMaterials.GetValueOrDefault(disp) + count, int.MaxValue);
                                     updated = true;
                                 }
                             }
@@ -655,10 +660,13 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
         return (long)Math.Round(clamped);
     }
 
+    private static long SaturatingAddSigned(long current, long delta) =>
+        (long)Int128.Clamp((Int128)current + delta, long.MinValue, long.MaxValue);
+
     private void AddActivityLocked(string activityKey, long deltaCredits, DateTimeOffset utc)
     {
         TouchClockLocked(utc);
-        _activityCredits[activityKey] = _activityCredits.GetValueOrDefault(activityKey) + deltaCredits;
+        _activityCredits[activityKey] = SaturatingAddSigned(_activityCredits.GetValueOrDefault(activityKey), deltaCredits);
         _activityEvents[activityKey] = _activityEvents.GetValueOrDefault(activityKey) + 1;
         _totalEvents++;
     }
@@ -761,7 +769,7 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
     {
         bool migratedFromLegacy = false;
         bool legacyFileOnDisk = File.Exists(legacyJsonPath);
-        if (legacyFileOnDisk && !JournalEventHelpers.IsReparsePointPath(legacyJsonPath) && (preferLegacyFile || !repo.HasAnyRows()))
+        if (legacyFileOnDisk && !JournalEventHelpers.HasReparsePointInPath(legacyJsonPath) && (preferLegacyFile || !repo.HasAnyRows()))
         {
             var legacy = ReadHistoryFromDisk(legacyJsonPath);
             if (legacy is not null)
@@ -797,7 +805,7 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
     {
         try
         {
-            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
+            if (!File.Exists(path) || JournalEventHelpers.HasReparsePointInPath(path))
                 return null;
             var info = new FileInfo(path);
             if (info.Length <= 0 || info.Length > MaxFileBytes)

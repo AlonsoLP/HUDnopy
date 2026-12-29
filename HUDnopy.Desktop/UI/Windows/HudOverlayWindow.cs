@@ -237,7 +237,7 @@ public sealed partial class HudOverlayWindow : Window
 
         _shellBorder = new Border
         {
-            Background = configService.Current.OverlayVrCaptureMode ? OverlayVrBgBrush : OverlayBgBrush,
+            Background = initialVrCaptureMode ? OverlayVrBgBrush : OverlayBgBrush,
             BorderThickness = new Thickness(1.5),
             CornerRadius = new CornerRadius(4),
             Padding = new Thickness(12, 8, 12, 8),
@@ -335,8 +335,9 @@ public sealed partial class HudOverlayWindow : Window
 
     public void UpdateTelemetry(ShipState s, string uiLanguage, bool hideCredits = false)
     {
-        int fuelPct = double.IsFinite(s.FuelMain) && double.IsFinite(s.FuelMax) && s.FuelMax > 0
-            ? (int)Math.Round(Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100))
+        double fuelCap = s.InSRV ? FlightSafetyCopilotService.SrvDefaultTankTons : s.FuelMax;
+        int fuelPct = double.IsFinite(s.FuelMain) && double.IsFinite(fuelCap) && fuelCap > 0
+            ? (int)Math.Round(Math.Clamp(s.FuelMain / fuelCap * 100.0, 0, 100))
             : -1;
         int hullPct = -1;
         if (s.HasHullTelemetry && double.IsFinite(s.HullHealth))
@@ -490,7 +491,11 @@ public sealed partial class HudOverlayWindow : Window
                     if (c.Count <= 0) continue;
                     string ck = EliteFileWatcherService.NormalizeCommodityKey(c.Name);
                     if (prices.TryGetValue(ck, out long sellPrice))
-                        estValue += sellPrice * c.Count;
+                    {
+                        decimal lineDec = (decimal)sellPrice * c.Count;
+                        long lineVal = lineDec >= long.MaxValue ? long.MaxValue : (long)lineDec;
+                        estValue = JournalEventHelpers.SaturatingAdd(estValue, lineVal, 0, 0);
+                    }
                 }
             }
             string topName = string.IsNullOrWhiteSpace(topCargo.DisplayName) ? topCargo.Name : topCargo.DisplayName;

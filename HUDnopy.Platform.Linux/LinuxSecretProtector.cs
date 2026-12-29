@@ -13,6 +13,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using HUDnopy.Abstractions;
+using HUDnopy.Services;
 
 namespace HUDnopy.Platform.Linux;
 
@@ -134,10 +135,28 @@ public sealed class LinuxSecretProtector : ISecretProtector
         }
     }
 
+    private static bool HasReparsePointInPath(string path)
+    {
+        string? ancestor = Path.GetFullPath(path);
+        for (int depth = 0; depth < 128 && !string.IsNullOrEmpty(ancestor); depth++)
+        {
+            if (JournalEventHelpers.IsReparsePointPath(ancestor))
+                return true;
+            string? next = Path.GetDirectoryName(ancestor);
+            if (string.Equals(next, ancestor, StringComparison.Ordinal))
+                break;
+            ancestor = next;
+        }
+        return false;
+    }
+
     private byte[] LoadOrCreateKey()
     {
         lock (_keyLock)
         {
+            if (HasReparsePointInPath(_keyFilePath) || HasReparsePointInPath(_keyFilePath + ".lock"))
+                throw new CryptographicException("Linux keystore path cannot traverse a symbolic link or reparse point.");
+
             if (File.Exists(_keyFilePath))
                 return ReadValidatedKeyFile();
 
@@ -203,6 +222,9 @@ public sealed class LinuxSecretProtector : ISecretProtector
 
     private byte[] ReadValidatedKeyFile()
     {
+        if (HasReparsePointInPath(_keyFilePath))
+            throw new CryptographicException("Linux keystore path cannot traverse a symbolic link or reparse point.");
+
         byte[] existing = File.ReadAllBytes(_keyFilePath);
         if (existing.Length != KeyBytes)
         {
@@ -246,6 +268,9 @@ public sealed class LinuxSecretProtector : ISecretProtector
     {
         lock (_keyLock)
         {
+            if (HasReparsePointInPath(_keyFilePath))
+                throw new CryptographicException("Linux keystore path cannot traverse a symbolic link or reparse point.");
+
             if (!File.Exists(_keyFilePath))
                 throw new CryptographicException("Linux keystore file does not exist.");
 

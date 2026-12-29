@@ -391,12 +391,19 @@ public sealed class SpecializedVisionService : ICommanderScopedService
     public void ClearSavedPioneerFinds()
     {
         IReadOnlyList<PioneerShopItem> empty = Array.Empty<PioneerShopItem>();
-        lock (_sync)
+        lock (_ioLock)
         {
-            Volatile.Write(ref _savedPioneerFinds, empty);
-            Volatile.Write(ref _lastPioneerScan, null);
+            string dir;
+            string path;
+            lock (_sync)
+            {
+                Volatile.Write(ref _savedPioneerFinds, empty);
+                Volatile.Write(ref _lastPioneerScan, null);
+                dir = _storageDir;
+                path = _findsFilePath;
+            }
+            WriteFindsUnsafe(dir, path, empty);
         }
-        PersistLatestFinds();
         InvokeStateChangedSafe();
     }
 
@@ -667,59 +674,60 @@ public sealed class SpecializedVisionService : ICommanderScopedService
 
     private bool RecordPioneerScanResult(PioneerShopScanResult parsed, long expectedGeneration, bool persistFinds = true)
     {
-        IReadOnlyList<PioneerShopItem>? toPersist = null;
-        lock (_sync)
+        lock (_ioLock)
         {
-            if (_directoryGeneration != expectedGeneration)
-                return false;
-            if (persistFinds && parsed.Items.Count > 0)
+            string dir;
+            string path;
+            IReadOnlyList<PioneerShopItem>? toPersist = null;
+            lock (_sync)
             {
-                var merged = new List<PioneerShopItem>(_savedPioneerFinds);
-                foreach (var item in parsed.Items)
+                if (_directoryGeneration != expectedGeneration)
+                    return false;
+                if (persistFinds && parsed.Items.Count > 0)
                 {
-                    bool duplicate = merged.Any(existing =>
-                        string.Equals(existing.StarSystem, item.StarSystem, StringComparison.OrdinalIgnoreCase) &&
-                        string.Equals(existing.StationName, item.StationName, StringComparison.OrdinalIgnoreCase) &&
-                        string.Equals(existing.ItemName, item.ItemName, StringComparison.OrdinalIgnoreCase) &&
-                        existing.Grade == item.Grade &&
-                        string.Equals(existing.Modifications, item.Modifications, StringComparison.OrdinalIgnoreCase));
-                    if (!duplicate)
-                        merged.Insert(0, item);
+                    var merged = new List<PioneerShopItem>(_savedPioneerFinds);
+                    foreach (var item in parsed.Items)
+                    {
+                        bool duplicate = merged.Any(existing =>
+                            string.Equals(existing.StarSystem, item.StarSystem, StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals(existing.StationName, item.StationName, StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals(existing.ItemName, item.ItemName, StringComparison.OrdinalIgnoreCase) &&
+                            existing.Grade == item.Grade &&
+                            string.Equals(existing.Modifications, item.Modifications, StringComparison.OrdinalIgnoreCase));
+                        if (!duplicate)
+                            merged.Insert(0, item);
+                    }
+
+                    if (merged.Count > MaxStoredFinds)
+                        merged.RemoveRange(MaxStoredFinds, merged.Count - MaxStoredFinds);
+
+                    Volatile.Write(ref _savedPioneerFinds, merged);
+                    toPersist = merged;
                 }
 
-                if (merged.Count > MaxStoredFinds)
-                    merged.RemoveRange(MaxStoredFinds, merged.Count - MaxStoredFinds);
-
-                Volatile.Write(ref _savedPioneerFinds, merged);
-                toPersist = merged;
+                Volatile.Write(ref _lastPioneerScan, parsed);
+                dir = _storageDir;
+                path = _findsFilePath;
             }
 
-            Volatile.Write(ref _lastPioneerScan, parsed);
+            if (toPersist is not null)
+                WriteFindsUnsafe(dir, path, toPersist);
+            return true;
         }
-
-        if (toPersist is not null)
-            PersistLatestFinds();
-        return true;
     }
 
     private static IReadOnlyList<PioneerShopItem> LoadFindsFromDiskUnsafe(string findsPath)
     {
         try
         {
+            if (JournalEventHelpers.HasReparsePointInPath(findsPath))
+            {
+                AppDiagnosticsLogger.Warn("SpecializedVision", "Refusing to read pioneer-finds.json from reparse-point path.");
+                return Array.Empty<PioneerShopItem>();
+            }
             if (!File.Exists(findsPath))
                 return Array.Empty<PioneerShopItem>();
             var fi = new FileInfo(findsPath);
-            if ((fi.Attributes & FileAttributes.ReparsePoint) != 0)
-            {
-                AppDiagnosticsLogger.Warn("SpecializedVision", "Refusing to read reparse-point pioneer-finds.json.");
-                return Array.Empty<PioneerShopItem>();
-            }
-            string? dir = Path.GetDirectoryName(findsPath);
-            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir) && (new DirectoryInfo(dir).Attributes & FileAttributes.ReparsePoint) != 0)
-            {
-                AppDiagnosticsLogger.Warn("SpecializedVision", "Refusing to read pioneer-finds.json from reparse-point directory.");
-                return Array.Empty<PioneerShopItem>();
-            }
 
             const long maxFindsFileBytes = 2L * 1024 * 1024;
             if (fi.Length > maxFindsFileBytes)
@@ -760,23 +768,6 @@ public sealed class SpecializedVisionService : ICommanderScopedService
         }
     }
 
-    private void PersistLatestFinds()
-    {
-        lock (_ioLock)
-        {
-            string dir;
-            string path;
-            IReadOnlyList<PioneerShopItem> items;
-            lock (_sync)
-            {
-                dir = _storageDir;
-                path = _findsFilePath;
-                items = Volatile.Read(ref _savedPioneerFinds);
-            }
-            WriteFindsUnsafe(dir, path, items);
-        }
-    }
-
     private static void WriteFindsUnsafe(string dir, string path, IReadOnlyList<PioneerShopItem> items)
     {
         string json;
@@ -792,14 +783,9 @@ public sealed class SpecializedVisionService : ICommanderScopedService
 
         try
         {
-            if (Directory.Exists(dir) && (new DirectoryInfo(dir).Attributes & FileAttributes.ReparsePoint) != 0)
+            if (JournalEventHelpers.HasReparsePointInPath(dir) || JournalEventHelpers.HasReparsePointInPath(path))
             {
-                AppDiagnosticsLogger.Warn("SpecializedVision", "Refusing to write pioneer-finds.json into reparse-point directory.");
-                return;
-            }
-            if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-            {
-                AppDiagnosticsLogger.Warn("SpecializedVision", "Refusing to overwrite reparse-point pioneer-finds.json.");
+                AppDiagnosticsLogger.Warn("SpecializedVision", "Refusing to write pioneer-finds.json to reparse-point path.");
                 return;
             }
             Directory.CreateDirectory(dir);

@@ -1,6 +1,6 @@
 # Architecture, Security Model & Testing
 
-**Contents:** [Data Flow Diagram](#high-level-data-flow) · [Repository Layout](#complete-modular-repository-layout-6-projects) · [Concurrency & Shutdown](#concurrency-snapshot-safety--deterministic-shutdown) · [Security & Storage](#security-architecture-summary--storage-isolation) · [85 CI Test Suites](#automated-verification-85-ci-test-suites---filter----junit)
+**Contents:** [Data Flow Diagram](#high-level-data-flow) · [Repository Layout](#complete-modular-repository-layout-7-projects) · [Concurrency & Shutdown](#concurrency-snapshot-safety--deterministic-shutdown) · [Security & Storage](#security-architecture-summary--storage-isolation) · [87 CI Test Suites](#automated-verification-87-ci-test-suites---filter----junit)
 
 ---
 
@@ -13,7 +13,7 @@ flowchart TD
   FW --> DB["SQLite WAL/FTS5 (hudnopy-history.db, spansh-cache.db, journal-index.db)"]
   FW --> WPF["HUDnopy.Desktop (Windows WPF Shell + Platform.Windows)"]
   FW --> LIN["HUDnopy.Headless (Linux x64 / SteamOS + Platform.Linux)"]
-  FW --> ALT["AlertService (81 rules) + NAudio 3.4 (Piper, Soundboard, Haptics)"]
+  FW --> ALT["AlertService (82 rules) + NAudio 3.4 (Piper, Soundboard, Haptics)"]
   FW --> AI["AiCopilotService (Zero-LLM, 48 QUERY, 46 ACTION, Vision, Cadet)"]
   FW --> INT["12 Opt-In Integrations (Bypassed during IsReplay)"]
   FW --> WEB["WebServerService (Kestrel HTTPS + Brotli / GZip)"]
@@ -25,9 +25,9 @@ flowchart TD
 
 ---
 
-## Complete Modular Repository Layout (6 Projects)
+## Complete Modular Repository Layout (7 Projects)
 
-HUDnopy enforces a strict **6-project cross-platform architecture** verified by CI Suites #47 and #83: **`HUDnopy.Core`** targets pure **`net10.0`** and holds all headless domain models, SQLite storage, localization, telemetry, alerts, audio/radio, exploration/operations/tactical/hardware services, integrations, AI copilot, MCP server, and Kestrel Web Server with **zero WPF, WinForms, or `System.Drawing` references**; **`HUDnopy.Platform.Windows`** (`net10.0-windows`) and **`HUDnopy.Platform.Linux`** (pure `net10.0`) implement OS boundaries; **`HUDnopy.Headless`** (pure `net10.0`) runs the standalone Linux/cross-platform console host; and **`HUDnopy.Desktop`** (`net10.0-windows`, `UseWPF`) hosts the Windows WPF shell. Shared version and assembly metadata live in `Directory.Build.props`.
+HUDnopy enforces a strict **7-project cross-platform architecture** verified by CI Suites #47 and #83: **`HUDnopy.Core`** targets pure **`net10.0`** and holds all headless domain models, SQLite storage, localization, telemetry, alerts, audio/radio, exploration/operations/tactical/hardware services, OpenDeck packager, integrations, AI copilot, MCP server, and Kestrel Web Server with **zero WPF, WinForms, or `System.Drawing` references**; **`HUDnopy.Platform.Windows`** (`net10.0-windows`) and **`HUDnopy.Platform.Linux`** (pure `net10.0`) implement OS boundaries; **`HUDnopy.Headless`** (pure `net10.0`) runs the standalone Linux/cross-platform console host; **`HUDnopy.OpenDeckBridge`** (pure `net10.0`, NativeAOT) bridges OpenAction / Stream Deck hosts to the loopback Hardware API; and **`HUDnopy.Desktop`** (`net10.0-windows`, `UseWPF`) hosts the Windows WPF shell. Shared version and assembly metadata live in `Directory.Build.props`.
 
 <details>
 <summary><b>Expand complete repository directory tree</b></summary>
@@ -35,10 +35,11 @@ HUDnopy enforces a strict **6-project cross-platform architecture** verified by 
 ```text
 HUDnopy/
 ├── Directory.Build.props                # Single source of truth for Version, Authors, Copyright, License & AssemblyMetadata
-├── HUDnopy.slnx                         # Solution linking all 6 projects (Core, Platform.{Windows,Linux}, Headless, Desktop, Tests)
+├── HUDnopy.slnx                         # Solution linking all 7 projects (Core, Platform.{Windows,Linux}, Headless, OpenDeckBridge, Desktop, Tests)
 ├── HUDnopy.Platform.Windows/            # Windows OS adapters (net10.0-windows: DPAPI, SendInput, Root Cert Store, Elite paths)
 ├── HUDnopy.Platform.Linux/              # Linux/SteamOS adapters (pure net10.0: AES-256-GCM enc:v1:, PulseAudio/PipeWire + ffmpeg radio, /dev/uinput/ydotool/xdotool, NSS certutil, Proton 359320 discovery)
 ├── HUDnopy.Headless/                    # Pure net10.0 CLI console host (Web MFD, telemetry, SQLite stores & optional MCP server)
+├── HUDnopy.OpenDeckBridge/              # Standalone NativeAOT OpenAction / Stream Deck bridge (zero external deps, pure net10.0)
 ├── HUDnopy.Desktop/
 │   ├── HUDnopy.Desktop.csproj           # Desktop WPF executable shell (UseWPF, Velopack 1.2.161, PublishReadyToRun)
 │   ├── Program.cs                       # VelopackApp.Build().Run() bootstrap prior to WPF startup & single-instance mutex
@@ -68,17 +69,18 @@ HUDnopy/
 │       ├── Alerts/                      # AlertService coordinator + TelemetryRules, JournalRules, JournalFactories partials
 │       ├── CommunitySync/               # EddnSyncClient, EdsmSyncClient, InaraSyncClient, CommunitySyncService & helpers
 │       ├── Exploration/                 # Astrophotography, BuckyballTimer, CodexTracker, LoreRadar, SystemMapLayoutBuilder, ExobiologyPredictor, ExplorationAnomalyEngine, BoxelSurvey, RouteFeeder, PlanetaryNavigationAssist, ExpeditionAnalytics, CommanderLogbook, FieldNotes, ScreenshotManager, SurfaceNavigation
-│       ├── HardwareAndInput/            # BindingsService, BindsProfileLauncherService, DeckLayoutService (512 KB JSON import cap), InputSimulatorService, HeadTrackingService, HapticTelemetryService, HardwareTelemetryBridgeService
+│       ├── HardwareAndInput/            # BindingsService, BindsProfileLauncherService, ControlsTrainerService, DeckLayoutService (512 KB JSON import cap), HardwareTelemetrySnapshotBuilder, HardwareTelemetrySvgRenderer, InputSimulatorService, HeadTrackingService, HapticTelemetryService, HardwareTelemetryBridgeService, PrometheusMetricsBuilder
 │       ├── Integrations/                # FrontierCapiService, SpanshSystemDataService (4 partials), SpanshFactionsDumpService, DiscordIntegrationService, EliteBgsWatchlistService, ArdentMarketService, EdastroCanonnService, GalpediaService, GalnetService, GalaxyStatusService, MobilePushNotificationService, RavenColonialService
 │       ├── Mcp/                         # Opt-in local MCP JSON-RPC 2.0 server (McpProtocolModels, HudnopyMcpServerService: 9 tools, 3 resources)
-│       ├── Operations/                  # Trade/ (BulkSalesTax, StationQuickFlip, CarrierAnalytics, SmugglingAndRareGoods), FleetAndEngineering/ (StoredModulesOptimizer, ShipIntegrity, PadSizeGuard, ShipAutonomy, SynthesisAdvisor, UnlockRoadmap, EngineeringWishlist, ShoppingPlanner, RebuyAudit, OutfittingComparator, LandingPadLocator, LoadoutExport), Mining/ (AsteroidRespawn, MiningProspector) + PassengerAdvisor, CommsHub, Checklists, SessionLedger
-│       ├── TacticalAndSurvival/         # WingSyncService (E2EE), PowerplayTactical, NotorietyTracker, SlfCrewTracker, CombatPostMortem, AfkGuardian, CqcTracker, TacticalEncounter, AntiXenoTactical, CanopyBreachProtocol, GroundConflictZone, EmergencyRescue, PipAdvisorEngine
+│       ├── OpenDeck/                    # OpenDeckModels, OpenDeckPluginPackager generating com.hudnopy.deck.sdPlugin + hardware-bridge.json
+│       ├── Operations/                  # Trade/ (BulkSalesTax, StationQuickFlip, CarrierAnalytics, SmugglingAndRareGoods), FleetAndEngineering/ (StoredModulesOptimizer, ShipIntegrity, PadSizeGuard, ShipAutonomy, SynthesisAdvisor, UnlockRoadmap, EngineeringWishlist, ShoppingPlanner, RebuyAudit, OutfittingComparator, LandingPadLocator, LoadoutExport), Mining/ (AsteroidRespawn, MiningProspector) + PassengerAdvisor, CommsHub, Checklists, SessionLedger, UniversalCsvExportService
+│       ├── TacticalAndSurvival/         # FlightSafetyCopilotService, SearchAndRescueService, WingSyncService (E2EE), PowerplayTactical, NotorietyTracker, SlfCrewTracker, CombatPostMortem, AfkGuardian, CqcTracker, TacticalEncounter, AntiXenoTactical, CanopyBreachProtocol, GroundConflictZone, EmergencyRescue, PipAdvisorEngine
 │       ├── Telemetry/                   # TelemetryStateEngine partials, EliteFileWatcherService partials, UnifiedDataMerger & FlightRecorderService
-│       └── WebServer/                   # WebServerService + Security, Endpoints.cs, Endpoints.{Navigation,Operations,Tactical,Immersion,Mcp}, Snapshot, WebSnapshotPayload, WebHttpsCertificate, WebAccessControl, WebUiDocument
+│       └── WebServer/                   # WebServerService + Security, Endpoints.cs, Endpoints.{Navigation,Operations,Tactical,Immersion,Hardware,Mcp}, Snapshot, WebSnapshotPayload, WebHttpsCertificate, WebAccessControl, WebUiDocument
 ├── Web/                                 # index.html (modulepreload + data-action), styles.css, app.js, js/*.js (17 acyclic ES modules), obs-overlay.{html,js}, manifest.json, sw.js (hudnopy-shell-v2), PNG icons & icon.svg
 ├── docs/                                # 6-language GitHub Pages site (strict style-src 'self' CSP, og-preview.png) & hardened OAuth callback relay
 ├── wiki/                                # 15 domain-structured Markdown docs + _Sidebar.md (synced by wiki-sync.yml)
-└── HUDnopy.Tests/                       # Zero-dependency CI runner (Program.cs) + Suites/ (18 domain suite files + TestDoubles.cs; 85 suites, --filter, JUnit XML)
+└── HUDnopy.Tests/                       # Zero-dependency CI runner (Program.cs) + Suites/ (20 domain suite files + TestDoubles.cs; 87 suites, --filter, JUnit XML)
 ```
 
 </details>
@@ -103,7 +105,7 @@ HUDnopy/
 
 ---
 
-## Automated Verification (**85 CI Test Suites**, `--filter` & `--junit`)
+## Automated Verification (**87 CI Test Suites**, `--filter` & `--junit`)
 
 `HUDnopy.Tests` runs natively in CI (`.github/workflows/ci.yml` & `release.yml` alongside ESM `--input-type=module --check` on `Web/app.js`, `Web/js/*.js`, and `Web/obs-overlay.js`, `node --check` on `Web/sw.js` and `docs/*.js`, plus `Web/manifest.json` JSON validation) with zero external NuGet test packages, `--filter` / `--junit` XML reporting, `30 s` per-suite `WaitAsync` timeouts, RAII temp/mock-HTTP isolation (`LocalDataDirectoryOverride`, `RoamingDataDirectoryOverride`), and warm `SharedRestWebHost` reuse:
 - **Suites #1–#10:** Nested 6-language JSON parity & `string.Format` placeholders (including `alerts` and `navigation`), `ModuleDisplayCatalog`, all 45 Landing Pads, Spherical Surface Math, 11 Engineering Wishlist blueprints, COVAS helpers, EDSY/Coriolis export, Expedition Analytics.
@@ -117,8 +119,8 @@ HUDnopy/
 - **Suite #50 *(Localization, Contracts, Velopack Packaging & Docs Hardening)*:** Verifies cached `LanguageCatalog.GetCulture`, `DictionaryTranslationCatalog.StripEscapedBraces`, bounded `JournalTranslations.Summary` / `AlertSpeechTranslations` / `SpanshTranslations` / `OperationsTranslations` fallbacks, Velopack packaging/entry-point & `release.yml` contracts, `SettingsView.xaml` version alignment, Web JS `state.*Translations` key parity, `es-ES` comma-decimal formatting resilience, anti-mojibake, and `docs/` / `README.md` / `wiki/` parity (including zero embedded release notes and valid internal Wiki links).
 - **Suites #51–#68 *(Tactical, Exploration, Operations & Immersion Subsystems)*:** Covers Spansh LRU/search cache + `factions.json.gz` dump & COVAS token optimization (#51), Immersion/Logbook/Ship COVAS Profiles/Timed Macros/Screenshot Manager (#52), Mobile Push/Game HUD XML Sync/OBS Overlay/VR QoL (#53), Orrery/Anomaly+HGE Predictor/Shopping Trip/Boxel/3D Route Projector (#54), Exobiology Guide/Tactical Sites/Raven Colonial (#55), PIP Advisor/Mining Thresholds/Tactical Encounters/Session Ledger (#56), Portable Profile Bundle/Flight Recorder/Declarative Plugins (#57), Bass Shaker Haptics/Stream Deck Hardware API/LED UDP (#58), Powerplay 2.0/Wing Sync E2EE/BGS Post-Tick (#59), Outfitting Build Comparator/Autonomy/Rebuy Auditor (#60), Accessibility Palettes/OpenTrack/Specialized Vision (#61), Emergency Rescue/Canopy Breach/Bartender Safe-Sell/Ground CZ (#62), Aviation Checklists/CGs/Trophy Heatmap (#63), `.binds` Vault/Auto-Updater/Health Monitor (#64), Planetary Glide/Voice Bearing/Route Feeder (#65), Carrier Upkeep Forecaster/Market Arbitrage (#66), Anti-Xeno/Smuggling/Rare Goods (#67), and Multi-CMDR FID Isolation/Field Notes/GalNet Voice/Soundboard/Cheatsheet (#68).
 - **Suites #69–#79 *(Fleet Maintenance, Privacy, PWA, Combat Analytics & Galactic Lore)*:** Covers Streamer Privacy, Bulk Sales Tax & Journal ZIP Archiver (#69), Stored Modules Optimizer, Ship Integrity & Passenger Advisor (#70), Asteroid Respawn Tracker & Astrophotography (#71), Local Chat Translator & Comms Quick-Reply (#72), Synthesis Advisor, Notoriety Timer & SLF Crew Auditor (#73), Real PWA, Cockpit Red Shift & Visual MFD Layout Editor (#74), Combat Post-Mortem, Buckyball Splits/PB & Unlock Roadmap (#75), At-Risk Capital, AFK Guardian & 0% Paint Trophy Guard (#76), Jump Range Sandbox, Station Quick-Flip & Pad Size Guard (#77), Discovery Cards PNG, Cadet Tutor & CQC Tracker (#78), and Galactic Codex Tracker (42 Regions) & Nearby Lore Radar (#79).
-- **Suites #80–#85 *(SQLite WAL/FTS5, Local MCP Server, Focus Isolation, Linux Headless/Audio & Velopack)*:** Covers embedded SQLite WAL engine, `spansh-cache.db` FTS5/L2 LRU & atomic `JournalIndexStore` (#80), `hudnopy-history.db` historical repositories, `5,000`-session retention & non-destructive legacy JSON migration (#81), opt-in local MCP server (`POST /mcp`, JSON-RPC 2.0, `404`/`403`/`413`, privacy redaction) & Control Deck `Focusable="False"` contracts (#82), pure `net10.0` decoupling, Linux `AES-256-GCM`/`/dev/uinput`/`ydotool`/`xdotool`/Proton `359320` discovery, Windows DPAPI, `HeadlessOptions` CLI & release/packaging/build-hardening contracts (#83), Linux PulseAudio/PipeWire backend, `PulseSimpleWavePlayer` & SSRF-proof `ffmpeg` radio pipe (#84), and Velopack delta updater, ephemeral `current\` data protection & release contracts (#85).
-- **Compile-time gates & coverage:** `Directory.Build.props` enables `TreatWarningsAsErrors` for every project (NuGet advisories `NU1901`–`NU1904` stay warnings) and wires **`Microsoft.CodeAnalysis.BannedApiAnalyzers`** (`RS0030`, build-time only) with `BannedSymbols.txt` (parameterless `HttpClient`, `HttpClientHandler`, `Process.Start(string)`, `Path.GetTempFileName`, static string `Regex` helpers, WinForms) and `BannedSymbols.NoUi.txt` (`System.Drawing` in `HUDnopy.Core`, `Platform.Windows`, `Platform.Linux` and `Headless`). The Windows CI job runs the 85-suite runner under **`dotnet-coverage`** (`coverage.settings.xml`, shipping assemblies only), writes a per-assembly line-rate table to the job summary, and uploads the `hudnopy-coverage-report` Cobertura artifact.
+- **Suites #80–#87 *(SQLite WAL/FTS5, Local MCP Server, Focus Isolation, Linux Headless/Audio, Velopack, Flight Safety & OpenDeck)*:** Covers embedded SQLite WAL engine, `spansh-cache.db` FTS5/L2 LRU & atomic `JournalIndexStore` (#80), `hudnopy-history.db` historical repositories, `5,000`-session retention & non-destructive legacy JSON migration (#81), opt-in local MCP server (`POST /mcp`, JSON-RPC 2.0, `404`/`403`/`413`, privacy redaction) & Control Deck `Focusable="False"` contracts (#82), pure `net10.0` decoupling, Linux `AES-256-GCM`/`/dev/uinput`/`ydotool`/`xdotool`/Proton `359320` discovery, Windows DPAPI, `HeadlessOptions` CLI & release/packaging/build-hardening contracts (#83), Linux PulseAudio/PipeWire backend, `PulseSimpleWavePlayer` & SSRF-proof `ffmpeg` radio pipe (#84), Velopack delta updater, ephemeral `current\` data protection & release contracts (#85), Prometheus `/metrics`, SCO/SRV Copilot, Silent Running, Controls Trainer, SAR, Radio Auto-DJ, Soundboard & Universal CSV (#86), and OpenDeck / Stream Deck SVG Renderer, Hardware API security, plugin packager & NativeAOT bridge (#87).
+- **Compile-time gates & coverage:** `Directory.Build.props` enables `TreatWarningsAsErrors` for every project (NuGet advisories `NU1901`–`NU1904` stay warnings) and wires **`Microsoft.CodeAnalysis.BannedApiAnalyzers`** (`RS0030`, build-time only) with `BannedSymbols.txt` (parameterless `HttpClient`, `HttpClientHandler`, `Process.Start(string)`, `Path.GetTempFileName`, static string `Regex` helpers, WinForms) and `BannedSymbols.NoUi.txt` (`System.Drawing` in `HUDnopy.Core`, `Platform.Windows`, `Platform.Linux`, `Headless`, and `OpenDeckBridge`). The Windows CI job runs the 87-suite runner under **`dotnet-coverage`** (`coverage.settings.xml`, shipping assemblies only), writes a per-assembly line-rate table to the job summary, and uploads the `hudnopy-coverage-report` Cobertura artifact.
 
 ---
 

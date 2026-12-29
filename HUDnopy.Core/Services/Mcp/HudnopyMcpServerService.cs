@@ -144,7 +144,37 @@ public sealed class HudnopyMcpServerService : IDisposable
     private readonly Lock _sessionLock = new();
     private readonly Dictionary<string, McpSession> _sessions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _lastResourceNotifyTick = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Timer> _trailingNotifyTimers = new(StringComparer.Ordinal);
+    private sealed class TrailingTimerEntry
+    {
+        public Timer? Timer { get; set; }
+    }
+
+    private readonly Dictionary<string, TrailingTimerEntry> _trailingNotifyTimers = new(StringComparer.Ordinal);
+
+    private static readonly string ToolsListChangedNotificationJson =
+        """{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}""";
+
+    private static readonly string ShipStateUpdatedNotificationJson =
+        $"{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{{\"uri\":\"{McpServerConstants.ResourceShipState}\"}}}}";
+
+    private static readonly string AlertsUpdatedNotificationJson =
+        $"{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{{\"uri\":\"{McpServerConstants.ResourceAlerts}\"}}}}";
+
+    private static readonly string SessionLedgerUpdatedNotificationJson =
+        $"{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{{\"uri\":\"{McpServerConstants.ResourceSessionLedger}\"}}}}";
+
+    private static string GetResourceUpdatedNotificationJson(string resourceUri) => resourceUri switch
+    {
+        McpServerConstants.ResourceShipState => ShipStateUpdatedNotificationJson,
+        McpServerConstants.ResourceAlerts => AlertsUpdatedNotificationJson,
+        McpServerConstants.ResourceSessionLedger => SessionLedgerUpdatedNotificationJson,
+        _ => JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            method = "notifications/resources/updated",
+            @params = new { uri = resourceUri }
+        }, JsonOptions)
+    };
     private readonly HashSet<string> _pendingTrailingUris = new(StringComparer.Ordinal);
     private int _activeSseCount;
     private int _disposed;
@@ -367,7 +397,7 @@ public sealed class HudnopyMcpServerService : IDisposable
         {
             if (_trailingNotifyTimers.Count > 0)
             {
-                timersToDispose = [.. _trailingNotifyTimers.Values];
+                timersToDispose = _trailingNotifyTimers.Values.Select(static e => e.Timer).Where(static t => t is not null).Cast<Timer>().ToList();
                 _trailingNotifyTimers.Clear();
             }
             _pendingTrailingUris.Clear();
@@ -444,24 +474,26 @@ public sealed class HudnopyMcpServerService : IDisposable
                     if (!_trailingNotifyTimers.ContainsKey(resourceUri))
                     {
                         scheduleDelayMs = Math.Max(15, throttleMs - (nowTick - lastTick));
+                        var entry = new TrailingTimerEntry();
                         var timer = new Timer(
                             static state =>
                             {
-                                var (self, uri) = ((HudnopyMcpServerService, string))state!;
-                                self.FlushTrailingResourceNotification(uri);
+                                var (self, uri, firingEntry) = ((HudnopyMcpServerService, string, TrailingTimerEntry))state!;
+                                self.FlushTrailingResourceNotification(uri, firingEntry);
                             },
-                            (this, resourceUri),
+                            (this, resourceUri, entry),
                             Timeout.Infinite,
                             Timeout.Infinite);
-                        _trailingNotifyTimers[resourceUri] = timer;
+                        entry.Timer = timer;
+                        _trailingNotifyTimers[resourceUri] = entry;
                         timer.Change(scheduleDelayMs, Timeout.Infinite);
                     }
                 }
                 else
                 {
                     _pendingTrailingUris.Remove(resourceUri);
-                    if (_trailingNotifyTimers.Remove(resourceUri, out oldTimerToDispose))
-                        _ = oldTimerToDispose;
+                    if (_trailingNotifyTimers.Remove(resourceUri, out var oldEntry))
+                        oldTimerToDispose = oldEntry.Timer;
 
                     targets = new List<McpSseSubscription>();
                     foreach (var session in _sessions.Values)
@@ -481,27 +513,31 @@ public sealed class HudnopyMcpServerService : IDisposable
         if (targets is null || targets.Count == 0)
             return;
 
-        string payload = JsonSerializer.Serialize(new
-        {
-            jsonrpc = "2.0",
-            method = "notifications/resources/updated",
-            @params = new { uri = resourceUri }
-        }, JsonOptions);
+        string payload = GetResourceUpdatedNotificationJson(resourceUri);
 
         foreach (var stream in targets)
             stream.TryEnqueue(payload);
     }
 
-    private void FlushTrailingResourceNotification(string resourceUri)
+    private void FlushTrailingResourceNotification(string resourceUri, TrailingTimerEntry expectedEntry)
     {
         Timer? timerToDispose = null;
-        bool shouldFlush;
+        bool shouldFlush = false;
         lock (_sessionLock)
         {
-            _trailingNotifyTimers.Remove(resourceUri, out timerToDispose);
-            shouldFlush = _pendingTrailingUris.Remove(resourceUri) &&
-                          Volatile.Read(ref _disposed) == 0 &&
-                          _activeSseCount > 0;
+            if (!_trailingNotifyTimers.TryGetValue(resourceUri, out var currentEntry) || !ReferenceEquals(currentEntry, expectedEntry))
+            {
+                // A newer timer replaced this one; only dispose our own firing timer.
+                timerToDispose = expectedEntry.Timer;
+            }
+            else
+            {
+                _trailingNotifyTimers.Remove(resourceUri);
+                timerToDispose = expectedEntry.Timer;
+                shouldFlush = _pendingTrailingUris.Remove(resourceUri) &&
+                              Volatile.Read(ref _disposed) == 0 &&
+                              _activeSseCount > 0;
+            }
         }
         timerToDispose?.Dispose();
         if (shouldFlush)
@@ -541,14 +577,8 @@ public sealed class HudnopyMcpServerService : IDisposable
         if (targets is null || targets.Count == 0)
             return;
 
-        string payload = JsonSerializer.Serialize(new
-        {
-            jsonrpc = "2.0",
-            method = "notifications/tools/list_changed"
-        }, JsonOptions);
-
         foreach (var stream in targets)
-            stream.TryEnqueue(payload);
+            stream.TryEnqueue(ToolsListChangedNotificationJson);
     }
 
     /// <summary>
@@ -914,7 +944,8 @@ public sealed class HudnopyMcpServerService : IDisposable
         double hullPct = state.HasHullTelemetry && double.IsFinite(state.HullHealth)
             ? Math.Round(Math.Clamp(state.HullHealth, 0, 100), 1)
             : -1;
-        double fuelPct = state.HasFuelTelemetry && double.IsFinite(state.FuelMax) && state.FuelMax > 0 && double.IsFinite(state.FuelMain)
+        bool hasShipFuel = !state.InSRV && state.HasFuelTelemetry && double.IsFinite(state.FuelMain) && state.FuelMain >= 0;
+        double fuelPct = hasShipFuel && state.HasFuelCapacity && double.IsFinite(state.FuelMax) && state.FuelMax > 0
             ? Math.Round(Math.Clamp(state.FuelMain / state.FuelMax * 100.0, 0, 100), 1)
             : -1;
 
@@ -932,7 +963,7 @@ public sealed class HudnopyMcpServerService : IDisposable
             credits = hideCredits ? 0L : state.Credits,
             hullPercent = hullPct,
             shieldsUp = state.ShieldsUp,
-            fuelMainTons = state.HasFuelTelemetry && double.IsFinite(state.FuelMain) ? Math.Round(state.FuelMain, 2) : -1,
+            fuelMainTons = hasShipFuel ? Math.Round(state.FuelMain, 2) : -1,
             fuelMaxTons = state.HasFuelCapacity && double.IsFinite(state.FuelMax) ? Math.Round(state.FuelMax, 2) : -1,
             fuelPercent = fuelPct,
             pips = new { sys = state.PipsSys, eng = state.PipsEng, wep = state.PipsWep },
@@ -942,7 +973,7 @@ public sealed class HudnopyMcpServerService : IDisposable
             supercruise = state.Supercruise,
             inSrv = state.InSRV,
             onFoot = state.OnFoot,
-            activeAlertsCount = _context.Alerts.Alerts.Count
+            activeAlertsCount = _context.Alerts.GetActiveBannerSeverityCounts().Total
         };
     }
 
@@ -1110,7 +1141,7 @@ public sealed class HudnopyMcpServerService : IDisposable
         var rawState = _context.FileWatcher.State;
         var (settings, privacyActive, _, _, _, _) = GetPrivacyFlags();
 
-        var alerts = _context.Alerts.Alerts
+        var alerts = _context.Alerts.ActiveAlerts
             .Take(50)
             .Select(a => new
             {
@@ -1138,8 +1169,7 @@ public sealed class HudnopyMcpServerService : IDisposable
     private object BuildFieldNotesPayload(JsonElement args)
     {
         var fieldNotes = _context.GetFieldNotes?.Invoke();
-        var rawState = _context.FileWatcher.State;
-        var (settings, privacyActive, hideLocation, _, hideTargets, _) = GetPrivacyFlags();
+        var (_, privacyActive, hideLocation, hideCarrier, hideTargets, _) = GetPrivacyFlags();
         if (fieldNotes is null)
             return new { available = false, privacyActive, notes = Array.Empty<object>() };
 
@@ -1147,11 +1177,12 @@ public sealed class HudnopyMcpServerService : IDisposable
         int limit = GetClampedInt(args, "limit", defaultValue: 20, min: 1, max: 100);
         var snap = fieldNotes.CurrentSnapshot;
 
-        bool redactNoteText = privacyActive && (hideLocation || hideTargets);
+        bool redactNoteText = privacyActive && (hideLocation || hideTargets || hideCarrier);
+        // Historical notes may mention past systems, CMDRs, or carriers absent from current ShipState.
         var projected = snap.Notes.Select(n => (
             Note: n,
             SafeText: redactNoteText
-                ? StreamerPrivacyService.RedactFreeText(n.NoteText, rawState, settings, "web")
+                ? StreamerPrivacyService.RedactedTag
                 : n.NoteText));
 
         if (!string.IsNullOrWhiteSpace(query))
@@ -1304,11 +1335,17 @@ public sealed class HudnopyMcpServerService : IDisposable
         if (fieldNotes is null)
             return ToolTextResult(requestId, "FieldNotesService is not available.", isError: true);
 
-        var (settings, privacyActive, hideLocation, _, hideTargets, _) = GetPrivacyFlags();
+        var (settings, privacyActive, hideLocation, hideCarrier, hideTargets, _) = GetPrivacyFlags();
+        bool redactNoteText = privacyActive && (hideLocation || hideTargets || hideCarrier);
         var rawState = _context.FileWatcher.State;
         var (ok, note, message) = fieldNotes.AddNote(text, hideSensitiveLocation: hideLocation);
         if (!ok || note is null)
-            return ToolTextResult(requestId, message, isError: true);
+        {
+            string errMsg = redactNoteText
+                ? StreamerPrivacyService.RedactFreeText(message, rawState, settings, "web")
+                : message;
+            return ToolTextResult(requestId, errMsg, isError: true);
+        }
 
         string safeMsg = privacyActive
             ? StreamerPrivacyService.RedactFreeText(message, rawState, settings, "web")
@@ -1322,7 +1359,7 @@ public sealed class HudnopyMcpServerService : IDisposable
                 id = note.Id,
                 createdUtc = note.CreatedUtc.ToString("O"),
                 locationDisplay = hideLocation ? StreamerPrivacyService.RedactedTag : note.LocationDisplay,
-                noteText = privacyActive && (hideLocation || hideTargets)
+                noteText = redactNoteText
                     ? StreamerPrivacyService.RedactFreeText(note.NoteText, rawState, settings, "web")
                     : note.NoteText
             }

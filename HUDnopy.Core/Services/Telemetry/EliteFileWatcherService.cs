@@ -8,7 +8,6 @@
 // -----------------------------------------------------------------------------
 
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -277,6 +276,12 @@ public partial class EliteFileWatcherService : IDisposable
     private bool PurgeDisabledExternalDataLocked(AppConfig cfg) =>
         _engine.PurgeDisabledExternalData(cfg);
 
+    private T ReadConfig<T>(Func<AppConfig, T> selector)
+    {
+        lock (ConfigService.StateSyncRoot)
+            return selector(_configService.Current);
+    }
+
     private void InitializeWatcher()
     {
         try
@@ -288,11 +293,12 @@ public partial class EliteFileWatcherService : IDisposable
             {
                 _watcher.Changed -= OnFileChanged;
                 _watcher.Created -= OnFileChanged;
+                _watcher.Error -= OnWatcherError;
                 _watcher.Dispose();
                 _watcher = null;
             }
 
-            string path = _configService.Current.JournalFolderPath;
+            string path = ReadConfig(static c => c.JournalFolderPath);
             _watchedJournalFolder = path;
             if (!Directory.Exists(path)) return;
 
@@ -303,6 +309,7 @@ public partial class EliteFileWatcherService : IDisposable
             };
             watcher.Changed += OnFileChanged;
             watcher.Created += OnFileChanged;
+            watcher.Error += OnWatcherError;
             watcher.EnableRaisingEvents = true;
             _watcher = watcher;
         }
@@ -310,6 +317,17 @@ public partial class EliteFileWatcherService : IDisposable
         {
             // The polling timer will be used as fallback
         }
+    }
+
+    private void OnWatcherError(object sender, ErrorEventArgs e)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        string message = e.GetException()?.Message ?? "unknown error";
+        AppDiagnosticsLogger.Warn("FileWatcher", $"FileSystemWatcher error (scheduling full rescan): {message}");
+        Volatile.Write(ref _journalDirectoryRescanNeeded, 1);
+        ScheduleDirtyRefresh(WatcherDirtyFlags.All);
     }
 
     private void OnFileChanged(object sender, FileSystemEventArgs e)
@@ -328,12 +346,17 @@ public partial class EliteFileWatcherService : IDisposable
         }
         else if (IsHandledSnapshotFileName(e.Name))
             flags = WatcherDirtyFlags.Snapshots;
-        else if (_configService.Current.CaptureUnhandledEvents && e.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+        else if (ReadConfig(static c => c.CaptureUnhandledEvents) && e.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
             flags = WatcherDirtyFlags.Unhandled;
 
         if (flags == WatcherDirtyFlags.None)
             return;
 
+        ScheduleDirtyRefresh(flags);
+    }
+
+    private void ScheduleDirtyRefresh(WatcherDirtyFlags flags)
+    {
         Interlocked.Or(ref _pendingDirtyFlags, (int)flags);
         if (Interlocked.Exchange(ref _watcherRefreshPending, 1) == 0)
         {
@@ -409,16 +432,15 @@ public partial class EliteFileWatcherService : IDisposable
             _activeBatch = batch;
             try
             {
-                var cfg = _configService.Current;
-                _engine.SyncThemeFromConfig(cfg);
-
-                string folder = cfg.JournalFolderPath;
+                var (folder, activeConfigFid, accentHex, secondaryHex, exitGraceSec, captureUnhandled) = ReadConfig(static c =>
+                    (c.JournalFolderPath, c.ActiveCommanderFid, c.ThemeAccentHex, c.ThemeSecondaryHex, c.GameProcessExitGraceSeconds, c.CaptureUnhandledEvents));
+                _engine.SyncThemeFromConfig(accentHex, secondaryHex);
                 EnsureCachedSnapshotPathsLocked(folder);
                 long prevJournalPos = _lastJournalPosition;
                 string prevJournalFile = _currentJournalFile;
                 bool prevGameDetected = _engine.RawState.IsGameDetected;
                 bool isGameProcessRunning = IsEliteDangerousProcessRunning();
-                string activeConfigFid = CommanderProfileService.SanitizeFid(cfg.ActiveCommanderFid);
+                activeConfigFid = CommanderProfileService.SanitizeFid(activeConfigFid);
 
                 if ((dirtyFlags & WatcherDirtyFlags.Journal) != 0 &&
                     (isGameProcessRunning || _engine.JournalSessionActive == true))
@@ -455,7 +477,7 @@ public partial class EliteFileWatcherService : IDisposable
                     {
                         _processMissingSinceUtc ??= DateTime.UtcNow;
                         if (DateTime.UtcNow - _processMissingSinceUtc.Value >=
-                            TimeSpan.FromSeconds(Math.Clamp(cfg.GameProcessExitGraceSeconds, 1, 300)))
+                            TimeSpan.FromSeconds(Math.Clamp(exitGraceSec, 1, 300)))
                         {
                             _engine.JournalSessionActive = false;
                         }
@@ -498,7 +520,7 @@ public partial class EliteFileWatcherService : IDisposable
 
                     _engine.SyncCurrentSystemNote();
                     _engine.SyncSessionStatsToState();
-                    if (cfg.CaptureUnhandledEvents && (dirtyFlags & WatcherDirtyFlags.Unhandled) != 0)
+                    if (captureUnhandled && (dirtyFlags & WatcherDirtyFlags.Unhandled) != 0)
                         ReadUnhandledJsonFiles(folder);
                 }
                 else
@@ -689,7 +711,7 @@ public partial class EliteFileWatcherService : IDisposable
                 // Verify ProcessName BEFORE HasExited so recycled PIDs belonging to elevated system processes
                 // do not throw Win32Exception and lock in a permanent false positive.
                 if (IsEliteProcessName(cachedProcess.ProcessName) ||
-                    (OperatingSystem.IsLinux() && LinuxProcMatchesElite(cachedPid)))
+                    (OperatingSystem.IsLinux() && SystemHealthMonitorService.LinuxProcMatchesElite(cachedPid)))
                 {
                     try
                     {
@@ -799,7 +821,7 @@ public partial class EliteFileWatcherService : IDisposable
 
                     try
                     {
-                        if (LinuxProcMatchesElite(p.Id) && !p.HasExited)
+                        if (SystemHealthMonitorService.LinuxProcMatchesElite(p.Id) && !p.HasExited)
                         {
                             linuxMatched = true;
                             Volatile.Write(ref _cachedGameProcessId, p.Id);
@@ -816,7 +838,7 @@ public partial class EliteFileWatcherService : IDisposable
             if (linuxMatched)
                 return true;
 
-            if (TryFindLinuxEliteProcessByCmdline(out int linuxPid))
+            if (SystemHealthMonitorService.TryFindLinuxEliteProcessByCmdline(out int linuxPid))
             {
                 Volatile.Write(ref _cachedGameProcessId, linuxPid);
                 Volatile.Write(ref _lastProcessCheckTick, now);
@@ -824,59 +846,6 @@ public partial class EliteFileWatcherService : IDisposable
             }
         }
 
-        return false;
-    }
-
-    private static bool LinuxProcMatchesElite(int pid, byte[]? sharedBuffer = null)
-    {
-        byte[]? rented = null;
-        try
-        {
-            string cmdlinePath = $"/proc/{pid}/cmdline";
-            if (!File.Exists(cmdlinePath))
-                return false;
-            using var fs = new FileStream(cmdlinePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            byte[] buf = sharedBuffer ?? (rented = ArrayPool<byte>.Shared.Rent(4096));
-            int read = fs.Read(buf, 0, Math.Min(buf.Length, 4096));
-            return read > 0 && SystemHealthMonitorService.ContainsEliteCmdlineBytes(buf.AsSpan(0, read));
-        }
-        catch
-        {
-            return false;
-        }
-        finally
-        {
-            if (rented is not null)
-                ArrayPool<byte>.Shared.Return(rented);
-        }
-    }
-
-    private static bool TryFindLinuxEliteProcessByCmdline(out int matchedPid)
-    {
-        matchedPid = 0;
-        byte[] sharedBuffer = ArrayPool<byte>.Shared.Rent(4096);
-        try
-        {
-            foreach (string dir in Directory.EnumerateDirectories("/proc"))
-            {
-                string name = Path.GetFileName(dir);
-                if (!int.TryParse(name, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int pid))
-                    continue;
-                if (LinuxProcMatchesElite(pid, sharedBuffer))
-                {
-                    matchedPid = pid;
-                    return true;
-                }
-            }
-        }
-        catch
-        {
-            // Ignore unreadable /proc directory.
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(sharedBuffer);
-        }
         return false;
     }
 
@@ -1115,7 +1084,7 @@ public partial class EliteFileWatcherService : IDisposable
                 return;
             _unhandledBatchDirty = false;
             batch.NotifyUnhandled = notify;
-            if (_configService.Current.WriteUnhandledEventsToFile)
+            if (ReadConfig(static c => c.WriteUnhandledEventsToFile))
                 batch.UnhandledLinesToWrite = SerializeUnhandledLinesLocked();
         }
     }
@@ -1209,7 +1178,7 @@ public partial class EliteFileWatcherService : IDisposable
 
     public int ScanCurrentFolderForUnhandledMessages(bool notify = true)
     {
-        string folder = _configService.Current.JournalFolderPath;
+        string folder = ReadConfig(static c => c.JournalFolderPath);
         try
         {
             if (Directory.Exists(folder))
@@ -1295,7 +1264,7 @@ public partial class EliteFileWatcherService : IDisposable
 
         try
         {
-            if (File.Exists(targetPath))
+            if (File.Exists(targetPath) && !JournalEventHelpers.IsReparsePointPath(targetPath))
                 File.Delete(targetPath);
         }
         catch
@@ -1325,28 +1294,14 @@ public partial class EliteFileWatcherService : IDisposable
 
     private void WriteUnhandledLinesAtomically(List<string> lines)
     {
-        string target = UnhandledEventsFilePath;
-        string tmp = $"{target}.{Guid.NewGuid():N}.tmp";
         try
         {
-            string? dir = Path.GetDirectoryName(target);
-            if (!string.IsNullOrWhiteSpace(dir))
-                Directory.CreateDirectory(dir);
-            File.WriteAllLines(tmp, lines, Utf8NoBom);
-            File.Move(tmp, target, overwrite: true);
+            string content = lines.Count > 0 ? string.Join('\n', lines) + "\n" : "";
+            JournalEventHelpers.AtomicWriteUtf8File(UnhandledEventsFilePath, content);
         }
         catch
         {
             // Ignore disk write errors
-        }
-        finally
-        {
-            try
-            {
-                if (File.Exists(tmp))
-                    File.Delete(tmp);
-            }
-            catch { }
         }
     }
 
@@ -1354,13 +1309,19 @@ public partial class EliteFileWatcherService : IDisposable
     {
         try
         {
-            if (!File.Exists(UnhandledEventsFilePath))
+            string path = UnhandledEventsFilePath;
+            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
+                return;
+            if (new FileInfo(path).Length > MaxUnhandledJsonFileBytes)
                 return;
 
             lock (_unhandledLock)
             {
-                foreach (string line in File.ReadLines(UnhandledEventsFilePath, Encoding.UTF8))
+                int linesRead = 0;
+                foreach (string line in File.ReadLines(path, Encoding.UTF8))
                 {
+                    if (++linesRead > 2000)
+                        break;
                     if (string.IsNullOrWhiteSpace(line))
                         continue;
                     try
@@ -1403,6 +1364,7 @@ public partial class EliteFileWatcherService : IDisposable
             {
                 _watcher.Changed -= OnFileChanged;
                 _watcher.Created -= OnFileChanged;
+                _watcher.Error -= OnWatcherError;
                 try { _watcher.Dispose(); } catch { }
                 _watcher = null;
             }

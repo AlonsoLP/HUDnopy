@@ -671,10 +671,20 @@ public sealed partial class AlertService
             return;
 
         var hits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(body, sysBodies, anomalyOptions, language);
-        var notable = hits.Where(static h =>
-            h.IsCritical ||
-            h.Code is "giant-ring" or "rare-star" or "shepherd-moon" or "ring-grazing" or "helium-rich-boxel" or "extreme-inclination").ToList();
-        if (notable.Count == 0)
+        List<BodyAnomalyHit>? notable = null;
+        bool anyCritical = false;
+        for (int i = 0; i < hits.Count; i++)
+        {
+            var h = hits[i];
+            if (h.IsCritical ||
+                h.Code is "giant-ring" or "rare-star" or "shepherd-moon" or "ring-grazing" or "helium-rich-boxel" or "extreme-inclination")
+            {
+                (notable ??= new List<BodyAnomalyHit>(hits.Count)).Add(h);
+                if (h.IsCritical)
+                    anyCritical = true;
+            }
+        }
+        if (notable is null || notable.Count == 0)
             return;
 
         string dedupKey = $"{sysName}:{bodyName}";
@@ -682,7 +692,7 @@ public sealed partial class AlertService
             return;
 
         string summary = string.Join(" · ", notable.Select(static h => h.DisplayText));
-        AlertSeverity sev = notable.Any(static h => h.IsCritical) ? AlertSeverity.Warning : AlertSeverity.Information;
+        AlertSeverity sev = anyCritical ? AlertSeverity.Warning : AlertSeverity.Information;
         NotifyActivity(
             "exploration-anomaly",
             "Anomalía astronómica detectada",

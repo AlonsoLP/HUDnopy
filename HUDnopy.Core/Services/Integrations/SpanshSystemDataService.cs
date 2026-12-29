@@ -518,14 +518,16 @@ public sealed partial class SpanshSystemDataService : IDisposable
         try
         {
             GetSqliteStore(createIfMissing: false)?.ClearSystems();
-            if (Directory.Exists(_systemsCacheDir))
+            if (!JournalEventHelpers.HasReparsePointInPath(_systemsCacheDir) && Directory.Exists(_systemsCacheDir))
             {
                 foreach (string file in Directory.EnumerateFiles(_systemsCacheDir, "*.json.gz"))
                 {
+                    if (JournalEventHelpers.HasReparsePointInPath(file))
+                        continue;
                     try { File.Delete(file); } catch { }
                 }
             }
-            if (File.Exists(_legacyCachePath))
+            if (!JournalEventHelpers.HasReparsePointInPath(_legacyCachePath) && File.Exists(_legacyCachePath))
             {
                 try { File.Delete(_legacyCachePath); } catch { }
             }
@@ -611,8 +613,8 @@ public sealed partial class SpanshSystemDataService : IDisposable
 
         // Legacy .json.gz fallback with transparent migration into SQLite
         string path = GetSystemCachePath(id64);
-        if (!JournalEventHelpers.IsReparsePointPath(_systemsCacheDir) &&
-            !JournalEventHelpers.IsReparsePointPath(path) &&
+        if (!JournalEventHelpers.HasReparsePointInPath(_systemsCacheDir) &&
+            !JournalEventHelpers.HasReparsePointInPath(path) &&
             File.Exists(path))
         {
             try
@@ -636,7 +638,8 @@ public sealed partial class SpanshSystemDataService : IDisposable
                                 GetSqliteStore(createIfMissing: true)?.UpsertSystem(
                                     snapshot.Id64, snapshot.Name, snapshot.SchemaVersion, snapshot.FetchedAtUtc, gzBytes,
                                     MaxDiskCachedSystems, MaxDiskCacheBytes);
-                                File.Delete(path);
+                                if (!JournalEventHelpers.HasReparsePointInPath(path))
+                                    File.Delete(path);
                             }
                             catch { }
                         }
@@ -650,7 +653,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
             }
         }
 
-        if (!JournalEventHelpers.IsReparsePointPath(_legacyCachePath) && File.Exists(_legacyCachePath))
+        if (!JournalEventHelpers.HasReparsePointInPath(_legacyCachePath) && File.Exists(_legacyCachePath))
         {
             try
             {
@@ -722,7 +725,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
                     gzBytes,
                     MaxDiskCachedSystems,
                     MaxDiskCacheBytes);
-                if (File.Exists(_legacyCachePath))
+                if (!JournalEventHelpers.HasReparsePointInPath(_legacyCachePath) && File.Exists(_legacyCachePath))
                 {
                     try { File.Delete(_legacyCachePath); } catch { }
                 }
@@ -739,9 +742,14 @@ public sealed partial class SpanshSystemDataService : IDisposable
         string temporaryPath = targetPath + $".{Guid.NewGuid():N}.tmp";
         try
         {
+            if (JournalEventHelpers.HasReparsePointInPath(_systemsCacheDir) ||
+                JournalEventHelpers.HasReparsePointInPath(targetPath))
+            {
+                return;
+            }
             Directory.CreateDirectory(_systemsCacheDir);
             await using (var fileStream = new FileStream(
-                temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None,
+                temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
                 16 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
             await using (var gzipStream = new GZipStream(fileStream, CompressionLevel.Fastest, leaveOpen: true))
             {
@@ -755,14 +763,14 @@ public sealed partial class SpanshSystemDataService : IDisposable
             {
                 return;
             }
-            if (JournalEventHelpers.IsReparsePointPath(_systemsCacheDir) ||
-                JournalEventHelpers.IsReparsePointPath(targetPath))
+            if (JournalEventHelpers.HasReparsePointInPath(_systemsCacheDir) ||
+                JournalEventHelpers.HasReparsePointInPath(targetPath))
             {
                 return;
             }
             File.Move(temporaryPath, targetPath, overwrite: true);
             try { File.SetLastWriteTimeUtc(targetPath, _timeProvider.GetUtcNow().UtcDateTime); } catch { }
-            if (File.Exists(_legacyCachePath))
+            if (!JournalEventHelpers.HasReparsePointInPath(_legacyCachePath) && File.Exists(_legacyCachePath))
             {
                 try { File.Delete(_legacyCachePath); } catch { }
             }
@@ -792,7 +800,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
     {
         try
         {
-            if (!Directory.Exists(_systemsCacheDir))
+            if (JournalEventHelpers.HasReparsePointInPath(_systemsCacheDir) || !Directory.Exists(_systemsCacheDir))
                 return;
 
             var files = new DirectoryInfo(_systemsCacheDir).GetFiles("*.json.gz");
@@ -807,6 +815,8 @@ public sealed partial class SpanshSystemDataService : IDisposable
             int remainingCount = files.Length;
             for (int i = 0; i < files.Length && (remainingCount > MaxDiskCachedSystems || totalBytes > MaxDiskCacheBytes); i++)
             {
+                if (JournalEventHelpers.HasReparsePointInPath(files[i].FullName))
+                    continue;
                 long len = files[i].Length;
                 try
                 {
@@ -1011,7 +1021,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
                     body.DistanceToArrival,
                     body.IsLandable,
                     body.BodyId,
-                    body.Gravity.HasValue ? body.Gravity.Value * 9.80665 : null,
+                    body.Gravity.HasValue ? body.Gravity.Value * JournalEventHelpers.StandardGravityMs2 : null,
                     body.SurfaceTemperature,
                     body.AtmosphereType,
                     HasRings: HasPlanetaryRing(body.Rings),

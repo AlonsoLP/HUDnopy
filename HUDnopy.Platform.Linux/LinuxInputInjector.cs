@@ -325,33 +325,7 @@ public sealed class LinuxInputInjector : IInputInjector, IDisposable
     }
 
     internal static bool ContainsEliteCmdlineBytes(ReadOnlySpan<byte> rawCmdline) =>
-        ContainsAsciiIgnoreCase(rawCmdline, "EliteDangerous64.exe"u8) ||
-        ContainsAsciiIgnoreCase(rawCmdline, "EliteDangerous32.exe"u8);
-
-    private static bool ContainsAsciiIgnoreCase(ReadOnlySpan<byte> haystack, ReadOnlySpan<byte> needle)
-    {
-        if (needle.IsEmpty || haystack.Length < needle.Length)
-            return false;
-
-        int maxStart = haystack.Length - needle.Length;
-        for (int i = 0; i <= maxStart; i++)
-        {
-            bool match = true;
-            for (int j = 0; j < needle.Length; j++)
-            {
-                if (ToLowerAscii(haystack[i + j]) != ToLowerAscii(needle[j]))
-                {
-                    match = false;
-                    break;
-                }
-            }
-            if (match)
-                return true;
-        }
-        return false;
-
-        static byte ToLowerAscii(byte b) => (byte)(b is >= (byte)'A' and <= (byte)'Z' ? b + 32 : b);
-    }
+        HUDnopy.Services.SystemHealthMonitorService.ContainsEliteCmdlineBytes(rawCmdline);
 
     /// <inheritdoc />
     public async Task<bool> SendKeyComboAsync(string keySpec, int holdMs, CancellationToken ct = default)

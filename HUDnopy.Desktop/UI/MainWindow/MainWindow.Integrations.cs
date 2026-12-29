@@ -151,9 +151,9 @@ public partial class MainWindow
         RefreshWebCertificateTrustUi();
         int activePort;
         lock (ConfigService.StateSyncRoot)
-            activePort = _configService.Current.WebServerPort;
+            activePort = _webServer.IsRunning && _webServer.CurrentPort > 0 ? _webServer.CurrentPort : _configService.Current.WebServerPort;
         if (sv.TxtHardwareApiEndpoint is not null)
-            sv.TxtHardwareApiEndpoint.Text = $"https://127.0.0.1:{activePort}/api/hardware/state  |  /ws/hardware";
+            sv.TxtHardwareApiEndpoint.Text = $"https://127.0.0.1:{activePort}/api/hardware/state  |  /api/hardware/catalog  |  /ws/hardware";
         if (sv.TxtMcpEndpoint is not null)
             sv.TxtMcpEndpoint.Text = $"https://127.0.0.1:{activePort}/mcp";
         if (sv.TxtPrometheusEndpoint is not null)

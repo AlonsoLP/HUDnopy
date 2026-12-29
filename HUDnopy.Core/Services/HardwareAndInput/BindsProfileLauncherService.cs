@@ -55,6 +55,7 @@ public sealed class BindsProfileLauncherService : IDisposable
     private FileSystemWatcher? _watcher;
     private Timer? _debounceTimer;
     private string? _watchedFolder;
+    private long _suppressWatcherUntilTickMs;
     private int _disposed;
     private volatile BindsLauncherSnapshot _current = BindsLauncherSnapshot.Empty;
 
@@ -168,7 +169,7 @@ public sealed class BindsProfileLauncherService : IDisposable
                 string.Equals(latest.ContentHash, hash, StringComparison.OrdinalIgnoreCase))
             {
                 msg = $"No changes since backup {latest.Id}.";
-                published = BuildSnapshotLocked(msg);
+                published = BuildSnapshotLocked(msg, existing);
                 _current = published;
             }
             else
@@ -194,12 +195,13 @@ public sealed class BindsProfileLauncherService : IDisposable
                     Path.Combine(dir, "manifest.json"),
                     JsonSerializer.Serialize(manifest, CoreJsonContext.Default.VaultManifestDto));
 
-                PruneOldBackupsLocked(GetMaxBackups());
                 created = true;
                 createdEntry = new BindsBackupEntry(
                     id, cleanReason, nowUtc, hash, fileContents.Count, totalBytes, dir, activePreset);
+                existing.Insert(0, createdEntry);
+                PruneOldBackupsLocked(GetMaxBackups(), existing);
                 msg = $"Backup '{id}' created ({fileContents.Count} files).";
-                published = BuildSnapshotLocked(msg);
+                published = BuildSnapshotLocked(msg, existing);
                 _current = published;
             }
         }
@@ -241,8 +243,33 @@ public sealed class BindsProfileLauncherService : IDisposable
             if (Volatile.Read(ref _disposed) != 0)
                 return (false, "Service disposed.", null);
 
+            string baseSlug = slug;
             string dir = ResolveSafeSubdirectory(_profilesRoot, slug);
             var existingManifest = TryReadManifest(Path.Combine(dir, "profile.json"));
+            // Disambiguate colliding slugs produced by distinct punctuation (e.g. "HOTAS #1" vs "HOTAS-1").
+            if (existingManifest is not null &&
+                !string.IsNullOrWhiteSpace(existingManifest.Name) &&
+                !string.Equals(existingManifest.Name, cleanName, StringComparison.OrdinalIgnoreCase))
+            {
+                for (int suffix = 2; suffix <= 999; suffix++)
+                {
+                    string suffixStr = $"-{suffix}";
+                    string prefix = baseSlug.Length + suffixStr.Length > 48
+                        ? baseSlug[..(48 - suffixStr.Length)].TrimEnd('-')
+                        : baseSlug;
+                    string candidateSlug = prefix + suffixStr;
+                    string candidateDir = ResolveSafeSubdirectory(_profilesRoot, candidateSlug);
+                    var candidateMeta = TryReadManifest(Path.Combine(candidateDir, "profile.json"));
+                    if (!Directory.Exists(candidateDir) ||
+                        (candidateMeta is not null && string.Equals(candidateMeta.Name, cleanName, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        slug = candidateSlug;
+                        dir = candidateDir;
+                        existingManifest = candidateMeta;
+                        break;
+                    }
+                }
+            }
             string nowUtc = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
             var manifest = new VaultManifestDto
             {
@@ -691,6 +718,7 @@ public sealed class BindsProfileLauncherService : IDisposable
             watcher.Changed += OnWatchedFileEvent;
             watcher.Created += OnWatchedFileEvent;
             watcher.Renamed += OnWatchedFileEvent;
+            watcher.Error += OnWatchedError;
             watcher.EnableRaisingEvents = true;
 
             _watcher = watcher;
@@ -716,6 +744,7 @@ public sealed class BindsProfileLauncherService : IDisposable
             _watcher.Changed -= OnWatchedFileEvent;
             _watcher.Created -= OnWatchedFileEvent;
             _watcher.Renamed -= OnWatchedFileEvent;
+            _watcher.Error -= OnWatchedError;
             _watcher.Dispose();
             _watcher = null;
         }
@@ -730,12 +759,30 @@ public sealed class BindsProfileLauncherService : IDisposable
             try { _watcher.EnableRaisingEvents = !suppress; } catch { }
         }
         if (suppress)
+        {
             _debounceTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+        else
+        {
+            // Ignore delayed OS notifications emitted right after HUDnopy itself copies vault files.
+            Volatile.Write(ref _suppressWatcherUntilTickMs, Environment.TickCount64 + 750);
+        }
+    }
+
+    private void OnWatchedError(object sender, ErrorEventArgs e)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        AppDiagnosticsLogger.Warn("BindsVault", $"FileSystemWatcher error (scheduling snapshot check): {e.GetException().Message}");
+        lock (_sync)
+            _debounceTimer?.Change(1500, Timeout.Infinite);
     }
 
     private void OnWatchedFileEvent(object sender, FileSystemEventArgs e)
     {
         if (Volatile.Read(ref _disposed) != 0)
+            return;
+        if (Environment.TickCount64 < Volatile.Read(ref _suppressWatcherUntilTickMs))
             return;
 
         string name = Path.GetFileName(e.FullPath);
@@ -783,10 +830,10 @@ public sealed class BindsProfileLauncherService : IDisposable
         }
     }
 
-    private BindsLauncherSnapshot BuildSnapshotLocked(string? statusMessage)
+    private BindsLauncherSnapshot BuildSnapshotLocked(string? statusMessage, List<BindsBackupEntry>? preloadedBackups = null)
     {
         var profiles = LoadProfilesLocked();
-        var backups = LoadBackupsLocked();
+        var backups = preloadedBackups ?? LoadBackupsLocked();
 
         string bindsFolder;
         bool autoBackup;
@@ -898,10 +945,9 @@ public sealed class BindsProfileLauncherService : IDisposable
         return list;
     }
 
-    private void PruneOldBackupsLocked(int maxKeep)
+    private void PruneOldBackupsLocked(int maxKeep, List<BindsBackupEntry> backups)
     {
         int safeKeep = Math.Clamp(maxKeep, 1, 200);
-        var backups = LoadBackupsLocked();
         for (int i = safeKeep; i < backups.Count; i++)
         {
             try
@@ -911,6 +957,8 @@ public sealed class BindsProfileLauncherService : IDisposable
             }
             catch { }
         }
+        if (backups.Count > safeKeep)
+            backups.RemoveRange(safeKeep, backups.Count - safeKeep);
     }
 
     private static VaultManifestDto? TryReadManifest(string path)
@@ -1027,15 +1075,21 @@ public sealed class BindsProfileLauncherService : IDisposable
 
     private static void CopyVaultFilesToTarget(List<string> sourceFiles, string targetFolder)
     {
+        if (JournalEventHelpers.IsReparsePointPath(targetFolder))
+            throw new IOException($"Refusing to copy bindings into reparse-point directory '{targetFolder}'.");
+
         foreach (string srcPath in sourceFiles)
         {
             string name = Path.GetFileName(srcPath);
             string dstPath = Path.Combine(targetFolder, name);
+            if (JournalEventHelpers.IsReparsePointPath(dstPath))
+                throw new IOException($"Refusing to overwrite reparse-point bindings file '{dstPath}'.");
             string tmpPath = $"{dstPath}.{Guid.NewGuid():N}.hudnopy.tmp";
             try
             {
                 byte[] data = ReadAllBytesShared(srcPath);
-                File.WriteAllBytes(tmpPath, data);
+                using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    fs.Write(data);
                 File.Move(tmpPath, dstPath, overwrite: true);
             }
             finally
@@ -1114,7 +1168,7 @@ public sealed class BindsProfileLauncherService : IDisposable
         string candidate = $"{prefix}-{stamp}";
         int suffix = 1;
         while (Directory.Exists(Path.Combine(parentDir, candidate)))
-            candidate = $"{prefix}-{stamp}-{suffix++}";
+            candidate = $"{prefix}-{stamp}-{suffix++:D3}";
         return candidate;
     }
 

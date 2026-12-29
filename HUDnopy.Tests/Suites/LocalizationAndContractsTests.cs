@@ -1443,7 +1443,7 @@ internal static partial class Program
                !relYml.Contains("83 Automated CI Suites", StringComparison.Ordinal) &&
                ciYml.Contains("$PSNativeCommandUseErrorActionPreference = $true", StringComparison.Ordinal) &&
                ciYml.Contains("Get-Command dotnet-coverage -ErrorAction SilentlyContinue", StringComparison.Ordinal),
-            "B12-P3.2: release.yml must fail fast on vpk install (not suppress exit code) and report 85 suites; ci.yml must guard dotnet-coverage install.");
+            "B12-P3.2: release.yml must fail fast on vpk install (not suppress exit code) and not report stale 83 suites; ci.yml must guard dotnet-coverage install.");
 
         string gitignore = ReadRepoTextCached(".gitignore");
         Assert(gitignore.Contains("velopack-out/", StringComparison.Ordinal) &&

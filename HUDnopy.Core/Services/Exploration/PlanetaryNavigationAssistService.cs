@@ -389,7 +389,7 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
         string bodyKey = string.IsNullOrWhiteSpace(state.BodyName) ? state.CurrentSystem : state.BodyName;
         double radius = double.IsFinite(state.PlanetRadius) && state.PlanetRadius > 1000
             ? state.PlanetRadius
-            : 1_500_000.0;
+            : SurfaceNavigationService.DefaultPlanetRadiusMeters;
 
         double safeAlt = double.IsFinite(state.Altitude) ? state.Altitude : 0;
 

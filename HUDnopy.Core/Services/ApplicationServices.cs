@@ -199,7 +199,8 @@ public sealed class ApplicationServices : IDisposable
             {
                 string safeMsg = StreamerPrivacy.RedactFreeText(msg, ShipState.State, "alert");
                 Alerts?.NotifyPluginAlert("Paint Trophy Guard", safeMsg);
-                AlertSpeech?.SpeakCustomText(msg);
+                string safeTts = StreamerPrivacy.RedactFreeText(msg, ShipState.State, "tts");
+                AlertSpeech?.SpeakCustomText(safeTts);
             };
             ShipIntegrity.PaintRepairedWarningRaised += _onPaintRepairedWarning;
             _onCadetTipTriggered = tip =>

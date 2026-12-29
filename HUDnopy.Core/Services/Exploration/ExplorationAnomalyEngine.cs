@@ -40,7 +40,6 @@ public sealed record HgeCandidateResult(
 /// </summary>
 public static class ExplorationAnomalyEngine
 {
-    private const double GravityMs2PerG = 9.80665;
     private const double HeliumRichBoxelThresholdPercent = 29.0;
 
     /// <summary>
@@ -114,7 +113,7 @@ public static class ExplorationAnomalyEngine
         // 1. High gravity on landable bodies
         if (body.Landable == true && body.SurfaceGravity is double gravMs2 && double.IsFinite(gravMs2))
         {
-            double g = gravMs2 / GravityMs2PerG;
+            double g = gravMs2 / JournalEventHelpers.StandardGravityMs2;
             if (enabled && g >= highGThreshold)
             {
                 hits.Add(new BodyAnomalyHit(

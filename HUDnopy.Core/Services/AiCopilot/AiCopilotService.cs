@@ -798,7 +798,7 @@ public sealed partial class AiCopilotService : IDisposable
                         dispReminders.Add(mText);
                         ttsReminders.Add(mText);
                     }
-                    long unsold = rawState.UnsoldCartographyCredits + rawState.UnsoldExobiologyCredits;
+                    long unsold = JournalEventHelpers.SaturatingAdd(rawState.UnsoldCartographyCredits, rawState.UnsoldExobiologyCredits, 0, 0);
                     if (unsold >= 2_000_000)
                     {
                         string uText = isEs ? $"{unsold.ToString("N0", cult)} créditos en datos sin vender" : $"{unsold.ToString("N0", cult)} credits in unsold exploration data";
@@ -908,7 +908,7 @@ public sealed partial class AiCopilotService : IDisposable
                         var body = _fileWatcher.State.ExplorationBodies
                             .FirstOrDefault(b => string.Equals(b.BodyName, bodyName, StringComparison.OrdinalIgnoreCase));
                         if (body?.SurfaceGravity is double gMs2 && double.IsFinite(gMs2) && gMs2 > 0)
-                            gravityG = gMs2 / 9.80665;
+                            gravityG = gMs2 / JournalEventHelpers.StandardGravityMs2;
                     }
                     gravityG ??= _fileWatcher.State.ApproachBodyGravityG ?? _fileWatcher.State.Gravity;
 
@@ -1096,7 +1096,7 @@ public sealed partial class AiCopilotService : IDisposable
             ttsNotes.Add(ops["covasApproachWantedOrIllegal"]);
         }
 
-        long unsold = st.UnsoldCartographyCredits + st.UnsoldExobiologyCredits;
+        long unsold = JournalEventHelpers.SaturatingAdd(st.UnsoldCartographyCredits, st.UnsoldExobiologyCredits, 0, 0);
         if (unsold >= 2_000_000)
         {
             string uNote = string.Format(ops["covasApproachUnsoldData"], unsold.ToString("N0", cult));
@@ -1557,7 +1557,7 @@ public sealed partial class AiCopilotService : IDisposable
             var sw = System.Diagnostics.Stopwatch.StartNew();
             LastFirstTokenLatencyMs = 0;
             var activeProfile = GetActiveCovasProfile();
-            string systemPrompt = _promptBuilder.BuildSystemPrompt(cfg, GetEffectiveStateForCopilot(), effectivePrompt, allowActions);
+            string systemPrompt = _promptBuilder.BuildSystemPrompt(cfg, GetEffectiveStateForCopilot(), effectivePrompt, allowActions, resolvedProfile: activeProfile);
             int thinkingBudget = AiTextUtilities.ResolveThinkingBudget(cfg, originalPrompt, activeProfile.Verbosity);
             int maxTokens = AiTextUtilities.GetVerbosityMaxTokens(cfg, activeProfile.Verbosity);
             LastThinkingUsed = thinkingBudget > 0 &&
@@ -1940,7 +1940,7 @@ public sealed partial class AiCopilotService : IDisposable
                     ? (activeProfile.Verbosity == "detailed" ? 1024 : 512)
                     : 0;
                 LastThinkingUsed = audioThinkingBudget > 0 && AiTextUtilities.SupportsGeminiThinking(cfg.AiGeminiModel);
-                string systemPrompt = _promptBuilder.BuildSystemPrompt(cfg, GetEffectiveStateForCopilot(), userPrompt: null);
+                string systemPrompt = _promptBuilder.BuildSystemPrompt(cfg, GetEffectiveStateForCopilot(), userPrompt: null, resolvedProfile: activeProfile);
                 var pendingProposals = _proposalManager.GetPendingConfigProposals();
                 RecordLlmTurn();
                 var (ok, rawAudioReply) = await _providerClient.SendGeminiAudioAsync(
@@ -2224,7 +2224,7 @@ public sealed partial class AiCopilotService : IDisposable
             LastThinkingUsed = false;
             var activeProfile = GetActiveCovasProfile();
             int visionMaxTokens = AiTextUtilities.GetVerbosityMaxTokens(cfg, activeProfile.Verbosity);
-            string systemPrompt = _promptBuilder.BuildSystemPrompt(cfg, GetEffectiveStateForCopilot(), prompt);
+            string systemPrompt = _promptBuilder.BuildSystemPrompt(cfg, GetEffectiveStateForCopilot(), prompt, resolvedProfile: activeProfile);
             var streamSpeaker = new SentenceStreamSpeaker(
                 _speechService,
                 cfg.InterfaceLanguage,

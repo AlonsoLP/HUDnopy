@@ -21,6 +21,16 @@ import { renderWebAstrophotography, renderWebBuckyballTimer, renderWebCodexTrack
 import { renderWebAfkGuardian, renderWebCadetTutor, renderWebCombatPostMortem, renderWebCommsHub, renderWebCqcTracker, renderWebNotorietyAndSlfCrew, renderWebQuickFlip, renderWebStoredModulesRows, renderWebSynthesisAdvisor, renderWebUnlockRoadmap } from './render-operations.js';
 import { refreshWebLayoutLocalization } from './layout-editor.js';
 
+const SAR_OTHER_ITEM_IDS = new Set([
+  'wreckagecomponents', 'hostage', 'personaleffects', 'politicalprisoner',
+  'encrypteddatastorage', 'technicalblueprints', 'largeexplorationdatacash',
+  'smallexplorationdatacash', 'ancientcasket', 'ancientorb', 'ancientrelic',
+  'ancienttablet', 'ancienttotem', 'ancienturn', 'prohibitedresearchmaterials',
+  'usscargotradeagreement', 'usscargoexperimentalchemicals', 'usscargomilitaryplans',
+  'usscargoprototypetech', 'usscargorebeltransmissions', 'usscargotechnicalblueprints',
+  'usscargotradedata', 'usscargodiplomaticbag'
+]);
+
 export function renderState(payload) {
   state.lastPayload = payload;
   if (payload.sectionLanguage && payload.sectionLanguage !== state.sectionLanguage) {
@@ -1779,15 +1789,6 @@ export function renderState(payload) {
   const sarEl = document.getElementById('webSarCargoSummary');
   if (sarEl) {
     let occ = 0, dmg = 0, bb = 0, oth = 0;
-    const otherSar = new Set([
-      'wreckagecomponents', 'hostage', 'personaleffects', 'politicalprisoner',
-      'encrypteddatastorage', 'technicalblueprints', 'largeexplorationdatacash',
-      'smallexplorationdatacash', 'ancientcasket', 'ancientorb', 'ancientrelic',
-      'ancienttablet', 'ancienttotem', 'ancienturn', 'prohibitedresearchmaterials',
-      'usscargotradeagreement', 'usscargoexperimentalchemicals', 'usscargomilitaryplans',
-      'usscargoprototypetech', 'usscargorebeltransmissions', 'usscargotechnicalblueprints',
-      'usscargotradedata', 'usscargodiplomaticbag'
-    ]);
     for (const item of cargo) {
       const cnt = Number(item?.Count) || 0;
       if (cnt <= 0) continue;
@@ -1795,7 +1796,7 @@ export function renderState(payload) {
       if (k === 'occupiedcryopod') occ += cnt;
       else if (k === 'damagedescapepod') dmg += cnt;
       else if (k === 'usscargoblackbox') bb += cnt;
-      else if (otherSar.has(k) || k.startsWith('thargoidtissuesample')) oth += cnt;
+      else if (SAR_OTHER_ITEM_IDS.has(k) || (k.startsWith('thargoid') && k.includes('tissuesample')) || k === 'thargoidpod' || k === 'thargoidbiostoragecapsule') oth += cnt;
     }
     const tot = occ + dmg + bb + oth;
     if (tot > 0) {

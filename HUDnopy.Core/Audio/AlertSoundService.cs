@@ -30,6 +30,10 @@ public sealed class AlertSoundService : IDisposable
     private const int MaximumSampleRate = 48000;
     private const int MaximumNotesPerProfile = 32;
     private const int MaximumNoteDurationMilliseconds = 3000;
+    private const double MinInstrumentFreqHz = 55.0;
+    private const double MaxInstrumentFreqHz = 4000.0;
+    private const int MinInstrumentDurationMs = 20;
+    private const int MaxInstrumentDurationMs = 450;
     public const string FileProfilePrefix = "file:";
     private static readonly StringComparer PathKeyComparer =
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -129,8 +133,12 @@ public sealed class AlertSoundService : IDisposable
         {
             try
             {
+                if (JournalEventHelpers.IsReparsePointPath(directory))
+                    continue;
                 foreach (string path in Directory.EnumerateFiles(directory))
                 {
+                    if (JournalEventHelpers.IsReparsePointPath(path))
+                        continue;
                     if (allowedExtensions.Contains(Path.GetExtension(path)))
                     {
                         string fullPath = Path.GetFullPath(path);
@@ -183,8 +191,8 @@ public sealed class AlertSoundService : IDisposable
         if (IsDisposed || !AudioPlaybackHelper.IsLocalOutputSupported)
             return;
 
-        double safeFreq = double.IsFinite(frequencyHz) ? Math.Clamp(frequencyHz, 220.0, 2400.0) : 880.0;
-        int safeDuration = Math.Clamp(durationMs, 40, 450);
+        double safeFreq = double.IsFinite(frequencyHz) ? Math.Clamp(frequencyHz, MinInstrumentFreqHz, MaxInstrumentFreqHz) : 880.0;
+        int safeDuration = Math.Clamp(durationMs, MinInstrumentDurationMs, MaxInstrumentDurationMs);
         double safeScale = double.IsFinite(gainScale) ? Math.Clamp(gainScale, 0.05, 0.8) : 0.25;
         double volume;
         lock (ConfigService.StateSyncRoot)
@@ -230,8 +238,8 @@ public sealed class AlertSoundService : IDisposable
         var noteHash = new HashCode();
         for (int i = 0; i < notes.Length; i++)
         {
-            double f = double.IsFinite(notes[i].FreqHz) ? Math.Clamp(notes[i].FreqHz, 220.0, 2400.0) : 880.0;
-            int d = Math.Clamp(notes[i].DurationMs, 40, 450);
+            double f = double.IsFinite(notes[i].FreqHz) ? Math.Clamp(notes[i].FreqHz, MinInstrumentFreqHz, MaxInstrumentFreqHz) : 880.0;
+            int d = Math.Clamp(notes[i].DurationMs, MinInstrumentDurationMs, MaxInstrumentDurationMs);
             noteHash.Add(f);
             noteHash.Add(d);
         }
@@ -277,6 +285,8 @@ public sealed class AlertSoundService : IDisposable
     internal static WaveStream OpenCustomAlertReader(string path, bool isWindows)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (JournalEventHelpers.IsReparsePointPath(path))
+            throw new IOException($"Refusing to open symbolic link audio file '{path}'.");
         if (isWindows)
             return new AudioFileReader(path);
 
@@ -510,7 +520,7 @@ public sealed class AlertSoundService : IDisposable
         int totalSamples = 0;
         for (int n = 0; n < notes.Length; n++)
         {
-            int durMs = Math.Clamp(notes[n].DurationMs, 40, 450);
+            int durMs = Math.Clamp(notes[n].DurationMs, MinInstrumentDurationMs, MaxInstrumentDurationMs);
             totalSamples += Math.Max(1, sampleRate * durMs / 1000);
             if (n < notes.Length - 1)
                 totalSamples += gapSamples;
@@ -524,8 +534,8 @@ public sealed class AlertSoundService : IDisposable
 
         for (int n = 0; n < notes.Length; n++)
         {
-            double freq = double.IsFinite(notes[n].FreqHz) ? Math.Clamp(notes[n].FreqHz, 220.0, 2400.0) : 880.0;
-            int durMs = Math.Clamp(notes[n].DurationMs, 40, 450);
+            double freq = double.IsFinite(notes[n].FreqHz) ? Math.Clamp(notes[n].FreqHz, MinInstrumentFreqHz, MaxInstrumentFreqHz) : 880.0;
+            int durMs = Math.Clamp(notes[n].DurationMs, MinInstrumentDurationMs, MaxInstrumentDurationMs);
             int noteSamples = Math.Max(1, sampleRate * durMs / 1000);
             int fadeSamples = Math.Min(noteSamples / 4, Math.Max(1, sampleRate * 10 / 1000));
 

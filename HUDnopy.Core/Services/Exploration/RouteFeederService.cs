@@ -783,7 +783,7 @@ public sealed partial class RouteFeederService : ICommanderScopedService, IDispo
     {
         if (!File.Exists(path))
             return null;
-        if (JournalEventHelpers.IsReparsePointPath(path))
+        if (JournalEventHelpers.HasReparsePointInPath(path))
         {
             AppDiagnosticsLogger.Warn("RouteFeeder", $"Refusing to read reparse-point persisted route '{path}'.");
             return null;
@@ -872,6 +872,11 @@ public sealed partial class RouteFeederService : ICommanderScopedService, IDispo
     {
         try
         {
+            if (JournalEventHelpers.HasReparsePointInPath(persistencePath))
+            {
+                AppDiagnosticsLogger.Warn("RouteFeeder", $"Refusing to write reparse-point route file '{persistencePath}'.");
+                return;
+            }
             JournalEventHelpers.AtomicWriteUtf8File(persistencePath, json);
         }
         catch (Exception ex)

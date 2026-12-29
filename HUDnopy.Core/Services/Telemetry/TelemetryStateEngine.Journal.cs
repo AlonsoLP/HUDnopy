@@ -983,10 +983,26 @@ internal sealed partial class TelemetryStateEngine
                     _inSrvJournal = false;
                     break;
 
+                case "SRVDestroyed":
+                    _inSrvJournal = false;
+                    _state.LandedShipLatitude = null;
+                    _state.LandedShipLongitude = null;
+                    _state.LandedShipBodyName = "";
+                    _state.ShipDismissedInOrbit = false;
+                    break;
+
                 case "DismissShip":
                     _state.LandedShipLatitude = null;
                     _state.LandedShipLongitude = null;
                     _state.ShipDismissedInOrbit = true;
+                    break;
+
+                case "SupercruiseEntry":
+                    _inSrvJournal = false;
+                    _state.LandedShipLatitude = null;
+                    _state.LandedShipLongitude = null;
+                    _state.LandedShipBodyName = "";
+                    _state.ShipDismissedInOrbit = false;
                     break;
 
                 case "SuitLoadout":
@@ -1077,7 +1093,19 @@ internal sealed partial class TelemetryStateEngine
                         _state.DockedStationEconomy = "";
                     }
                     else if (root.TryGetProperty("StationName", out var locStProp) && locStProp.ValueKind == JsonValueKind.String)
+                    {
                         _state.StationName = locStProp.GetString() ?? "";
+                        if (ReadJsonNullableBool(root, "Docked") == true)
+                        {
+                            _state.DockedStationType = ReadJsonString(root, "StationType");
+                            _state.DockedStationEconomy = GetJournalText(root, "StationEconomy_Localised", "StationEconomy") ?? "";
+                        }
+                        else if (ReadJsonNullableBool(root, "Docked") == false)
+                        {
+                            _state.DockedStationType = "";
+                            _state.DockedStationEconomy = "";
+                        }
+                    }
                     else if (ReadJsonNullableBool(root, "Docked") == false || evt == "CarrierJump")
                     {
                         _state.StationName = "";
@@ -1104,6 +1132,16 @@ internal sealed partial class TelemetryStateEngine
                         _state.JumpTargetIsHazardous = false;
                         _state.IsFsdSupercharged = false;
                         AddLocalizedJournalEntry(evt, "arrival", ts, _state.CurrentSystem);
+                    }
+                    else if (evt == "Location" &&
+                             ReadJsonNullableBool(root, "Landed") == true &&
+                             TryGetJournalDouble(root, "Latitude", out double locLat) &&
+                             TryGetJournalDouble(root, "Longitude", out double locLon))
+                    {
+                        _state.LandedShipLatitude = locLat;
+                        _state.LandedShipLongitude = locLon;
+                        _state.LandedShipBodyName = _state.BodyName;
+                        _state.ShipDismissedInOrbit = false;
                     }
                     else if (evt == "Location" &&
                              ReadJsonNullableBool(root, "InSRV") != true &&
@@ -1601,7 +1639,7 @@ internal sealed partial class TelemetryStateEngine
                 if (!_state.LastCarrierJournalUtc.HasValue || eventUtc >= _state.LastCarrierJournalUtc.Value)
                     _state.LastCarrierJournalUtc = eventUtc;
             }
-            if (!isReplay && _configService.Current.CaptureUnhandledEvents && !IsJournalEventHandled(evt, root))
+            if (!isReplay && ReadConfig(static c => c.CaptureUnhandledEvents) && !IsJournalEventHandled(evt, root))
                 _callbacks.RecordUnhandledMessage("Journal", evt, ts, line, occurrenceKey);
 
             _stateDirty = true;
@@ -1902,7 +1940,7 @@ internal sealed partial class TelemetryStateEngine
             SummaryKey = key,
             SummaryArguments = arguments
         };
-        entry.Summary = JournalTranslations.Summary(entry, _configService.Current.InterfaceLanguage);
+        entry.Summary = JournalTranslations.Summary(entry, ReadInterfaceLanguage());
         var current = _state.RecentEvents;
         int keep = Math.Min(current.Count, 49);
         var next = new List<JournalEntryItem>(keep + 1) { entry };
@@ -1947,12 +1985,16 @@ internal sealed partial class TelemetryStateEngine
             return;
         }
 
-        foreach (string key in _unsoldCartographyByBody
-            .Where(kv => soldSystems.Contains(kv.Value.SystemName))
-            .Select(static kv => kv.Key)
-            .ToList())
+        List<string>? toRemove = null;
+        foreach (var kv in _unsoldCartographyByBody)
         {
-            _unsoldCartographyByBody.Remove(key);
+            if (soldSystems.Contains(kv.Value.SystemName))
+                (toRemove ??= new List<string>()).Add(kv.Key);
+        }
+        if (toRemove is not null)
+        {
+            foreach (string key in toRemove)
+                _unsoldCartographyByBody.Remove(key);
         }
         _state.UnsoldCartographyCredits = _unsoldCartographyByBody.Values.Sum(static v => v.Credits);
     }
@@ -2138,7 +2180,7 @@ internal sealed partial class TelemetryStateEngine
 
         string rootSystem = GetJournalRawText(root, "StarSystem") ?? "";
         string rootStation = GetJournalRawText(root, "StationName") ?? "";
-        string lang = _configService.Current.InterfaceLanguage;
+        string lang = ReadInterfaceLanguage();
         var parsed = new List<StoredModuleItem>();
 
         foreach (var entry in itemsProp.EnumerateArray())
@@ -2282,7 +2324,7 @@ internal sealed partial class TelemetryStateEngine
     }
 
     private string FormatModuleDisplayName(string rawItem) =>
-        ModuleDisplayCatalog.Format(rawItem, _configService.Current.InterfaceLanguage);
+        ModuleDisplayCatalog.Format(rawItem, ReadInterfaceLanguage());
 
     private static double ResolveGuardianFsdBoosterBonus(string rawItem)
     {
@@ -2607,6 +2649,8 @@ internal sealed partial class TelemetryStateEngine
             case "ShipyardNew":
             case "LaunchSRV":
             case "DockSRV":
+            case "DismissShip":
+            case "SRVDestroyed":
             case "SuitLoadout":
             case "SwitchSuitLoadout":
             case "Location":

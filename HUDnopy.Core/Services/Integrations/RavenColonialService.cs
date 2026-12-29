@@ -108,11 +108,19 @@ public sealed partial class RavenColonialService : IDisposable
         if (_fileWatcher.IsReplayMode)
             return SetStatus(false, "Raven Colonial sync paused during Replay Mode.");
 
-        var cfg = _configService.Current;
-        if (!cfg.EnableRavenColonial)
+        bool enabled;
+        string buildId;
+        string apiKey;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            enabled = cfg.EnableRavenColonial;
+            buildId = (cfg.RavenColonialBuildId ?? "").Trim();
+            apiKey = cfg.RavenColonialApiKey ?? "";
+        }
+        if (!enabled)
             return SetStatus(false, "Raven Colonial is disabled.");
 
-        string buildId = (cfg.RavenColonialBuildId ?? "").Trim();
         if (!IsValidBuildId(buildId))
             return SetStatus(false, "Invalid Raven Colonial Build ID.");
 
@@ -134,9 +142,14 @@ public sealed partial class RavenColonialService : IDisposable
             }
             else
             {
-                cfg = _configService.Current;
-                buildId = (cfg.RavenColonialBuildId ?? "").Trim();
-                if (!cfg.EnableRavenColonial)
+                lock (ConfigService.StateSyncRoot)
+                {
+                    var cfg = _configService.Current;
+                    enabled = cfg.EnableRavenColonial;
+                    buildId = (cfg.RavenColonialBuildId ?? "").Trim();
+                    apiKey = cfg.RavenColonialApiKey ?? "";
+                }
+                if (!enabled)
                 {
                     outcome = StoreStatus(false, "Raven Colonial is disabled.");
                 }
@@ -162,7 +175,7 @@ public sealed partial class RavenColonialService : IDisposable
                     bool alreadyUpToDate = false;
                     if (!force)
                     {
-                        using var lastReq = CreateRequest(HttpMethod.Get, $"/api/project/{Uri.EscapeDataString(buildId)}/last", cfg.RavenColonialApiKey);
+                        using var lastReq = CreateRequest(HttpMethod.Get, $"/api/project/{Uri.EscapeDataString(buildId)}/last", apiKey);
                         using var lastResp = await _httpClient.SendAsync(lastReq, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);
                         if (CommunitySyncHelpers.IsRetryableHttpStatus(lastResp.StatusCode))
                         {
@@ -191,7 +204,7 @@ public sealed partial class RavenColonialService : IDisposable
                     }
                     else
                     {
-                        using var req = CreateRequest(HttpMethod.Get, $"/api/project/{Uri.EscapeDataString(buildId)}", cfg.RavenColonialApiKey);
+                        using var req = CreateRequest(HttpMethod.Get, $"/api/project/{Uri.EscapeDataString(buildId)}", apiKey);
                         using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);
                         if (CommunitySyncHelpers.IsRetryableHttpStatus(resp.StatusCode))
                             CommunitySyncHelpers.ApplyRetryAfterCooldown(resp, ref _cooldownUntilTicks, TimeSpan.FromSeconds(20));

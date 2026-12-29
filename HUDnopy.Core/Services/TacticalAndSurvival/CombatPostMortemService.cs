@@ -782,7 +782,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
             var repo = new CommanderHistoryRepository(db);
             bool migratedFromLegacy = false;
 
-            if (legacyFileOnDisk && !JournalEventHelpers.IsReparsePointPath(legacyJsonPath) && !repo.HasAnyCombatPostMortems())
+            if (legacyFileOnDisk && !JournalEventHelpers.HasReparsePointInPath(legacyJsonPath) && !repo.HasAnyCombatPostMortems())
             {
                 var legacy = ReadFromDiskLocked(legacyJsonPath);
                 if (legacy is not null)
@@ -823,7 +823,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
     {
         try
         {
-            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
+            if (!File.Exists(path) || JournalEventHelpers.HasReparsePointInPath(path))
                 return null;
             var info = new FileInfo(path);
             if (info.Length <= 0 || info.Length > MaxFileBytes)

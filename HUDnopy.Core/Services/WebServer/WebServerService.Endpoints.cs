@@ -90,7 +90,10 @@ public partial class WebServerService
 
             app.MapGet("/obs-overlay", context =>
             {
-                if (!_configService.Current.EnableObsOverlay || obsHtmlAsset is null)
+                bool obsEnabled;
+                lock (ConfigService.StateSyncRoot)
+                    obsEnabled = _configService.Current.EnableObsOverlay;
+                if (!obsEnabled || obsHtmlAsset is null)
                 {
                     context.Response.StatusCode = StatusCodes.Status404NotFound;
                     return Task.CompletedTask;
@@ -100,7 +103,10 @@ public partial class WebServerService
 
             app.MapGet("/obs-overlay.js", context =>
             {
-                if (!_configService.Current.EnableObsOverlay || obsJsAsset is null)
+                bool obsEnabled;
+                lock (ConfigService.StateSyncRoot)
+                    obsEnabled = _configService.Current.EnableObsOverlay;
+                if (!obsEnabled || obsJsAsset is null)
                 {
                     context.Response.StatusCode = StatusCodes.Status404NotFound;
                     return Task.CompletedTask;
@@ -110,13 +116,22 @@ public partial class WebServerService
 
             app.MapGet("/api/obs-state", async context =>
             {
-                if (!_configService.Current.EnableObsOverlay)
+                bool obsEnabled;
+                string accentHex;
+                string secondaryHex;
+                lock (ConfigService.StateSyncRoot)
+                {
+                    var cfg = _configService.Current;
+                    obsEnabled = cfg.EnableObsOverlay;
+                    accentHex = cfg.ThemeAccentHex;
+                    secondaryHex = cfg.ThemeSecondaryHex;
+                }
+                if (!obsEnabled)
                 {
                     context.Response.StatusCode = StatusCodes.Status404NotFound;
                     return;
                 }
 
-                var cfg = _configService.Current;
                 var rawSt = _fileWatcher.State;
                 var privacy = _streamerPrivacy;
                 bool privacyActive = privacy?.IsActiveForSurface("obs") == true;
@@ -131,14 +146,14 @@ public partial class WebServerService
                     double clampedHull = Math.Clamp(st.HullHealth, 0, 100);
                     hullPct = clampedHull > 0 && clampedHull < 1 ? 1 : (int)Math.Floor(clampedHull);
                 }
-                int fuelPct = st.HasFuelTelemetry && double.IsFinite(st.FuelMax) && st.FuelMax > 0 && double.IsFinite(st.FuelMain)
+                int fuelPct = !st.InSRV && st.HasFuelTelemetry && st.HasFuelCapacity && double.IsFinite(st.FuelMax) && st.FuelMax > 0 && double.IsFinite(st.FuelMain) && st.FuelMain >= 0
                     ? (int)Math.Round(Math.Clamp(st.FuelMain / st.FuelMax * 100.0, 0, 100))
                     : -1;
 
                 await WriteJsonAsync(context, new
                 {
-                    accentHex = cfg.ThemeAccentHex,
-                    secondaryHex = cfg.ThemeSecondaryHex,
+                    accentHex,
+                    secondaryHex,
                     privacyActive,
                     isGameDetected = st.IsGameDetected,
                     shipName = st.ShipName,
@@ -444,6 +459,7 @@ public partial class WebServerService
             MapNavigationAndSpanshEndpoints(app);
             MapOperationsAndCarrierEndpoints(app);
             MapTacticalAndSurvivalEndpoints(app);
+            MapHardwareAndMetricsEndpoints(app);
             MapImmersionAndUtilityEndpoints(app);
             MapMcpEndpoints(app);
     }

@@ -199,6 +199,11 @@ public class ConfigService
                 {
                     if (!File.Exists(path))
                         continue;
+                    if (JournalEventHelpers.IsReparsePointPath(path))
+                    {
+                        AppDiagnosticsLogger.Warn("ConfigService", $"Skipped reparse-point config file '{Path.GetFileName(path)}'.");
+                        continue;
+                    }
 
                     string json = File.ReadAllText(path);
                     var cfg = JsonSerializer.Deserialize(json, AppConfigJsonContext.Default.AppConfig);
@@ -238,6 +243,8 @@ public class ConfigService
     {
         if (!cfg.EnableMcpServer)
             cfg.EnableMcpWriteTools = false;
+        if (!cfg.EnableHardwareApi)
+            cfg.EnableHardwareActions = false;
 
         if (cfg.HeaderModules is null)
         {
@@ -517,12 +524,15 @@ public class ConfigService
 
             lock (_writeLock)
             {
-                if (File.Exists(_configPath))
+                if (File.Exists(_configPath) && !JournalEventHelpers.IsReparsePointPath(_configPath))
                 {
                     string preImportBackup = Path.Combine(
                         Path.GetDirectoryName(_configPath) ?? ".",
                         "config.pre-import-backup.json");
-                    try { File.Copy(_configPath, preImportBackup, overwrite: true); } catch { }
+                    if (!JournalEventHelpers.IsReparsePointPath(preImportBackup))
+                    {
+                        try { File.Copy(_configPath, preImportBackup, overwrite: true); } catch { }
+                    }
                 }
 
                 AppConfig prev;
@@ -798,6 +808,8 @@ public class ConfigService
             {
                 if (!Current.EnableMcpServer)
                     Current.EnableMcpWriteTools = false;
+                if (!Current.EnableHardwareApi)
+                    Current.EnableHardwareActions = false;
                 lock (DeckLayoutService.DeckTabsSyncRoot)
                 {
                     rawJson = JsonSerializer.Serialize(Current, AppConfigJsonContext.Default.AppConfig);
@@ -807,7 +819,16 @@ public class ConfigService
             string jsonToWrite = ProtectSerializedSecrets(rawJson);
             string? parentDir = Path.GetDirectoryName(_configPath);
             if (!string.IsNullOrWhiteSpace(parentDir))
+            {
+                if (JournalEventHelpers.IsReparsePointPath(parentDir))
+                    throw new IOException($"Refusing to write config inside reparse-point directory '{parentDir}'.");
                 Directory.CreateDirectory(parentDir);
+            }
+            if (JournalEventHelpers.IsReparsePointPath(_configPath) ||
+                JournalEventHelpers.IsReparsePointPath(_configPath + ".bak"))
+            {
+                throw new IOException($"Refusing to overwrite reparse-point config file '{_configPath}'.");
+            }
 
             string tempPath = $"{_configPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
             try

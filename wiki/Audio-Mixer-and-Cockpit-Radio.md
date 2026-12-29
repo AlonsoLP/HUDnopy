@@ -61,7 +61,7 @@ Every mode clamps `BiQuadFilter` cutoffs strictly below `0.45 × sampleRate` (pr
 
 ### Spectrum, Ducking, Sleep Timer & Browser Mirror
 - **Pre-Fader 24-Band FFT Spectrum:** A 512-point Hann FFT analyzer samples the decoded stream *prior* to volume scaling (`up to 13.5 kHz` with `+0..+16 dB` treble tilt), keeping equalizer bars responsive at low listening volumes and streaming frames live to Desktop (`AudioSpectrumVisualizerControl`) and Web HUD.
-- **Auto-Ducking & Subspace FX:** Drops Radio gain to **`25%`** automatically whenever COVAS speaks (`AlertSpeechService`) or during active combat (`UnderAttack`); optionally injects a `300 ms` tuning squelch on station change and a `340 ms` Witchspace static burst on Hyperspace transit.
+- **Auto-Ducking, Contextual Auto-DJ & Subspace FX:** Drops Radio gain to **`25%`** automatically whenever COVAS speaks (`AlertSpeechService`) or during active combat (`UnderAttack`); optionally injects a `300 ms` tuning squelch on station change and a `340 ms` Witchspace static burst on Hyperspace transit. Opt-in **Contextual Auto-DJ** (`RadioAutoContextEnabled = false`) switches between 3 configurable station IDs based on game state with `12 s` stability hysteresis, `20 s` cooldown, and manual/OpenDeck station override protection.
 - **ICY Metadata & Auto-Reconnect:** Polls Shoutcast/Icecast `StreamTitle` headers every `22 s` (preserving apostrophes and surviving transient metadata timeouts) and retries stream drops up to 3 times (`2s / 4s / 6s` backoff).
 - **Sleep Timer:** Desktop (`CmbRadioSleepTimer`) & Web (`#webRadioSleepTimer`) dropdowns offer **`Off`, `15 min`, `30 min`, `60 min`** (API accepts `0–240 min`); timer state persists cleanly across station switches.
 - **Control Deck Integration (`5` Virtual Actions):** Bind **`RadioPlayStop`**, **`RadioNextStation`**, **`RadioPrevStation`**, **`RadioVolumeUp`**, or **`RadioVolumeDown`** directly onto any Control Deck tab.
@@ -88,7 +88,10 @@ Opt-in discrete non-verbal acoustic telemetry cues (`EnableCockpitSoundboard`, `
 3. `high_value_scan` — Valuable FSS `Scan` or Odyssey `ScanOrganic` bio sample
 4. `fsd_ready` — Frame Shift Drive finishes cooldown cleanly
 5. `docking_granted` — Station assigns a landing pad (`DockingGranted`)
+6. `high_g_creak` — Metallic hull stress creaks when maneuvering on high-gravity planets (`>= 2.0 G`, with baseline/replay reset & `< 1.8 G` hysteresis)
+7. `neutron_crackle` — Electrostatic crackle on `JetConeBoost` or approaching Neutron / White Dwarf stars
+8. `thermal_pulse` — Discrete thermal warning pulse on `HeatWarning`
 
 ---
 
-[← Alerts System (81 Native Alerts)](Alerts-System.md) | [🏠 Wiki Home](Home.md) | [COVAS AI Copilot & Voice Pipeline →](COVAS-AI-and-Voice.md)
+[← Alerts System (82 Native Alerts)](Alerts-System.md) | [🏠 Wiki Home](Home.md) | [COVAS AI Copilot & Voice Pipeline →](COVAS-AI-and-Voice.md)

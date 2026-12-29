@@ -10,7 +10,6 @@
 
 using System;
 using System.Globalization;
-using System.Net;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -22,6 +21,13 @@ public sealed record LedStatus(
     byte B,
     string Pattern,
     string Reason);
+
+public sealed record HardwareLiveContext(
+    bool RadioPlaying = false,
+    int RadioVolume = 80,
+    int SarPodsCount = 0,
+    int ActiveAlertsCount = 0,
+    string HighestAlertSeverity = "none");
 
 public sealed record HardwareTelemetrySnapshot(
     string System,
@@ -56,7 +62,14 @@ public sealed record HardwareTelemetrySnapshot(
     byte LedG,
     byte LedB,
     string LedPattern,
-    string LedReason);
+    string LedReason,
+    string ShipContext = "flight",
+    bool ScoActive = false,
+    bool RadioPlaying = false,
+    int RadioVolume = 80,
+    int SarPodsCount = 0,
+    int ActiveAlertsCount = 0,
+    string HighestAlertSeverity = "none");
 
 /// <summary>
 /// Builds lightweight hardware snapshots (<c>/api/hardware/state</c>, <c>/ws/hardware</c>)
@@ -89,18 +102,39 @@ public static class HardwareTelemetrySnapshotBuilder
         return FromHex(fallbackHex, "solid", "normal");
     }
 
-    public static HardwareTelemetrySnapshot Build(ShipState s, AppConfig cfg)
+    public static string ResolveShipContext(ShipState s)
+    {
+        ArgumentNullException.ThrowIfNull(s);
+        if (s.IsInDanger || s.BeingInterdicted || s.HardpointsDeployed)
+            return "combat";
+        if (s.InSRV)
+            return "srv";
+        if (s.OnFoot)
+            return "onfoot";
+        if (s.Docked || s.Landed)
+            return "docked";
+        if (s.Supercruise || s.FsdJump)
+            return "supercruise";
+        return "flight";
+    }
+
+    public static HardwareTelemetrySnapshot Build(ShipState s, AppConfig cfg) =>
+        Build(s, cfg, liveContext: null);
+
+    public static HardwareTelemetrySnapshot Build(ShipState s, AppConfig cfg, HardwareLiveContext? liveContext)
     {
         ArgumentNullException.ThrowIfNull(s);
         ArgumentNullException.ThrowIfNull(cfg);
-        return Build(s, cfg.ThemeAccentHex);
+        return Build(s, cfg.ThemeAccentHex, liveContext);
     }
 
-    internal static HardwareTelemetrySnapshot Build(ShipState s, string? themeAccentHex)
+    internal static HardwareTelemetrySnapshot Build(ShipState s, string? themeAccentHex, HardwareLiveContext? liveContext = null)
     {
         ArgumentNullException.ThrowIfNull(s);
 
-        int fuelPct = double.IsFinite(s.FuelMax) && s.FuelMax > 0 && double.IsFinite(s.FuelMain)
+        int fuelPct = !s.InSRV && s.HasFuelTelemetry && s.HasFuelCapacity &&
+                      double.IsFinite(s.FuelMax) && s.FuelMax > 0 &&
+                      double.IsFinite(s.FuelMain) && s.FuelMain >= 0
             ? (int)Math.Round(Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100))
             : -1;
         int hullPct = -1;
@@ -110,6 +144,7 @@ public static class HardwareTelemetrySnapshotBuilder
             hullPct = clampedHull > 0 && clampedHull < 1 ? 1 : (int)Math.Floor(clampedHull);
         }
         var led = ResolveLedState(s, themeAccentHex);
+        var live = liveContext;
 
         return new HardwareTelemetrySnapshot(
             System: string.IsNullOrWhiteSpace(s.CurrentSystem) ? "---" : s.CurrentSystem,
@@ -144,40 +179,55 @@ public static class HardwareTelemetrySnapshotBuilder
             LedG: led.G,
             LedB: led.B,
             LedPattern: led.Pattern,
-            LedReason: led.Reason);
+            LedReason: led.Reason,
+            ShipContext: ResolveShipContext(s),
+            ScoActive: s.SupercruiseOverdriveActive,
+            RadioPlaying: live?.RadioPlaying ?? false,
+            RadioVolume: Math.Clamp(live?.RadioVolume ?? 80, 0, 100),
+            SarPodsCount: Math.Max(0, live?.SarPodsCount ?? 0),
+            ActiveAlertsCount: Math.Max(0, live?.ActiveAlertsCount ?? 0),
+            HighestAlertSeverity: string.IsNullOrWhiteSpace(live?.HighestAlertSeverity) ? "none" : live!.HighestAlertSeverity);
     }
 
     public static string BuildSvgIcon(string key, HardwareTelemetrySnapshot snap)
     {
         ArgumentNullException.ThrowIfNull(snap);
-        string k = (key ?? "").Trim().ToLowerInvariant();
-        if (k.EndsWith(".svg", StringComparison.Ordinal))
-            k = k[..^4];
-
-        (string label, string val, string accent) = k switch
-        {
-            "pips" => ("PIPS", string.Create(CultureInfo.InvariantCulture, $"{snap.PipsSys:0.#}/{snap.PipsEng:0.#}/{snap.PipsWep:0.#}"), "#FF9E2C"),
-            "fuel" => ("FUEL", snap.FuelPct >= 0 ? $"{snap.FuelPct}%" : "---", snap.FuelPct is >= 0 and < 25 ? "#FF2A2A" : "#38BDF8"),
-            "hull" => ("HULL", snap.HullPct >= 0 ? $"{snap.HullPct}%" : "---", snap.HullPct is >= 0 and < 40 ? "#FF2A2A" : "#34D399"),
-            "gear" => ("GEAR", snap.LandingGear ? "DOWN" : "UP", snap.LandingGear ? "#FFB300" : "#64748B"),
-            "hardpoints" => ("WEPS", snap.Hardpoints ? "OUT" : "STOWED", snap.Hardpoints ? "#FF5500" : "#64748B"),
-            "shields" => ("SHD", snap.ShieldsUp ? "UP" : "DOWN", snap.ShieldsUp ? "#38BDF8" : "#FF0055"),
-            "heat" => ("THERM", snap.Overheating ? "ALERT" : "NOM", snap.Overheating ? "#FF1A1A" : "#22C55E"),
-            "pad" => ("PAD", snap.LandingPad > 0 ? $"#{snap.LandingPad}" : "---", snap.LandingPad > 0 ? "#FFB300" : "#64748B"),
-            _ => ("LED", snap.LedReason.ToUpperInvariant(), snap.LedColorHex)
-        };
-
-        string escLabel = WebUtility.HtmlEncode(label);
-        string escVal = WebUtility.HtmlEncode(val);
-        string escAccent = WebUtility.HtmlEncode(accent);
-
-        return $"""
-        <svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">
-          <rect width="144" height="144" rx="18" fill="#0B1018" stroke="{escAccent}" stroke-width="5"/>
-          <text x="72" y="48" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700" fill="{escAccent}">{escLabel}</text>
-          <text x="72" y="100" text-anchor="middle" font-family="Consolas, monospace" font-size="28" font-weight="700" fill="#F8FAFC">{escVal}</text>
-        </svg>
-        """;
+        var data = new HardwareSvgData(
+            FuelPct: snap.FuelPct,
+            HullPct: snap.HullPct,
+            ShieldsUp: snap.ShieldsUp,
+            PipsSys: snap.PipsSys,
+            PipsEng: snap.PipsEng,
+            PipsWep: snap.PipsWep,
+            LandingGear: snap.LandingGear,
+            Hardpoints: snap.Hardpoints,
+            CargoScoop: snap.CargoScoop,
+            Lights: snap.Lights,
+            NightVision: snap.NightVision,
+            FlightAssistOff: snap.FlightAssistOff,
+            SilentRunning: snap.SilentRunning,
+            Supercruise: snap.Supercruise,
+            Overheating: snap.Overheating,
+            InDanger: snap.InDanger,
+            BeingInterdicted: snap.BeingInterdicted,
+            Docked: snap.Docked,
+            Landed: snap.Landed,
+            LandingPad: snap.LandingPad,
+            TargetName: snap.TargetName,
+            TargetWanted: snap.TargetWanted,
+            ExoSpecies: snap.ExoSpecies,
+            ExoSamples: snap.ExoSamples,
+            ExoCanSample: snap.ExoCanSample,
+            LedColorHex: snap.LedColorHex,
+            LedReason: snap.LedReason,
+            ShipContext: snap.ShipContext,
+            ScoActive: snap.ScoActive,
+            RadioPlaying: snap.RadioPlaying,
+            RadioVolume: snap.RadioVolume,
+            SarPodsCount: snap.SarPodsCount,
+            ActiveAlertsCount: snap.ActiveAlertsCount,
+            HighestAlertSeverity: snap.HighestAlertSeverity);
+        return HardwareTelemetrySvgRenderer.BuildSvgIcon(key, in data);
     }
 
     private static LedStatus FromHex(string hex, string pattern, string reason)

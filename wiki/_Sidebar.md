@@ -12,7 +12,7 @@
 - [🗺 Spansh, GalNet & Galpedia](Spansh-GalNet-and-Galpedia.md)
 
 ### 🎙 Voice, Audio, Alerts & Controls
-- [🔔 Alerts System (81 Alerts)](Alerts-System.md)
+- [🔔 Alerts System (82 Alerts)](Alerts-System.md)
 - [📻 Audio Mixer & Cockpit Radio](Audio-Mixer-and-Cockpit-Radio.md)
 - [🤖 COVAS AI & Voice Pipeline](COVAS-AI-and-Voice.md)
 - [🎮 Keybindings & Control Deck](Keybindings-and-Control-Deck.md)

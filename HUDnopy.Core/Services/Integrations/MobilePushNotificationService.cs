@@ -172,16 +172,23 @@ public sealed partial class MobilePushNotificationService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode)
             return;
 
-        var cfg = _configService.Current;
-        bool wantPush = cfg.EnableMobilePush && cfg.PushOnCarrierLowTritium;
-        bool wantDiscord = cfg.EnableDiscord && cfg.DiscordWebhookOnCarrierJump && !string.IsNullOrWhiteSpace(cfg.DiscordWebhookUrl) && _discord is not null;
+        bool wantPush;
+        bool wantDiscord;
+        int rawThreshold;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            wantPush = cfg.EnableMobilePush && cfg.PushOnCarrierLowTritium;
+            wantDiscord = cfg.EnableDiscord && cfg.DiscordWebhookOnCarrierJump && !string.IsNullOrWhiteSpace(cfg.DiscordWebhookUrl) && _discord is not null;
+            rawThreshold = cfg.PushCarrierTritiumThreshold;
+        }
         if (!wantPush && !wantDiscord)
             return;
 
         if (state.Carrier?.Fuel is not long fuel || fuel < 0)
             return;
 
-        int threshold = Math.Clamp(cfg.PushCarrierTritiumThreshold, 50, 1000);
+        int threshold = Math.Clamp(rawThreshold, 50, 1000);
         bool shouldTrigger = false;
         lock (_stateSync)
         {
@@ -229,11 +236,18 @@ public sealed partial class MobilePushNotificationService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return;
 
-        var cfg = _configService.Current;
+        bool wantPush;
+        bool wantDiscord;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            wantPush = cfg.EnableMobilePush && cfg.PushOnCovasTimer;
+            wantDiscord = cfg.EnableDiscord && !string.IsNullOrWhiteSpace(cfg.DiscordWebhookUrl) && _discord is not null;
+        }
         string title = $"⏱ COVAS Timer — {reason}";
-        if (cfg.EnableMobilePush && cfg.PushOnCovasTimer)
+        if (wantPush)
             _ = SendPushAsync(title, alertMessage, priority: "high");
-        if (cfg.EnableDiscord && !string.IsNullOrWhiteSpace(cfg.DiscordWebhookUrl) && _discord is not null)
+        if (wantDiscord && _discord is not null)
             _ = _discord.SendWebhookAsync(title, alertMessage, 0xFF7100);
     }
 
@@ -242,8 +256,13 @@ public sealed partial class MobilePushNotificationService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return;
 
-        var cfg = _configService.Current;
-        if (!cfg.EnableMobilePush || !cfg.PushOnBgsAlert)
+        bool wantPush;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            wantPush = cfg.EnableMobilePush && cfg.PushOnBgsAlert;
+        }
+        if (!wantPush)
             return;
 
         var (hideLocation, _, _) = GetGlobalPrivacyFlags();
@@ -258,13 +277,22 @@ public sealed partial class MobilePushNotificationService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsHistorical || gameEvent.IsReplay || _fileWatcher.IsReplayMode)
             return;
 
-        var cfg = _configService.Current;
-        if (!cfg.EnableMobilePush)
+        bool enablePush;
+        bool pushOnCarrierJump;
+        bool pushOnValuableDiscovery;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            enablePush = cfg.EnableMobilePush;
+            pushOnCarrierJump = cfg.PushOnCarrierJump;
+            pushOnValuableDiscovery = cfg.PushOnValuableDiscovery;
+        }
+        if (!enablePush)
             return;
 
         var (hideLocation, hideCarrier, _) = GetGlobalPrivacyFlags();
         var state = _fileWatcher.State;
-        if (cfg.PushOnCarrierJump && gameEvent.EventType is "CarrierJumpRequest" or "CarrierJump" or "CarrierJumpCancelled")
+        if (pushOnCarrierJump && gameEvent.EventType is "CarrierJumpRequest" or "CarrierJump" or "CarrierJumpCancelled")
         {
             long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
             lock (_stateSync)
@@ -294,7 +322,7 @@ public sealed partial class MobilePushNotificationService : IDisposable
             else
                 _ = SendPushAsync("🚢 Carrier Jump Complete", $"{carrier} arrived at {dest}.", "high");
         }
-        else if (cfg.PushOnValuableDiscovery && gameEvent.EventType == "Scan")
+        else if (pushOnValuableDiscovery && gameEvent.EventType == "Scan")
         {
             string pClass = JsonElementExtensions.GetStr(gameEvent.Data, "PlanetClass") ?? "";
             if (pClass.Equals("Earthlike body", StringComparison.OrdinalIgnoreCase))
@@ -305,7 +333,7 @@ public sealed partial class MobilePushNotificationService : IDisposable
                 _ = SendPushAsync("🌍 Earth-Like World Scanned", $"{body} ({curSys})", "default");
             }
         }
-        else if (cfg.PushOnValuableDiscovery && gameEvent.EventType == "ScanOrganic")
+        else if (pushOnValuableDiscovery && gameEvent.EventType == "ScanOrganic")
         {
             string scanType = JsonElementExtensions.GetStr(gameEvent.Data, "ScanType") ?? "";
             if (scanType.Equals("Analyse", StringComparison.OrdinalIgnoreCase))

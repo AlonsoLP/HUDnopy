@@ -196,9 +196,15 @@ public partial class MainWindow
             if (dlg.ShowDialog(this) != true)
                 return;
 
+            if (JournalEventHelpers.HasReparsePointInPath(dlg.FileName))
+            {
+                SetStatusBarMessage("⚠ Refusing to write to a symlink or reparse point.");
+                return;
+            }
             bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
             string csv = _buckyballTimer.ExportSplitsCsv(hideSensitiveLocation: hideLocation);
-            File.WriteAllText(dlg.FileName, csv, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            // Preserve a single UTF-8 BOM for spreadsheet compatibility.
+            JournalEventHelpers.AtomicWriteUtf8File(dlg.FileName, csv.StartsWith('\uFEFF') ? csv : "\uFEFF" + csv);
             SetStatusBarMessage(FlightTranslations.ForLanguage(_uiLanguage)["buckyballCsvSavedToast"]);
         });
 
@@ -387,8 +393,19 @@ public partial class MainWindow
 
     internal void BtnOpenLastDiscoveryCard_Click(object sender, RoutedEventArgs e)
     {
+        var priv = GetDesktopPrivacyFlags();
+        if (priv.Active &&
+            ((priv.HideLocation && _screenshotManager?.LastDiscoveryCardHiddenLocation != true) ||
+             (priv.HideTargetsAndCmdr && _screenshotManager?.LastDiscoveryCardHiddenCmdr != true)))
+        {
+            SetStatusBarMessage("⚠ Discovery Card hidden under Streamer Privacy.");
+            return;
+        }
         string path = _screenshotManager?.LastDiscoveryCardPath ?? "";
-        if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+        if (!string.IsNullOrWhiteSpace(path) &&
+            File.Exists(path) &&
+            !JournalEventHelpers.HasReparsePointInPath(path) &&
+            string.Equals(Path.GetExtension(path), ".png", StringComparison.OrdinalIgnoreCase))
         {
             try
             {

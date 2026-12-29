@@ -5,7 +5,7 @@
 ; Copyright:   Copyright (c) 2026 AlonsoLP
 ; License:     GPL-3.0-only (see LICENSE file in the repository root)
 ; Description: Microsoft.CodeAnalysis.BannedApiAnalyzers (RS0030) deny-list applied
-;              to every shipping project (Core, Platform.*, Headless, Desktop).
+;              to every shipping project (Core, Platform.*, Headless, OpenDeckBridge, Desktop).
 ;              Enforces AGENTS.md rules at compile time. Format: <DocId>;<message>
 ; -----------------------------------------------------------------------------
 

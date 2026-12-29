@@ -94,6 +94,12 @@ internal static class WebHttpsCertificate
         }
 
         string localDir = HttpClientHeaderDefaults.GetLocalDataPath();
+        if (JournalEventHelpers.HasReparsePointInPath(localDir))
+        {
+            if (forWrite)
+                throw new IOException($"Refusing to use reparse-point certificate directory '{localDir}'.");
+            return Path.Combine(localDir, "web-certificate.dat");
+        }
         Directory.CreateDirectory(localDir);
         return Path.Combine(localDir, "web-certificate.dat");
     }
@@ -147,7 +153,7 @@ internal static class WebHttpsCertificate
             }
 
             string path = ResolveCertificatePath();
-            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
+            if (!File.Exists(path) || JournalEventHelpers.HasReparsePointInPath(path))
                 return null;
 
             try
@@ -206,7 +212,7 @@ internal static class WebHttpsCertificate
             string path = ResolveCertificatePath();
             if (File.Exists(path))
             {
-                if (JournalEventHelpers.IsReparsePointPath(path))
+                if (JournalEventHelpers.HasReparsePointInPath(path))
                     throw new IOException($"Refusing to load or overwrite reparse-point certificate file '{path}'.");
                 try
                 {
@@ -245,14 +251,19 @@ internal static class WebHttpsCertificate
                 catch (Exception ex)
                 {
                     AppDiagnosticsLogger.Warn("WebHttpsCertificate", $"Saved HTTPS certificate is unreadable or corrupt; regenerating: {ex.Message}");
-                    try { File.Delete(path); } catch { }
+                    try
+                    {
+                        if (!JournalEventHelpers.HasReparsePointInPath(path))
+                            File.Delete(path);
+                    }
+                    catch { }
                 }
             }
 
             string writePath = ResolveCertificatePath(forWrite: true);
             string? writeDir = Path.GetDirectoryName(writePath);
-            if ((!string.IsNullOrEmpty(writeDir) && JournalEventHelpers.IsReparsePointPath(writeDir)) ||
-                JournalEventHelpers.IsReparsePointPath(writePath))
+            if ((!string.IsNullOrEmpty(writeDir) && JournalEventHelpers.HasReparsePointInPath(writeDir)) ||
+                JournalEventHelpers.HasReparsePointInPath(writePath))
             {
                 throw new IOException($"Refusing to write HTTPS certificate to reparse-point path '{writePath}'.");
             }
@@ -286,21 +297,18 @@ internal static class WebHttpsCertificate
                     string tempPath = $"{writePath}.{Guid.NewGuid():N}.tmp";
                     try
                     {
-                        if (!OperatingSystem.IsWindows())
+                        var options = new FileStreamOptions
                         {
-                            using var fs = new FileStream(tempPath, new FileStreamOptions
-                            {
-                                Mode = FileMode.CreateNew,
-                                Access = FileAccess.Write,
-                                Share = FileShare.None,
-                                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
-                            });
+                            Mode = FileMode.CreateNew,
+                            Access = FileAccess.Write,
+                            Share = FileShare.None
+                        };
+                        if (!OperatingSystem.IsWindows())
+                            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                        using (var fs = new FileStream(tempPath, options))
+                        {
                             fs.Write(protectedBytes);
                             fs.Flush(flushToDisk: true);
-                        }
-                        else
-                        {
-                            File.WriteAllBytes(tempPath, protectedBytes);
                         }
                         File.Move(tempPath, writePath, overwrite: true);
                     }

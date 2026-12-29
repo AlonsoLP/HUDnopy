@@ -884,11 +884,12 @@ public partial class WebServerService
 
             app.MapGet("/api/field-notes", async (HttpContext context) =>
             {
-                var (_, _, hideLocFn, _, hideTargetsFn, _, _) = GetWebPrivacyFlags();
+                var (_, _, hideLocFn, hideCarrierFn, hideTargetsFn, _, _) = GetWebPrivacyFlags();
+                bool hideFn = hideLocFn || hideCarrierFn || hideTargetsFn;
                 await WriteJsonAsync(context, new
                 {
                     success = true,
-                    fieldNotes = (hideLocFn || hideTargetsFn) ? FieldNotesSnapshot.Empty : (FieldNotes?.CurrentSnapshot ?? FieldNotesSnapshot.Empty)
+                    fieldNotes = hideFn ? FieldNotesSnapshot.Empty : (FieldNotes?.CurrentSnapshot ?? FieldNotesSnapshot.Empty)
                 }, camelCase: true);
             });
 
@@ -913,9 +914,9 @@ public partial class WebServerService
                     }
                     text = JsonElementExtensions.GetStr(doc.RootElement, "text") ?? "";
                 }
-                var (_, _, hideLocFn, _, hideTargetsFn, _, _) = GetWebPrivacyFlags();
+                var (_, _, hideLocFn, hideCarrierFn, hideTargetsFn, _, _) = GetWebPrivacyFlags();
                 var (ok, note, msg) = FieldNotes.AddNote(text, hideSensitiveLocation: hideLocFn);
-                bool hideFn = hideLocFn || hideTargetsFn;
+                bool hideFn = hideLocFn || hideCarrierFn || hideTargetsFn;
                 await WriteJsonAsync(context, new
                 {
                     ok,
@@ -947,11 +948,12 @@ public partial class WebServerService
                     id = JsonElementExtensions.GetStr(doc.RootElement, "id") ?? "";
                 }
                 bool ok = FieldNotes.DeleteNote(id);
-                var (_, _, hideLocFn, _, hideTargetsFn, _, _) = GetWebPrivacyFlags();
+                var (_, _, hideLocFn, hideCarrierFn, hideTargetsFn, _, _) = GetWebPrivacyFlags();
+                bool hideFn = hideLocFn || hideCarrierFn || hideTargetsFn;
                 await WriteJsonAsync(context, new
                 {
                     ok,
-                    fieldNotes = (hideLocFn || hideTargetsFn) ? FieldNotesSnapshot.Empty : FieldNotes.CurrentSnapshot
+                    fieldNotes = hideFn ? FieldNotesSnapshot.Empty : FieldNotes.CurrentSnapshot
                 }, camelCase: true);
             });
 
@@ -1334,7 +1336,7 @@ public partial class WebServerService
                 string cardPath = ScreenshotManager?.LastDiscoveryCardPath ?? "";
                 if (string.IsNullOrWhiteSpace(cardPath) ||
                     !File.Exists(cardPath) ||
-                    JournalEventHelpers.IsReparsePointPath(cardPath) ||
+                    JournalEventHelpers.HasReparsePointInPath(cardPath) ||
                     !string.Equals(Path.GetExtension(cardPath), ".png", StringComparison.OrdinalIgnoreCase))
                 {
                     context.Response.StatusCode = StatusCodes.Status404NotFound;

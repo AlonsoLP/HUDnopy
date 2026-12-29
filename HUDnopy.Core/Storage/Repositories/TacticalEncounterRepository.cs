@@ -9,6 +9,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using HUDnopy.Models;
 using Microsoft.Data.Sqlite;
 
@@ -37,7 +38,7 @@ public sealed class TacticalEncounterRepository
         {
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM tactical_encounters LIMIT 1);";
-            return Convert.ToInt64(cmd.ExecuteScalar()) != 0;
+            return Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) != 0;
         });
     }
 
@@ -48,7 +49,7 @@ public sealed class TacticalEncounterRepository
         {
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "SELECT COUNT(*) FROM tactical_encounters;";
-            return Convert.ToInt32(cmd.ExecuteScalar());
+            return Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
         });
     }
 

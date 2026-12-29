@@ -50,7 +50,7 @@ internal sealed class SentenceStreamSpeaker(
         _inThinkBlock = false;
         _activeThinkCloseTag = "</think>";
         _sawFirstToken = false;
-        _uiChunkCount = 0;
+        _uiChunkCount = hasPriorUiChunk ? 1 : 0;
         _spokenSentenceCount = 0;
         _bufferMayHaveTag = false;
     }

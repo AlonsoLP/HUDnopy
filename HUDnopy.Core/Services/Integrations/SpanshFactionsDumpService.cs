@@ -18,6 +18,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -795,8 +796,12 @@ public sealed class SpanshFactionsDumpService : IDisposable
     {
         try
         {
-            if (File.Exists(_indexPath)) File.Delete(_indexPath);
-            if (File.Exists(_metaPath)) File.Delete(_metaPath);
+            if (JournalEventHelpers.HasReparsePointInPath(_cacheDir))
+                return;
+            if (!JournalEventHelpers.HasReparsePointInPath(_indexPath) && File.Exists(_indexPath))
+                File.Delete(_indexPath);
+            if (!JournalEventHelpers.HasReparsePointInPath(_metaPath) && File.Exists(_metaPath))
+                File.Delete(_metaPath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -810,8 +815,8 @@ public sealed class SpanshFactionsDumpService : IDisposable
         if (existingStore is not null && existingStore.GetFactionsMeta() is { FactionCount: > 0 })
             return existingStore;
 
-        if (JournalEventHelpers.IsReparsePointPath(_cacheDir) ||
-            JournalEventHelpers.IsReparsePointPath(_indexPath) ||
+        if (JournalEventHelpers.HasReparsePointInPath(_cacheDir) ||
+            JournalEventHelpers.HasReparsePointInPath(_indexPath) ||
             !File.Exists(_indexPath))
             return null;
 
@@ -822,8 +827,8 @@ public sealed class SpanshFactionsDumpService : IDisposable
             if (existingStore is not null && existingStore.GetFactionsMeta() is { FactionCount: > 0 })
                 return existingStore;
 
-            if (JournalEventHelpers.IsReparsePointPath(_cacheDir) ||
-                JournalEventHelpers.IsReparsePointPath(_indexPath) ||
+            if (JournalEventHelpers.HasReparsePointInPath(_cacheDir) ||
+                JournalEventHelpers.HasReparsePointInPath(_indexPath) ||
                 !File.Exists(_indexPath))
                 return null;
 
@@ -874,13 +879,18 @@ public sealed class SpanshFactionsDumpService : IDisposable
 
     private async Task<long> WriteCompactIndexAndMetadataAsync(List<SpanshFactionRecord> records, DumpMetadata pendingMeta, CancellationToken ct)
     {
+        if (JournalEventHelpers.HasReparsePointInPath(_cacheDir) ||
+            JournalEventHelpers.HasReparsePointInPath(_indexPath) ||
+            JournalEventHelpers.HasReparsePointInPath(_metaPath))
+            return -1;
+
         Directory.CreateDirectory(_cacheDir);
         string tmpIndexPath = _indexPath + $".{Guid.NewGuid():N}.tmp";
         string tmpMetaPath = _metaPath + $".{Guid.NewGuid():N}.tmp";
         try
         {
             long indexBytes;
-            await using (var fs = new FileStream(tmpIndexPath, FileMode.Create, FileAccess.Write, FileShare.None, 32 * 1024, FileOptions.Asynchronous))
+            await using (var fs = new FileStream(tmpIndexPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 32 * 1024, FileOptions.Asynchronous))
             {
                 await using (var gz = new GZipStream(fs, CompressionLevel.Fastest, leaveOpen: true))
                 {
@@ -890,7 +900,12 @@ public sealed class SpanshFactionsDumpService : IDisposable
                 indexBytes = fs.Length;
             }
             var finalMeta = pendingMeta with { IndexSizeBytes = indexBytes };
-            await File.WriteAllTextAsync(tmpMetaPath, JsonSerializer.Serialize(finalMeta, JsonOptions), ct).ConfigureAwait(false);
+            byte[] metaBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(finalMeta, JsonOptions));
+            await using (var mfs = new FileStream(tmpMetaPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.Asynchronous))
+            {
+                await mfs.WriteAsync(metaBytes, ct).ConfigureAwait(false);
+                await mfs.FlushAsync(ct).ConfigureAwait(false);
+            }
 
             lock (_indexLoadLock)
             {
@@ -899,9 +914,9 @@ public sealed class SpanshFactionsDumpService : IDisposable
                     if (ct.IsCancellationRequested ||
                         Volatile.Read(ref _disposed) != 0 ||
                         !_configService.Current.EnableSpanshFactionsDump ||
-                        JournalEventHelpers.IsReparsePointPath(_cacheDir) ||
-                        JournalEventHelpers.IsReparsePointPath(_indexPath) ||
-                        JournalEventHelpers.IsReparsePointPath(_metaPath))
+                        JournalEventHelpers.HasReparsePointInPath(_cacheDir) ||
+                        JournalEventHelpers.HasReparsePointInPath(_indexPath) ||
+                        JournalEventHelpers.HasReparsePointInPath(_metaPath))
                         return -1;
 
                     File.Move(tmpIndexPath, _indexPath, overwrite: true);
@@ -933,8 +948,8 @@ public sealed class SpanshFactionsDumpService : IDisposable
                 return _cachedMeta;
 
             _metaLoaded = true;
-            if (JournalEventHelpers.IsReparsePointPath(_cacheDir) ||
-                JournalEventHelpers.IsReparsePointPath(_metaPath) ||
+            if (JournalEventHelpers.HasReparsePointInPath(_cacheDir) ||
+                JournalEventHelpers.HasReparsePointInPath(_metaPath) ||
                 !File.Exists(_metaPath))
             {
                 _cachedMeta = null;
@@ -965,18 +980,27 @@ public sealed class SpanshFactionsDumpService : IDisposable
         if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableSpanshFactionsDump)
             return false;
 
+        if (JournalEventHelpers.HasReparsePointInPath(_cacheDir) ||
+            JournalEventHelpers.HasReparsePointInPath(_metaPath))
+            return false;
+
         Directory.CreateDirectory(_cacheDir);
         string tmpPath = _metaPath + $".{Guid.NewGuid():N}.tmp";
         try
         {
-            File.WriteAllText(tmpPath, JsonSerializer.Serialize(meta, JsonOptions));
+            byte[] metaBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(meta, JsonOptions));
+            using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(metaBytes);
+                fs.Flush(flushToDisk: true);
+            }
             lock (_metaLock)
             {
                 if (ct.IsCancellationRequested ||
                     Volatile.Read(ref _disposed) != 0 ||
                     !_configService.Current.EnableSpanshFactionsDump ||
-                    JournalEventHelpers.IsReparsePointPath(_cacheDir) ||
-                    JournalEventHelpers.IsReparsePointPath(_metaPath))
+                    JournalEventHelpers.HasReparsePointInPath(_cacheDir) ||
+                    JournalEventHelpers.HasReparsePointInPath(_metaPath))
                     return false;
 
                 File.Move(tmpPath, _metaPath, overwrite: true);

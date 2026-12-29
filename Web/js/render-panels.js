@@ -207,7 +207,7 @@ export function renderWebTimedMacros(payload) {
         const prev = actionSel.value;
         const sorted = [...rawBindings].sort((a, b) => (a.DisplayName || '').localeCompare(b.DisplayName || ''));
         actionSel.innerHTML = sorted.map(b => `<option value="${escapeHtml(b.ActionId || '')}">${escapeHtml(b.DisplayName || b.ActionId || '')}</option>`).join('');
-        if (prev) actionSel.value = prev;
+        if (prev && sorted.some(b => (b.ActionId || '') === prev)) actionSel.value = prev;
       }
     }
   }

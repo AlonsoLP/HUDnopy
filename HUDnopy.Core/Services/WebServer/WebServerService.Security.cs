@@ -64,14 +64,33 @@ public partial class WebServerService
         try
         {
             string? destDir = Path.GetDirectoryName(destinationPath);
-            if ((!string.IsNullOrEmpty(destDir) && JournalEventHelpers.IsReparsePointPath(destDir)) ||
-                JournalEventHelpers.IsReparsePointPath(destinationPath))
+            if ((!string.IsNullOrEmpty(destDir) && JournalEventHelpers.HasReparsePointInPath(destDir)) ||
+                JournalEventHelpers.HasReparsePointInPath(destinationPath))
             {
                 message = "Refusing to write certificate to a reparse point.";
                 return false;
             }
             byte[] derBytes = cert.Export(X509ContentType.Cert);
-            File.WriteAllBytes(destinationPath, derBytes);
+            string tempPath = $"{destinationPath}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                using (var fs = new FileStream(tempPath, new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None
+                }))
+                {
+                    fs.Write(derBytes);
+                    fs.Flush(flushToDisk: true);
+                }
+                File.Move(tempPath, destinationPath, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                throw;
+            }
             message = destinationPath;
             return true;
         }
@@ -149,6 +168,8 @@ public partial class WebServerService
         }
         if (closeTasks.Count > 0)
             await Task.WhenAll(closeTasks).ConfigureAwait(false);
+        if (_sockets.IsEmpty)
+            PauseRadioSpectrumTimerIfIdle();
 
         RaiseServerStatusChanged();
         return true;
@@ -191,6 +212,7 @@ public partial class WebServerService
     {
         client.CompleteOutbound();
         bool locked = false;
+        bool closeSent = false;
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
@@ -198,6 +220,7 @@ public partial class WebServerService
             if (locked && client.Socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
             {
                 await client.Socket.CloseOutputAsync(status, reason, cts.Token).ConfigureAwait(false);
+                closeSent = true;
             }
             else if (client.Socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
             {
@@ -215,6 +238,19 @@ public partial class WebServerService
                 try { client.SendLock.Release(); } catch (ObjectDisposedException) { }
             }
         }
+        if (closeSent && client.Socket.State == WebSocketState.CloseSent)
+        {
+            // Give the peer a brief window to receive the Close frame and complete the RFC 6455 handshake before aborting.
+            for (int i = 0; i < 12 && client.Socket.State == WebSocketState.CloseSent; i++)
+            {
+                await Task.Delay(25).ConfigureAwait(false);
+            }
+        }
+        if (client.Socket.State != WebSocketState.Closed)
+        {
+            try { client.Socket.Abort(); } catch { }
+        }
+        try { client.DisconnectCts.Cancel(); } catch (ObjectDisposedException) { }
     }
 
     public async Task<bool> DisconnectClientAsync(Guid clientId)
@@ -248,6 +284,8 @@ public partial class WebServerService
         }
 
         await Task.WhenAll(closeTasks).ConfigureAwait(false);
+        if (_sockets.IsEmpty)
+            PauseRadioSpectrumTimerIfIdle();
         RaiseServerStatusChanged();
         return true;
     }
@@ -271,6 +309,8 @@ public partial class WebServerService
         }
         if (closeTasks.Count > 0)
             await Task.WhenAll(closeTasks).ConfigureAwait(false);
+        if (_sockets.IsEmpty)
+            PauseRadioSpectrumTimerIfIdle();
         RaiseServerStatusChanged();
         return closeTasks.Count;
     }
@@ -408,18 +448,29 @@ public partial class WebServerService
                         return;
                     }
                 }
-                bool enableHardwareApi, enableMcpServer, enablePrometheusMetrics, enableWingSync, enableObsOverlay;
+                bool enableHardwareApi, enableHardwareActions, enableMcpServer, enablePrometheusMetrics, enableWingSync, enableObsOverlay;
                 string wingSyncMode;
                 lock (ConfigService.StateSyncRoot)
                 {
                     var cfg = _configService.Current;
                     enableHardwareApi = cfg.EnableHardwareApi;
+                    enableHardwareActions = cfg.EnableHardwareActions;
                     enableMcpServer = cfg.EnableMcpServer;
                     enablePrometheusMetrics = cfg.EnablePrometheusMetrics;
                     enableWingSync = cfg.EnableWingSync;
                     wingSyncMode = cfg.WingSyncMode;
                     enableObsOverlay = cfg.EnableObsOverlay;
                 }
+                bool isHardwareActionRoute = context.Request.Path == "/api/hardware/action" ||
+                    context.Request.Path == "/api/hardware/action/";
+                bool isHardwareWsRoute = context.Request.Path == "/ws/hardware" ||
+                    context.Request.Path == "/ws/hardware/";
+                bool isHardwareReadRoute = context.Request.Path == "/api/hardware/state" ||
+                    context.Request.Path == "/api/hardware/state/" ||
+                    context.Request.Path == "/api/hardware/catalog" ||
+                    context.Request.Path == "/api/hardware/catalog/" ||
+                    context.Request.Path.StartsWithSegments("/api/hardware/icon", StringComparison.OrdinalIgnoreCase) ||
+                    isHardwareWsRoute;
                 bool isPrometheusLoopbackGet = enablePrometheusMetrics &&
                     IsLoopbackIp(remoteIp) &&
                     (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method)) &&
@@ -427,9 +478,12 @@ public partial class WebServerService
                 bool isHardwareLoopbackReadOnly = enableHardwareApi &&
                     IsLoopbackIp(remoteIp) &&
                     HttpMethods.IsGet(context.Request.Method) &&
-                    (context.Request.Path == "/api/hardware/state" ||
-                     context.Request.Path.StartsWithSegments("/api/hardware/icon", StringComparison.OrdinalIgnoreCase) ||
-                     context.Request.Path == "/ws/hardware");
+                    isHardwareReadRoute;
+                bool isHardwareLoopbackAction = enableHardwareApi &&
+                    enableHardwareActions &&
+                    IsLoopbackIp(remoteIp) &&
+                    HttpMethods.IsPost(context.Request.Method) &&
+                    isHardwareActionRoute;
                 bool isMcpPath = isMcpRoute &&
                     (HttpMethods.IsPost(context.Request.Method) ||
                      HttpMethods.IsGet(context.Request.Method) ||
@@ -449,8 +503,13 @@ public partial class WebServerService
                 {
                     string origin = context.Request.Headers.Origin.ToString();
                     string expectedOrigin = $"https://{context.Request.Host.Value}";
-                    bool allowOriginlessHardwareWs = context.Request.Path == "/ws/hardware" &&
-                        isHardwareLoopbackReadOnly &&
+                    bool allowOriginlessHardwareWs = isHardwareWsRoute &&
+                        IsLoopbackIp(remoteIp) &&
+                        HttpMethods.IsGet(context.Request.Method) &&
+                        string.IsNullOrEmpty(origin);
+                    bool allowOriginlessHardwareAction = isHardwareActionRoute &&
+                        HttpMethods.IsPost(context.Request.Method) &&
+                        IsLoopbackIp(remoteIp) &&
                         string.IsNullOrEmpty(origin);
                     bool allowOriginlessMcp = isMcpPath &&
                         IsLoopbackIp(remoteIp) &&
@@ -459,21 +518,31 @@ public partial class WebServerService
                         (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method)) &&
                         IsLoopbackIp(remoteIp) &&
                         string.IsNullOrEmpty(origin);
-                    if (!allowOriginlessHardwareWs && !allowOriginlessMcp && !allowOriginlessPrometheus && !isWingHostWs && !string.Equals(origin, expectedOrigin, StringComparison.OrdinalIgnoreCase))
+                    if (!allowOriginlessHardwareWs && !allowOriginlessHardwareAction && !allowOriginlessMcp && !allowOriginlessPrometheus && !isWingHostWs && !string.Equals(origin, expectedOrigin, StringComparison.OrdinalIgnoreCase))
                     {
                         context.Response.StatusCode = StatusCodes.Status403Forbidden;
                         return;
                     }
-                    if (!enableMcpServer && allowOriginlessMcp)
-                    {
-                        context.Response.StatusCode = StatusCodes.Status404NotFound;
-                        return;
-                    }
-                    if (!enablePrometheusMetrics && allowOriginlessPrometheus)
-                    {
-                        context.Response.StatusCode = StatusCodes.Status404NotFound;
-                        return;
-                    }
+                }
+                if (!enableHardwareApi && IsLoopbackIp(remoteIp) && (isHardwareReadRoute || isHardwareActionRoute))
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+                if (!enableHardwareActions && IsLoopbackIp(remoteIp) && isHardwareActionRoute)
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+                if (!enableMcpServer && IsLoopbackIp(remoteIp) && isMcpPath)
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+                if (!enablePrometheusMetrics && IsLoopbackIp(remoteIp) && isPrometheusRoute)
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
                 }
                 bool isObsLoopbackReadOnly = enableObsOverlay &&
                     IsLoopbackIp(remoteIp) &&
@@ -482,7 +551,7 @@ public partial class WebServerService
                      context.Request.Path == "/obs-overlay.js" ||
                      context.Request.Path == "/api/obs-state");
 
-                if (!isObsLoopbackReadOnly && !isHardwareLoopbackReadOnly && !isMcpLoopbackRequest && !isPrometheusLoopbackGet && !isWingHostWs && access is not null &&
+                if (!isObsLoopbackReadOnly && !isHardwareLoopbackReadOnly && !isHardwareLoopbackAction && !isMcpLoopbackRequest && !isPrometheusLoopbackGet && !isWingHostWs && access is not null &&
                     context.Request.Path != "/login" && context.Request.Path != "/favicon.ico" &&
                     context.Request.Path != "/manifest.json" && context.Request.Path != "/sw.js" &&
                     context.Request.Path != "/icon.svg" && context.Request.Path != "/icon-192.png" &&

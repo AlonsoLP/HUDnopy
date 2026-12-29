@@ -83,18 +83,119 @@ internal static class Program
                 });
             }
 
-            var configService = !string.IsNullOrWhiteSpace(opts.ConfigPath)
-                ? new ConfigService(Path.GetFullPath(opts.ConfigPath.Trim()))
+            string? resolvedConfigPath = null;
+            if (!string.IsNullOrWhiteSpace(opts.ConfigPath))
+            {
+                try { resolvedConfigPath = Path.GetFullPath(opts.ConfigPath.Trim()); }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    Console.Error.WriteLine($"Error: Invalid --config path: {ex.Message}");
+                    return 2;
+                }
+            }
+            var configService = resolvedConfigPath is not null
+                ? new ConfigService(resolvedConfigPath)
                 : new ConfigService();
+
+            if (opts.InstallOpenDeckPlugin || !string.IsNullOrWhiteSpace(opts.ExportOpenDeckZipPath))
+            {
+                int deckPort = opts.Port ?? configService.Current.WebServerPort;
+                using var cert = WebHttpsCertificate.TryLoadExistingWithoutRegenerating();
+                string? certSha = cert?.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256);
+
+                if (opts.InstallOpenDeckPlugin)
+                {
+                    var installRes = OpenDeckPluginPackager.InstallToDirectory(
+                        OpenDeckPluginPackager.GetOpenDeckPluginsDirectory(),
+                        deckPort,
+                        certSha,
+                        configService.ConfigFilePath,
+                        requireBinary: true);
+                    if (installRes.Success)
+                    {
+                        bool apiEnabled;
+                        bool actionsEnabled;
+                        lock (ConfigService.StateSyncRoot)
+                        {
+                            apiEnabled = configService.Current.EnableHardwareApi;
+                            actionsEnabled = apiEnabled && configService.Current.EnableHardwareActions;
+                        }
+                        OpenDeckPluginPackager.WriteDiscoveryFile(
+                            configService.ConfigFilePath,
+                            new HardwareDiscoveryInfo(deckPort, certSha ?? "", apiEnabled, actionsEnabled, DateTimeOffset.UtcNow.ToString("O")));
+                        Console.WriteLine(installRes.Message);
+                        if (string.IsNullOrWhiteSpace(certSha))
+                            Console.WriteLine("Note:     No local HTTPS certificate found yet. Start HUDnopy.Headless once to generate it and enable EnableHardwareApi in config.json.");
+                    }
+                    else
+                    {
+                        Console.Error.WriteLine($"Error: {installRes.Message}");
+                        return 1;
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(opts.ExportOpenDeckZipPath))
+                {
+                    string resolvedZipPath;
+                    try { resolvedZipPath = Path.GetFullPath(opts.ExportOpenDeckZipPath.Trim()); }
+                    catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                    {
+                        Console.Error.WriteLine($"Error: Invalid --export-opendeck-plugin path: {ex.Message}");
+                        return 2;
+                    }
+                    var exportRes = OpenDeckPluginPackager.ExportToZip(
+                        resolvedZipPath,
+                        deckPort,
+                        certSha,
+                        configService.ConfigFilePath,
+                        requireBinary: false);
+                    if (exportRes.Success)
+                    {
+                        Console.WriteLine(exportRes.Message);
+                        if (!exportRes.BinaryBundled)
+                            Console.WriteLine("Warning:  No compiled OpenDeck bridge binary was found in OpenDeck/; the exported ZIP contains manifest/PI files only.");
+                    }
+                    else
+                    {
+                        Console.Error.WriteLine($"Error: {exportRes.Message}");
+                        return 1;
+                    }
+                }
+
+                return 0;
+            }
+
+            string? resolvedJournalFolder = null;
+            if (!string.IsNullOrWhiteSpace(opts.JournalFolder))
+            {
+                try { resolvedJournalFolder = Path.GetFullPath(opts.JournalFolder.Trim()); }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    Console.Error.WriteLine($"Error: Invalid --journals path: {ex.Message}");
+                    return 2;
+                }
+            }
+
+            string? resolvedBindingsFolder = null;
+            if (!string.IsNullOrWhiteSpace(opts.BindingsFolder))
+            {
+                try { resolvedBindingsFolder = Path.GetFullPath(opts.BindingsFolder.Trim()); }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    Console.Error.WriteLine($"Error: Invalid --binds path: {ex.Message}");
+                    return 2;
+                }
+            }
+
             lock (ConfigService.StateSyncRoot)
             {
                 var cfg = configService.Current;
                 if (opts.Port.HasValue)
                     cfg.WebServerPort = opts.Port.Value;
-                if (!string.IsNullOrWhiteSpace(opts.JournalFolder))
-                    cfg.JournalFolderPath = Path.GetFullPath(opts.JournalFolder.Trim());
-                if (!string.IsNullOrWhiteSpace(opts.BindingsFolder))
-                    cfg.BindingsFolderPath = Path.GetFullPath(opts.BindingsFolder.Trim());
+                if (resolvedJournalFolder is not null)
+                    cfg.JournalFolderPath = resolvedJournalFolder;
+                if (resolvedBindingsFolder is not null)
+                    cfg.BindingsFolderPath = resolvedBindingsFolder;
                 if (opts.EnableLan)
                     cfg.WebAccessMode = "code";
                 if (opts.EnableMcp)

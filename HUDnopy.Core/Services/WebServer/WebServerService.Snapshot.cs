@@ -30,7 +30,10 @@ public partial class WebServerService
     {
             app.Map("/ws/hardware", async context =>
             {
-                if (!_configService.Current.EnableHardwareApi)
+                bool hwEnabledInit;
+                lock (ConfigService.StateSyncRoot)
+                    hwEnabledInit = _configService.Current.EnableHardwareApi;
+                if (!hwEnabledInit)
                 {
                     context.Response.StatusCode = StatusCodes.Status404NotFound;
                     return;
@@ -80,12 +83,23 @@ public partial class WebServerService
                         socketCts.CancelAfter(remaining);
                     }
 
+                    bool isLoopbackHw = IsLoopbackIp(remoteIp);
                     lock (_wsSlotLock)
                     {
                         if (_hwActiveCount >= 8)
                         {
                             context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
                             return;
+                        }
+                        if (!isLoopbackHw)
+                        {
+                            int currentIpCount = _hwCountByIp.GetValueOrDefault(remoteIp, 0);
+                            if (currentIpCount >= 4)
+                            {
+                                context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                                return;
+                            }
+                            _hwCountByIp[remoteIp] = currentIpCount + 1;
                         }
                         _hwActiveCount++;
                         hwSlotReserved = true;
@@ -94,15 +108,21 @@ public partial class WebServerService
                     using var ws = await context.WebSockets.AcceptWebSocketAsync();
                     var id = Guid.NewGuid();
                     var client = new WebSocketClient(ws, remoteIp, "HardwareDeck", sessionToken);
+                    using var clientLoopCts = CancellationTokenSource.CreateLinkedTokenSource(socketCts.Token, client.DisconnectCts.Token);
+                    var clientCt = clientLoopCts.Token;
                     _hardwareSockets[id] = client;
 
-                    // Revalidate blocklist and session token after insertion to close TOCTOU races during handshake.
-                    if (!IsLoopbackIp(remoteIp) &&
-                        (_blockedIps.ContainsKey(remoteIp) || (access is not null && access.GetExpiry(sessionToken) is null)))
+                    bool hwStillEnabled;
+                    lock (ConfigService.StateSyncRoot)
+                        hwStillEnabled = _configService.Current.EnableHardwareApi;
+                    // Revalidate enable flag, blocklist, and session token after insertion to close TOCTOU races.
+                    if (!hwStillEnabled ||
+                        (!IsLoopbackIp(remoteIp) &&
+                         (_blockedIps.ContainsKey(remoteIp) || (access is not null && access.GetExpiry(sessionToken) is null))))
                     {
                         _hardwareSockets.TryRemove(id, out _);
                         client.CompleteOutbound();
-                        await CloseReceivedWebSocketAsync(client, WebSocketCloseStatus.PolicyViolation, "Session revoked", CancellationToken.None).ConfigureAwait(false);
+                        await CloseReceivedWebSocketAsync(client, WebSocketCloseStatus.PolicyViolation, hwStillEnabled ? "Session revoked" : "Hardware API disabled", CancellationToken.None).ConfigureAwait(false);
                         return;
                     }
 
@@ -113,22 +133,36 @@ public partial class WebServerService
                         var hwState = hwPrivacyActive && _streamerPrivacy is not null
                             ? _streamerPrivacy.CreateSanitizedSnapshot(_fileWatcher.State, hwPrivacySettings, "web")
                             : _fileWatcher.State;
-                        var dto = HardwareTelemetrySnapshotBuilder.Build(hwState, _configService.Current);
+                        string hwAccentHex;
+                        lock (ConfigService.StateSyncRoot)
+                            hwAccentHex = _configService.Current.ThemeAccentHex;
+                        var dto = HardwareTelemetrySnapshotBuilder.Build(hwState, hwAccentHex, BuildHardwareLiveContext(hwState));
                         byte[] initialBytes = JsonSerializer.SerializeToUtf8Bytes(dto, CoreJsonContext.Default.HardwareTelemetrySnapshot);
-                        await SendInitialBytesAsync(client, initialBytes, socketCts.Token).ConfigureAwait(false);
-                        pumpTask = RunClientSendPumpAsync(id, client, socketCts.Token);
+                        await SendInitialBytesAsync(client, initialBytes, clientCt).ConfigureAwait(false);
+                        pumpTask = RunClientSendPumpAsync(id, client, clientCt);
 
                         var buffer = new byte[512];
-                        while (ws.State == WebSocketState.Open && !socketCts.IsCancellationRequested)
+                        while (ws.State == WebSocketState.Open && !clientCt.IsCancellationRequested)
                         {
-                            var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), socketCts.Token).ConfigureAwait(false);
+                            var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), clientCt).ConfigureAwait(false);
                             if (result.MessageType == WebSocketMessageType.Close)
                             {
                                 client.CompleteOutbound();
                                 await CloseReceivedWebSocketAsync(client, WebSocketCloseStatus.NormalClosure, "Closed", CancellationToken.None).ConfigureAwait(false);
                                 break;
                             }
+                            if (result.MessageType is WebSocketMessageType.Text or WebSocketMessageType.Binary)
+                            {
+                                client.CompleteOutbound();
+                                await CloseReceivedWebSocketAsync(client, WebSocketCloseStatus.PolicyViolation, "Read-only socket", CancellationToken.None).ConfigureAwait(false);
+                                break;
+                            }
                         }
+                    }
+                    catch (OperationCanceledException) when (expiry is not null && !context.RequestAborted.IsCancellationRequested && !client.DisconnectCts.IsCancellationRequested && _cts is { IsCancellationRequested: false })
+                    {
+                        client.CompleteOutbound();
+                        await CloseReceivedWebSocketAsync(client, WebSocketCloseStatus.PolicyViolation, "Session expired", CancellationToken.None).ConfigureAwait(false);
                     }
                     catch { }
                     finally
@@ -146,7 +180,14 @@ public partial class WebServerService
                     if (hwSlotReserved)
                     {
                         lock (_wsSlotLock)
+                        {
                             _hwActiveCount = Math.Max(0, _hwActiveCount - 1);
+                            if (!IsLoopbackIp(remoteIp) && _hwCountByIp.TryGetValue(remoteIp, out int ipCnt))
+                            {
+                                if (ipCnt <= 1) _hwCountByIp.Remove(remoteIp);
+                                else _hwCountByIp[remoteIp] = ipCnt - 1;
+                            }
+                        }
                     }
                     socketCts.Dispose();
                 }
@@ -216,6 +257,8 @@ public partial class WebServerService
                     string deviceLabel = ParseFriendlyDeviceLabel(context.Request.Headers.UserAgent.ToString());
                     string? sessionToken = context.Request.Cookies["hudnopy-session"];
                     var client = new WebSocketClient(ws, remoteIp, deviceLabel, sessionToken);
+                    using var clientLoopCts = CancellationTokenSource.CreateLinkedTokenSource(socketCts.Token, client.DisconnectCts.Token);
+                    var clientCt = clientLoopCts.Token;
                     _sockets[id] = client;
 
                     // Revalidate blocklist and session token after insertion to eliminate TOCTOU races during handshake.
@@ -239,13 +282,13 @@ public partial class WebServerService
                                               Volatile.Read(ref _lastBroadcastRevision) == Volatile.Read(ref _stateRevision)
                             ? cachedBytes
                             : JsonSerializer.SerializeToUtf8Bytes(BuildFullPayload(), WebSnapshotJsonContext.Default.WebFullStatePayload);
-                        await SendInitialBytesAsync(client, initialBytes, socketCts.Token).ConfigureAwait(false);
-                        pumpTask = RunClientSendPumpAsync(id, client, socketCts.Token);
+                        await SendInitialBytesAsync(client, initialBytes, clientCt).ConfigureAwait(false);
+                        pumpTask = RunClientSendPumpAsync(id, client, clientCt);
 
                         var buffer = new byte[1024];
-                        while (ws.State == WebSocketState.Open && !socketCts.IsCancellationRequested)
+                        while (ws.State == WebSocketState.Open && !clientCt.IsCancellationRequested)
                         {
-                            var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), socketCts.Token).ConfigureAwait(false);
+                            var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), clientCt).ConfigureAwait(false);
                             if (result.MessageType == WebSocketMessageType.Close)
                             {
                                 client.CompleteOutbound();
@@ -258,7 +301,7 @@ public partial class WebServerService
                             break;
                         }
                     }
-                    catch (OperationCanceledException) when (expiry is not null && expiry.Value <= DateTimeOffset.UtcNow)
+                    catch (OperationCanceledException) when (expiry is not null && expiry.Value <= DateTimeOffset.UtcNow && !client.DisconnectCts.IsCancellationRequested)
                     {
                         client.CompleteOutbound();
                         await CloseReceivedWebSocketAsync(client, WebSocketCloseStatus.PolicyViolation, "Session expired", CancellationToken.None).ConfigureAwait(false);
@@ -275,11 +318,9 @@ public partial class WebServerService
                             try { await Task.WhenAny(pumpTask, Task.Delay(500)).ConfigureAwait(false); } catch { }
                         }
                         if (_sockets.TryRemove(id, out _))
-                        {
-                            if (_sockets.IsEmpty)
-                                PauseRadioSpectrumTimerIfIdle();
                             RaiseServerStatusChanged();
-                        }
+                        if (_sockets.IsEmpty)
+                            PauseRadioSpectrumTimerIfIdle();
                     }
                 }
                 finally
@@ -754,7 +795,119 @@ public partial class WebServerService
     internal WebFullStatePayload BuildFullPayload()
     {
         var cfg = _configService.Current;
-        string language = cfg.InterfaceLanguage;
+        string language;
+        bool hideNavigationMenuText;
+        string navigationMenuPosition;
+        int missionExpiryWarningHours;
+        int missionExpiryCriticalHours;
+        bool enableSpanshSystemData;
+        bool enableFrontierCapi;
+        bool enableEddnUpload;
+        bool enableEdsmSync;
+        bool enableInaraSync;
+        bool enableSpanshFactionsDump;
+        bool enableEliteBgsWatchlist;
+        bool enableArdentMarketApi;
+        bool enableEdastroDssa;
+        bool enableGalpedia;
+        bool enableCanonnUpload;
+        bool enableDiscord;
+        string miningTargetMinerals;
+        int miningMinPercent;
+        string miningTargetCores;
+        bool autoContextDeck;
+        bool radioAutoDuckEnabled;
+        bool radioSquelchEnabled;
+        bool radioCombatDuckEnabled;
+        bool radioWitchspaceStaticEnabled;
+        bool radioAutoContextEnabled;
+        int audioMasterVolumePercent;
+        bool audioMasterMuted;
+        int audioVoiceVolumePercent;
+        bool audioVoiceMuted;
+        int alertSoundVolumePercent;
+        bool audioAlertsMuted;
+        int radioVolumePercent;
+        bool audioRadioMuted;
+        string audioVoiceDspMode;
+        bool audioRogerBeepEnabled;
+        bool audioDeckClickEnabled;
+        bool enableAiCopilot;
+        bool aiAutoDisableWhenNoMic;
+        bool aiRequireWakeWord;
+        string aiWakeWord;
+        bool aiWakeWordFollowUpEnabled;
+        int aiWakeWordFollowUpSeconds;
+        string aiSttEngine;
+        string whisperModelId;
+        int alertToastDurationSeconds;
+        bool enableRavenColonial;
+        string ravenColonialBuildId;
+        bool enableScreenshotManager;
+        string screenshotFormat;
+        NightModeSnapshot nightMode;
+        WebDashboardLayoutDto desktopDashboardLayoutSnapshot;
+        lock (ConfigService.StateSyncRoot)
+        {
+            language = cfg.InterfaceLanguage;
+            hideNavigationMenuText = cfg.HideNavigationMenuText;
+            navigationMenuPosition = cfg.NavigationMenuPosition;
+            missionExpiryWarningHours = cfg.MissionExpiryWarningHours;
+            missionExpiryCriticalHours = cfg.MissionExpiryCriticalHours;
+            enableSpanshSystemData = cfg.EnableSpanshSystemData;
+            enableFrontierCapi = cfg.EnableFrontierCapi;
+            enableEddnUpload = cfg.EnableEddnUpload;
+            enableEdsmSync = cfg.EnableEdsmSync;
+            enableInaraSync = cfg.EnableInaraSync;
+            enableSpanshFactionsDump = cfg.EnableSpanshFactionsDump;
+            enableEliteBgsWatchlist = cfg.EnableEliteBgsWatchlist;
+            enableArdentMarketApi = cfg.EnableArdentMarketApi;
+            enableEdastroDssa = cfg.EnableEdastroDssa;
+            enableGalpedia = cfg.EnableGalpedia;
+            enableCanonnUpload = cfg.EnableCanonnUpload;
+            enableDiscord = cfg.EnableDiscord;
+            miningTargetMinerals = cfg.MiningTargetMinerals ?? "";
+            miningMinPercent = cfg.MiningMinPercent;
+            miningTargetCores = cfg.MiningTargetCores ?? "";
+            autoContextDeck = cfg.AutoContextDeck;
+            radioAutoDuckEnabled = cfg.RadioAutoDuckEnabled;
+            radioSquelchEnabled = cfg.RadioSquelchEnabled;
+            radioCombatDuckEnabled = cfg.RadioCombatDuckEnabled;
+            radioWitchspaceStaticEnabled = cfg.RadioWitchspaceStaticEnabled;
+            radioAutoContextEnabled = cfg.RadioAutoContextEnabled;
+            audioMasterVolumePercent = cfg.AudioMasterVolumePercent;
+            audioMasterMuted = cfg.AudioMasterMuted;
+            audioVoiceVolumePercent = cfg.AudioVoiceVolumePercent;
+            audioVoiceMuted = cfg.AudioVoiceMuted;
+            alertSoundVolumePercent = cfg.AlertSoundVolumePercent;
+            audioAlertsMuted = cfg.AudioAlertsMuted;
+            radioVolumePercent = cfg.RadioVolumePercent;
+            audioRadioMuted = cfg.AudioRadioMuted;
+            audioVoiceDspMode = AudioPlaybackHelper.NormalizeVoiceDspMode(cfg.AudioVoiceDspMode);
+            audioRogerBeepEnabled = cfg.AudioRogerBeepEnabled;
+            audioDeckClickEnabled = cfg.AudioDeckClickEnabled;
+            enableAiCopilot = cfg.EnableAiCopilot;
+            aiAutoDisableWhenNoMic = cfg.AiAutoDisableWhenNoMic;
+            aiRequireWakeWord = cfg.AiRequireWakeWord;
+            aiWakeWord = string.IsNullOrWhiteSpace(cfg.AiWakeWord) ? "COVAS" : cfg.AiWakeWord.Trim();
+            aiWakeWordFollowUpEnabled = cfg.AiWakeWordFollowUpEnabled;
+            aiWakeWordFollowUpSeconds = Math.Clamp(cfg.AiWakeWordFollowUpSeconds, 5, 60);
+            aiSttEngine = string.IsNullOrWhiteSpace(cfg.AiSttEngine) ? "auto" : cfg.AiSttEngine;
+            whisperModelId = cfg.WhisperModelId;
+            alertToastDurationSeconds = Math.Clamp(cfg.AlertToastDurationSeconds, 3, 15);
+            enableRavenColonial = cfg.EnableRavenColonial;
+            ravenColonialBuildId = cfg.RavenColonialBuildId ?? "";
+            enableScreenshotManager = cfg.EnableScreenshotManager;
+            screenshotFormat = cfg.ScreenshotFormat;
+            nightMode = NightModeEvaluator.Evaluate(cfg);
+            desktopDashboardLayoutSnapshot = new WebDashboardLayoutDto
+            {
+                Preset = cfg.DashboardLayoutPreset ?? "default",
+                Order = cfg.DashboardCardOrder?.ToArray() ?? Array.Empty<string>(),
+                Hidden = cfg.DashboardHiddenCards?.ToArray() ?? Array.Empty<string>(),
+                Wide = cfg.DashboardWideCards?.ToArray()
+            };
+        }
         var lang = GetCachedLanguageBundle(language);
         var rawState = _fileWatcher.State;
         var privacy = _streamerPrivacy;
@@ -772,7 +925,7 @@ public partial class WebServerService
         var (radioStationsJson, radioPresetsJson) = GetCachedRadioStationLists(radio, cfg);
         string? radioNow = radioStatus is { IsPlaying: true } ? radioStatus.StationName : null;
         var resolvedDeck = GetCachedResolvedDeckTabs(cfg, state, language);
-        string autoContextDeckTabId = cfg.AutoContextDeck
+        string autoContextDeckTabId = autoContextDeck
             ? (DeckLayoutService.ResolveAutoContextTabId(resolvedDeck.Tabs, state) ?? "")
             : "";
         var spanshState = _spanshSystemDataService.State;
@@ -789,27 +942,15 @@ public partial class WebServerService
                 Occurrences = i.Occurrences
             }).ToArray();
 
-        WebDashboardLayoutDto desktopDashboardLayoutSnapshot;
-        lock (ConfigService.StateSyncRoot)
-        {
-            desktopDashboardLayoutSnapshot = new WebDashboardLayoutDto
-            {
-                Preset = cfg.DashboardLayoutPreset ?? "default",
-                Order = cfg.DashboardCardOrder?.ToArray() ?? Array.Empty<string>(),
-                Hidden = cfg.DashboardHiddenCards?.ToArray() ?? Array.Empty<string>(),
-                Wide = cfg.DashboardWideCards?.ToArray()
-            };
-        }
-
         return new WebFullStatePayload
         {
             State = state,
             HeaderModules = HeaderTelemetry.Present(state, cfg, language, radioNow),
             DeckTranslations = lang.DeckTranslations,
-            HideNavigationMenuText = cfg.HideNavigationMenuText,
-            NavigationMenuPosition = cfg.NavigationMenuPosition,
-            MissionExpiryWarningHours = cfg.MissionExpiryWarningHours,
-            MissionExpiryCriticalHours = cfg.MissionExpiryCriticalHours,
+            HideNavigationMenuText = hideNavigationMenuText,
+            NavigationMenuPosition = navigationMenuPosition,
+            MissionExpiryWarningHours = missionExpiryWarningHours,
+            MissionExpiryCriticalHours = missionExpiryCriticalHours,
             SectionLanguage = language,
             SectionTranslations = lang.SectionTranslations,
             NavigationTranslations = lang.NavigationTranslations,
@@ -826,25 +967,25 @@ public partial class WebServerService
             SpanshView = privacyHideLocationWeb
                 ? SpanshTranslations.Present(new SpanshSystemDataState(SpanshSystemDataStatus.WaitingForSystem, null, false), language)
                 : GetSpanshView(language),
-            SpanshEnabled = cfg.EnableSpanshSystemData,
+            SpanshEnabled = enableSpanshSystemData,
             UnifiedFactions = GetCachedUnifiedFactions(state),
             UnifiedStations = GetCachedUnifiedStations(state, privacyHideLocationWeb ? null : spanshState.Snapshot),
             UnifiedOnFoot = GetCachedUnifiedOnFoot(state, wishlist.Rows),
             UnifiedCarrierInventory = GetCachedUnifiedCarrier(state),
             EnabledIntegrations = new WebEnabledIntegrationsDto
             {
-                FrontierCapi = cfg.EnableFrontierCapi,
-                Eddn = cfg.EnableEddnUpload,
-                Edsm = cfg.EnableEdsmSync,
-                Inara = cfg.EnableInaraSync,
-                Spansh = cfg.EnableSpanshSystemData,
-                SpanshFactionsDump = cfg.EnableSpanshFactionsDump,
-                EliteBgsWatchlist = cfg.EnableEliteBgsWatchlist,
-                ArdentMarketApi = cfg.EnableArdentMarketApi,
-                EdastroDssa = cfg.EnableEdastroDssa,
-                Galpedia = cfg.EnableGalpedia,
-                CanonnUpload = cfg.EnableCanonnUpload,
-                Discord = cfg.EnableDiscord
+                FrontierCapi = enableFrontierCapi,
+                Eddn = enableEddnUpload,
+                Edsm = enableEdsmSync,
+                Inara = enableInaraSync,
+                Spansh = enableSpanshSystemData,
+                SpanshFactionsDump = enableSpanshFactionsDump,
+                EliteBgsWatchlist = enableEliteBgsWatchlist,
+                ArdentMarketApi = enableArdentMarketApi,
+                EdastroDssa = enableEdastroDssa,
+                Galpedia = enableGalpedia,
+                CanonnUpload = enableCanonnUpload,
+                Discord = enableDiscord
             },
             ServiceHealth = ExternalServiceHealthEvaluator.Build(
                 cfg,
@@ -862,15 +1003,15 @@ public partial class WebServerService
                 ? (privacyActiveWeb ? StreamerPrivacyService.RedactFreeText(_statusBarMessage, rawState, privacySettings, "web") : _statusBarMessage)
                 : lang.ReadyStatusText,
             DiagnosticIssues = diagnosticIssues,
-            InaraSystemUrl = !privacyHideLocationWeb && cfg.EnableInaraSync && !string.IsNullOrWhiteSpace(state.CurrentSystem) && state.CurrentSystem != "---"
+            InaraSystemUrl = !privacyHideLocationWeb && enableInaraSync && !string.IsNullOrWhiteSpace(state.CurrentSystem) && state.CurrentSystem != "---"
                 ? CommunitySyncService.BuildInaraDeepLink("system", state.CurrentSystem)
                 : "",
             SurfaceBookmarks = surfaceBookmarksSnapshot,
-            MiningTargets = cfg.MiningTargetMinerals ?? "",
-            MiningMinPercent = cfg.MiningMinPercent,
-            MiningTargetCores = cfg.MiningTargetCores ?? "",
+            MiningTargets = miningTargetMinerals,
+            MiningMinPercent = miningMinPercent,
+            MiningTargetCores = miningTargetCores,
             ProspectorEval = state.LastProspectedAsteroid is null ? null : MiningProspectorEvaluator.Evaluate(state.LastProspectedAsteroid, cfg),
-            AutoContextDeck = cfg.AutoContextDeck,
+            AutoContextDeck = autoContextDeck,
             AutoContextDeckTabId = autoContextDeckTabId,
             DeckTabs = resolvedDeck.SerializedTabs,
             DeckConfigRevision = deckRev,
@@ -879,47 +1020,47 @@ public partial class WebServerService
             RadioPresets = radioPresetsJson,
             RadioOptions = new WebRadioOptionsDto
             {
-                AutoDuck = cfg.RadioAutoDuckEnabled,
-                Squelch = cfg.RadioSquelchEnabled,
-                CombatDuck = cfg.RadioCombatDuckEnabled,
-                WitchspaceStatic = cfg.RadioWitchspaceStaticEnabled,
-                AutoContext = cfg.RadioAutoContextEnabled
+                AutoDuck = radioAutoDuckEnabled,
+                Squelch = radioSquelchEnabled,
+                CombatDuck = radioCombatDuckEnabled,
+                WitchspaceStatic = radioWitchspaceStaticEnabled,
+                AutoContext = radioAutoContextEnabled
             },
             AudioMixer = new WebAudioMixerDto
             {
-                MasterVolume = cfg.AudioMasterVolumePercent,
-                MasterMuted = cfg.AudioMasterMuted,
-                VoiceVolume = cfg.AudioVoiceVolumePercent,
-                VoiceMuted = cfg.AudioVoiceMuted,
-                AlertsVolume = cfg.AlertSoundVolumePercent,
-                AlertsMuted = cfg.AudioAlertsMuted,
-                RadioVolume = cfg.RadioVolumePercent,
-                RadioMuted = cfg.AudioRadioMuted,
-                VoiceDspMode = AudioPlaybackHelper.NormalizeVoiceDspMode(cfg.AudioVoiceDspMode),
-                RogerBeep = cfg.AudioRogerBeepEnabled,
-                DeckClick = cfg.AudioDeckClickEnabled
+                MasterVolume = audioMasterVolumePercent,
+                MasterMuted = audioMasterMuted,
+                VoiceVolume = audioVoiceVolumePercent,
+                VoiceMuted = audioVoiceMuted,
+                AlertsVolume = alertSoundVolumePercent,
+                AlertsMuted = audioAlertsMuted,
+                RadioVolume = radioVolumePercent,
+                RadioMuted = audioRadioMuted,
+                VoiceDspMode = audioVoiceDspMode,
+                RogerBeep = audioRogerBeepEnabled,
+                DeckClick = audioDeckClickEnabled
             },
             EngineeringCatalog = StaticEngineeringCatalog,
             CarrierView = GetCarrierView(state.Carrier, language),
             LanguageSettings = lang.LanguageSettings,
             DetailPopup = lang.DetailPopup,
             UiTranslations = lang.UiTranslations,
-            AiCopilotEnabled = cfg.EnableAiCopilot,
+            AiCopilotEnabled = enableAiCopilot,
             AiHandsFreeActive = IsDesktopAiHandsFreeActive,
-            AiAutoDisableWhenNoMic = cfg.AiAutoDisableWhenNoMic,
-            AiRequireWakeWord = cfg.AiRequireWakeWord,
-            AiWakeWord = string.IsNullOrWhiteSpace(cfg.AiWakeWord) ? "COVAS" : cfg.AiWakeWord.Trim(),
-            AiWakeWordFollowUpEnabled = cfg.AiWakeWordFollowUpEnabled,
-            AiWakeWordFollowUpSeconds = Math.Clamp(cfg.AiWakeWordFollowUpSeconds, 5, 60),
-            AiSttEngine = string.IsNullOrWhiteSpace(cfg.AiSttEngine) ? "auto" : cfg.AiSttEngine,
+            AiAutoDisableWhenNoMic = aiAutoDisableWhenNoMic,
+            AiRequireWakeWord = aiRequireWakeWord,
+            AiWakeWord = aiWakeWord,
+            AiWakeWordFollowUpEnabled = aiWakeWordFollowUpEnabled,
+            AiWakeWordFollowUpSeconds = aiWakeWordFollowUpSeconds,
+            AiSttEngine = aiSttEngine,
             WhisperOfflineReady = _aiCopilot.OfflineWhisperStt is { } wstt &&
                                   wstt.IsEngineInstalled() &&
-                                  wstt.IsModelInstalled(cfg.WhisperModelId),
+                                  wstt.IsModelInstalled(whisperModelId),
             PendingAiProposals = _aiCopilot.GetPendingConfigProposals(),
             PresetName = _bindingsService.UsingDefaultBindings ? lang.DefaultProfileLabel : _bindingsService.ActivePresetName,
             Alerts = MaskAlertsForWeb(_alertService.Alerts, rawState, privacySettings, privacyActiveWeb),
             ActiveAlerts = MaskAlertsForWeb(_alertService.ActiveAlerts, rawState, privacySettings, privacyActiveWeb),
-            AlertToastDurationSeconds = Math.Clamp(cfg.AlertToastDurationSeconds, 3, 15),
+            AlertToastDurationSeconds = alertToastDurationSeconds,
             BannerAlertIds = SnapshotBannerAlertIds(cfg.AlertPreferences, deckRev),
             GalaxyStatus = _galaxyStatus.Current,
             LandingPad = state.AssignedLandingPad is int pad && pad > 0
@@ -929,8 +1070,8 @@ public partial class WebServerService
             ExobiologyGuide = ResolveExobiologyGuideWebView(state),
             RavenColonial = new WebRavenColonialDto
             {
-                Enabled = cfg.EnableRavenColonial,
-                BuildId = privacyHideLocationWeb ? "" : (cfg.RavenColonialBuildId ?? ""),
+                Enabled = enableRavenColonial,
+                BuildId = privacyHideLocationWeb ? "" : ravenColonialBuildId,
                 Status = privacyActiveWeb
                     ? StreamerPrivacyService.RedactFreeText(_ravenColonial?.LastStatus ?? "", rawState, privacySettings, "web")
                     : (_ravenColonial?.LastStatus ?? "")
@@ -965,12 +1106,12 @@ public partial class WebServerService
             SmugglingProtocol = _smugglingAndRareGoods?.GetSmugglingSnapshot(privacyHideLocationWeb) ?? SmugglingProtocolSnapshot.Empty,
             RareGoods = _smugglingAndRareGoods?.GetRareGoodsSnapshot(privacyHideLocationWeb) ?? RareGoodsSnapshot.Empty,
             CommanderProfiles = MaskCommanderProfiles(_commanderProfiles?.CurrentSnapshot ?? MultiCommanderSnapshot.Empty, privacyHideLocationWeb, privacyHideTargetsWeb),
-            FieldNotes = (privacyHideLocationWeb || privacyHideTargetsWeb) ? FieldNotesSnapshot.Empty : (_fieldNotes?.CurrentSnapshot ?? FieldNotesSnapshot.Empty),
+            FieldNotes = (privacyHideLocationWeb || privacyHideCarrierWeb || privacyHideTargetsWeb) ? FieldNotesSnapshot.Empty : (_fieldNotes?.CurrentSnapshot ?? FieldNotesSnapshot.Empty),
             GalnetPlayer = _galnetPlayer?.CurrentSnapshot ?? GalnetPlayerSnapshot.Empty,
             CockpitSoundboard = _cockpitSoundboard?.CurrentSnapshot ?? SoundboardSnapshot.Empty,
             OutfittingCompare = _outfittingComparator?.GetSnapshot(privacyHideLocationWeb),
             ColorAccessibilityPalette = _configService.ResolveActiveColorPalette(),
-            NightMode = NightModeEvaluator.Evaluate(cfg),
+            NightMode = nightMode,
             DesktopDashboardLayout = desktopDashboardLayoutSnapshot,
             HeadTracking = _headTracking?.CurrentState,
             MissionBoardScan = (privacyHideLocationWeb || privacyHideCreditsWeb) ? null : _specializedVision?.LastMissionScan,
@@ -1018,7 +1159,9 @@ public partial class WebServerService
             CodexTracker = _codexTracker?.GetSnapshot(privacyHideLocationWeb, language) ?? CodexTrackerSnapshot.Empty,
             LoreRadar = _loreRadar?.GetSnapshot(privacyHideLocationWeb, language) ?? LoreRadarSnapshot.Empty,
             HasLatestDiscoveryCard = ScreenshotManager?.HasLatestDiscoveryCard == true &&
-                                     (!privacyActiveWeb || !(privacyHideLocationWeb || privacyHideTargetsWeb) || ScreenshotManager.LastDiscoveryCardHiddenSensitive),
+                                     (!privacyActiveWeb ||
+                                      ((!privacyHideLocationWeb || ScreenshotManager.LastDiscoveryCardHiddenLocation) &&
+                                       (!privacyHideTargetsWeb || ScreenshotManager.LastDiscoveryCardHiddenCmdr))),
             StreamerPrivacy = new WebStreamerPrivacyDto
             {
                 Enabled = privacySettings.Enabled,
@@ -1041,8 +1184,8 @@ public partial class WebServerService
             IsMacroRunning = _inputSimulator.IsMacroRunning,
             ScreenshotManager = new WebScreenshotManagerDto
             {
-                Enabled = cfg.EnableScreenshotManager,
-                Format = cfg.ScreenshotFormat,
+                Enabled = enableScreenshotManager,
+                Format = screenshotFormat,
                 Recent = (privacyHideLocationWeb || privacyHideTargetsWeb)
                     ? Array.Empty<ProcessedScreenshotItem>()
                     : (ScreenshotManager?.GetRecentScreenshots().Take(10).ToArray() ?? Array.Empty<ProcessedScreenshotItem>())
@@ -1617,24 +1760,34 @@ public partial class WebServerService
                         }
                     }
 
-                    if (!_hardwareSockets.IsEmpty && _configService.Current.EnableHardwareApi)
+                    if (!_hardwareSockets.IsEmpty)
                     {
-                        var (hwPrivacySettings, hwPrivacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
-                        var hwState = hwPrivacyActive && _streamerPrivacy is not null
-                            ? _streamerPrivacy.CreateSanitizedSnapshot(_fileWatcher.State, hwPrivacySettings, "web")
-                            : _fileWatcher.State;
-                        var hwDto = HardwareTelemetrySnapshotBuilder.Build(hwState, _configService.Current);
-                        _hardwareBufferWriter.Clear();
-                        using (var hwWriter = new Utf8JsonWriter(_hardwareBufferWriter))
-                            JsonSerializer.Serialize(hwWriter, hwDto, CoreJsonContext.Default.HardwareTelemetrySnapshot);
-                        var hwSpan = _hardwareBufferWriter.WrittenSpan;
-                        var prevHw = Volatile.Read(ref _lastHardwareBroadcastBytes);
-                        if (prevHw is null || !hwSpan.SequenceEqual(prevHw))
+                        bool hwEnabledForBroadcast;
+                        string hwAccentForBroadcast;
+                        lock (ConfigService.StateSyncRoot)
                         {
-                            byte[] hwBytes = hwSpan.ToArray();
-                            Volatile.Write(ref _lastHardwareBroadcastBytes, hwBytes);
-                            foreach (var (_, hwClient) in _hardwareSockets)
-                                hwClient.EnqueueState(hwBytes);
+                            hwEnabledForBroadcast = _configService.Current.EnableHardwareApi;
+                            hwAccentForBroadcast = _configService.Current.ThemeAccentHex;
+                        }
+                        if (hwEnabledForBroadcast)
+                        {
+                            var (hwPrivacySettings, hwPrivacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
+                            var hwState = hwPrivacyActive && _streamerPrivacy is not null
+                                ? _streamerPrivacy.CreateSanitizedSnapshot(_fileWatcher.State, hwPrivacySettings, "web")
+                                : _fileWatcher.State;
+                            var hwDto = HardwareTelemetrySnapshotBuilder.Build(hwState, hwAccentForBroadcast, BuildHardwareLiveContext(hwState));
+                            _hardwareBufferWriter.Clear();
+                            using (var hwWriter = new Utf8JsonWriter(_hardwareBufferWriter))
+                                JsonSerializer.Serialize(hwWriter, hwDto, CoreJsonContext.Default.HardwareTelemetrySnapshot);
+                            var hwSpan = _hardwareBufferWriter.WrittenSpan;
+                            var prevHw = Volatile.Read(ref _lastHardwareBroadcastBytes);
+                            if (prevHw is null || !hwSpan.SequenceEqual(prevHw))
+                            {
+                                byte[] hwBytes = hwSpan.ToArray();
+                                Volatile.Write(ref _lastHardwareBroadcastBytes, hwBytes);
+                                foreach (var (_, hwClient) in _hardwareSockets)
+                                    hwClient.EnqueueState(hwBytes);
+                            }
                         }
                     }
                 }
@@ -1813,7 +1966,10 @@ public partial class WebServerService
                 {
                     try { client.Socket.Abort(); } catch { }
                     if (removedWebSocket)
+                    {
+                        PauseRadioSpectrumTimerIfIdle();
                         RaiseServerStatusChanged();
+                    }
                 }
             }
             return false;
@@ -1855,7 +2011,10 @@ public partial class WebServerService
                         try { client.Socket.Abort(); } catch { }
                     }
                     if (removedWebSocket)
+                    {
+                        PauseRadioSpectrumTimerIfIdle();
                         RaiseServerStatusChanged();
+                    }
                 }
             }
         }

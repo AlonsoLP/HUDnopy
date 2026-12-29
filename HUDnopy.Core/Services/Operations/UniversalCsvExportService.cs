@@ -84,13 +84,18 @@ public static class UniversalCsvExportService
             sb.Append(Escape((i + 1).ToString(CultureInfo.InvariantCulture))).Append(',')
               .Append(Escape(sys)).Append(',')
               .Append(Escape(pt.StarClass)).Append(',')
-              .Append(Escape(hideLocation ? "" : pt.X.ToString("0.##", CultureInfo.InvariantCulture))).Append(',')
-              .Append(Escape(hideLocation ? "" : pt.Y.ToString("0.##", CultureInfo.InvariantCulture))).Append(',')
-              .Append(Escape(hideLocation ? "" : pt.Z.ToString("0.##", CultureInfo.InvariantCulture)))
+              .Append(hideLocation ? "\"\"" : FormatFiniteNumber(pt.X)).Append(',')
+              .Append(hideLocation ? "\"\"" : FormatFiniteNumber(pt.Y)).Append(',')
+              .Append(hideLocation ? "\"\"" : FormatFiniteNumber(pt.Z))
               .Append('\n');
         }
         return sb.ToString();
     }
+
+    private static string FormatFiniteNumber(double value) =>
+        double.IsFinite(value)
+            ? (value == 0.0 ? 0.0 : value).ToString("0.##", CultureInfo.InvariantCulture)
+            : "";
 
     private static string BuildExobiologyCsv(ShipState state, bool hideLocation, bool hideCredits)
     {
@@ -116,7 +121,7 @@ public static class UniversalCsvExportService
               .Append(Escape(species)).Append(',')
               .Append(Escape(body.BiologicalSignalCount.ToString(CultureInfo.InvariantCulture))).Append(',')
               .Append(Escape(value.ToString(CultureInfo.InvariantCulture))).Append(',')
-              .Append(Escape(body.WasMapped == true ? "Yes" : "No"))
+              .Append(Escape(body.HasCompletedMapping ? "Yes" : "No"))
               .Append('\n');
         }
         return sb.ToString();
@@ -136,7 +141,7 @@ public static class UniversalCsvExportService
             string label = hideCarrier ? StreamerPrivacyService.RedactedTag : rawLabel;
             string loc = hideLocation || hideCarrier ? StreamerPrivacyService.RedactedTag : carrier.System;
             long balance = hideCredits ? 0 : Math.Max(0, carrier.Balance ?? 0);
-            long fuel = Math.Max(0, carrier.Fuel ?? 0);
+            long fuel = hideCarrier ? 0 : Math.Max(0, carrier.Fuel ?? 0);
             sb.Append(Escape("Summary")).Append(',')
               .Append(Escape(label)).Append(',')
               .Append(Escape(fuel.ToString(CultureInfo.InvariantCulture))).Append(',')
@@ -146,21 +151,21 @@ public static class UniversalCsvExportService
               .Append('\n');
         }
 
-        foreach (var item in state.CarrierCargo)
-        {
-            string origin = (hideLocation || hideCarrier) ? StreamerPrivacyService.RedactedTag : item.OriginSystem;
-            sb.Append(Escape("Cargo")).Append(',')
-              .Append(Escape(hideCarrier ? StreamerPrivacyService.RedactedTag : item.Commodity)).Append(',')
-              .Append(Escape(item.Quantity.ToString(CultureInfo.InvariantCulture))).Append(',')
-              .Append(Escape("0")).Append(',')
-              .Append(Escape(item.Stolen ? "Stolen" : "Legal")).Append(',')
-              .Append(Escape(origin))
-              .Append('\n');
-        }
-
-        // Skip active market orders under HideCarrier because order fingerprints can identify the carrier externally.
+        // Skip carrier cargo and market orders under HideCarrier to match StreamerPrivacyService and prevent carrier fingerprinting.
         if (!hideCarrier)
         {
+            foreach (var item in state.CarrierCargo)
+            {
+                string origin = hideLocation ? StreamerPrivacyService.RedactedTag : item.OriginSystem;
+                sb.Append(Escape("Cargo")).Append(',')
+                  .Append(Escape(item.Commodity)).Append(',')
+                  .Append(Escape(item.Quantity.ToString(CultureInfo.InvariantCulture))).Append(',')
+                  .Append(Escape("0")).Append(',')
+                  .Append(Escape(item.Stolen ? "Stolen" : "Legal")).Append(',')
+                  .Append(Escape(origin))
+                  .Append('\n');
+            }
+
             foreach (var order in state.CarrierMarketOrders)
             {
                 long price = hideCredits ? 0 : Math.Max(0, order.Price);
@@ -185,14 +190,26 @@ public static class UniversalCsvExportService
         var session = state.MiningSession;
         string started = session.StartedAtUtc?.ToString("O", CultureInfo.InvariantCulture) ?? "";
         string tph = double.IsFinite(session.TonsPerHour) ? session.TonsPerHour.ToString("0.##", CultureInfo.InvariantCulture) : "0";
-        foreach (var row in session.RefinedByMineral)
+        if (session.RefinedByMineral.Count == 0 && session.AsteroidsProspected > 0)
         {
-            sb.Append(Escape(row.Mineral)).Append(',')
-              .Append(Escape(row.Tons.ToString(CultureInfo.InvariantCulture))).Append(',')
+            sb.Append(Escape("(None)")).Append(',')
+              .Append(Escape("0")).Append(',')
               .Append(Escape(started)).Append(',')
               .Append(Escape(session.AsteroidsProspected.ToString(CultureInfo.InvariantCulture))).Append(',')
               .Append(Escape(tph))
               .Append('\n');
+        }
+        else
+        {
+            foreach (var row in session.RefinedByMineral)
+            {
+                sb.Append(Escape(row.Mineral)).Append(',')
+                  .Append(Escape(row.Tons.ToString(CultureInfo.InvariantCulture))).Append(',')
+                  .Append(Escape(started)).Append(',')
+                  .Append(Escape(session.AsteroidsProspected.ToString(CultureInfo.InvariantCulture))).Append(',')
+                  .Append(Escape(tph))
+                  .Append('\n');
+            }
         }
         return sb.ToString();
     }

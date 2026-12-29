@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>HUDnopy.OpenDeckBridge</RootNamespace>
+    <AssemblyName>HUDnopy.OpenDeckBridge</AssemblyName>
+    <IsAotCompatible>true</IsAotCompatible>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <Description>Lightweight standalone OpenAction / Stream Deck bridge for HUDnopy (Elgato, OpenDeck, Mirabox, Ajazz, VSDinside, Loupedeck).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="HUDnopy.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\HUDnopy.Core\Services\HardwareAndInput\HardwareTelemetrySvgRenderer.cs" Link="HardwareTelemetrySvgRenderer.cs" />
+  </ItemGroup>
+
+</Project>

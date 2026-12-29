@@ -62,6 +62,7 @@ public sealed partial class AlertService
         {
             _inCombatNow = false;
             _lastUnderAttackUtc = DateTimeOffset.MinValue;
+            _flightSafetyCopilot.Reset();
             ClearAllActiveAlerts();
             _missionAlertConditions.Clear();
             _initializedMissionConditions = false;
@@ -142,7 +143,7 @@ public sealed partial class AlertService
                 _lastFuelPctRounded = null;
             }
         }
-        else if (current.InMainShip || state.InSRV)
+        else if (current.InMainShip)
         {
             _lastFuelPctRounded = null;
             if (current.LowFuel)
@@ -269,9 +270,44 @@ public sealed partial class AlertService
     private void EvaluateTacticalCopilotAlerts(ShipState state, AlertThresholdSnapshot thresholds)
     {
         _inCombatNow = state.IsInDanger || state.BeingInterdicted;
-        _hasIllicitCargoOrPassengers =
-            state.CargoInventory.Any(static item => item.Stolen > 0) ||
-            state.PassengerManifest.Any(static p => p.Wanted);
+        bool hasIllicit = string.Equals(state.LegalState, "IllegalCargo", StringComparison.OrdinalIgnoreCase) ||
+                          string.Equals(state.LegalState, "PassengerWanted", StringComparison.OrdinalIgnoreCase);
+        bool hasStealth = hasIllicit ||
+                          string.Equals(state.LegalState, "Wanted", StringComparison.OrdinalIgnoreCase) ||
+                          string.Equals(state.LegalState, "Warrant", StringComparison.OrdinalIgnoreCase) ||
+                          string.Equals(state.LegalState, "Hostile", StringComparison.OrdinalIgnoreCase);
+        if (!hasIllicit)
+        {
+            for (int i = 0; i < state.CargoInventory.Count; i++)
+            {
+                if (state.CargoInventory[i].Stolen > 0)
+                {
+                    hasIllicit = true;
+                    hasStealth = true;
+                    break;
+                }
+            }
+        }
+        if (!hasIllicit || !hasStealth)
+        {
+            for (int i = 0; i < state.PassengerManifest.Count; i++)
+            {
+                var p = state.PassengerManifest[i];
+                if (p.Wanted)
+                {
+                    hasIllicit = true;
+                    hasStealth = true;
+                    break;
+                }
+                if (p.IsSecretive)
+                    hasStealth = true;
+            }
+        }
+        _hasIllicitCargoOrPassengers = hasIllicit;
+        _hasStealthReason = hasStealth;
+
+        if (state.Supercruise || state.Docked || state.Landed || !state.InMainShip)
+            _nearStationNormalSpace = false;
 
         EvaluateExobiologyAndOdysseyAlerts(state);
         EvaluateCargoAndFuelTacticalAlerts(state, thresholds);
@@ -529,7 +565,7 @@ public sealed partial class AlertService
             (state.OverHeating || (state.HasFuelTelemetry && state.HasFuelCapacity && state.FuelMax > 0 && (state.FuelMain / state.FuelMax) <= 0.25));
         if (scoSnap.Active && scoSnap.ReserveWarningActive)
         {
-            if (!_wasScoWarningActive || (nowUtc - _lastScoReserveWarnUtc).TotalSeconds >= 15)
+            if ((nowUtc - _lastScoReserveWarnUtc).TotalSeconds >= 15)
             {
                 _lastScoReserveWarnUtc = nowUtc;
                 string secLabel = scoSnap.SecondsToJumpReserve.HasValue
@@ -559,7 +595,11 @@ public sealed partial class AlertService
                 "scoWarningTitle",
                 "scoWarning");
         }
-        _wasScoWarningActive = scoLegacyWarning || scoSnap.ReserveWarningActive;
+        // Apply hysteresis when clearing so 0.01 T fuel rounding jitter near 15 s cannot re-trigger Critical TTS spam.
+        if (scoLegacyWarning || scoSnap.ReserveWarningActive)
+            _wasScoWarningActive = true;
+        else if (!scoSnap.Active || !scoSnap.SecondsToJumpReserve.HasValue || scoSnap.SecondsToJumpReserve.Value >= 18.0)
+            _wasScoWarningActive = false;
 
         EvaluateSrvCopilotAlerts(srvSnap);
         EvaluateBulkSalesTaxAlert(state);
@@ -572,7 +612,7 @@ public sealed partial class AlertService
         {
             _srvDistStage = 0;
             _wasSrvLowFuelActive = false;
-            _srvCargoReminderArmed = true;
+            _srvCargoReminderArmed = false;
             _lastSrvCargoTons = 0;
             return;
         }
@@ -810,12 +850,16 @@ public sealed partial class AlertService
         }
 
         bool silentRunning = state.SilentRunning && state.InMainShip && !state.Docked && !state.Landed;
+        bool stationApproach = _nearStationNormalSpace ||
+                               !string.IsNullOrWhiteSpace(state.StationName) ||
+                               state.AssignedLandingPad is not null ||
+                               !string.IsNullOrWhiteSpace(state.AssignedLandingStation);
         bool accidentalSilentRunning = silentRunning &&
             !_inCombatNow &&
-            !_hasIllicitCargoOrPassengers &&
+            !_hasStealthReason &&
             !state.HardpointsDeployed &&
             !state.Supercruise &&
-            string.IsNullOrWhiteSpace(state.StationName);
+            !stationApproach;
         if (silentRunning)
         {
             bool upgradedToAccidental = accidentalSilentRunning && !_wasSilentRunningAccidental;

@@ -10,6 +10,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using HUDnopy.Models;
@@ -420,7 +421,7 @@ public sealed class CommanderHistoryRepository
                 using var countCmd = conn.CreateCommand();
                 countCmd.Transaction = tx;
                 countCmd.CommandText = "SELECT COUNT(*) FROM field_notes;";
-                int persistedCount = Convert.ToInt32(countCmd.ExecuteScalar());
+                int persistedCount = Convert.ToInt32(countCmd.ExecuteScalar(), CultureInfo.InvariantCulture);
                 _db.RecordLegacyMigration(conn, tx, FieldNotesStoreKey, recordLegacyMigrationFromFile, persistedCount);
             }
         });
@@ -465,7 +466,7 @@ public sealed class CommanderHistoryRepository
         {
             using var cmd = conn.CreateCommand();
             cmd.CommandText = $"SELECT EXISTS(SELECT 1 FROM \"{tableName}\" LIMIT 1);";
-            return Convert.ToInt64(cmd.ExecuteScalar()) != 0;
+            return Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) != 0;
         });
     }
 }

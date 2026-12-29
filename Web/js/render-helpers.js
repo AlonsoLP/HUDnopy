@@ -120,6 +120,12 @@ export function renderAlerts(payload) {
         showAlertToast(alert);
     }
   });
+  if (state.seenAlertIds.size > 200) {
+    const currentIds = new Set(alerts.map(a => a.Id));
+    for (const id of state.seenAlertIds) {
+      if (!currentIds.has(id)) state.seenAlertIds.delete(id);
+    }
+  }
   state.hasAlertSnapshot = true;
 }
 

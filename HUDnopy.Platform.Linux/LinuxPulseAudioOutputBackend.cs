@@ -336,9 +336,13 @@ public sealed class LinuxPulseAudioOutputBackend : IAudioOutputBackend
 
     private static string? RunPactlListSinks()
     {
+        string? pactlPath = LinuxInputInjector.ResolveExecutableInPath("pactl");
+        if (string.IsNullOrWhiteSpace(pactlPath) || !Path.IsPathRooted(pactlPath))
+            return null;
+
         var psi = new ProcessStartInfo
         {
-            FileName = "pactl",
+            FileName = pactlPath,
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,

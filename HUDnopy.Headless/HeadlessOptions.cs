@@ -22,6 +22,8 @@ public sealed record HeadlessOptions(
     string? ConfigPath,
     bool EnableLan,
     bool EnableMcp,
+    bool InstallOpenDeckPlugin,
+    string? ExportOpenDeckZipPath,
     bool ShowHelp,
     bool ShowVersion,
     string? ErrorMessage)
@@ -33,14 +35,16 @@ public sealed record HeadlessOptions(
           HUDnopy.Headless [options]
 
         Options:
-          --port <1024-65535>   Override HTTPS Web HUD port (default: config value)
-          --journals <dir>      Override Elite Dangerous Journals directory
-          --binds <dir>         Override Elite Dangerous Options/Bindings directory
-          --config <file>       Use an alternate config.json path
-          --lan                 Enable LAN Web HUD access mode with session PIN
-          --mcp                 Enable local loopback-only MCP server (POST /mcp)
-          -v, --version         Print version and exit
-          -h, --help            Show this help text and exit
+          --port <1024-65535>            Override HTTPS Web HUD port (default: config value)
+          --journals <dir>               Override Elite Dangerous Journals directory
+          --binds <dir>                  Override Elite Dangerous Options/Bindings directory
+          --config <file>                Use an alternate config.json path
+          --lan                          Enable LAN Web HUD access mode with session PIN
+          --mcp                          Enable local loopback-only MCP server (POST /mcp)
+          --install-opendeck-plugin      Install com.hudnopy.deck.sdPlugin into OpenDeck and exit
+          --export-opendeck-plugin <zip> Export com.hudnopy.deck.sdPlugin ZIP archive and exit
+          -v, --version                  Print version and exit
+          -h, --help                     Show this help text and exit
         """;
 
     /// <summary>Parses command-line arguments without mutating global state.</summary>
@@ -52,6 +56,8 @@ public sealed record HeadlessOptions(
         string? configPath = null;
         bool enableLan = false;
         bool enableMcp = false;
+        bool installOpenDeckPlugin = false;
+        string? exportOpenDeckZipPath = null;
         bool showHelp = false;
         bool showVersion = false;
 
@@ -76,6 +82,16 @@ public sealed record HeadlessOptions(
 
                 case "--mcp":
                     enableMcp = true;
+                    break;
+
+                case "--install-opendeck-plugin":
+                    installOpenDeckPlugin = true;
+                    break;
+
+                case "--export-opendeck-plugin":
+                    if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+                        return Error("Missing output ZIP path for --export-opendeck-plugin.");
+                    exportOpenDeckZipPath = args[++i];
                     break;
 
                 case "--port":
@@ -112,9 +128,9 @@ public sealed record HeadlessOptions(
             }
         }
 
-        return new HeadlessOptions(port, journalFolder, bindingsFolder, configPath, enableLan, enableMcp, showHelp, showVersion, null);
+        return new HeadlessOptions(port, journalFolder, bindingsFolder, configPath, enableLan, enableMcp, installOpenDeckPlugin, exportOpenDeckZipPath, showHelp, showVersion, null);
     }
 
     private static HeadlessOptions Error(string message) =>
-        new(null, null, null, null, false, false, false, false, message);
+        new(null, null, null, null, false, false, false, null, false, false, message);
 }

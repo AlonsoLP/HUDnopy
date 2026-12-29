@@ -162,7 +162,7 @@ public sealed class ScreenshotManagerService : IDisposable
         var cardCt = linkedCts.Token;
 
         string source = await Task.Run(() => ResolveSourceImageForDiscoveryCard(sourceImagePath, outFolder, srcFolder), cardCt).ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(source) || !File.Exists(source) || JournalEventHelpers.IsReparsePointPath(source))
+        if (JournalEventHelpers.HasReparsePointInPath(source))
             return new DiscoveryCardResult(false, "", "", "No source screenshot found yet.", now);
 
         ShipState state = _fileWatcher.State;
@@ -203,7 +203,7 @@ public sealed class ScreenshotManagerService : IDisposable
             ? outFolder
             : (Path.GetDirectoryName(source) ?? Path.GetDirectoryName(HttpClientHeaderDefaults.GetRoamingDataPath("DiscoveryCards")) ?? Path.GetTempPath());
         string cardsDir = Path.Combine(targetDirRoot, "DiscoveryCards");
-        if (JournalEventHelpers.IsReparsePointPath(targetDirRoot) || JournalEventHelpers.IsReparsePointPath(cardsDir))
+        if (JournalEventHelpers.HasReparsePointInPath(targetDirRoot) || JournalEventHelpers.HasReparsePointInPath(cardsDir))
             return new DiscoveryCardResult(false, "", "", "Refusing to write discovery card into a reparse-point directory.", now);
         try
         {
@@ -217,7 +217,7 @@ public sealed class ScreenshotManagerService : IDisposable
 
         string safeSys = SanitizePathSegment(hideLoc ? "REDACTED" : sys, 32);
         string cardPath = ResolveUniqueTargetPath(cardsDir, $"HUDnopy_Discovery_{now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture)}_{safeSys}", ".png");
-        if (JournalEventHelpers.IsReparsePointPath(cardPath))
+        if (JournalEventHelpers.HasReparsePointInPath(cardPath))
             return new DiscoveryCardResult(false, "", "", "Refusing to overwrite reparse-point discovery card.", now);
 
         var overlay = new DiscoveryCardOverlayData(sys, body, bodyClass, gravityG, distSol, species, cmdr, ship, accentHex, now);
@@ -243,7 +243,7 @@ public sealed class ScreenshotManagerService : IDisposable
         }
 
         long cardLen = 0;
-        if (renderOutcome.Ok && File.Exists(cardPath) && !JournalEventHelpers.IsReparsePointPath(cardPath))
+        if (renderOutcome.Ok && !JournalEventHelpers.HasReparsePointInPath(cardPath) && File.Exists(cardPath))
         {
             try { cardLen = new FileInfo(cardPath).Length; } catch { cardLen = 0; }
         }
@@ -268,7 +268,7 @@ public sealed class ScreenshotManagerService : IDisposable
             try
             {
                 var cardInfo = new FileInfo(cardPath);
-                if (cardInfo.Exists && (cardInfo.Attributes & FileAttributes.ReparsePoint) == 0 && cardInfo.Length > 0 && cardInfo.Length <= MaxDiscordBytes)
+                if (cardInfo.Exists && !JournalEventHelpers.HasReparsePointInPath(cardPath) && cardInfo.Length > 0 && cardInfo.Length <= MaxDiscordBytes)
                 {
                     byte[] pngBytes = await File.ReadAllBytesAsync(cardPath, cardCt).ConfigureAwait(false);
                     if (pngBytes.Length > 0 && pngBytes.Length <= MaxDiscordBytes)
@@ -292,7 +292,7 @@ public sealed class ScreenshotManagerService : IDisposable
         if (!string.IsNullOrWhiteSpace(explicitPath) &&
             IsSupportedImagePath(explicitPath) &&
             File.Exists(explicitPath) &&
-            !JournalEventHelpers.IsReparsePointPath(explicitPath))
+            !JournalEventHelpers.HasReparsePointInPath(explicitPath))
         {
             return explicitPath;
         }
@@ -306,7 +306,7 @@ public sealed class ScreenshotManagerService : IDisposable
         if (!string.IsNullOrWhiteSpace(recentOutputPath) &&
             IsSupportedImagePath(recentOutputPath) &&
             File.Exists(recentOutputPath) &&
-            !JournalEventHelpers.IsReparsePointPath(recentOutputPath))
+            !JournalEventHelpers.HasReparsePointInPath(recentOutputPath))
         {
             return recentOutputPath;
         }
@@ -335,7 +335,7 @@ public sealed class ScreenshotManagerService : IDisposable
 
         void ConsiderFolder(string dir, bool includeSubfolders)
         {
-            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir) || JournalEventHelpers.IsReparsePointPath(dir))
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir) || JournalEventHelpers.HasReparsePointInPath(dir))
                 return;
             try
             {
@@ -492,7 +492,7 @@ public sealed class ScreenshotManagerService : IDisposable
             ? AppConfig.GetDefaultScreenshotsPath()
             : cfgSourceFolder.Trim();
 
-        if (!Directory.Exists(sourceFolder) || JournalEventHelpers.IsReparsePointPath(sourceFolder))
+        if (!Directory.Exists(sourceFolder) || JournalEventHelpers.HasReparsePointInPath(sourceFolder))
             return (false, null, $"Screenshot source folder does not exist or is a reparse point: {sourceFolder}");
 
         StringComparison pathCmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -500,12 +500,12 @@ public sealed class ScreenshotManagerService : IDisposable
         string sourcePath = Path.GetFullPath(Path.Combine(sourceRootFull, safeSourceName));
         if (!sourcePath.StartsWith(sourceRootFull, pathCmp))
             return (false, null, "Rejected screenshot path outside source directory.");
-        if (JournalEventHelpers.IsReparsePointPath(sourcePath))
+        if (JournalEventHelpers.HasReparsePointInPath(sourcePath))
             return (false, null, "Rejected reparse-point screenshot file.");
 
         if (!await WaitForFileReadyAsync(sourcePath, ct).ConfigureAwait(false))
             return (false, null, $"Source BMP file not ready or missing: {safeSourceName}");
-        if (JournalEventHelpers.IsReparsePointPath(sourcePath))
+        if (JournalEventHelpers.HasReparsePointInPath(sourcePath))
             return (false, null, "Rejected reparse-point screenshot file.");
 
         var state = stateSnapshot ?? _fileWatcher.State;
@@ -544,12 +544,12 @@ public sealed class ScreenshotManagerService : IDisposable
         string baseOutputDir = string.IsNullOrWhiteSpace(cfgOutputFolder)
             ? sourceFolder
             : cfgOutputFolder.Trim();
-        if (JournalEventHelpers.IsReparsePointPath(baseOutputDir))
+        if (JournalEventHelpers.HasReparsePointInPath(baseOutputDir))
             return (false, null, "Rejected reparse-point screenshot output directory.");
         string targetDir = cfgSubfolderBySystem
             ? Path.Combine(baseOutputDir, SanitizePathSegment(fileSystemName, 48))
             : baseOutputDir;
-        if (JournalEventHelpers.IsReparsePointPath(targetDir))
+        if (JournalEventHelpers.HasReparsePointInPath(targetDir))
             return (false, null, "Rejected reparse-point screenshot target directory.");
         try
         {
@@ -571,7 +571,7 @@ public sealed class ScreenshotManagerService : IDisposable
             fileCmdr,
             fileShip);
         string targetPath = ResolveUniqueTargetPath(targetDir, baseName, ext);
-        if (JournalEventHelpers.IsReparsePointPath(targetPath))
+        if (JournalEventHelpers.HasReparsePointInPath(targetPath))
             return (false, null, "Rejected reparse-point screenshot target file.");
 
         long originalBytes = new FileInfo(sourcePath).Length;
@@ -721,7 +721,7 @@ public sealed class ScreenshotManagerService : IDisposable
             }
 
             var fi = new FileInfo(item.OutputPath);
-            if (!fi.Exists || (fi.Attributes & FileAttributes.ReparsePoint) != 0 || fi.Length <= 0 || fi.Length > MaxDiscordBytes)
+            if (!fi.Exists || JournalEventHelpers.HasReparsePointInPath(item.OutputPath) || fi.Length <= 0 || fi.Length > MaxDiscordBytes)
                 return;
 
             byte[] bytes = await File.ReadAllBytesAsync(item.OutputPath, ct).ConfigureAwait(false);

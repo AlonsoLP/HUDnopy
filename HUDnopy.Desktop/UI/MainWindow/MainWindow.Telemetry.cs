@@ -1106,11 +1106,16 @@ public partial class MainWindow
             };
             if (dlg.ShowDialog(this) != true)
                 return;
+            if (JournalEventHelpers.HasReparsePointInPath(dlg.FileName))
+            {
+                SetStatusBarMessage("⚠ Refusing to write to a symlink or reparse point.");
+                return;
+            }
             bool hideCredits = GetDesktopPrivacyFlags().HideCredits;
             string content = dlg.FileName.EndsWith(".md", StringComparison.OrdinalIgnoreCase)
                 ? _sessionLedger.ExportMarkdown(hideCredits)
                 : _sessionLedger.ExportCsv(hideCredits);
-            File.WriteAllText(dlg.FileName, content, System.Text.Encoding.UTF8);
+            JournalEventHelpers.AtomicWriteUtf8File(dlg.FileName, content);
             SetStatusBarMessage($"⬇ Exported: {Path.GetFileName(dlg.FileName)}");
         });
 
@@ -1262,15 +1267,13 @@ public partial class MainWindow
 
         try
         {
-            string? parentDir = Path.GetDirectoryName(dialog.FileName);
-            if ((!string.IsNullOrEmpty(parentDir) && JournalEventHelpers.IsReparsePointPath(parentDir)) ||
-                JournalEventHelpers.IsReparsePointPath(dialog.FileName))
+            if (JournalEventHelpers.HasReparsePointInPath(dialog.FileName))
             {
                 SetStatusBarMessage("⚠ Refusing to write to a symlink or reparse point.");
                 return;
             }
             // UniversalCsvExportService already prepends the single UTF-8 BOM required by Excel.
-            File.WriteAllText(dialog.FileName, csv, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            JournalEventHelpers.AtomicWriteUtf8File(dialog.FileName, csv);
             SetStatusBarMessage($"✓ {string.Format(OperationsTranslations.ForLanguage(_uiLanguage)["exportSuccess"], Path.GetFileName(dialog.FileName))}");
         }
         catch (Exception ex)
@@ -1294,11 +1297,16 @@ public partial class MainWindow
 
         try
         {
+            if (JournalEventHelpers.HasReparsePointInPath(dialog.FileName))
+            {
+                SetStatusBarMessage("⚠ Refusing to write to a symlink or reparse point.");
+                return;
+            }
             if (asJson)
             {
                 var payload = rows.Select(static r => new { r.Timestamp, r.EventType, r.Summary }).ToList();
                 string json = System.Text.Json.JsonSerializer.Serialize(payload, HttpClientHeaderDefaults.IndentedJsonOptions);
-                File.WriteAllText(dialog.FileName, json, System.Text.Encoding.UTF8);
+                JournalEventHelpers.AtomicWriteUtf8File(dialog.FileName, json);
             }
             else
             {
@@ -1306,8 +1314,8 @@ public partial class MainWindow
                 {
                     string safe = v ?? "";
                     string trimmed = safe.TrimStart(' ');
-                    if (safe.Length > 0 && (safe[0] is '=' or '+' or '-' or '@' or '\t' or '\r' ||
-                        (trimmed.Length > 0 && trimmed[0] is '=' or '+' or '-' or '@' or '\t' or '\r')))
+                    if (safe.Length > 0 && (safe[0] is '=' or '+' or '-' or '@' or '\t' or '\r' or '\n' ||
+                        (trimmed.Length > 0 && trimmed[0] is '=' or '+' or '-' or '@' or '\t' or '\r' or '\n')))
                     {
                         safe = "'" + safe;
                     }
@@ -1315,7 +1323,7 @@ public partial class MainWindow
                 }
                 var lines = new List<string> { "Timestamp,EventType,Summary" };
                 lines.AddRange(rows.Select(r => $"{Csv(r.Timestamp)},{Csv(r.EventType)},{Csv(r.Summary)}"));
-                File.WriteAllLines(dialog.FileName, lines, System.Text.Encoding.UTF8);
+                JournalEventHelpers.AtomicWriteUtf8File(dialog.FileName, string.Join(Environment.NewLine, lines) + Environment.NewLine);
             }
             SetStatusBarMessage($"✓ {string.Format(OperationsTranslations.ForLanguage(_uiLanguage)["exportSuccess"], Path.GetFileName(dialog.FileName))}");
         }
@@ -1637,6 +1645,11 @@ public partial class MainWindow
 
         try
         {
+            if (JournalEventHelpers.HasReparsePointInPath(dialog.FileName))
+            {
+                SetStatusBarMessage("⚠ Refusing to write to a symlink or reparse point.");
+                return;
+            }
             var privacy = GetDesktopPrivacyFlags();
             string cmdrName = privacy.HideTargetsAndCmdr
                 ? StreamerPrivacyService.RedactedTag
@@ -1647,7 +1660,7 @@ public partial class MainWindow
                 string rawCredits = _lastExpeditionStats.TotalBountiesAndSalesCredits.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
                 md = md.Replace($"{rawCredits} CR", StreamerPrivacyService.RedactedTag, StringComparison.Ordinal);
             }
-            File.WriteAllText(dialog.FileName, md, System.Text.Encoding.UTF8);
+            JournalEventHelpers.AtomicWriteUtf8File(dialog.FileName, md);
             SetStatusBarMessage($"✓ {string.Format(OperationsTranslations.ForLanguage(_uiLanguage)["exportSuccess"], Path.GetFileName(dialog.FileName))}");
         }
         catch (Exception ex)

@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build and publish (e.g. v1.2.0)'
+        description: 'Release tag to build and publish (e.g. v1.3.0)'
         required: true
       allow_overwrite:
         description: 'Allow updating an existing GitHub Release for this tag'
@@ -154,10 +154,26 @@ jobs:
             -p:Version=$env:RELEASE_VERSION `
             -p:InformationalVersion=$env:RELEASE_VERSION `
             -o publish/win-x64
+          dotnet publish HUDnopy.OpenDeckBridge/HUDnopy.OpenDeckBridge.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -warnaserror `
+            -p:PublishAot=true `
+            -p:DebugSymbols=false `
+            -p:StripSymbols=true `
+            -p:Version=$env:RELEASE_VERSION `
+            -p:InformationalVersion=$env:RELEASE_VERSION `
+            -o publish/opendeck-win
+          New-Item -ItemType Directory -Force -Path publish/win-x64/OpenDeck | Out-Null
+          Copy-Item publish/opendeck-win/HUDnopy.OpenDeckBridge.exe publish/win-x64/OpenDeck/hudnopy-opendeck-win.exe -Force
+          $proc = Start-Process -FilePath 'publish/win-x64/OpenDeck/hudnopy-opendeck-win.exe' -Wait -PassThru -NoNewWindow
+          if ($proc.ExitCode -ne 2) { throw "Expected exit code 2 from hudnopy-opendeck-win.exe with no args, got $($proc.ExitCode)." }
           foreach ($req in @(
             'publish/win-x64/HUDnopy.exe',
             'publish/win-x64/HUDnopy.Platform.Windows.dll',
             'publish/win-x64/Microsoft.Data.Sqlite.dll',
+            'publish/win-x64/OpenDeck/hudnopy-opendeck-win.exe',
             'publish/win-x64/Web/index.html',
             'publish/win-x64/Web/manifest.json',
             'publish/win-x64/Web/icon-192.png',
@@ -279,24 +295,30 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.nuget/packages
-          key: ${{ runner.os }}-headless-nuget-${{ hashFiles('HUDnopy.Core/*.csproj', 'HUDnopy.Platform.Linux/*.csproj', 'HUDnopy.Headless/*.csproj', 'Directory.Build.props') }}
+          key: ${{ runner.os }}-headless-nuget-${{ hashFiles('HUDnopy.Core/*.csproj', 'HUDnopy.Platform.Linux/*.csproj', 'HUDnopy.Headless/*.csproj', 'HUDnopy.OpenDeckBridge/*.csproj', 'Directory.Build.props') }}
           restore-keys: |
             ${{ runner.os }}-headless-nuget-
 
       - name: Restore cross-platform projects
-        run: dotnet restore HUDnopy.Headless/HUDnopy.Headless.csproj
+        run: |
+          dotnet restore HUDnopy.Headless/HUDnopy.Headless.csproj
+          dotnet restore HUDnopy.OpenDeckBridge/HUDnopy.OpenDeckBridge.csproj
 
-      - name: Build HUDnopy.Core, HUDnopy.Platform.Linux & HUDnopy.Headless (Release)
+      - name: Build HUDnopy.Core, HUDnopy.Platform.Linux, HUDnopy.Headless & HUDnopy.OpenDeckBridge (Release)
         run: |
           dotnet build HUDnopy.Core/HUDnopy.Core.csproj -c Release --no-restore -warnaserror
           dotnet build HUDnopy.Platform.Linux/HUDnopy.Platform.Linux.csproj -c Release --no-restore -warnaserror
           dotnet build HUDnopy.Headless/HUDnopy.Headless.csproj -c Release --no-restore -warnaserror
+          dotnet build HUDnopy.OpenDeckBridge/HUDnopy.OpenDeckBridge.csproj -c Release --no-restore -warnaserror
 
       - name: Publish self-contained Linux x64 headless binary
         env:
           RELEASE_VERSION: ${{ needs.validate-metadata.outputs.version }}
         run: |
           set -euo pipefail
+          if ! command -v clang >/dev/null || ! dpkg -s zlib1g-dev >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+          fi
           dotnet publish HUDnopy.Headless/HUDnopy.Headless.csproj \
             -c Release \
             -r linux-x64 \
@@ -307,11 +329,34 @@ jobs:
             -p:Version="$RELEASE_VERSION" \
             -p:InformationalVersion="$RELEASE_VERSION" \
             -o publish/linux-x64
+          dotnet publish HUDnopy.OpenDeckBridge/HUDnopy.OpenDeckBridge.csproj \
+            -c Release \
+            -r linux-x64 \
+            --self-contained true \
+            -warnaserror \
+            -p:PublishAot=true \
+            -p:DebugSymbols=false \
+            -p:StripSymbols=true \
+            -p:Version="$RELEASE_VERSION" \
+            -p:InformationalVersion="$RELEASE_VERSION" \
+            -o publish/opendeck-linux
+          mkdir -p publish/linux-x64/OpenDeck
+          cp -f publish/opendeck-linux/HUDnopy.OpenDeckBridge publish/linux-x64/OpenDeck/hudnopy-opendeck-linux
+          chmod +x publish/linux-x64/OpenDeck/hudnopy-opendeck-linux
+          set +e
+          ./publish/linux-x64/OpenDeck/hudnopy-opendeck-linux
+          rc=$?
+          set -e
+          if [ "$rc" -ne 2 ]; then
+            echo "Expected exit code 2 from hudnopy-opendeck-linux with no args, got $rc" >&2
+            exit 1
+          fi
           for req in \
             publish/linux-x64/HUDnopy.Headless \
             publish/linux-x64/HUDnopy.Core.dll \
             publish/linux-x64/HUDnopy.Platform.Linux.dll \
             publish/linux-x64/Microsoft.Data.Sqlite.dll \
+            publish/linux-x64/OpenDeck/hudnopy-opendeck-linux \
             publish/linux-x64/Web/index.html \
             publish/linux-x64/Web/manifest.json \
             publish/linux-x64/Web/icon-192.png \
@@ -445,8 +490,8 @@ jobs:
           - **Embedded SQLite WAL/FTS5 Storage & Opt-In Local MCP Server:**
             - Unified `hudnopy-history.db`, `spansh-cache.db` (GZip L2 cache + FTS5 faction search), and incremental `JournalIndexStore` with non-destructive legacy JSON migration.
             - Opt-in loopback-only MCP JSON-RPC 2.0 server (`POST /mcp`, read-only by default, Streamer Privacy enforced, CSRF/size guards) and WPF Control Deck `Focusable="False"` isolation.
-          - **Deep Security, Reliability & Installer Hardening (85 Automated CI Suites):**
-            - Verified end-to-end across 85 automated regression suites with `-warnaserror` on both Windows x64 and Linux x64 headless builds.
+          - **Deep Security, Reliability & Installer Hardening (87 Automated CI Suites):**
+            - Verified end-to-end across 87 automated regression suites with `-warnaserror` on both Windows x64 and Linux x64 headless builds.
 
           ### Downloads
           - **Windows Installer (`HUDnopyApp-win-Setup.exe`):** Per-user Velopack installer (no admin prompt required, Windows 10/11 x64) with automatic binary delta updates (`releases.win.json` + `.nupkg`), Start Menu, and Desktop shortcuts.

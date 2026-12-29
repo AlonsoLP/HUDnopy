@@ -71,6 +71,27 @@ internal static class JournalEventHelpers
         return false;
     }
 
+    /// <summary>
+    /// Walks <paramref name="path"/> and its ancestors (up to 128 levels) returning <see langword="true"/>
+    /// if any segment is a symbolic link or reparse point.
+    /// </summary>
+    internal static bool HasReparsePointInPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+        string? ancestor = Path.GetFullPath(path);
+        for (int depth = 0; depth < 128 && !string.IsNullOrEmpty(ancestor); depth++)
+        {
+            if (IsReparsePointPath(ancestor))
+                return true;
+            string? next = Path.GetDirectoryName(ancestor);
+            if (string.Equals(next, ancestor, StringComparison.Ordinal))
+                break;
+            ancestor = next;
+        }
+        return false;
+    }
+
     internal static bool IsLifeSupportRepair(JsonElement root)
     {
         if (root.ValueKind != JsonValueKind.Object)
@@ -149,17 +170,19 @@ internal static class JournalEventHelpers
         string? dir = Path.GetDirectoryName(filePath);
         if (!string.IsNullOrEmpty(dir))
         {
-            if (IsReparsePointPath(dir))
+            if (HasReparsePointInPath(dir))
                 throw new IOException($"Refusing to write into reparse-point directory '{dir}'.");
             Directory.CreateDirectory(dir);
         }
-        if (IsReparsePointPath(filePath))
+        if (HasReparsePointInPath(filePath))
             throw new IOException($"Refusing to overwrite reparse-point file '{filePath}'.");
 
         string tmpPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
         try
         {
-            File.WriteAllText(tmpPath, content, Utf8NoBom);
+            using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var writer = new StreamWriter(fs, Utf8NoBom))
+                writer.Write(content);
             File.Move(tmpPath, filePath, overwrite: true);
         }
         finally

@@ -90,14 +90,12 @@ public sealed class WpfDiscoveryCardRenderer : IDiscoveryCardRenderer
                 errorMessage = "Output discovery card path is empty.";
                 return false;
             }
-            if (JournalEventHelpers.IsReparsePointPath(sourceImagePath))
+            if (JournalEventHelpers.HasReparsePointInPath(sourceImagePath))
             {
                 errorMessage = "Source screenshot path cannot be a symbolic link or reparse point.";
                 return false;
             }
-            string? outputDirCheck = Path.GetDirectoryName(outputPngPath);
-            if (JournalEventHelpers.IsReparsePointPath(outputPngPath) ||
-                (!string.IsNullOrEmpty(outputDirCheck) && JournalEventHelpers.IsReparsePointPath(outputDirCheck)))
+            if (JournalEventHelpers.HasReparsePointInPath(outputPngPath))
             {
                 errorMessage = "Output discovery card path cannot traverse a symbolic link or reparse point.";
                 return false;
@@ -196,7 +194,7 @@ public sealed class WpfDiscoveryCardRenderer : IDiscoveryCardRenderer
             string tempPath = $"{outputPngPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
             try
             {
-                using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     encoder.Save(fs);
                     fs.Flush(flushToDisk: true);

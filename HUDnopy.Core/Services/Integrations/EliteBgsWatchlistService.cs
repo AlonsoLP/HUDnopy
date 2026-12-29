@@ -828,7 +828,7 @@ public sealed class EliteBgsWatchlistService : IDisposable
     {
         try
         {
-            if (JournalEventHelpers.IsReparsePointPath(_historyFilePath))
+            if (JournalEventHelpers.HasReparsePointInPath(_historyFilePath))
                 return;
             var info = new FileInfo(_historyFilePath);
             if (!info.Exists || info.Length == 0 || info.Length > 2 * 1024 * 1024)
@@ -864,11 +864,11 @@ public sealed class EliteBgsWatchlistService : IDisposable
             string? dir = Path.GetDirectoryName(_historyFilePath);
             if (!string.IsNullOrWhiteSpace(dir))
             {
-                if (JournalEventHelpers.IsReparsePointPath(dir))
+                if (JournalEventHelpers.HasReparsePointInPath(dir))
                     return;
                 Directory.CreateDirectory(dir);
             }
-            if (JournalEventHelpers.IsReparsePointPath(_historyFilePath))
+            if (JournalEventHelpers.HasReparsePointInPath(_historyFilePath))
                 return;
 
             List<BgsPresenceBaseline> snapshot;
@@ -876,16 +876,7 @@ public sealed class EliteBgsWatchlistService : IDisposable
                 snapshot = _baselines.Values.ToList();
 
             string json = JsonSerializer.Serialize(snapshot, HttpClientHeaderDefaults.IndentedJsonOptions);
-            string tempPath = $"{_historyFilePath}.{Guid.NewGuid():N}.tmp";
-            try
-            {
-                File.WriteAllText(tempPath, json);
-                File.Move(tempPath, _historyFilePath, overwrite: true);
-            }
-            finally
-            {
-                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
-            }
+            JournalEventHelpers.AtomicWriteUtf8File(_historyFilePath, json);
         }
         catch (Exception ex)
         {

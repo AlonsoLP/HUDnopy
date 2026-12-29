@@ -132,7 +132,13 @@ public sealed class FlightRecorderService : IDisposable
         {
             string? dir = Path.GetDirectoryName(finalPath);
             if (!string.IsNullOrEmpty(dir))
+            {
+                if (JournalEventHelpers.IsReparsePointPath(dir))
+                    return (false, "Recording failed to start: target directory is a symbolic link.", "");
                 Directory.CreateDirectory(dir);
+            }
+            if (JournalEventHelpers.IsReparsePointPath(finalPath))
+                return (false, "Recording failed to start: target file is a symbolic link.", "");
 
             lock (_syncLock)
             {
@@ -143,7 +149,7 @@ public sealed class FlightRecorderService : IDisposable
 
                 _recFinalPath = finalPath;
                 _recTempPath = $"{finalPath}.{Guid.NewGuid():N}.tmp";
-                _recFileStream = new FileStream(_recTempPath, FileMode.Create, FileAccess.Write, FileShare.Read);
+                _recFileStream = new FileStream(_recTempPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
                 _recGzip = new GZipStream(_recFileStream, CompressionLevel.Optimal, leaveOpen: false);
                 _recWatch = Stopwatch.StartNew();
                 _lastRecFrameMs = 0;
@@ -195,6 +201,8 @@ public sealed class FlightRecorderService : IDisposable
             return (false, "Recorder disposed.");
         if (string.IsNullOrWhiteSpace(inputPath) || !File.Exists(inputPath))
             return (false, "Recording file not found.");
+        if (JournalEventHelpers.IsReparsePointPath(inputPath))
+            return (false, "Invalid recording: symbolic links are not allowed.");
 
         List<RecordedTelemetryFrame> frames;
         long maxReplayBytes = MaxReplayDecompressedBytesOverride ?? MaxReplayDecompressedBytes;
@@ -480,6 +488,9 @@ public sealed class FlightRecorderService : IDisposable
 
     private static List<RecordedTelemetryFrame> ReadFramesBounded(string path, long maxReplayBytes)
     {
+        if (JournalEventHelpers.IsReparsePointPath(path))
+            throw new IOException("Refusing to read symbolic link recording file.");
+
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var gz = new GZipStream(fs, CompressionMode.Decompress);
         using var bounded = new BoundedReadStream(gz, maxReplayBytes);
@@ -580,8 +591,16 @@ public sealed class FlightRecorderService : IDisposable
             {
                 if (commit && !string.IsNullOrEmpty(finalPath))
                 {
-                    File.Move(tempPath, finalPath, overwrite: true);
-                    committed = true;
+                    if (JournalEventHelpers.IsReparsePointPath(finalPath))
+                    {
+                        AppDiagnosticsLogger.Warn("FlightRecorder", $"Refusing to overwrite symbolic link '{finalPath}'.");
+                        File.Delete(tempPath);
+                    }
+                    else
+                    {
+                        File.Move(tempPath, finalPath, overwrite: true);
+                        committed = true;
+                    }
                 }
                 else
                 {

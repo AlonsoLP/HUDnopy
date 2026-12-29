@@ -2504,14 +2504,144 @@ public partial class MainWindow
     {
         if (_suppressEvents || _settingsView is not { } sv)
             return;
+        bool apiEnabled = sv.ChkEnableHardwareApi.IsChecked == true;
+        bool actionsEnabled = apiEnabled && sv.ChkEnableHardwareActions.IsChecked == true;
         lock (ConfigService.StateSyncRoot)
         {
-            _configService.Current.EnableHardwareApi = sv.ChkEnableHardwareApi.IsChecked == true;
+            _configService.Current.EnableHardwareApi = apiEnabled;
+            _configService.Current.EnableHardwareActions = actionsEnabled;
             _configService.Current.EnableHardwareUdp = sv.ChkEnableHardwareUdp.IsChecked == true;
             _configService.Current.EnablePrometheusMetrics = sv.ChkEnablePrometheusMetrics.IsChecked == true;
         }
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        try
+        {
+            if (!apiEnabled)
+                sv.ChkEnableHardwareActions.IsChecked = false;
+            sv.ChkEnableHardwareActions.IsEnabled = apiEnabled;
+        }
+        finally
+        {
+            _suppressEvents = prevSuppress;
+        }
         TrySaveConfig("Hardware Bridge Toggles");
         RefreshHardwareStatusUi(GetDesktopSanitizedState());
+    }
+
+    private string _lastOpenDeckStatusKey = "";
+    private string _lastOpenDeckStatusArg = "";
+
+    internal void RefreshOpenDeckStatusUi()
+    {
+        if (_settingsView?.TxtOpenDeckStatus is not { } statusBlock || string.IsNullOrEmpty(_lastOpenDeckStatusKey))
+            return;
+        var t = SettingsTranslations.ForLanguage(_uiLanguage);
+        statusBlock.Text = string.IsNullOrEmpty(_lastOpenDeckStatusArg)
+            ? t[_lastOpenDeckStatusKey]
+            : string.Format(t[_lastOpenDeckStatusKey], _lastOpenDeckStatusArg);
+    }
+
+    internal void BtnInstallOpenDeckPlugin_Click(object sender, RoutedEventArgs e) =>
+        InstallDeckPluginTarget(OpenDeckPluginPackager.GetOpenDeckPluginsDirectory());
+
+    internal void BtnInstallElgatoPlugin_Click(object sender, RoutedEventArgs e) =>
+        InstallDeckPluginTarget(OpenDeckPluginPackager.GetElgatoPluginsDirectory());
+
+    private void InstallDeckPluginTarget(string targetDir)
+    {
+        int port;
+        lock (ConfigService.StateSyncRoot)
+            port = _webServer.IsRunning && _webServer.CurrentPort > 0 ? _webServer.CurrentPort : _configService.Current.WebServerPort;
+        string? thumbprint = _webServer.CertificateFingerprint;
+        if (string.IsNullOrWhiteSpace(thumbprint))
+        {
+            using var existingCert = WebHttpsCertificate.TryLoadExistingWithoutRegenerating();
+            thumbprint = existingCert?.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        }
+
+        _webServer.SyncHardwareDiscoveryFile();
+        var res = OpenDeckPluginPackager.InstallToDirectory(
+            targetDir,
+            port,
+            thumbprint,
+            _configService.ConfigFilePath,
+            requireBinary: true);
+
+        if (res.Success)
+        {
+            _lastOpenDeckStatusKey = "openDeckInstallOk";
+            _lastOpenDeckStatusArg = res.TargetPath;
+        }
+        else if (res.ErrorKind == "missing_binary")
+        {
+            _lastOpenDeckStatusKey = "openDeckInstallMissingBinary";
+            _lastOpenDeckStatusArg = "";
+        }
+        else if (res.ErrorKind is "symlink" or "invalid_path")
+        {
+            _lastOpenDeckStatusKey = "";
+            _lastOpenDeckStatusArg = "";
+            if (_settingsView?.TxtOpenDeckStatus is { } errBlock)
+                errBlock.Text = res.Message;
+        }
+        else
+        {
+            _lastOpenDeckStatusKey = "openDeckInstallLocked";
+            _lastOpenDeckStatusArg = res.Message;
+        }
+
+        RefreshOpenDeckStatusUi();
+        string msg = _settingsView?.TxtOpenDeckStatus?.Text ?? res.Message;
+        SetStatusBarMessage(res.Success ? $"✓ {msg}" : $"⚠ {msg}");
+    }
+
+    internal void BtnExportOpenDeckZip_Click(object sender, RoutedEventArgs e)
+    {
+        var t = SettingsTranslations.ForLanguage(_uiLanguage);
+        var dialog = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = t["openDeckExportZipBtn"],
+            FileName = $"{OpenDeckPluginPackager.PluginUuid}.sdPlugin.zip",
+            Filter = "ZIP Archive (*.zip)|*.zip",
+            OverwritePrompt = true
+        };
+        if (dialog.ShowDialog(this) != true)
+            return;
+
+        int port;
+        lock (ConfigService.StateSyncRoot)
+            port = _webServer.IsRunning && _webServer.CurrentPort > 0 ? _webServer.CurrentPort : _configService.Current.WebServerPort;
+        string? thumbprint = _webServer.CertificateFingerprint;
+        if (string.IsNullOrWhiteSpace(thumbprint))
+        {
+            using var existingCert = WebHttpsCertificate.TryLoadExistingWithoutRegenerating();
+            thumbprint = existingCert?.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        }
+
+        var res = OpenDeckPluginPackager.ExportToZip(
+            dialog.FileName,
+            port,
+            thumbprint,
+            _configService.ConfigFilePath,
+            requireBinary: false);
+
+        if (res.Success)
+        {
+            _lastOpenDeckStatusKey = res.BinaryBundled ? "openDeckExportOk" : "openDeckExportNoBinaryWarn";
+            _lastOpenDeckStatusArg = res.TargetPath;
+            RefreshOpenDeckStatusUi();
+        }
+        else
+        {
+            _lastOpenDeckStatusKey = "";
+            _lastOpenDeckStatusArg = "";
+            if (_settingsView?.TxtOpenDeckStatus is { } statusBlock)
+                statusBlock.Text = res.Message;
+        }
+
+        string msg = _settingsView?.TxtOpenDeckStatus?.Text ?? res.Message;
+        SetStatusBarMessage(res.Success && res.BinaryBundled ? $"✓ {msg}" : $"⚠ {msg}");
     }
 
     internal void McpSetting_Click(object sender, RoutedEventArgs e)
