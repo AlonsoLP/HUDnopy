@@ -30,7 +30,7 @@ config.json
 config.json.bak
 hardware-bridge.json
 *.sdPlugin/
-OpenDeck/
+/OpenDeck/
 web-certificate.dat
 frontier_capi.dat
 *.db

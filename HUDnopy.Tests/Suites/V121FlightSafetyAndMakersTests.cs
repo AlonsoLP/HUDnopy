@@ -1611,8 +1611,9 @@ internal static partial class Program
             string gitignoreB12 = File.ReadAllText(Path.Combine(repoRootB12, ".gitignore"));
             Assert(gitignoreB12.Contains("hardware-bridge.json", StringComparison.Ordinal) &&
                    gitignoreB12.Contains("*.sdPlugin/", StringComparison.Ordinal) &&
-                   gitignoreB12.Contains("OpenDeck/", StringComparison.Ordinal),
-                ".gitignore must exclude hardware-bridge.json, *.sdPlugin/, and OpenDeck/.");
+                   gitignoreB12.Contains("/OpenDeck/", StringComparison.Ordinal) &&
+                   !Regex.IsMatch(gitignoreB12, @"^OpenDeck/\r?$", RegexOptions.Multiline),
+                ".gitignore must exclude hardware-bridge.json, *.sdPlugin/, and root-anchored /OpenDeck/ (never unanchored OpenDeck/).");
 
             foreach (string metaFile in new[] { "BannedSymbols.txt", "BannedSymbols.NoUi.txt", "coverage.settings.xml" })
             {
