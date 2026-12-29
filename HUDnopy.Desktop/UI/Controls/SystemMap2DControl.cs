@@ -69,7 +69,24 @@ public sealed class SystemMap2DControl : Border
     private string? _lastSystemName;
     private bool _isOrreryMode;
     private string _activeFilter = "all";
+    private static readonly (double dx, double dy, double r, bool bright)[] AsteroidBeltRocks =
+    [
+        (-2.0, -13.0, 1.8, false),
+        ( 1.2,  -9.0, 2.3, true),
+        (-1.5,  -5.0, 1.9, true),
+        ( 2.2,  -1.5, 2.6, true),
+        (-1.0,   2.5, 2.2, true),
+        ( 1.8,   6.5, 2.4, true),
+        (-1.4,  10.0, 1.9, false),
+        ( 0.8,  13.2, 1.6, false)
+    ];
+
     private string _lastSignature = "";
+    private IReadOnlyList<ExplorationBodyItem>? _lastRenderedBodies;
+    private int _lastRenderedBodiesCount;
+    private string? _lastRenderedSystemName;
+    private bool _lastRenderedOrrery;
+    private string _lastRenderedFilter = "";
     private System.Windows.Point? _pressPoint;
     private ExplorationBodyItem? _pressedBody;
 
@@ -83,6 +100,7 @@ public sealed class SystemMap2DControl : Border
             return;
         _isOrreryMode = orreryMode;
         _lastSignature = "";
+        _lastRenderedBodies = null;
         UpdateMap(_lastBodies, _lastSystemName);
     }
 
@@ -93,6 +111,7 @@ public sealed class SystemMap2DControl : Border
             return;
         _activeFilter = normalized;
         _lastSignature = "";
+        _lastRenderedBodies = null;
         UpdateMap(_lastBodies, _lastSystemName);
     }
 
@@ -161,6 +180,18 @@ public sealed class SystemMap2DControl : Border
             _canvas.Width = double.NaN;
             _canvas.Height = 150;
             _lastSignature = "";
+            _lastRenderedBodies = null;
+            _lastRenderedBodiesCount = 0;
+            return;
+        }
+
+        if (ReferenceEquals(bodies, _lastRenderedBodies) &&
+            bodies.Count == _lastRenderedBodiesCount &&
+            string.Equals(systemName, _lastRenderedSystemName, StringComparison.Ordinal) &&
+            _isOrreryMode == _lastRenderedOrrery &&
+            string.Equals(_activeFilter, _lastRenderedFilter, StringComparison.Ordinal) &&
+            _lastSignature.Length > 0)
+        {
             return;
         }
 
@@ -214,6 +245,11 @@ public sealed class SystemMap2DControl : Border
             }
         }
         string sig = $"{systemName}|{bodies.Count}|{sigHash.ToHashCode()}";
+        _lastRenderedBodies = bodies;
+        _lastRenderedBodiesCount = bodies.Count;
+        _lastRenderedSystemName = systemName;
+        _lastRenderedOrrery = _isOrreryMode;
+        _lastRenderedFilter = _activeFilter;
         if (string.Equals(sig, _lastSignature, StringComparison.Ordinal))
             return;
         _lastSignature = sig;
@@ -534,31 +570,33 @@ public sealed class SystemMap2DControl : Border
 
     private void DrawSemanticMicroBadges(SystemMapNode n, double opacity)
     {
-        var badges = new List<(string Text, string ColorHex)>(3);
-        if (n.HasGeoSignals) badges.Add(("GEO", "#F97316"));
-        if (n.IsTerraformable) badges.Add(("TF", "#38BDF8"));
-        if (n.IsPristineRing) badges.Add(("PRIS", "#FACC15"));
-        if (badges.Count == 0)
+        int count = (n.HasGeoSignals ? 1 : 0) + (n.IsTerraformable ? 1 : 0) + (n.IsPristineRing ? 1 : 0);
+        if (count == 0)
             return;
 
-        double startX = n.X - ((badges.Count - 1) * 14.0);
+        double startX = n.X - ((count - 1) * 14.0);
         double y = n.Y + n.RadiusPx + 2.5;
-        for (int i = 0; i < badges.Count; i++)
+        int idx = 0;
+        void AddBadge(string label, string hex)
         {
             var tb = new TextBlock
             {
-                Text = badges[i].Text,
+                Text = label,
                 FontSize = 8.5,
                 FontWeight = FontWeights.Bold,
                 FontFamily = MicroBadgeFont,
-                Foreground = ParseBrush(badges[i].ColorHex),
+                Foreground = ParseBrush(hex),
                 Opacity = opacity,
                 IsHitTestVisible = false
             };
-            Canvas.SetLeft(tb, startX + i * 24.0 - 8.0);
+            Canvas.SetLeft(tb, startX + idx * 24.0 - 8.0);
             Canvas.SetTop(tb, y);
             _canvas.Children.Add(tb);
+            idx++;
         }
+        if (n.HasGeoSignals) AddBadge("GEO", "#F97316");
+        if (n.IsTerraformable) AddBadge("TF", "#38BDF8");
+        if (n.IsPristineRing) AddBadge("PRIS", "#FACC15");
     }
 
     private void RenderOrrery2D(SystemMapLayoutResult layout)
@@ -788,19 +826,7 @@ public sealed class SystemMap2DControl : Border
 
     private void DrawAsteroidBeltNode(SystemMapNode n)
     {
-        (double dx, double dy, double r, bool bright)[] rocks =
-        [
-            (-2.0, -13.0, 1.8, false),
-            ( 1.2,  -9.0, 2.3, true),
-            (-1.5,  -5.0, 1.9, true),
-            ( 2.2,  -1.5, 2.6, true),
-            (-1.0,   2.5, 2.2, true),
-            ( 1.8,   6.5, 2.4, true),
-            (-1.4,  10.0, 1.9, false),
-            ( 0.8,  13.2, 1.6, false)
-        ];
-
-        foreach (var (dx, dy, r, bright) in rocks)
+        foreach (var (dx, dy, r, bright) in AsteroidBeltRocks)
         {
             var dot = new Ellipse
             {

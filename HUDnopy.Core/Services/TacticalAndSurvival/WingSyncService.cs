@@ -316,7 +316,10 @@ public sealed class WingSyncService : IDisposable
     public WingSyncSnapshot GetSnapshot(bool hideLocation, bool hideTargetsAndCmdr)
     {
         var snap = Volatile.Read(ref _current);
-        if (!hideLocation && !hideTargetsAndCmdr)
+        if ((!hideLocation && !hideTargetsAndCmdr) ||
+            (snap.Members.Count == 0 &&
+             string.IsNullOrWhiteSpace(snap.RoomId) &&
+             string.IsNullOrWhiteSpace(snap.LocalHostUrl)))
             return snap;
 
         var members = new List<WingMemberTelemetry>(snap.Members.Count);
@@ -876,7 +879,18 @@ public sealed class WingSyncService : IDisposable
             }
             return true;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException)
+        {
+            lock (_syncLock)
+            {
+                if (ReferenceEquals(_activeSessionCts, sessionCts))
+                    _activeSessionCts = null;
+            }
+            AppDiagnosticsLogger.Warn("WingSync", "Relay connect timed out.");
+            UpdateClientState(connected: false, "Connection timed out (retrying)");
+            return false;
+        }
+        catch (Exception ex)
         {
             lock (_syncLock)
             {

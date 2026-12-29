@@ -38,6 +38,15 @@ public sealed class StreamerPrivacyService
     public const string MaskedCmdr = "CMDR [HIDDEN]";
 
     private sealed record SanitizedCacheEntry(ShipState Source, StreamerPrivacySettings Settings, ShipState Masked);
+    private sealed record TokenCacheEntry(
+        ShipState Source,
+        bool HideLocation,
+        bool HideCarrier,
+        bool HideTargetsAndCmdr,
+        string[] Tokens);
+
+    private static readonly Lock TokenCacheLock = new();
+    private static TokenCacheEntry? _cachedTokens;
 
     private readonly ConfigService _configService;
     private readonly Lock _cacheLock = new();
@@ -138,21 +147,16 @@ public sealed class StreamerPrivacyService
         bool hideTargetsAndCmdr = settings.HideTargetsAndCmdr;
         bool hideCredits = settings.HideCredits;
 
-        if (!settings.Enabled)
+        if (!ShouldRedact(settings, surface))
             return source;
-
-        if (string.Equals(settings.Scope, "obs-only", StringComparison.Ordinal) &&
-            !string.Equals(surface, "obs", StringComparison.OrdinalIgnoreCase))
-        {
-            return source;
-        }
 
         if (!hideLocation && !hideCarrier && !hideTargetsAndCmdr && !hideCredits)
             return source;
 
+        string cacheKey = string.Equals(surface, "tts", StringComparison.OrdinalIgnoreCase) ? "tts" : "visual";
         lock (_cacheLock)
         {
-            if (_sanitizedCache.TryGetValue(surface, out var cached) &&
+            if (_sanitizedCache.TryGetValue(cacheKey, out var cached) &&
                 ReferenceEquals(cached.Source, source) &&
                 cached.Settings == settings)
             {
@@ -655,7 +659,7 @@ public sealed class StreamerPrivacyService
         }
 
         lock (_cacheLock)
-            _sanitizedCache[surface] = new SanitizedCacheEntry(source, settings, masked);
+            _sanitizedCache[cacheKey] = new SanitizedCacheEntry(source, settings, masked);
 
         return masked;
     }
@@ -687,11 +691,26 @@ public sealed class StreamerPrivacyService
         return ApplyRedactionTokens(text, tokens, replacement);
     }
 
-    private static List<string> BuildRedactionTokens(ShipState rawState, StreamerPrivacySettings settings)
+    private static string[] BuildRedactionTokens(ShipState rawState, StreamerPrivacySettings settings)
     {
         bool hideLocation = settings.HideLocation;
         bool hideCarrier = settings.HideCarrier;
         bool hideTargetsAndCmdr = settings.HideTargetsAndCmdr;
+
+        if (!hideLocation && !hideCarrier && !hideTargetsAndCmdr)
+            return Array.Empty<string>();
+
+        lock (TokenCacheLock)
+        {
+            if (_cachedTokens is { } cached &&
+                ReferenceEquals(cached.Source, rawState) &&
+                cached.HideLocation == hideLocation &&
+                cached.HideCarrier == hideCarrier &&
+                cached.HideTargetsAndCmdr == hideTargetsAndCmdr)
+            {
+                return cached.Tokens;
+            }
+        }
 
         var tokens = new List<string>(16);
         static void AddToken(List<string> list, string? raw)
@@ -747,12 +766,15 @@ public sealed class StreamerPrivacyService
 
         if (tokens.Count > 1)
             tokens.Sort(static (a, b) => b.Length.CompareTo(a.Length));
-        return tokens;
+        string[] result = tokens.Count == 0 ? Array.Empty<string>() : tokens.ToArray();
+        lock (TokenCacheLock)
+            _cachedTokens = new TokenCacheEntry(rawState, hideLocation, hideCarrier, hideTargetsAndCmdr, result);
+        return result;
     }
 
-    private static string ApplyRedactionTokens(string text, List<string> tokens, string replacement)
+    private static string ApplyRedactionTokens(string text, string[] tokens, string replacement)
     {
-        if (tokens.Count == 0)
+        if (tokens.Length == 0)
             return text;
 
         string output = text;

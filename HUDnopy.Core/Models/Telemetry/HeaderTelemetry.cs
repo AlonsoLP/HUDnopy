@@ -227,13 +227,23 @@ public static class HeaderTelemetry
         if (Need(HeaderModuleMask.Route) || Need(HeaderModuleMask.Jumps))
         {
             int currentRouteIdx = -1;
-            if (!string.IsNullOrWhiteSpace(state.CurrentSystem))
+            int fallbackCurrentIdx = -1;
+            bool hasCurrentSys = !string.IsNullOrWhiteSpace(state.CurrentSystem);
+            var routeList = state.NavRoute;
+            for (int i = 0; i < routeList.Count; i++)
             {
-                currentRouteIdx = state.NavRoute.FindIndex(waypoint =>
-                    string.Equals(waypoint.StarSystem, state.CurrentSystem, StringComparison.OrdinalIgnoreCase));
+                var waypoint = routeList[i];
+                if (hasCurrentSys &&
+                    string.Equals(waypoint.StarSystem, state.CurrentSystem, StringComparison.OrdinalIgnoreCase))
+                {
+                    currentRouteIdx = i;
+                    break;
+                }
+                if (fallbackCurrentIdx < 0 && waypoint.IsCurrentSystem)
+                    fallbackCurrentIdx = i;
             }
             if (currentRouteIdx < 0)
-                currentRouteIdx = state.NavRoute.FindIndex(static waypoint => waypoint.IsCurrentSystem);
+                currentRouteIdx = fallbackCurrentIdx;
 
             int remainingJumps = state.NavRoute.Count == 0
                 ? 0

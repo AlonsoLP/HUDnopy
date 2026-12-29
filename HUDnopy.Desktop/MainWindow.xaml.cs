@@ -151,8 +151,12 @@ public partial class MainWindow : Window
     private ShipState GetDesktopSanitizedState() =>
         _streamerPrivacy.CreateSanitizedSnapshot(_fileWatcher.State, "desktop");
 
+    private (bool Active, bool HideLocation, bool HideCarrier, bool HideTargetsAndCmdr, bool HideCredits, bool RedactAlertsAndTts)? _activeTickPrivacy;
+
     private (bool Active, bool HideLocation, bool HideCarrier, bool HideTargetsAndCmdr, bool HideCredits, bool RedactAlertsAndTts) GetDesktopPrivacyFlags()
     {
+        if (_activeTickPrivacy is { } cached)
+            return cached;
         var settings = _streamerPrivacy.GetSettingsSnapshot();
         bool active = StreamerPrivacyService.ShouldRedact(settings, "desktop");
         return (
@@ -2303,8 +2307,11 @@ public partial class MainWindow : Window
     {
         if (_isExplicitExit || Dispatcher.HasShutdownStarted)
             return;
-        UpdateBulkSalesTaxUi(rawState);
         var privacy = GetDesktopPrivacyFlags();
+        _activeTickPrivacy = privacy;
+        try
+        {
+        UpdateBulkSalesTaxUi(rawState);
         ShipState s = _streamerPrivacy.CreateSanitizedSnapshot(rawState, "desktop");
         UpdateDashboardUi(s);
         UpdateFlightUi(s);
@@ -2431,6 +2438,11 @@ public partial class MainWindow : Window
             !ReferenceEquals(carrierKey.Source, s.Carrier) ||
             !string.Equals(carrierKey.Language, _uiLanguage, StringComparison.Ordinal))
             UpdateCarrierUi(s);
+        }
+        finally
+        {
+            _activeTickPrivacy = null;
+        }
     }
 
     private static readonly FrozenSet<string> ExplorationJournalEventTypes = FrozenSet.ToFrozenSet(

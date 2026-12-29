@@ -1708,18 +1708,25 @@ internal static partial class Program
                 Assert(!emOk && emErr.Contains("modelo", StringComparison.OrdinalIgnoreCase),
                     $"Gemini model 'models/' must be rejected cleanly after normalization, got ok={emOk}, err='{emErr}'.");
 
-                // CadetTutorService must NOT overwrite an existing corrupt file during initial adoption
+                // CadetTutorService must NOT overwrite an existing corrupt file during initial adoption AND must clear prior in-memory milestones
                 string cadetDir = Path.Combine(Path.GetTempPath(), $"hudnopy_b4_cadet_{Guid.NewGuid():N}");
-                Directory.CreateDirectory(cadetDir);
+                string cadetInitDir = Path.Combine(cadetDir, "initial");
+                Directory.CreateDirectory(cadetInitDir);
                 try
                 {
-                    string cadetFile = Path.Combine(cadetDir, "cadet-progress.json");
+                    string cadetFile = Path.Combine(cadetDir, CadetTutorService.FileName);
+                    string cadetInitFile = Path.Combine(cadetInitDir, CadetTutorService.FileName);
                     const string corruptJson = "{CORRUPT_JSON!!!";
+                    File.WriteAllText(cadetInitFile, "{\"CompletedIds\":[\"first-undock\"],\"RecentTips\":[]}");
                     File.WriteAllText(cadetFile, corruptJson);
-                    using var cadet = new CadetTutorService(cfg, fx.Watcher, dummyHub, storageDirectory: Path.Combine(cadetDir, "initial"));
+                    using var cadet = new CadetTutorService(cfg, fx.Watcher, dummyHub, storageDirectory: cadetInitDir);
+                    Assert(cadet.GetSnapshot().CompletedCount == 1,
+                        "Expected pre-seeded initial milestone before SwitchCommanderDirectory.");
                     cadet.SwitchCommanderDirectory(cadetDir, isInitialAdoption: true);
                     Assert(File.ReadAllText(cadetFile) == corruptJson,
                         "CadetTutorService.SwitchCommanderDirectory must never overwrite an existing corrupt file during initial adoption.");
+                    Assert(cadet.GetSnapshot().CompletedCount == 0,
+                        "CadetTutorService.SwitchCommanderDirectory must clear prior in-memory milestones when adopting a directory with an existing corrupt file.");
                 }
                 finally
                 {

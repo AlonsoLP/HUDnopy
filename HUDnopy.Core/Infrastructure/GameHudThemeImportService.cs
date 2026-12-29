@@ -468,12 +468,39 @@ public static class GameHudThemeImportService
 
         try
         {
+            if (JournalEventHelpers.HasReparsePointInPath(targetPath) ||
+                JournalEventHelpers.HasReparsePointInPath(backupPath))
+            {
+                message = "Refusing to modify GraphicsConfigurationOverride.xml through a symbolic link or reparse point.";
+                return false;
+            }
+
             string? dir = Path.GetDirectoryName(targetPath);
             if (!string.IsNullOrEmpty(dir))
                 Directory.CreateDirectory(dir);
 
             if (File.Exists(targetPath) && !File.Exists(backupPath))
-                File.Copy(targetPath, backupPath, overwrite: false);
+            {
+                string tmpBackup = $"{backupPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+                try
+                {
+                    using (var src = new FileStream(targetPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    using (var dst = new FileStream(tmpBackup, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        src.CopyTo(dst);
+                        dst.Flush(flushToDisk: true);
+                    }
+                    File.Move(tmpBackup, backupPath, overwrite: false);
+                }
+                catch (IOException) when (File.Exists(backupPath))
+                {
+                    // Another writer created the permanent backup first.
+                }
+                finally
+                {
+                    try { if (File.Exists(tmpBackup)) File.Delete(tmpBackup); } catch { }
+                }
+            }
 
             var preset = ResolveBestMatrixForHex(accentHex);
             XDocument doc;
@@ -546,16 +573,28 @@ public static class GameHudThemeImportService
 
         try
         {
+            if (JournalEventHelpers.HasReparsePointInPath(backupPath) ||
+                JournalEventHelpers.HasReparsePointInPath(targetPath))
+            {
+                message = "Refusing to restore GraphicsConfigurationOverride.xml through a symbolic link or reparse point.";
+                return false;
+            }
+
             if (File.Exists(backupPath))
             {
                 string? targetDir = Path.GetDirectoryName(targetPath);
                 if (!string.IsNullOrWhiteSpace(targetDir))
                     Directory.CreateDirectory(targetDir);
 
-                string tmp = $"{targetPath}.{Guid.NewGuid():N}.tmp";
+                string tmp = $"{targetPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
                 try
                 {
-                    File.Copy(backupPath, tmp, overwrite: true);
+                    using (var src = new FileStream(backupPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    using (var dst = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        src.CopyTo(dst);
+                        dst.Flush(flushToDisk: true);
+                    }
                     File.Move(tmp, targetPath, overwrite: true);
                 }
                 finally
@@ -591,17 +630,14 @@ public static class GameHudThemeImportService
 
     private static void WriteXmlAtomically(string targetPath, XDocument doc)
     {
+        if (JournalEventHelpers.HasReparsePointInPath(targetPath))
+            throw new IOException($"Refusing to overwrite XML through a symbolic link or reparse point '{targetPath}'.");
+
         string? targetDir = Path.GetDirectoryName(targetPath);
         if (!string.IsNullOrWhiteSpace(targetDir))
-        {
-            if (JournalEventHelpers.IsReparsePointPath(targetDir))
-                throw new IOException($"Refusing to write XML inside reparse-point directory '{targetDir}'.");
             Directory.CreateDirectory(targetDir);
-        }
-        if (JournalEventHelpers.IsReparsePointPath(targetPath))
-            throw new IOException($"Refusing to overwrite reparse-point XML file '{targetPath}'.");
 
-        string tmpPath = $"{targetPath}.{Guid.NewGuid():N}.tmp";
+        string tmpPath = $"{targetPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
         var settings = new XmlWriterSettings
         {
             Indent = true,
@@ -613,6 +649,8 @@ public static class GameHudThemeImportService
             using (var xw = XmlWriter.Create(fs, settings))
             {
                 doc.Save(xw);
+                xw.Flush();
+                fs.Flush(flushToDisk: true);
             }
             File.Move(tmpPath, targetPath, overwrite: true);
         }

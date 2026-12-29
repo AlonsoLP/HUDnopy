@@ -177,6 +177,8 @@ public sealed class HudnopyMcpServerService : IDisposable
     };
     private readonly HashSet<string> _pendingTrailingUris = new(StringComparer.Ordinal);
     private int _activeSseCount;
+    private int _totalResourceSubCount;
+    private long _shipStateTrailingUntilTick;
     private int _disposed;
     private bool _lastWriteToolsEnabled;
     private bool _lastSpanshDumpEnabled;
@@ -374,11 +376,16 @@ public sealed class HudnopyMcpServerService : IDisposable
         lock (_sessionLock)
         {
             removed = _sessions.Remove(sessionId, out var session);
-            if (removed && session is not null && session.Streams.Count > 0)
+            if (removed && session is not null)
             {
-                toClose = [.. session.Streams];
-                session.Streams.Clear();
-                Volatile.Write(ref _activeSseCount, Math.Max(0, _activeSseCount - toClose.Count));
+                if (session.SubscribedResources.Count > 0)
+                    AdjustResourceSubCountLocked(-session.SubscribedResources.Count);
+                if (session.Streams.Count > 0)
+                {
+                    toClose = [.. session.Streams];
+                    session.Streams.Clear();
+                    Volatile.Write(ref _activeSseCount, Math.Max(0, _activeSseCount - toClose.Count));
+                }
             }
         }
 
@@ -401,6 +408,8 @@ public sealed class HudnopyMcpServerService : IDisposable
                 _trailingNotifyTimers.Clear();
             }
             _pendingTrailingUris.Clear();
+            Volatile.Write(ref _totalResourceSubCount, 0);
+            Interlocked.Exchange(ref _shipStateTrailingUntilTick, 0);
 
             if (_sessions.Count > 0 || _activeSseCount > 0)
             {
@@ -429,10 +438,19 @@ public sealed class HudnopyMcpServerService : IDisposable
     /// </summary>
     public void NotifyResourceUpdated(string resourceUri)
     {
-        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _activeSseCount) == 0)
+        if (Volatile.Read(ref _disposed) != 0 ||
+            Volatile.Read(ref _activeSseCount) == 0 ||
+            Volatile.Read(ref _totalResourceSubCount) <= 0)
             return;
         if (!McpServerConstants.IsKnownResourceUri(resourceUri))
             return;
+
+        if (!BypassThrottleForTests && string.Equals(resourceUri, McpServerConstants.ResourceShipState, StringComparison.Ordinal))
+        {
+            long trailingUntil = Interlocked.Read(ref _shipStateTrailingUntilTick);
+            if (trailingUntil > 0 && Environment.TickCount64 < trailingUntil)
+                return;
+        }
 
         long throttleMs = BypassThrottleForTests ? 0 : resourceUri switch
         {
@@ -488,12 +506,16 @@ public sealed class HudnopyMcpServerService : IDisposable
                         _trailingNotifyTimers[resourceUri] = entry;
                         timer.Change(scheduleDelayMs, Timeout.Infinite);
                     }
+                    if (string.Equals(resourceUri, McpServerConstants.ResourceShipState, StringComparison.Ordinal))
+                        Interlocked.Exchange(ref _shipStateTrailingUntilTick, lastTick + throttleMs);
                 }
                 else
                 {
                     _pendingTrailingUris.Remove(resourceUri);
                     if (_trailingNotifyTimers.Remove(resourceUri, out var oldEntry))
                         oldTimerToDispose = oldEntry.Timer;
+                    if (string.Equals(resourceUri, McpServerConstants.ResourceShipState, StringComparison.Ordinal))
+                        Interlocked.Exchange(ref _shipStateTrailingUntilTick, 0);
 
                     targets = new List<McpSseSubscription>();
                     foreach (var session in _sessions.Values)
@@ -534,6 +556,8 @@ public sealed class HudnopyMcpServerService : IDisposable
             {
                 _trailingNotifyTimers.Remove(resourceUri);
                 timerToDispose = expectedEntry.Timer;
+                if (string.Equals(resourceUri, McpServerConstants.ResourceShipState, StringComparison.Ordinal))
+                    Interlocked.Exchange(ref _shipStateTrailingUntilTick, 0);
                 shouldFlush = _pendingTrailingUris.Remove(resourceUri) &&
                               Volatile.Read(ref _disposed) == 0 &&
                               _activeSseCount > 0;
@@ -672,7 +696,8 @@ public sealed class HudnopyMcpServerService : IDisposable
             if (!_sessions.TryGetValue(sessionId, out var session))
                 return ErrorResult(404, requestId, McpServerConstants.InvalidRequest, "Session not found or expired.");
             session.LastActivityTick = Environment.TickCount64;
-            session.SubscribedResources.Add(uri);
+            if (session.SubscribedResources.Add(uri))
+                AdjustResourceSubCountLocked(1);
         }
 
         return SuccessResult(requestId, new { });
@@ -699,7 +724,8 @@ public sealed class HudnopyMcpServerService : IDisposable
             if (!_sessions.TryGetValue(sessionId, out var session))
                 return ErrorResult(404, requestId, McpServerConstants.InvalidRequest, "Session not found or expired.");
             session.LastActivityTick = Environment.TickCount64;
-            session.SubscribedResources.Remove(uri);
+            if (session.SubscribedResources.Remove(uri))
+                AdjustResourceSubCountLocked(-1);
         }
 
         return SuccessResult(requestId, new { });
@@ -738,6 +764,8 @@ public sealed class HudnopyMcpServerService : IDisposable
                     break;
 
                 _sessions.Remove(victim.Id);
+                if (victim.SubscribedResources.Count > 0)
+                    AdjustResourceSubCountLocked(-victim.SubscribedResources.Count);
                 if (victim.Streams.Count > 0)
                 {
                     evictedStreams ??= new List<McpSseSubscription>();
@@ -795,15 +823,28 @@ public sealed class HudnopyMcpServerService : IDisposable
         List<McpSseSubscription>? toClose = null;
         foreach (var id in expiredIds)
         {
-            if (_sessions.Remove(id, out var removed) && removed.Streams.Count > 0)
+            if (_sessions.Remove(id, out var removed))
             {
-                toClose ??= new List<McpSseSubscription>();
-                toClose.AddRange(removed.Streams);
-                Volatile.Write(ref _activeSseCount, Math.Max(0, _activeSseCount - removed.Streams.Count));
-                removed.Streams.Clear();
+                if (removed.SubscribedResources.Count > 0)
+                    AdjustResourceSubCountLocked(-removed.SubscribedResources.Count);
+                if (removed.Streams.Count > 0)
+                {
+                    toClose ??= new List<McpSseSubscription>();
+                    toClose.AddRange(removed.Streams);
+                    Volatile.Write(ref _activeSseCount, Math.Max(0, _activeSseCount - removed.Streams.Count));
+                    removed.Streams.Clear();
+                }
             }
         }
         return toClose;
+    }
+
+    private void AdjustResourceSubCountLocked(int delta)
+    {
+        int next = Math.Max(0, _totalResourceSubCount + delta);
+        Volatile.Write(ref _totalResourceSubCount, next);
+        if (next == 0)
+            Interlocked.Exchange(ref _shipStateTrailingUntilTick, 0);
     }
 
     private static void DisposeTimers(List<Timer>? timers)
@@ -937,6 +978,9 @@ public sealed class HudnopyMcpServerService : IDisposable
             : rawState;
     }
 
+    private static double SanitizeFinite(double value, double fallback = 0) =>
+        double.IsFinite(value) ? value : fallback;
+
     private object BuildShipStatusPayload()
     {
         var state = GetSanitizedState(out _, out var settings, out bool privacyActive);
@@ -966,7 +1010,12 @@ public sealed class HudnopyMcpServerService : IDisposable
             fuelMainTons = hasShipFuel ? Math.Round(state.FuelMain, 2) : -1,
             fuelMaxTons = state.HasFuelCapacity && double.IsFinite(state.FuelMax) ? Math.Round(state.FuelMax, 2) : -1,
             fuelPercent = fuelPct,
-            pips = new { sys = state.PipsSys, eng = state.PipsEng, wep = state.PipsWep },
+            pips = new
+            {
+                sys = Math.Clamp(SanitizeFinite(state.PipsSys), 0, 4),
+                eng = Math.Clamp(SanitizeFinite(state.PipsEng), 0, 4),
+                wep = Math.Clamp(SanitizeFinite(state.PipsWep), 0, 4)
+            },
             overHeating = state.OverHeating,
             lowFuel = state.LowFuel,
             docked = state.Docked,
@@ -993,7 +1042,7 @@ public sealed class HudnopyMcpServerService : IDisposable
                 {
                     index = w.Index,
                     systemName = hideLocation ? StreamerPrivacyService.RedactedTag : w.SystemName,
-                    distanceLy = w.DistanceLy,
+                    distanceLy = SanitizeFinite(w.DistanceLy),
                     completed = w.Completed,
                     isNeutron = w.IsNeutron,
                     starClass = w.StarClass
@@ -1008,13 +1057,16 @@ public sealed class HudnopyMcpServerService : IDisposable
             stationName = state.StationName,
             destinationSystem = state.DestinationSystem,
             destinationBody = state.DestinationBody,
-            starPos = hideLocation ? null : state.StarPos,
+            starPos = !hideLocation && state.StarPos is { Length: 3 } sp &&
+                      double.IsFinite(sp[0]) && double.IsFinite(sp[1]) && double.IsFinite(sp[2])
+                ? sp
+                : null,
             autonomy = autonomy is null
                 ? null
                 : new
                 {
-                    jumpRangeLy = autonomy.CurrentJumpRangeLy,
-                    totalRangeRemainingLy = autonomy.TotalRangeRemainingLy,
+                    jumpRangeLy = SanitizeFinite(autonomy.CurrentJumpRangeLy),
+                    totalRangeRemainingLy = SanitizeFinite(autonomy.TotalRangeRemainingLy),
                     maxJumpsRemaining = autonomy.MaxJumpsRemaining,
                     autonomyDisplay = privacyActive
                         ? StreamerPrivacyService.RedactFreeText(autonomy.AutonomyDisplay, rawState, settings, "web")

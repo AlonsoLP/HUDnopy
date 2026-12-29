@@ -189,17 +189,30 @@ public static partial class AppDiagnosticsLogger
     {
         if (string.IsNullOrEmpty(text))
             return "";
-        string redacted = DiscordWebhookRegex().Replace(text, "$1[REMOVED]");
-        redacted = TelegramBotTokenRegex().Replace(redacted, "bot[REDACTED]");
-        redacted = UrlUserInfoRegex().Replace(redacted, "$1[REMOVED]$3");
-        redacted = BearerTokenRegex().Replace(redacted, "$1[REMOVED]");
-        redacted = BasicAuthRegex().Replace(redacted, "$1[REMOVED]");
-        redacted = DpapiBlobRegex().Replace(redacted, "$1:[REMOVED]");
-        redacted = StandaloneJwtRegex().Replace(redacted, "[REMOVED_JWT]");
-        redacted = JsonQuotedSecretRegex().Replace(redacted, "$1[REMOVED]$3");
-        redacted = QueryOrKeyValueSecretRegex().Replace(redacted, "$1[REMOVED]");
-        redacted = RccOrQueryKeyRegex().Replace(redacted, "$1=[REMOVED]");
-        redacted = KnownProviderApiKeyRegex().Replace(redacted, "[REMOVED]");
+        string redacted = text;
+        if (redacted.Contains("webhooks/", StringComparison.OrdinalIgnoreCase))
+            redacted = DiscordWebhookRegex().Replace(redacted, "$1[REMOVED]");
+        if (redacted.Contains(':'))
+            redacted = TelegramBotTokenRegex().Replace(redacted, "bot[REDACTED]");
+        if (redacted.Contains('@') && redacted.Contains("://", StringComparison.Ordinal))
+            redacted = UrlUserInfoRegex().Replace(redacted, "$1[REMOVED]$3");
+        if (redacted.Contains("Bearer", StringComparison.OrdinalIgnoreCase))
+            redacted = BearerTokenRegex().Replace(redacted, "$1[REMOVED]");
+        if (redacted.Contains("Basic", StringComparison.OrdinalIgnoreCase))
+            redacted = BasicAuthRegex().Replace(redacted, "$1[REMOVED]");
+        if (redacted.Contains("dpapi:", StringComparison.OrdinalIgnoreCase) || redacted.Contains("enc:v1:", StringComparison.OrdinalIgnoreCase))
+            redacted = DpapiBlobRegex().Replace(redacted, "$1:[REMOVED]");
+        if (redacted.Contains("eyJ", StringComparison.Ordinal))
+            redacted = StandaloneJwtRegex().Replace(redacted, "[REMOVED_JWT]");
+        if (redacted.Contains('"') && redacted.Contains(':'))
+            redacted = JsonQuotedSecretRegex().Replace(redacted, "$1[REMOVED]$3");
+        if (redacted.Contains('=') || redacted.Contains(':'))
+        {
+            redacted = QueryOrKeyValueSecretRegex().Replace(redacted, "$1[REMOVED]");
+            redacted = RccOrQueryKeyRegex().Replace(redacted, "$1=[REMOVED]");
+        }
+        if (redacted.Contains("sk-", StringComparison.Ordinal) || redacted.Contains("AIza", StringComparison.Ordinal) || redacted.Contains("gsk_", StringComparison.Ordinal))
+            redacted = KnownProviderApiKeyRegex().Replace(redacted, "[REMOVED]");
         if (CachedUserName is not null)
         {
             redacted = redacted
@@ -209,9 +222,11 @@ public static partial class AppDiagnosticsLogger
             if (EscapedUserSlash is not null)
                 redacted = redacted.Replace(EscapedUserSlash, "/[USER]/", StringComparison.OrdinalIgnoreCase);
         }
-        redacted = WindowsUserPathRegex().Replace(redacted, "$1[USER]");
-        redacted = UnixUserPathRegex().Replace(redacted, "$1[USER]");
-        if (HostNameRegex is not null)
+        if (redacted.Contains("Users", StringComparison.OrdinalIgnoreCase) && redacted.Contains(':'))
+            redacted = WindowsUserPathRegex().Replace(redacted, "$1[USER]");
+        if (redacted.Contains("/home/", StringComparison.Ordinal) || redacted.Contains("/Users/", StringComparison.Ordinal))
+            redacted = UnixUserPathRegex().Replace(redacted, "$1[USER]");
+        if (HostNameRegex is not null && redacted.Contains(Environment.MachineName, StringComparison.OrdinalIgnoreCase))
             redacted = HostNameRegex.Replace(redacted, "[HOST]");
         return redacted;
     }
@@ -284,6 +299,8 @@ public static partial class AppDiagnosticsLogger
             : outputZipPath;
 
         string fullTargetZip = Path.GetFullPath(targetZip);
+        if (JournalEventHelpers.HasReparsePointInPath(fullTargetZip))
+            throw new IOException($"Refusing to export support bundle through a symbolic link or reparse point '{fullTargetZip}'.");
         string? parentDir = Path.GetDirectoryName(fullTargetZip);
         if (!string.IsNullOrEmpty(parentDir))
             Directory.CreateDirectory(parentDir);
@@ -398,11 +415,11 @@ public static partial class AppDiagnosticsLogger
 
         // 3. Up to 3 most recent daily rolling log files (re-sanitized on export for defense-in-depth)
         var logsDirInfo = new DirectoryInfo(LogsDirectory);
-        if (logsDirInfo.Exists && (logsDirInfo.Attributes & FileAttributes.ReparsePoint) == 0)
+        if (logsDirInfo.Exists && !JournalEventHelpers.HasReparsePointInPath(LogsDirectory))
         {
             var recentLogs = logsDirInfo
                 .EnumerateFiles("hudnopy-*.log")
-                .Where(static f => (f.Attributes & FileAttributes.ReparsePoint) == 0)
+                .Where(static f => !JournalEventHelpers.HasReparsePointInPath(f.FullName))
                 .OrderByDescending(static f => f.LastWriteTimeUtc)
                 .Take(3);
             foreach (var logFile in recentLogs)
@@ -664,6 +681,9 @@ public static partial class AppDiagnosticsLogger
             byte[] logBytes = Utf8NoBom.GetBytes(sb.ToString());
             lock (FileIoLock)
             {
+                if (JournalEventHelpers.HasReparsePointInPath(dir))
+                    return;
+
                 if (!string.Equals(dir, _lastCreatedDirectory, StringComparison.OrdinalIgnoreCase))
                 {
                     Directory.CreateDirectory(dir);
@@ -695,6 +715,8 @@ public static partial class AppDiagnosticsLogger
         {
             string suffix = part == 0 ? "" : $".part{part}";
             string candidate = Path.Combine(dir, $"hudnopy-{todayUtc:yyyy-MM-dd}{suffix}.log");
+            if (JournalEventHelpers.HasReparsePointInPath(candidate))
+                continue;
             using var fs = new FileStream(candidate, FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite);
             if (fs.Length >= MaxFileSizeBytes)
                 continue;

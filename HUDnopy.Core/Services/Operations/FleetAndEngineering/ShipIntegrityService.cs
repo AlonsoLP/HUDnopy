@@ -117,11 +117,12 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
                     foreach (var kv in loaded)
                         _records[kv.Key] = kv.Value;
                 }
-                else if (isInitialAdoption && !exists && _records.Count > 0)
+                else if (isInitialAdoption && !exists)
                 {
-                    jsonToAdopt = JsonSerializer.Serialize(_records.Values.ToList(), JsonOptions);
+                    if (_records.Count > 0)
+                        jsonToAdopt = JsonSerializer.Serialize(_records.Values.ToList(), JsonOptions);
                 }
-                else if (!isInitialAdoption)
+                else
                 {
                     _records.Clear();
                 }

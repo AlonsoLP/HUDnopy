@@ -25,12 +25,12 @@ public partial class EliteFileWatcherService
 {
     private const long MaxSnapshotJsonFileBytes = 32L * 1024 * 1024;
 
-    private void ReadStatusJson(string path) =>
-        TryReadStampedSnapshot(path, root => _engine.ApplyStatusJson(root), captureKind: "Status");
+    private void ReadStatusJson(string path, bool folderAlreadyVerified = false) =>
+        TryReadStampedSnapshot(path, root => _engine.ApplyStatusJson(root), captureKind: "Status", folderAlreadyVerified: folderAlreadyVerified);
 
-    private void ReadNavRouteJson(string path)
+    private void ReadNavRouteJson(string path, bool folderAlreadyVerified = false)
     {
-        if (!ShouldReadSnapshotFile(path, out var fileStamp)) return;
+        if (!ShouldReadSnapshotFile(path, out var fileStamp, folderAlreadyVerified)) return;
         try
         {
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -55,33 +55,33 @@ public partial class EliteFileWatcherService
         }
     }
 
-    private void ReadCargoJson(string path) =>
-        TryReadStampedSnapshot(path, root => _engine.ApplyCargoJson(root), captureKind: "Cargo");
+    private void ReadCargoJson(string path, bool folderAlreadyVerified = false) =>
+        TryReadStampedSnapshot(path, root => _engine.ApplyCargoJson(root), captureKind: "Cargo", folderAlreadyVerified: folderAlreadyVerified);
 
-    private void ReadMarketJson(string path) =>
-        TryReadStampedPublishableSnapshot(path, "Market", root => _engine.ApplyMarketJson(root));
+    private void ReadMarketJson(string path, bool folderAlreadyVerified = false) =>
+        TryReadStampedPublishableSnapshot(path, "Market", root => _engine.ApplyMarketJson(root), folderAlreadyVerified);
 
-    private void ReadOutfittingJson(string path) =>
-        TryReadStampedPublishableSnapshot(path, "Outfitting", root => _engine.ApplyOutfittingJson(root));
+    private void ReadOutfittingJson(string path, bool folderAlreadyVerified = false) =>
+        TryReadStampedPublishableSnapshot(path, "Outfitting", root => _engine.ApplyOutfittingJson(root), folderAlreadyVerified);
 
-    private void ReadShipyardJson(string path) =>
-        TryReadStampedPublishableSnapshot(path, "Shipyard", root => _engine.ApplyShipyardJson(root));
+    private void ReadShipyardJson(string path, bool folderAlreadyVerified = false) =>
+        TryReadStampedPublishableSnapshot(path, "Shipyard", root => _engine.ApplyShipyardJson(root), folderAlreadyVerified);
 
-    private void ReadModulesInfoJson(string path) =>
-        TryReadStampedSnapshot(path, root => _engine.ApplyModulesInfoJson(root));
+    private void ReadModulesInfoJson(string path, bool folderAlreadyVerified = false) =>
+        TryReadStampedSnapshot(path, root => _engine.ApplyModulesInfoJson(root), folderAlreadyVerified: folderAlreadyVerified);
 
-    private void ReadBackpackJson(string path) =>
-        TryReadStampedSnapshot(path, root => _engine.ApplyBackpackJson(root));
+    private void ReadBackpackJson(string path, bool folderAlreadyVerified = false) =>
+        TryReadStampedSnapshot(path, root => _engine.ApplyBackpackJson(root), folderAlreadyVerified: folderAlreadyVerified);
 
-    private void ReadShipLockerJson(string path) =>
-        TryReadStampedSnapshot(path, root => _engine.ApplyShipLockerJson(root));
+    private void ReadShipLockerJson(string path, bool folderAlreadyVerified = false) =>
+        TryReadStampedSnapshot(path, root => _engine.ApplyShipLockerJson(root), folderAlreadyVerified: folderAlreadyVerified);
 
-    private void ReadCarrierMaterialsJson(string path) =>
-        TryReadStampedPublishableSnapshot(path, "FCMaterials", root => _engine.ApplyCarrierMaterialsJson(root));
+    private void ReadCarrierMaterialsJson(string path, bool folderAlreadyVerified = false) =>
+        TryReadStampedPublishableSnapshot(path, "FCMaterials", root => _engine.ApplyCarrierMaterialsJson(root), folderAlreadyVerified);
 
-    private void TryReadStampedSnapshot(string path, Func<JsonElement, bool> apply, string? captureKind = null)
+    private void TryReadStampedSnapshot(string path, Func<JsonElement, bool> apply, string? captureKind = null, bool folderAlreadyVerified = false)
     {
-        if (!ShouldReadSnapshotFile(path, out _)) return;
+        if (!ShouldReadSnapshotFile(path, out _, folderAlreadyVerified)) return;
         try
         {
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -101,12 +101,12 @@ public partial class EliteFileWatcherService
         }
     }
 
-    private void TryReadStampedSnapshot(string path, Action<JsonElement> apply, string? captureKind = null) =>
-        TryReadStampedSnapshot(path, root => { apply(root); return true; }, captureKind);
+    private void TryReadStampedSnapshot(string path, Action<JsonElement> apply, string? captureKind = null, bool folderAlreadyVerified = false) =>
+        TryReadStampedSnapshot(path, root => { apply(root); return true; }, captureKind, folderAlreadyVerified);
 
-    private void TryReadStampedPublishableSnapshot(string path, string snapshotName, Action<JsonElement> apply)
+    private void TryReadStampedPublishableSnapshot(string path, string snapshotName, Action<JsonElement> apply, bool folderAlreadyVerified = false)
     {
-        if (!ShouldReadSnapshotFile(path, out var fileStamp)) return;
+        if (!ShouldReadSnapshotFile(path, out var fileStamp, folderAlreadyVerified)) return;
         try
         {
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -317,13 +317,16 @@ public partial class EliteFileWatcherService
         }
     }
 
-    private bool ShouldReadSnapshotFile(string path, out (long Length, long LastWriteUtcTicks) stampOut)
+    private bool ShouldReadSnapshotFile(string path, out (long Length, long LastWriteUtcTicks) stampOut, bool folderAlreadyVerified = false)
     {
         stampOut = default;
         try
         {
             var info = new FileInfo(path);
-            if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+            bool isReparse = folderAlreadyVerified
+                ? JournalEventHelpers.IsFileInfoReparsePoint(info)
+                : JournalEventHelpers.HasReparsePointInPath(path);
+            if (!info.Exists || isReparse)
             {
                 _snapshotFileStamps.Remove(path);
                 _pendingSnapshotStamps.Remove(path);
@@ -352,7 +355,7 @@ public partial class EliteFileWatcherService
         catch (IOException)
         {
             _pendingSnapshotStamps.Remove(path);
-            return true;
+            return false;
         }
         catch (UnauthorizedAccessException)
         {

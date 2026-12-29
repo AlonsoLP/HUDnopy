@@ -13,6 +13,7 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -574,11 +575,21 @@ public sealed partial class AiCopilotService
                         _fileWatcher.SyncCurrentSystemNote();
                         if (enableEdsmSync)
                         {
-                            _ = _communitySync.SetEdsmSystemCommentAsync(sys, param, ct).ContinueWith(
-                                t => AppDiagnosticsLogger.ExternalFailure("AI Copilot EDSM Note", $"Failed updating EDSM comment for {sys}.", t.Exception!.GetBaseException()),
-                                CancellationToken.None,
-                                TaskContinuationOptions.OnlyOnFaulted,
-                                TaskScheduler.Default);
+                            CancellationToken edsmCt;
+                            bool canSyncEdsm;
+                            lock (_activeRequestCtsLock)
+                            {
+                                canSyncEdsm = !_disposed;
+                                edsmCt = _timerCts.Token;
+                            }
+                            if (canSyncEdsm)
+                            {
+                                _ = _communitySync.SetEdsmSystemCommentAsync(sys, param, edsmCt).ContinueWith(
+                                    t => AppDiagnosticsLogger.ExternalFailure("AI Copilot EDSM Note", $"Failed updating EDSM comment for {sys}.", t.Exception!.GetBaseException()),
+                                    CancellationToken.None,
+                                    TaskContinuationOptions.OnlyOnFaulted,
+                                    TaskScheduler.Default);
+                            }
                         }
                         actionLogs.Add($"📝 Nota guardada en {sys}.");
                     }
@@ -1061,6 +1072,35 @@ public sealed partial class AiCopilotService
         return firstWord;
     }
 
+    private readonly record struct NormalizedVoiceMacroAlias(string NormAlias, int WordCount);
+
+    private sealed record CachedVoiceMacroAliases(string RawTriggerPhrase, NormalizedVoiceMacroAlias[] Aliases);
+
+    private static readonly ConditionalWeakTable<VoiceMacroDefinition, CachedVoiceMacroAliases> VoiceMacroAliasCache = new();
+
+    private static NormalizedVoiceMacroAlias[] GetNormalizedMacroAliases(VoiceMacroDefinition macro)
+    {
+        string raw = macro.TriggerPhrase ?? "";
+        if (VoiceMacroAliasCache.TryGetValue(macro, out var cached) &&
+            string.Equals(cached.RawTriggerPhrase, raw, StringComparison.Ordinal))
+        {
+            return cached.Aliases;
+        }
+
+        string[] parts = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var built = new List<NormalizedVoiceMacroAlias>(parts.Length);
+        foreach (string alias in parts)
+        {
+            string normAlias = AiTextUtilities.NormalizeVoiceMatchText(alias, null);
+            if (!string.IsNullOrWhiteSpace(normAlias))
+                built.Add(new NormalizedVoiceMacroAlias(normAlias, CountWords(normAlias)));
+        }
+
+        var result = built.Count > 0 ? built.ToArray() : Array.Empty<NormalizedVoiceMacroAlias>();
+        VoiceMacroAliasCache.AddOrUpdate(macro, new CachedVoiceMacroAliases(raw, result));
+        return result;
+    }
+
     /// <summary>
     /// Checks whether the commander's input matches an instant zero-LLM voice macro and executes it immediately.
     /// </summary>
@@ -1098,14 +1138,10 @@ public sealed partial class AiCopilotService
             if (macro is null || string.IsNullOrWhiteSpace(macro.TriggerPhrase) || string.IsNullOrWhiteSpace(macro.Steps))
                 continue;
 
-            var aliases = macro.TriggerPhrase.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            foreach (string alias in aliases)
+            foreach (var aliasEntry in GetNormalizedMacroAliases(macro))
             {
-                string normAlias = AiTextUtilities.NormalizeVoiceMatchText(alias, null);
-                if (string.IsNullOrWhiteSpace(normAlias))
-                    continue;
-
-                int aliasWordCount = CountWords(normAlias);
+                string normAlias = aliasEntry.NormAlias;
+                int aliasWordCount = aliasEntry.WordCount;
                 if (inputWordCount <= aliasWordCount + 1 &&
                     (normalizedInput.Equals(normAlias, StringComparison.Ordinal) ||
                      (normalizedInput.Length > normAlias.Length &&

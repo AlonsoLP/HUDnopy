@@ -127,7 +127,7 @@ public sealed class FieldNotesService : ICommanderScopedService, IDisposable
                     _notes.Clear();
                     _notes.AddRange(loaded);
                 }
-                else if (isInitialAdoption && _notes.Count > 0)
+                else if (isInitialAdoption && newRepo is not null && _notes.Count > 0)
                 {
                     notesToAdopt = new List<FieldNotePersistedItem>(_notes);
                 }

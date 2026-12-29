@@ -113,6 +113,14 @@ public sealed partial class AlertService : IDisposable
     /// <summary>Latest thread-safe SRV auto-dismiss / fuel / cargo copilot snapshot.</summary>
     public SrvCopilotSnapshot CurrentSrv => _flightSafetyCopilot.CurrentSrv;
     private string _lastBulkTaxSignature = "";
+    private bool _lastBulkTaxDocked;
+    private string _lastBulkTaxStation = "";
+    private MarketSnapshot? _lastBulkTaxMarketRef;
+    private IReadOnlyList<CargoItem>? _lastBulkTaxCargoRef;
+    private IReadOnlyList<ShipModuleItem>? _lastEvaluatedShipModulesRef;
+    private string? _lastIllicitLegalState;
+    private IReadOnlyList<CargoItem>? _lastIllicitCargoRef;
+    private IReadOnlyList<PassengerItem>? _lastIllicitPassengersRef;
     private string _lastShipIntegrityAlertKey = "";
     private string _lastRouteFinalSystem = "";
     private bool _hadActiveRoute;
@@ -688,6 +696,14 @@ public sealed partial class AlertService : IDisposable
         _wasOdysseySuitShieldsUp = false;
         _wasCargoFullActive = false;
         _lastBulkTaxSignature = "";
+        _lastBulkTaxDocked = false;
+        _lastBulkTaxStation = "";
+        _lastBulkTaxMarketRef = null;
+        _lastBulkTaxCargoRef = null;
+        _lastEvaluatedShipModulesRef = null;
+        _lastIllicitLegalState = null;
+        _lastIllicitCargoRef = null;
+        _lastIllicitPassengersRef = null;
         _lastShipIntegrityAlertKey = "";
         _wasFuelScoopFullActive = false;
         _wasScoopingFuel = false;

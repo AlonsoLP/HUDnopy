@@ -41,8 +41,17 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
     private readonly Lock _ioLock = new();
     private readonly Timer _idleTimer;
 
+    private sealed record CachedNotorietySnapshot(
+        int Level,
+        long CurTenths,
+        long CurDisplaySec,
+        bool IsTicking,
+        string Lang,
+        NotorietySnapshot Snapshot);
+
     private string _storagePath;
     private int _notorietyLevel;
+    private CachedNotorietySnapshot? _cachedSnapshot;
     private double _remainingDecaySeconds;
     private DateTimeOffset _lastTickUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastPersistUtc = DateTimeOffset.MinValue;
@@ -117,13 +126,16 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
                     double rem = double.IsFinite(loaded.RemainingDecaySeconds) ? loaded.RemainingDecaySeconds : SecondsPerPoint;
                     _remainingDecaySeconds = _notorietyLevel > 0 ? Math.Clamp(rem, 0.0, SecondsPerPoint) : 0.0;
                 }
-                else if (isInitialAdoption && !exists && _notorietyLevel > 0)
+                else if (isInitialAdoption && !exists)
                 {
-                    jsonToAdopt = JsonSerializer.Serialize(
-                        new NotorietyStateRecord(_notorietyLevel, _remainingDecaySeconds, DateTimeOffset.UtcNow),
-                        JsonOptions);
+                    if (_notorietyLevel > 0)
+                    {
+                        jsonToAdopt = JsonSerializer.Serialize(
+                            new NotorietyStateRecord(_notorietyLevel, _remainingDecaySeconds, DateTimeOffset.UtcNow),
+                            JsonOptions);
+                    }
                 }
-                else if (!isInitialAdoption)
+                else
                 {
                     _notorietyLevel = 0;
                     _remainingDecaySeconds = 0.0;
@@ -152,7 +164,7 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
             string json;
             lock (_syncLock)
             {
-                int target = Math.Clamp(_notorietyLevel + delta, 0, MaxNotoriety);
+                int target = (int)Math.Clamp((long)_notorietyLevel + delta, 0L, MaxNotoriety);
                 ApplyLevelLocked(target);
                 path = _storagePath;
                 json = SerializeAndMarkCleanLocked();
@@ -202,6 +214,11 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
         {
             if (_notorietyLevel == 0 || _remainingDecaySeconds <= 0)
                 _remainingDecaySeconds = SecondsPerPoint;
+            if (_notorietyLevel == 0)
+            {
+                _lastTickUtc = DateTimeOffset.UtcNow;
+                _lastGameActive = _fileWatcher.State.IsGameDetected && !_fileWatcher.IsReplayMode;
+            }
             _notorietyLevel = clamped;
         }
         _dirty = true;
@@ -271,7 +288,20 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
     public NotorietySnapshot GetSnapshot(string? language = null, bool? isGameActiveOverride = null)
     {
         string lang = !string.IsNullOrWhiteSpace(language) ? language : (_getLanguage?.Invoke() ?? "en-GB");
-        var ops = OperationsTranslations.ForLanguage(lang);
+        if (Volatile.Read(ref _notorietyLevel) == 0)
+        {
+            bool tickingZero = isGameActiveOverride ?? false;
+            var zeroCached = Volatile.Read(ref _cachedSnapshot);
+            if (zeroCached is not null &&
+                zeroCached.Level == 0 &&
+                zeroCached.CurTenths == 0L &&
+                zeroCached.CurDisplaySec == 0L &&
+                zeroCached.IsTicking == tickingZero &&
+                string.Equals(zeroCached.Lang, lang, StringComparison.Ordinal))
+            {
+                return zeroCached.Snapshot;
+            }
+        }
 
         int level;
         double curPointRem;
@@ -282,6 +312,20 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
         }
 
         bool isTicking = isGameActiveOverride ?? (_fileWatcher.State.IsGameDetected && !_fileWatcher.IsReplayMode && level > 0);
+        long curTenths = level > 0 ? (long)Math.Round(curPointRem * 10.0, MidpointRounding.AwayFromZero) : 0L;
+        long curDisplaySec = level > 0 ? (long)Math.Ceiling(curPointRem) : 0L;
+        var cached = Volatile.Read(ref _cachedSnapshot);
+        if (cached is not null &&
+            cached.Level == level &&
+            cached.CurTenths == curTenths &&
+            cached.CurDisplaySec == curDisplaySec &&
+            cached.IsTicking == isTicking &&
+            string.Equals(cached.Lang, lang, StringComparison.Ordinal))
+        {
+            return cached.Snapshot;
+        }
+
+        var ops = OperationsTranslations.ForLanguage(lang);
         double totalRem = level > 0 ? curPointRem + Math.Max(0, level - 1) * SecondsPerPoint : 0.0;
         string curDisplay = FormatHms(curPointRem);
         string totalDisplay = FormatHms(totalRem);
@@ -305,7 +349,7 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
             statusBadge = isTicking ? $"⏱ {level}/10 · {curDisplay}" : $"⏸ {level}/10 · {curDisplay}";
         }
 
-        return new NotorietySnapshot(
+        var snap = new NotorietySnapshot(
             level,
             MaxNotoriety,
             isTicking,
@@ -316,11 +360,16 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
             canIf,
             statusBadge,
             summary);
+        Volatile.Write(ref _cachedSnapshot, new CachedNotorietySnapshot(level, curTenths, curDisplaySec, isTicking, lang, snap));
+        return snap;
     }
 
     private void OnShipStateUpdated(ShipState state)
     {
         if (Volatile.Read(ref _disposed) != 0 || state is null)
+            return;
+
+        if (Volatile.Read(ref _notorietyLevel) <= 0)
             return;
 
         if (_fileWatcher.IsReplayMode)

@@ -56,19 +56,58 @@ internal static class JournalEventHelpers
         return sum >= long.MaxValue ? long.MaxValue : (long)sum;
     }
 
+    /// <summary>
+    /// Multiplies two non-negative values while saturating at <see cref="long.MaxValue"/> instead of overflowing.
+    /// </summary>
+    internal static long SaturatingMultiply(long a, long b)
+    {
+        if (a <= 0 || b <= 0)
+            return 0;
+        decimal product = (decimal)a * b;
+        return product >= long.MaxValue ? long.MaxValue : (long)product;
+    }
+
+    /// <summary>
+    /// Safely rounds a floating-point value to <see cref="long"/>, returning 0 for non-finite values
+    /// and clamping out-of-range magnitudes to <see cref="long.MinValue"/> / <see cref="long.MaxValue"/>.
+    /// </summary>
+    internal static long ClampDoubleToInt64(double value)
+    {
+        if (!double.IsFinite(value))
+            return 0;
+        if (value >= long.MaxValue)
+            return long.MaxValue;
+        if (value <= long.MinValue)
+            return long.MinValue;
+        return (long)Math.Round(value);
+    }
+
     internal static bool IsReparsePointPath(string? path)
     {
         if (string.IsNullOrWhiteSpace(path))
             return false;
         try
         {
-            if (File.Exists(path) || Directory.Exists(path))
-                return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+            var attrs = new FileInfo(path).Attributes;
+            return (int)attrs != -1 && (attrs & FileAttributes.ReparsePoint) != 0;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException)
         {
         }
         return false;
+    }
+
+    internal static bool IsFileInfoReparsePoint(FileInfo info)
+    {
+        try
+        {
+            var attrs = info.Attributes;
+            return (int)attrs != -1 && (attrs & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return true;
+        }
     }
 
     /// <summary>
@@ -182,7 +221,11 @@ internal static class JournalEventHelpers
         {
             using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             using (var writer = new StreamWriter(fs, Utf8NoBom))
+            {
                 writer.Write(content);
+                writer.Flush();
+                fs.Flush(flushToDisk: true);
+            }
             File.Move(tmpPath, filePath, overwrite: true);
         }
         finally

@@ -253,32 +253,66 @@ public sealed class SystemHealthMonitorService : IDisposable
         Process? matched = null;
         try
         {
-            var candidates = Process.GetProcessesByName("EliteDangerous64");
-            if (candidates.Length == 0)
-                candidates = Process.GetProcessesByName("EliteDangerous32");
+            int cachedPid;
+            lock (_sync)
+                cachedPid = _lastPid;
 
-            if (candidates.Length == 0 && OperatingSystem.IsLinux())
+            if (cachedPid > 0)
             {
-                var truncated = Process.GetProcessesByName("EliteDangerous6");
-                for (int i = 0; i < truncated.Length; i++)
+                Process? existing = null;
+                try
                 {
-                    if (matched is null && LinuxProcMatchesElite(truncated[i].Id))
-                        matched = truncated[i];
-                    else
-                        truncated[i].Dispose();
+                    existing = Process.GetProcessById(cachedPid);
+                    string existingName = existing.ProcessName;
+                    bool isValidElite = !existing.HasExited && (
+                        existingName.Equals("EliteDangerous64", StringComparison.OrdinalIgnoreCase) ||
+                        existingName.Equals("EliteDangerous32", StringComparison.OrdinalIgnoreCase) ||
+                        (OperatingSystem.IsLinux() && LinuxProcMatchesElite(cachedPid)));
+                    if (isValidElite)
+                    {
+                        matched = existing;
+                        existing = null;
+                    }
                 }
-
-                if (matched is null)
-                    matched = FindLinuxEliteProcessByCmdline();
-            }
-            else
-            {
-                for (int i = 0; i < candidates.Length; i++)
+                catch
                 {
-                    if (i == 0)
-                        matched = candidates[i];
-                    else
-                        candidates[i].Dispose();
+                    // Cached PID exited or became inaccessible; fall back to process enumeration.
+                }
+                finally
+                {
+                    existing?.Dispose();
+                }
+            }
+
+            if (matched is null)
+            {
+                var candidates = Process.GetProcessesByName("EliteDangerous64");
+                if (candidates.Length == 0)
+                    candidates = Process.GetProcessesByName("EliteDangerous32");
+
+                if (candidates.Length == 0 && OperatingSystem.IsLinux())
+                {
+                    var truncated = Process.GetProcessesByName("EliteDangerous6");
+                    for (int i = 0; i < truncated.Length; i++)
+                    {
+                        if (matched is null && LinuxProcMatchesElite(truncated[i].Id))
+                            matched = truncated[i];
+                        else
+                            truncated[i].Dispose();
+                    }
+
+                    if (matched is null)
+                        matched = FindLinuxEliteProcessByCmdline();
+                }
+                else
+                {
+                    for (int i = 0; i < candidates.Length; i++)
+                    {
+                        if (i == 0)
+                            matched = candidates[i];
+                        else
+                            candidates[i].Dispose();
+                    }
                 }
             }
 

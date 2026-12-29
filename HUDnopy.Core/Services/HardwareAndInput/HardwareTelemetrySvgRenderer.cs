@@ -9,6 +9,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Net;
@@ -85,6 +86,9 @@ public static class HardwareTelemetrySvgRenderer
         "led"
     ];
 
+    private static double SafePip(double value) =>
+        double.IsFinite(value) ? Math.Clamp(value, 0.0, 4.0) : 0.0;
+
     public static string BuildSvgIcon(string? key, in HardwareSvgData snap)
     {
         string k = NormalizeKey(key);
@@ -93,7 +97,7 @@ public static class HardwareTelemetrySvgRenderer
         {
             "pips" => (
                 "PIPS",
-                string.Create(CultureInfo.InvariantCulture, $"{snap.PipsSys:0.#}/{snap.PipsEng:0.#}/{snap.PipsWep:0.#}"),
+                string.Create(CultureInfo.InvariantCulture, $"{SafePip(snap.PipsSys):0.#}/{SafePip(snap.PipsEng):0.#}/{SafePip(snap.PipsWep):0.#}"),
                 "#FF9E2C",
                 "SYS ENG WEP"),
             "fuel" => (
@@ -211,15 +215,18 @@ public static class HardwareTelemetrySvgRenderer
     /// Encodes SVG markup as an OpenDeck / Elgato-safe <c>data:image/svg+xml;charset=utf-8,</c> URI
     /// using <see cref="Uri.EscapeDataString"/> so special and UTF-8 characters remain valid.
     /// </summary>
+    private static readonly SearchValues<char> CompactReplaceChars = SearchValues.Create("\r\n\"");
+
     public static string ToSvgDataUri(string svg)
     {
         if (string.IsNullOrEmpty(svg))
             return "";
 
-        string compact = svg
-            .Replace("\r", "", StringComparison.Ordinal)
-            .Replace("\n", "", StringComparison.Ordinal)
-            .Replace("\"", "'", StringComparison.Ordinal);
+        string compact = svg.AsSpan().IndexOfAny(CompactReplaceChars) >= 0
+            ? svg.Replace("\r", "", StringComparison.Ordinal)
+                 .Replace("\n", "", StringComparison.Ordinal)
+                 .Replace("\"", "'", StringComparison.Ordinal)
+            : svg;
 
         return "data:image/svg+xml;charset=utf-8," + Uri.EscapeDataString(compact);
     }

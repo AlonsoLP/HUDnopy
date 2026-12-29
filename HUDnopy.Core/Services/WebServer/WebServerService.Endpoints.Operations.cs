@@ -38,7 +38,7 @@ public partial class WebServerService
                 try
                 {
                     var (_, _, hideLoc, _, hideTargets, hideCredits, _) = GetWebPrivacyFlags();
-                    var stats = await ExpeditionAnalyticsService.AnalyzeFolderAsync(_configService.Current.JournalFolderPath, maxFiles: 100, ct: context.RequestAborted, commanderFidFilter: CommanderProfiles?.ActiveFid);
+                    var stats = await ExpeditionAnalyticsService.AnalyzeFolderAsync(GetConfigJournalFolderPath(), maxFiles: 100, ct: context.RequestAborted, commanderFidFilter: CommanderProfiles?.ActiveFid);
                     string cmdr = hideTargets ? StreamerPrivacyService.MaskedCmdr : _fileWatcher.State.CommanderName;
                     var safeStats = hideCredits
                         ? stats with { TotalBountiesAndSalesCredits = 0 }
@@ -88,7 +88,7 @@ public partial class WebServerService
 
             app.MapGet("/api/journal/files", async (HttpContext context) =>
             {
-                string folder = _configService.Current.JournalFolderPath;
+                string folder = GetConfigJournalFolderPath();
                 var files = await Task.Run(() =>
                 {
                     var list = new List<object>();
@@ -117,7 +117,7 @@ public partial class WebServerService
             app.MapGet("/api/journal/events", async (HttpContext context) =>
             {
                 string fileName = context.Request.Query["file"].ToString().Trim();
-                string language = _configService.Current.InterfaceLanguage;
+                string language = GetConfigInterfaceLanguage();
                 var (privacySettings, privacyActive, hideLoc, hideCarrier, hideTargets, hideCredits, _) = GetWebPrivacyFlags();
                 var rawState = _fileWatcher.State;
                 if (string.IsNullOrWhiteSpace(fileName))
@@ -139,7 +139,7 @@ public partial class WebServerService
                     return;
                 }
 
-                string folder = _configService.Current.JournalFolderPath;
+                string folder = GetConfigJournalFolderPath();
                 if (string.IsNullOrWhiteSpace(folder))
                 {
                     context.Response.StatusCode = 404;
@@ -251,7 +251,7 @@ public partial class WebServerService
             app.MapGet("/api/mining/respawns", async (HttpContext context) =>
             {
                 var (_, _, hideLocation, _, _, _, _) = GetWebPrivacyFlags();
-                var snap = BuildWebAsteroidRespawnsSnapshot(_fileWatcher.State, _streamerPrivacy, hideLocation, _configService.Current.InterfaceLanguage);
+                var snap = BuildWebAsteroidRespawnsSnapshot(_fileWatcher.State, _streamerPrivacy, hideLocation, GetConfigInterfaceLanguage());
                 await WriteJsonAsync(context, new { success = true, respawns = snap }, camelCase: true);
             });
 
@@ -306,7 +306,7 @@ public partial class WebServerService
                 }
 
                 var (_, _, hideLocation, _, _, _, _) = GetWebPrivacyFlags();
-                var snap = BuildWebAsteroidRespawnsSnapshot(_fileWatcher.State, _streamerPrivacy, hideLocation, _configService.Current.InterfaceLanguage);
+                var snap = BuildWebAsteroidRespawnsSnapshot(_fileWatcher.State, _streamerPrivacy, hideLocation, GetConfigInterfaceLanguage());
                 OnBroadcastRequested();
                 await WriteJsonAsync(context, new { success = true, respawns = snap }, camelCase: true);
             });
@@ -552,7 +552,10 @@ public partial class WebServerService
                     wishlistSnapshot = _configService.Current.EngineeringWishlistBlueprints.ToList();
                 }
                 if (wishlistChanged)
+                {
+                    Interlocked.Increment(ref _deckConfigRevision);
                     _configService.Save();
+                }
                 var rows = EngineeringWishlistService.Evaluate(wishlistSnapshot, _fileWatcher.State);
                 await WriteJsonAsync(context, new { success = true, rows }, camelCase: true);
             });
@@ -694,7 +697,7 @@ public partial class WebServerService
                 {
                     var (_, _, hideLocTrophies, _, _, hideCreditsTrophies, _) = GetWebPrivacyFlags();
                     var snap = await ExpeditionAnalyticsService
-                        .AnalyzeTrophiesAndHeatmapAsync(_configService.Current.JournalFolderPath, 300, context.RequestAborted, commanderFidFilter: CommanderProfiles?.ActiveFid)
+                        .AnalyzeTrophiesAndHeatmapAsync(GetConfigJournalFolderPath(), 300, context.RequestAborted, commanderFidFilter: CommanderProfiles?.ActiveFid)
                         .ConfigureAwait(false);
                     var safeSnap = (hideLocTrophies || hideCreditsTrophies)
                         ? snap with

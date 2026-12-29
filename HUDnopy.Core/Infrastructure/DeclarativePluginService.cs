@@ -107,7 +107,10 @@ public sealed partial class DeclarativePluginService : IDisposable
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly Dictionary<string, DateTimeOffset> _webhookCooldowns = new(StringComparer.OrdinalIgnoreCase);
 
+    private static readonly HashSet<string> EmptyIdSet = new(StringComparer.OrdinalIgnoreCase);
+
     private List<DeclarativePluginManifest> _manifests = new();
+    private int _loadedManifestCount;
     private string _lastEventName = "---";
     private int _disposed;
 
@@ -147,7 +150,7 @@ public sealed partial class DeclarativePluginService : IDisposable
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         if (Directory.Exists(_pluginsDir) &&
-            (new DirectoryInfo(_pluginsDir).Attributes & FileAttributes.ReparsePoint) == 0)
+            !JournalEventHelpers.HasReparsePointInPath(_pluginsDir))
         {
             foreach (string file in Directory.GetFiles(_pluginsDir, "*.plugin.json")
                 .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
@@ -184,6 +187,7 @@ public sealed partial class DeclarativePluginService : IDisposable
 
         lock (_syncLock)
             _manifests = loaded;
+        Volatile.Write(ref _loadedManifestCount, loaded.Count);
 
         RaisePluginsChanged();
     }
@@ -244,6 +248,9 @@ public sealed partial class DeclarativePluginService : IDisposable
 
     public IReadOnlyList<VoiceMacroDefinition> GetEnabledVoiceMacros()
     {
+        if (Volatile.Read(ref _loadedManifestCount) == 0)
+            return Array.Empty<VoiceMacroDefinition>();
+
         HashSet<string> enabledIds = GetEnabledIdSet();
         if (enabledIds.Count == 0)
             return Array.Empty<VoiceMacroDefinition>();
@@ -273,6 +280,9 @@ public sealed partial class DeclarativePluginService : IDisposable
 
     public IReadOnlyList<RenderedPluginWidget> GetRenderedWidgets(ShipState state)
     {
+        if (Volatile.Read(ref _loadedManifestCount) == 0)
+            return Array.Empty<RenderedPluginWidget>();
+
         HashSet<string> enabledIds = GetEnabledIdSet();
         if (enabledIds.Count == 0)
             return Array.Empty<RenderedPluginWidget>();
@@ -304,8 +314,13 @@ public sealed partial class DeclarativePluginService : IDisposable
 
     public string CreateSamplePlugin()
     {
-        Directory.CreateDirectory(_pluginsDir);
         string path = Path.Combine(_pluginsDir, "fuel-emergency-helper.plugin.json");
+        if (JournalEventHelpers.HasReparsePointInPath(_pluginsDir) ||
+            JournalEventHelpers.HasReparsePointInPath(path))
+        {
+            throw new IOException("Refusing to write sample plugin through a symbolic link or reparse point.");
+        }
+        Directory.CreateDirectory(_pluginsDir);
         var sample = new DeclarativePluginManifest
         {
             Id = "fuel-emergency-helper",
@@ -387,14 +402,21 @@ public sealed partial class DeclarativePluginService : IDisposable
             return;
         }
 
+        if (Volatile.Read(ref _loadedManifestCount) == 0)
+        {
+            lock (_syncLock)
+                _lastEventName = gameEvent.EventType;
+            return;
+        }
+
         HashSet<string> enabledIds = GetEnabledIdSet();
         List<DeclarativePluginManifest> active;
         lock (_syncLock)
         {
             _lastEventName = gameEvent.EventType;
-            active = enabledIds.Count == 0
-                ? new()
-                : _manifests.Where(m => enabledIds.Contains(m.Id)).ToList();
+            if (enabledIds.Count == 0)
+                return;
+            active = _manifests.Where(m => enabledIds.Contains(m.Id)).ToList();
         }
         if (active.Count == 0)
             return;
@@ -414,12 +436,18 @@ public sealed partial class DeclarativePluginService : IDisposable
                 if (!MatchesFieldCondition(rule, gameEvent.Data))
                     continue;
 
+                var privacy = StreamerPrivacy?.GetSettingsSnapshot();
                 if (!string.IsNullOrWhiteSpace(rule.AlertMessage))
                 {
+                    bool redactAlert = privacy is { } pa && StreamerPrivacyService.ShouldRedact(pa, "desktop");
+                    var alertState = redactAlert
+                        ? StreamerPrivacy!.CreateSanitizedSnapshot(state, privacy!.Value, "desktop")
+                        : state;
+                    JsonElement? alertEventData = redactAlert ? null : gameEvent.Data;
                     string title = string.IsNullOrWhiteSpace(rule.AlertTitle)
                         ? manifest.Name
-                        : RenderTemplate(rule.AlertTitle, state, gameEvent.EventType, gameEvent.Data);
-                    string body = RenderTemplate(rule.AlertMessage, state, gameEvent.EventType, gameEvent.Data);
+                        : RenderTemplate(rule.AlertTitle, alertState, gameEvent.EventType, alertEventData);
+                    string body = RenderTemplate(rule.AlertMessage, alertState, gameEvent.EventType, alertEventData);
                     RaisePluginAlertRaised(title, body);
                 }
 
@@ -446,7 +474,6 @@ public sealed partial class DeclarativePluginService : IDisposable
                     }
                     if (shouldSend)
                     {
-                        var privacy = StreamerPrivacy?.GetSettingsSnapshot();
                         bool redactWebhook = privacy is { } p && StreamerPrivacyService.ShouldRedact(p, "web");
                         var webhookState = redactWebhook
                             ? StreamerPrivacy!.CreateSanitizedSnapshot(state, privacy!.Value, "web")
@@ -515,9 +542,12 @@ public sealed partial class DeclarativePluginService : IDisposable
     {
         if (string.IsNullOrEmpty(template))
             return "";
+        if (!template.Contains('{'))
+            return template.Length > 240 ? template[..240] : template;
 
-        int fuelPct = double.IsFinite(s.FuelMax) && s.FuelMax > 0 && double.IsFinite(s.FuelMain)
-            ? (int)Math.Round(Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100))
+        double fuelCap = s.InSRV ? FlightSafetyCopilotService.SrvDefaultTankTons : s.FuelMax;
+        int fuelPct = double.IsFinite(fuelCap) && fuelCap > 0 && double.IsFinite(s.FuelMain)
+            ? (int)Math.Round(Math.Clamp(s.FuelMain / fuelCap * 100.0, 0, 100))
             : 0;
         int hullPct = 0;
         if (s.HasHullTelemetry && double.IsFinite(s.HullHealth))
@@ -556,7 +586,7 @@ public sealed partial class DeclarativePluginService : IDisposable
             var list = _configService.Current.EnabledPluginIds;
             return list is { Count: > 0 }
                 ? new HashSet<string>(list, StringComparer.OrdinalIgnoreCase)
-                : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                : EmptyIdSet;
         }
     }
 

@@ -74,6 +74,12 @@ jobs:
         shell: pwsh
         run: dotnet build HUDnopy.Tests/HUDnopy.Tests.csproj -c Release --no-restore -warnaserror
 
+      - name: Cache dotnet global tools
+        uses: actions/cache@v6
+        with:
+          path: ~/.dotnet/tools
+          key: ${{ runner.os }}-dotnet-tools-coverage-18
+
       - name: Install dotnet-coverage
         shell: pwsh
         run: |
@@ -151,15 +157,15 @@ jobs:
 
       - name: Restore cross-platform projects
         run: |
-          dotnet restore HUDnopy.Headless/HUDnopy.Headless.csproj
-          dotnet restore HUDnopy.OpenDeckBridge/HUDnopy.OpenDeckBridge.csproj
+          dotnet restore HUDnopy.Headless/HUDnopy.Headless.csproj -r linux-x64
+          dotnet restore HUDnopy.OpenDeckBridge/HUDnopy.OpenDeckBridge.csproj -r linux-x64 -p:PublishAot=true
 
       - name: Build HUDnopy.Core, HUDnopy.Platform.Linux, HUDnopy.Headless & HUDnopy.OpenDeckBridge (Release)
         run: |
           dotnet build HUDnopy.Core/HUDnopy.Core.csproj -c Release --no-restore -warnaserror
-          dotnet build HUDnopy.Platform.Linux/HUDnopy.Platform.Linux.csproj -c Release --no-restore -warnaserror
-          dotnet build HUDnopy.Headless/HUDnopy.Headless.csproj -c Release --no-restore -warnaserror
-          dotnet build HUDnopy.OpenDeckBridge/HUDnopy.OpenDeckBridge.csproj -c Release --no-restore -warnaserror
+          dotnet build HUDnopy.Platform.Linux/HUDnopy.Platform.Linux.csproj -c Release --no-restore --no-dependencies -warnaserror
+          dotnet build HUDnopy.Headless/HUDnopy.Headless.csproj -c Release --no-restore --no-dependencies -warnaserror
+          dotnet build HUDnopy.OpenDeckBridge/HUDnopy.OpenDeckBridge.csproj -c Release --no-restore --no-dependencies -warnaserror
 
       - name: Smoke-test HUDnopy.Headless CLI (--version & --help)
         run: |
@@ -175,6 +181,7 @@ jobs:
           dotnet publish HUDnopy.OpenDeckBridge/HUDnopy.OpenDeckBridge.csproj \
             -c Release \
             -r linux-x64 \
+            --no-restore \
             --self-contained true \
             -warnaserror \
             -p:PublishAot=true \

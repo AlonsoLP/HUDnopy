@@ -24,6 +24,8 @@ let latestReleaseTag = null;
 let latestExeSize = null;
 let latestZipSize = null;
 let mfdCurrentIndex = 0;
+let cachedMfdScreens = null;
+let cachedMfdTabs = null;
 let mfdTimerId = null;
 let mfdHoverPaused = false;
 let mfdUserPaused = false;
@@ -66,7 +68,7 @@ function updateReleaseBadge() {
         .replace('{exeSize}', latestExeSize || '—')
         .replace('{zipSize}', latestZipSize || '—');
     } else {
-      meta.textContent = dict.releaseMetaFallback || 'v1.3.0 · Windows 10/11 & Linux x64 · GPL-3.0';
+      meta.textContent = dict.releaseMetaFallback || 'v1.3.1 · Windows 10/11 & Linux x64 · GPL-3.0';
     }
   }
 }
@@ -135,8 +137,8 @@ function updatePauseButton() {
 }
 
 function switchMfd(index, btn, manual) {
-  const screens = document.querySelectorAll('.mfd-screen');
-  const tabs = document.querySelectorAll('.mfd-tab');
+  const screens = cachedMfdScreens || (cachedMfdScreens = document.querySelectorAll('.mfd-screen'));
+  const tabs = cachedMfdTabs || (cachedMfdTabs = document.querySelectorAll('.mfd-tab'));
   if (!screens.length) return;
   mfdCurrentIndex = ((index % screens.length) + screens.length) % screens.length;
   screens.forEach((el, i) => el.classList.toggle('active', i === mfdCurrentIndex));
@@ -506,23 +508,36 @@ function setLang(lang, persist = true) {
   if (!ctx) return;
 
   const FRAME_INTERVAL_MS = 33; // ~30 FPS cap
+  const BUCKET_STYLES = [
+    'rgba(242, 245, 250, 0.28)',
+    'rgba(242, 245, 250, 0.44)',
+    'rgba(242, 245, 250, 0.60)',
+    'rgba(242, 245, 250, 0.76)',
+    'rgba(242, 245, 250, 0.90)'
+  ];
   let cssW = window.innerWidth;
   let cssH = window.innerHeight;
-  let stars = [];
+  let starBuckets = [];
   let rafId = null;
   let resizeTimerId = null;
   let lastFrameTs = 0;
 
   function renderFrame(step) {
     ctx.clearRect(0, 0, cssW, cssH);
-    for (const st of stars) {
-      if (step) {
-        st.y -= st.s;
-        if (st.y < 0) st.y = cssH;
-      }
-      ctx.fillStyle = `rgba(242, 245, 250, ${st.a})`;
+    for (let b = 0; b < starBuckets.length; b++) {
+      const bucket = starBuckets[b];
+      if (!bucket.length) continue;
+      ctx.fillStyle = BUCKET_STYLES[b];
       ctx.beginPath();
-      ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+      for (let i = 0; i < bucket.length; i++) {
+        const st = bucket[i];
+        if (step) {
+          st.y -= st.s;
+          if (st.y < 0) st.y = cssH;
+        }
+        ctx.moveTo(st.x + st.r, st.y);
+        ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+      }
       ctx.fill();
     }
   }
@@ -535,13 +550,16 @@ function setLang(lang, persist = true) {
     canvas.height = Math.round(cssH * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const starCount = cssW < 640 ? 40 : 90;
-    stars = Array.from({ length: starCount }, () => ({
-      x: Math.random() * cssW,
-      y: Math.random() * cssH,
-      r: Math.random() * 1.4 + 0.3,
-      a: Math.random() * 0.7 + 0.2,
-      s: Math.random() * 0.38 + 0.08
-    }));
+    starBuckets = BUCKET_STYLES.map(() => []);
+    for (let i = 0; i < starCount; i++) {
+      const b = Math.floor(Math.random() * BUCKET_STYLES.length);
+      starBuckets[b].push({
+        x: Math.random() * cssW,
+        y: Math.random() * cssH,
+        r: Math.random() * 1.4 + 0.3,
+        s: Math.random() * 0.38 + 0.08
+      });
+    }
     renderFrame(false);
   }
 

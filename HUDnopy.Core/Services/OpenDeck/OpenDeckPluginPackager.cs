@@ -386,9 +386,25 @@ public static class OpenDeckPluginPackager
         string tempPath = $"{destPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
         try
         {
-            File.Copy(sourcePath, tempPath, overwrite: true);
+            var opts = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None
+            };
             if (executable && !OperatingSystem.IsWindows())
-                TrySetUnixExecutable(tempPath);
+            {
+                opts.UnixCreateMode =
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                    UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                    UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
+            }
+            using (var src = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var dst = new FileStream(tempPath, opts))
+            {
+                src.CopyTo(dst);
+                dst.Flush(flushToDisk: true);
+            }
             File.Move(tempPath, destPath, overwrite: true);
             return (true, false);
         }
@@ -410,15 +426,30 @@ public static class OpenDeckPluginPackager
         string tempPath = $"{path}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
         try
         {
-            File.WriteAllBytes(tempPath, bytes);
+            var opts = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None
+            };
             if (!OperatingSystem.IsWindows())
             {
                 if (executable)
-                    TrySetUnixExecutable(tempPath);
+                {
+                    opts.UnixCreateMode =
+                        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                        UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                        UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
+                }
                 else if (restrictOwnerOnly)
                 {
-                    try { File.SetUnixFileMode(tempPath, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch { }
+                    opts.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
                 }
+            }
+            using (var fs = new FileStream(tempPath, opts))
+            {
+                fs.Write(bytes);
+                fs.Flush(flushToDisk: true);
             }
             File.Move(tempPath, path, overwrite: true);
         }
@@ -463,7 +494,7 @@ public static class OpenDeckPluginPackager
     {
         string root = string.IsNullOrWhiteSpace(appBaseDir) ? AppDomain.CurrentDomain.BaseDirectory : appBaseDir;
         string webIcon = Path.Combine(root, "Web", "icon-192.png");
-        if (File.Exists(webIcon) && !JournalEventHelpers.IsReparsePointPath(webIcon))
+        if (File.Exists(webIcon) && !HasReparsePointInPath(webIcon))
         {
             try
             {

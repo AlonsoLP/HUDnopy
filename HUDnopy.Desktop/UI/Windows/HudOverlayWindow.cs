@@ -137,7 +137,49 @@ public sealed partial class HudOverlayWindow : Window
     private string? _lastHeaderText;
     private string? _lastVitalsText;
     private string? _lastContextText;
-    private string? _lastTelemetrySignature;
+    private readonly record struct OverlayTelemetryKey(
+        string? CurrentSystem,
+        string? ShipName,
+        string? ShipType,
+        int FuelPct,
+        int HullPct,
+        bool ShieldsUp,
+        int PipsSysTenths,
+        int PipsEngTenths,
+        int PipsWepTenths,
+        int? AssignedLandingPad,
+        string? AssignedLandingStationType,
+        string? ApproachBodyName,
+        int ApproachGravHundredths,
+        bool ExoActive,
+        string? ExoSpecies,
+        int ExoSamples,
+        bool ExoCanSample,
+        long ExoDistRounded,
+        int ExoReqDist,
+        bool HideCredits,
+        long UnsoldExoCredits,
+        string? WatchedFactionName,
+        int WatchedFactionInfTenths,
+        string? WatchedFactionState,
+        int CargoUsed,
+        int CargoCapacity,
+        string? TopCargoName,
+        string? TopCargoDisplayName,
+        int TopCargoCount,
+        System.Collections.Generic.IReadOnlyList<CargoItem> CargoInventoryRef,
+        int CargoInventoryCount,
+        MarketSnapshot? MarketRef,
+        long MarketTsTicks,
+        string? NextWaypointSystem,
+        int CurIdx,
+        int NavRouteCount,
+        string UiLanguage);
+
+    private bool _hasTelemetryKey;
+    private OverlayTelemetryKey _lastTelemetryKey;
+    private MarketSnapshot? _cachedMarketPriceSource;
+    private System.Collections.Generic.Dictionary<string, long>? _cachedMarketSellPrices;
 
     public bool IsClickThrough => _clickThrough;
 
@@ -385,7 +427,15 @@ public sealed partial class HudOverlayWindow : Window
             }
         }
 
-        var watchedFaction = s.SystemFactions.FirstOrDefault(static f => f.IsWatched);
+        SystemFactionItem? watchedFaction = null;
+        for (int i = 0; i < s.SystemFactions.Count; i++)
+        {
+            if (s.SystemFactions[i].IsWatched)
+            {
+                watchedFaction = s.SystemFactions[i];
+                break;
+            }
+        }
         CargoItem? topCargo = null;
         if (s.CargoUsed > 0 && s.CargoInventory.Count > 0)
         {
@@ -396,32 +446,51 @@ public sealed partial class HudOverlayWindow : Window
             }
         }
 
-        string sig = string.Concat(
-            s.CurrentSystem, "|", s.ShipName, "|", s.ShipType, "|",
-            fuelPct.ToString(CultureInfo.InvariantCulture), "|",
-            hullPct.ToString(CultureInfo.InvariantCulture), "|",
-            s.ShieldsUp ? "1" : "0", "|",
-            safePipsSys.ToString("0.#", CultureInfo.InvariantCulture), "/",
-            safePipsEng.ToString("0.#", CultureInfo.InvariantCulture), "/",
-            safePipsWep.ToString("0.#", CultureInfo.InvariantCulture), "|",
-            s.AssignedLandingPad?.ToString(CultureInfo.InvariantCulture) ?? "", "|",
-            s.AssignedLandingStationType ?? "", "|",
-            s.ApproachBodyName ?? "", "|",
-            (s.ApproachBodyGravityG is double gVal && double.IsFinite(gVal) ? gVal.ToString("0.00", CultureInfo.InvariantCulture) : ""), "|",
-            s.ExobiologyTracker is { SamplesCollected: > 0 and < 3 } ex
-                ? $"{ex.Species}:{ex.SamplesCollected}:{(ex.CanSampleNext ? 1 : 0)}:{exoDist.ToString("0", CultureInfo.InvariantCulture)}:{ex.RequiredDistanceMeters}"
-                : "", "|",
-            (hideCredits ? "HC" : s.UnsoldExobiologyCredits.ToString(CultureInfo.InvariantCulture)), "|",
-            watchedFaction is not null ? $"{watchedFaction.Name}:{watchedFaction.InfluencePercent.ToString("0.0", CultureInfo.InvariantCulture)}:{watchedFaction.FactionState}" : "", "|",
-            s.CargoUsed.ToString(CultureInfo.InvariantCulture), "/", s.CargoCapacity.ToString(CultureInfo.InvariantCulture), ":",
-            topCargo?.Name ?? "", ":", topCargo?.DisplayName ?? "", ":", topCargo?.Count.ToString(CultureInfo.InvariantCulture) ?? "", ":",
-            s.Market?.Timestamp?.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture) ?? "", "|",
-            nextWp is not null ? $"{nextWp.StarSystem}:{curIdx}:{s.NavRoute.Count}" : "", "|",
+        bool exoActive = s.ExobiologyTracker is { SamplesCollected: > 0 and < 3 };
+        var exoTracker = exoActive ? s.ExobiologyTracker : null;
+        var key = new OverlayTelemetryKey(
+            s.CurrentSystem,
+            s.ShipName,
+            s.ShipType,
+            fuelPct,
+            hullPct,
+            s.ShieldsUp,
+            (int)Math.Round(safePipsSys * 10.0),
+            (int)Math.Round(safePipsEng * 10.0),
+            (int)Math.Round(safePipsWep * 10.0),
+            s.AssignedLandingPad,
+            s.AssignedLandingStationType,
+            s.ApproachBodyName,
+            s.ApproachBodyGravityG is double gVal && double.IsFinite(gVal) ? (int)Math.Round(gVal * 100.0) : int.MinValue,
+            exoActive,
+            exoTracker?.Species,
+            exoTracker?.SamplesCollected ?? 0,
+            exoTracker?.CanSampleNext ?? false,
+            exoActive ? (long)Math.Round(exoDist) : 0L,
+            exoTracker?.RequiredDistanceMeters ?? 0,
+            hideCredits,
+            hideCredits ? 0L : s.UnsoldExobiologyCredits,
+            watchedFaction?.Name,
+            watchedFaction is not null && double.IsFinite(watchedFaction.InfluencePercent) ? (int)Math.Round(watchedFaction.InfluencePercent * 10.0) : int.MinValue,
+            watchedFaction?.FactionState,
+            s.CargoUsed,
+            s.CargoCapacity,
+            topCargo?.Name,
+            topCargo?.DisplayName,
+            topCargo?.Count ?? 0,
+            s.CargoInventory,
+            s.CargoInventory.Count,
+            s.Market,
+            s.Market?.Timestamp?.UtcTicks ?? 0L,
+            nextWp?.StarSystem,
+            curIdx,
+            s.NavRoute.Count,
             uiLanguage);
 
-        if (string.Equals(sig, _lastTelemetrySignature, StringComparison.Ordinal))
+        if (_hasTelemetryKey && key == _lastTelemetryKey)
             return;
-        _lastTelemetrySignature = sig;
+        _hasTelemetryKey = true;
+        _lastTelemetryKey = key;
 
         string sys = string.IsNullOrWhiteSpace(s.CurrentSystem) ? "NO SIGNAL" : s.CurrentSystem.ToUpperInvariant();
         string ship = string.IsNullOrWhiteSpace(s.ShipName) ? s.ShipType : s.ShipName;
@@ -476,21 +545,27 @@ public sealed partial class HudOverlayWindow : Window
         else if (topCargo is not null)
         {
             long estValue = 0;
-            if (!hideCredits && s.Market is { Available: true, Items.Count: > 0 })
+            if (!hideCredits && s.Market is { Available: true, Items.Count: > 0 } market)
             {
-                var prices = new System.Collections.Generic.Dictionary<string, long>(s.Market.Items.Count, StringComparer.OrdinalIgnoreCase);
-                foreach (var m in s.Market.Items)
+                if (!ReferenceEquals(_cachedMarketPriceSource, market) || _cachedMarketSellPrices is null)
                 {
-                    if (m.SellPrice <= 0 || string.IsNullOrWhiteSpace(m.Name))
-                        continue;
-                    string mk = EliteFileWatcherService.NormalizeCommodityKey(m.Name);
-                    prices.TryAdd(mk, m.SellPrice);
+                    var prices = new System.Collections.Generic.Dictionary<string, long>(market.Items.Count, StringComparer.OrdinalIgnoreCase);
+                    foreach (var m in market.Items)
+                    {
+                        if (m.SellPrice <= 0 || string.IsNullOrWhiteSpace(m.Name))
+                            continue;
+                        string mk = EliteFileWatcherService.NormalizeCommodityKey(m.Name);
+                        prices.TryAdd(mk, m.SellPrice);
+                    }
+                    _cachedMarketPriceSource = market;
+                    _cachedMarketSellPrices = prices;
                 }
+                var cachedPrices = _cachedMarketSellPrices;
                 foreach (var c in s.CargoInventory)
                 {
                     if (c.Count <= 0) continue;
                     string ck = EliteFileWatcherService.NormalizeCommodityKey(c.Name);
-                    if (prices.TryGetValue(ck, out long sellPrice))
+                    if (cachedPrices.TryGetValue(ck, out long sellPrice))
                     {
                         decimal lineDec = (decimal)sellPrice * c.Count;
                         long lineVal = lineDec >= long.MaxValue ? long.MaxValue : (long)lineDec;

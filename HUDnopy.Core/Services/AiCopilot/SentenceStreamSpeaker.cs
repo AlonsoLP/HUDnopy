@@ -9,6 +9,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.Text;
 
 namespace HUDnopy.Services.AiCopilot;
@@ -31,6 +32,8 @@ internal sealed class SentenceStreamSpeaker(
         "[ACTION", "[QUERY", "[PROPOSE", "[PROPOSAL", "[WAKE", "[IGNORE", "[SILENCE", "[CALLSIGN"
     ];
 
+    private static readonly SearchValues<char> SentenceSplitChars = SearchValues.Create(".!?\n");
+
     private readonly StringBuilder _buffer = new();
     private bool _suppressed;
     private bool _inThinkBlock;
@@ -39,6 +42,7 @@ internal sealed class SentenceStreamSpeaker(
     private int _uiChunkCount = hasPriorUiChunk ? 1 : 0;
     private int _spokenSentenceCount;
     private bool _bufferMayHaveTag;
+    private int _proseScannedTo;
 
     public bool SpokeAnySentence => _spokenSentenceCount > 0;
     public bool HasEmittedUiChunk => _uiChunkCount > 0;
@@ -53,6 +57,7 @@ internal sealed class SentenceStreamSpeaker(
         _uiChunkCount = hasPriorUiChunk ? 1 : 0;
         _spokenSentenceCount = 0;
         _bufferMayHaveTag = false;
+        _proseScannedTo = 0;
     }
 
     public void Append(string chunk)
@@ -92,22 +97,63 @@ internal sealed class SentenceStreamSpeaker(
             if (_buffer.Length == 0)
             {
                 _bufferMayHaveTag = false;
+                _proseScannedTo = 0;
                 return;
             }
             _bufferMayHaveTag = true;
+            _proseScannedTo = 0;
         }
         else
         {
+            int prevLen = _buffer.Length;
             _buffer.Append(chunk);
             if (!_bufferMayHaveTag && (chunk.Contains('[') || chunk.Contains('<')))
+            {
                 _bufferMayHaveTag = true;
-            if (!_bufferMayHaveTag && _buffer.Length < 18)
-                return;
+                _proseScannedTo = 0;
+            }
+            if (!_bufferMayHaveTag)
+            {
+                if (_buffer.Length < 18)
+                    return;
+
+                bool canSplit = _proseScannedTo == 0 ||
+                    chunk.AsSpan().IndexOfAny(SentenceSplitChars) >= 0 ||
+                    (prevLen >= 16 &&
+                     (_buffer[prevLen - 1] == '\n' ||
+                      (char.IsWhiteSpace(chunk[0]) && _buffer[prevLen - 1] is '.' or '!' or '?')));
+                if (!canSplit)
+                {
+                    _proseScannedTo = Math.Max(_proseScannedTo, _buffer.Length - 1);
+                    return;
+                }
+
+                string proseBuf = _buffer.ToString();
+                while (true)
+                {
+                    int splitIdx = FindSentenceSplitIndex(proseBuf.AsSpan());
+                    if (splitIdx < 0)
+                    {
+                        _proseScannedTo = Math.Max(15, proseBuf.Length - 1);
+                        return;
+                    }
+
+                    string sentence = proseBuf[..(splitIdx + 1)].Trim();
+                    _buffer.Remove(0, splitIdx + 1);
+                    _proseScannedTo = 0;
+                    if (!string.IsNullOrWhiteSpace(sentence))
+                        EmitSentence(sentence);
+                    if (_buffer.Length < 18)
+                        return;
+                    proseBuf = _buffer.ToString();
+                }
+            }
         }
 
         string current = _buffer.ToString();
+        bool hasAngle = current.Contains('<');
 
-        if (current.Contains("<think", StringComparison.OrdinalIgnoreCase))
+        if (hasAngle && current.Contains("<think", StringComparison.OrdinalIgnoreCase))
         {
             int searchFrom = 0;
             while (searchFrom < current.Length)
@@ -162,6 +208,7 @@ internal sealed class SentenceStreamSpeaker(
                 {
                     _buffer.Remove(startIdx, (closeIdx + closeTag.Length) - startIdx);
                     current = _buffer.ToString();
+                    hasAngle = current.Contains('<');
                     searchFrom = Math.Min(startIdx, current.Length);
                     continue;
                 }
@@ -171,6 +218,7 @@ internal sealed class SentenceStreamSpeaker(
                 if (!string.IsNullOrWhiteSpace(proseBeforeThink))
                     EmitSentence(proseBeforeThink);
                 _buffer.Clear();
+                _proseScannedTo = 0;
                 string tailAfterThink = current[(openClose + 1)..];
                 int keepTail = Math.Max(8, closeTag.Length - 1);
                 if (tailAfterThink.Length > keepTail)
@@ -183,20 +231,23 @@ internal sealed class SentenceStreamSpeaker(
         }
 
         // Check leading suppression BEFORE in-flight stripping so [[IGNORE]]/[[SILENCE]] suppress trailing prose too.
-        string trimmedStart = current.TrimStart();
-        if (IsLeadingSuppressedTag(trimmedStart))
+        bool hasBracket = current.Contains('[');
+        string trimmedStart = (hasBracket || hasAngle) ? current.TrimStart() : "";
+        if (hasBracket && IsLeadingSuppressedTag(trimmedStart))
         {
             _suppressed = true;
             _buffer.Clear();
+            _proseScannedTo = 0;
             return;
         }
 
         // Wait only if a leading '[' or '<' could still become an internal control/query/think tag.
-        int thinkHoldAtStart = FindUnclosedThinkStart(trimmedStart);
+        int thinkHoldAtStart = hasAngle ? FindUnclosedThinkStart(trimmedStart) : -1;
         if (thinkHoldAtStart == 0)
             return;
-        int potentialOpen = FindPotentialInternalTagStart(current);
-        if (trimmedStart.StartsWith('[') &&
+        int potentialOpen = hasBracket ? FindPotentialInternalTagStart(current) : -1;
+        if (hasBracket &&
+            trimmedStart.StartsWith('[') &&
             trimmedStart.Length < 14 &&
             FindPotentialInternalTagStart(trimmedStart) == 0)
         {
@@ -205,7 +256,7 @@ internal sealed class SentenceStreamSpeaker(
 
         // Strip completed internal tags strictly BEFORE any unclosed tag prefix so ']' inside '[[' or split ']]' never leaks.
         bool rescanned = false;
-        if (potentialOpen != 0)
+        if (hasBracket && potentialOpen != 0)
         {
             string stripTarget = potentialOpen > 0 ? current[..potentialOpen] : current;
             if (stripTarget.Contains('[') && stripTarget.Contains(']'))
@@ -231,12 +282,14 @@ internal sealed class SentenceStreamSpeaker(
                     _buffer.Remove(0, stripTarget.Length);
                     _buffer.Insert(0, cleaned);
                     current = _buffer.ToString();
+                    hasBracket = current.Contains('[');
+                    hasAngle = current.Contains('<');
                     rescanned = true;
                 }
             }
         }
 
-        int queryIdx = FindQueryTagStart(current);
+        int queryIdx = hasBracket ? FindQueryTagStart(current) : -1;
         if (queryIdx >= 0)
         {
             string beforeQuery = AiTextUtilities.StripInternalTags(current[..queryIdx]);
@@ -244,14 +297,15 @@ internal sealed class SentenceStreamSpeaker(
                 EmitSentence(beforeQuery);
             _buffer.Clear();
             _bufferMayHaveTag = false;
+            _proseScannedTo = 0;
             _suppressed = true;
             return;
         }
 
         // Emit completed sentences as soon as a sentence terminator arrives, holding back potential unclosed internal '[' or '<think' tags.
         string buf = current;
-        int cachedBracketHold = rescanned ? (buf.Contains('[') ? FindPotentialInternalTagStart(buf) : -1) : potentialOpen;
-        int cachedThinkHold = buf.Contains('<') ? FindUnclosedThinkStart(buf) : -1;
+        int cachedBracketHold = rescanned ? (hasBracket ? FindPotentialInternalTagStart(buf) : -1) : potentialOpen;
+        int cachedThinkHold = hasAngle ? FindUnclosedThinkStart(buf) : -1;
         while (true)
         {
             int holdIdx = CombineHoldback(cachedBracketHold, cachedThinkHold);
@@ -269,6 +323,9 @@ internal sealed class SentenceStreamSpeaker(
             cachedBracketHold = _bufferMayHaveTag ? FindPotentialInternalTagStart(buf) : -1;
             cachedThinkHold = _bufferMayHaveTag ? FindUnclosedThinkStart(buf) : -1;
         }
+        _proseScannedTo = !_bufferMayHaveTag && buf.Length >= 18
+            ? Math.Max(15, buf.Length - 1)
+            : 0;
     }
 
     private static int FindQueryTagStart(string text)
@@ -405,11 +462,13 @@ internal sealed class SentenceStreamSpeaker(
         if (_suppressed || _inThinkBlock)
         {
             _buffer.Clear();
+            _proseScannedTo = 0;
             return;
         }
 
         string rem = _buffer.ToString();
         _buffer.Clear();
+        _proseScannedTo = 0;
         rem = AiTextUtilities.StripInternalTags(rem);
         if (!string.IsNullOrWhiteSpace(rem))
             EmitSentence(rem);

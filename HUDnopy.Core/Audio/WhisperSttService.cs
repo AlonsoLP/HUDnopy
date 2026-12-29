@@ -279,14 +279,8 @@ public sealed partial class WhisperSttService : IDisposable
         try
         {
             string baseDir = GetVulkanRuntimeBaseDirectory();
-            string runtimesDir = Path.Combine(baseDir, "runtimes");
-            string vulkanRoot = Path.Combine(runtimesDir, "vulkan");
-            string ridDir = Path.Combine(vulkanRoot, rid);
-            if (JournalEventHelpers.IsReparsePointPath(_rootDir) ||
-                JournalEventHelpers.IsReparsePointPath(baseDir) ||
-                JournalEventHelpers.IsReparsePointPath(runtimesDir) ||
-                JournalEventHelpers.IsReparsePointPath(vulkanRoot) ||
-                JournalEventHelpers.IsReparsePointPath(ridDir) ||
+            string ridDir = Path.Combine(baseDir, "runtimes", "vulkan", rid);
+            if (JournalEventHelpers.HasReparsePointInPath(ridDir) ||
                 !Directory.Exists(ridDir))
             {
                 return false;
@@ -295,7 +289,7 @@ public sealed partial class WhisperSttService : IDisposable
             foreach (string file in expected)
             {
                 string fullPath = Path.Combine(ridDir, file);
-                if (!File.Exists(fullPath) || JournalEventHelpers.IsReparsePointPath(fullPath))
+                if (!File.Exists(fullPath) || JournalEventHelpers.HasReparsePointInPath(fullPath))
                     return false;
                 if (new FileInfo(fullPath).Length < MinVulkanBinaryBytes)
                     return false;
@@ -330,7 +324,7 @@ public sealed partial class WhisperSttService : IDisposable
     {
         try
         {
-            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
+            if (!File.Exists(path) || JournalEventHelpers.HasReparsePointInPath(path))
                 return false;
             var fi = new FileInfo(path);
             if (fi.Length < minBytes)
@@ -434,13 +428,13 @@ public sealed partial class WhisperSttService : IDisposable
 
             var model = ResolveModel(modelId);
             string modelPath = GetModelPath(model.Id);
-            if (JournalEventHelpers.IsReparsePointPath(modelPath))
+            if (JournalEventHelpers.HasReparsePointInPath(modelPath))
                 throw new IOException("Whisper model path cannot be a symbolic link or reparse point.");
             if (!IsModelInstalled(model.Id))
             {
                 progress?.Report($"Downloading {model.FileName} (~{model.ApproximateSizeMb} MB)...");
                 string tmpPath = $"{modelPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.part";
-                if (JournalEventHelpers.IsReparsePointPath(tmpPath))
+                if (JournalEventHelpers.HasReparsePointInPath(tmpPath))
                     throw new IOException("Whisper temporary model path cannot be a symbolic link or reparse point.");
                 try
                 {
@@ -507,7 +501,7 @@ public sealed partial class WhisperSttService : IDisposable
             await _installLock.WaitAsync(opCt).ConfigureAwait(false);
             lockAcquired = true;
 
-            if (JournalEventHelpers.IsReparsePointPath(_rootDir))
+            if (JournalEventHelpers.HasReparsePointInPath(_rootDir))
                 return (false, "Whisper data directory cannot be a symbolic link or reparse point.");
 
             if (IsVulkanRuntimeInstalled())
@@ -592,7 +586,7 @@ public sealed partial class WhisperSttService : IDisposable
             throw new NotSupportedException($"Unsupported Vulkan runtime identifier: '{rid}'.");
         if (string.IsNullOrWhiteSpace(nupkgPath) || !File.Exists(nupkgPath))
             throw new FileNotFoundException("Vulkan runtime package not found.", nupkgPath);
-        if (JournalEventHelpers.IsReparsePointPath(nupkgPath))
+        if (JournalEventHelpers.HasReparsePointInPath(nupkgPath))
             throw new IOException("Vulkan package path cannot be a symbolic link or reparse point.");
 
         string fullTarget = Path.GetFullPath(targetRuntimeDir);
@@ -716,11 +710,11 @@ public sealed partial class WhisperSttService : IDisposable
         try
         {
             string vulkanRoot = Path.Combine(_rootDir, "vulkan");
-            if (!Directory.Exists(vulkanRoot) || JournalEventHelpers.IsReparsePointPath(vulkanRoot))
+            if (!Directory.Exists(vulkanRoot) || JournalEventHelpers.HasReparsePointInPath(vulkanRoot))
                 return;
             foreach (string dir in Directory.EnumerateDirectories(vulkanRoot))
             {
-                if (JournalEventHelpers.IsReparsePointPath(dir))
+                if (JournalEventHelpers.HasReparsePointInPath(dir))
                     continue;
                 string name = Path.GetFileName(dir);
                 if (!string.Equals(name, activeVersion, StringComparison.OrdinalIgnoreCase))
@@ -1001,25 +995,22 @@ public sealed partial class WhisperSttService : IDisposable
             totalFrames = (int)maxSourceFrames;
 
         ReadOnlySpan<byte> pcmSpan = wavBytes.Slice(dataOffset, totalFrames * bytesPerFrame);
-        float[] mono = new float[totalFrames];
-        for (int i = 0; i < totalFrames; i++)
+        static float ReadMonoSample(ReadOnlySpan<byte> pcm, int frameIndex, int channels, int bytesPerFrame)
         {
-            int frameBase = i * bytesPerFrame;
+            int frameBase = frameIndex * bytesPerFrame;
             if (channels == 1)
-            {
-                mono[i] = BinaryPrimitives.ReadInt16LittleEndian(pcmSpan.Slice(frameBase, 2)) / 32768f;
-            }
-            else
-            {
-                float sum = 0f;
-                for (int ch = 0; ch < channels; ch++)
-                    sum += BinaryPrimitives.ReadInt16LittleEndian(pcmSpan.Slice(frameBase + (ch * 2), 2)) / 32768f;
-                mono[i] = sum / channels;
-            }
+                return BinaryPrimitives.ReadInt16LittleEndian(pcm.Slice(frameBase, 2)) / 32768f;
+            float sum = 0f;
+            for (int ch = 0; ch < channels; ch++)
+                sum += BinaryPrimitives.ReadInt16LittleEndian(pcm.Slice(frameBase + (ch * 2), 2)) / 32768f;
+            return sum / channels;
         }
 
         if (sampleRate == TargetSampleRate)
         {
+            float[] mono = new float[totalFrames];
+            for (int i = 0; i < totalFrames; i++)
+                mono[i] = ReadMonoSample(pcmSpan, i, channels, bytesPerFrame);
             samples16k = mono;
             return true;
         }
@@ -1032,8 +1023,10 @@ public sealed partial class WhisperSttService : IDisposable
             double srcPos = i * ratio;
             int idx = (int)srcPos;
             double frac = srcPos - idx;
-            float s0 = mono[Math.Min(idx, totalFrames - 1)];
-            float s1 = mono[Math.Min(idx + 1, totalFrames - 1)];
+            int idx0 = Math.Min(idx, totalFrames - 1);
+            int idx1 = Math.Min(idx + 1, totalFrames - 1);
+            float s0 = ReadMonoSample(pcmSpan, idx0, channels, bytesPerFrame);
+            float s1 = idx1 == idx0 ? s0 : ReadMonoSample(pcmSpan, idx1, channels, bytesPerFrame);
             resampled[i] = (float)(s0 + ((s1 - s0) * frac));
         }
 
@@ -1164,6 +1157,7 @@ public sealed partial class WhisperSttService : IDisposable
             }
 
             await dst.FlushAsync(ct).ConfigureAwait(false);
+            dst.Flush(flushToDisk: true);
             if (downloaded < minBytes || downloaded > maxBytes || (total is > 0 && downloaded != total.Value))
                 throw new IOException($"Downloaded file '{label}' is incomplete ({downloaded} of {total?.ToString() ?? "unknown"} bytes).");
         }

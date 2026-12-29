@@ -37,15 +37,18 @@ internal static class CommunitySyncHelpers
     internal static bool IsRetryableHttpStatus(HttpStatusCode statusCode) =>
         statusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable;
 
+    internal static (bool HideLocation, bool HideCarrier, bool HideTargetsAndCmdr, bool HideCredits) CaptureGlobalPrivacyFlagsLocked(AppConfig cfg)
+    {
+        var p = StreamerPrivacyService.CaptureSettings(cfg);
+        if (!p.Enabled || string.Equals(p.Scope, "obs-only", StringComparison.OrdinalIgnoreCase))
+            return (false, false, false, false);
+        return (p.HideLocation, p.HideCarrier, p.HideTargetsAndCmdr, p.HideCredits);
+    }
+
     internal static (bool HideLocation, bool HideCarrier, bool HideTargetsAndCmdr, bool HideCredits) CaptureGlobalPrivacyFlags(ConfigService configService)
     {
         lock (ConfigService.StateSyncRoot)
-        {
-            var p = StreamerPrivacyService.CaptureSettings(configService.Current);
-            if (!p.Enabled || string.Equals(p.Scope, "obs-only", StringComparison.OrdinalIgnoreCase))
-                return (false, false, false, false);
-            return (p.HideLocation, p.HideCarrier, p.HideTargetsAndCmdr, p.HideCredits);
-        }
+            return CaptureGlobalPrivacyFlagsLocked(configService.Current);
     }
 
     internal static bool IsGlobalEddnOrEdsmPaused(ConfigService configService)

@@ -93,8 +93,10 @@ public sealed partial class AiCopilotService : IDisposable
     private readonly Lock _proactiveStateLock = new();
     private string _lastSpokenReply = "";
     private long _wakeWordFollowUpUntilUtcTicks;
-    private string _announcedExoDistanceKey = "";
-    private bool _announcedFuelScoopFull;
+    private string _announcedExoBody = "";
+    private string _announcedExoSpecies = "";
+    private int _announcedExoSamples = -1;
+    private volatile bool _announcedFuelScoopFull;
     private int _zeroTokenResponses;
     private int _llmTurns;
     private volatile bool _disposed;
@@ -391,14 +393,24 @@ public sealed partial class AiCopilotService : IDisposable
             exo.RequiredDistanceMeters > 0 &&
             exo.CurrentDistanceMeters >= exo.RequiredDistanceMeters)
         {
-            string key = $"{exo.BodyName}|{exo.Species}|{exo.SamplesCollected}";
+            bool maybeNewExo =
+                Volatile.Read(ref _announcedExoSamples) != exo.SamplesCollected ||
+                !string.Equals(Volatile.Read(ref _announcedExoSpecies), exo.Species, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(Volatile.Read(ref _announcedExoBody), exo.BodyName, StringComparison.OrdinalIgnoreCase);
             bool shouldAnnounceExo = false;
-            lock (_proactiveStateLock)
+            if (maybeNewExo)
             {
-                if (!string.Equals(_announcedExoDistanceKey, key, StringComparison.OrdinalIgnoreCase))
+                lock (_proactiveStateLock)
                 {
-                    _announcedExoDistanceKey = key;
-                    shouldAnnounceExo = true;
+                    if (_announcedExoSamples != exo.SamplesCollected ||
+                        !string.Equals(_announcedExoSpecies, exo.Species, StringComparison.OrdinalIgnoreCase) ||
+                        !string.Equals(_announcedExoBody, exo.BodyName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Volatile.Write(ref _announcedExoBody, exo.BodyName);
+                        Volatile.Write(ref _announcedExoSpecies, exo.Species);
+                        Volatile.Write(ref _announcedExoSamples, exo.SamplesCollected);
+                        shouldAnnounceExo = true;
+                    }
                 }
             }
             if (shouldAnnounceExo)
@@ -415,17 +427,22 @@ public sealed partial class AiCopilotService : IDisposable
         // 2. EDDI-style fuel scoop tank full announcement (0 tokens)
         if (state.InMainShip && state.HasFuelTelemetry && double.IsFinite(state.FuelMax) && state.FuelMax > 0 && double.IsFinite(state.FuelMain))
         {
+            bool belowReset = state.FuelMain < state.FuelMax * 0.94;
+            bool reachedFull = state.ScoopingFuel && state.FuelMain >= state.FuelMax * 0.995;
             bool shouldAnnounceFuel = false;
-            lock (_proactiveStateLock)
+            if ((belowReset && _announcedFuelScoopFull) || (reachedFull && !_announcedFuelScoopFull))
             {
-                if (state.FuelMain < state.FuelMax * 0.94)
+                lock (_proactiveStateLock)
                 {
-                    _announcedFuelScoopFull = false;
-                }
-                else if (state.ScoopingFuel && state.FuelMain >= state.FuelMax * 0.995 && !_announcedFuelScoopFull)
-                {
-                    _announcedFuelScoopFull = true;
-                    shouldAnnounceFuel = true;
+                    if (belowReset)
+                    {
+                        _announcedFuelScoopFull = false;
+                    }
+                    else if (reachedFull && !_announcedFuelScoopFull)
+                    {
+                        _announcedFuelScoopFull = true;
+                        shouldAnnounceFuel = true;
+                    }
                 }
             }
             if (shouldAnnounceFuel)
@@ -644,6 +661,9 @@ public sealed partial class AiCopilotService : IDisposable
         if (!cfg.AiDynamicEvents)
             return;
 
+        if (gameEvent.EventType is not ("StartJump" or "Scan" or "ShipTargeted" or "ScanOrganic" or "CockpitBreached" or "UnderAttack"))
+            return;
+
         int cooldown = Math.Clamp(cfg.AiDynamicEventCooldownSeconds, 10, 600);
         long nowUtcTicks = DateTimeOffset.UtcNow.UtcTicks;
         long lastDynTicks = Volatile.Read(ref _lastDynamicEventUtcTicks);
@@ -653,7 +673,8 @@ public sealed partial class AiCopilotService : IDisposable
         var dynPrivacy = StreamerPrivacy?.GetSettingsSnapshot();
         bool dynHideLoc = dynPrivacy is { } dp1 && StreamerPrivacyService.ShouldRedact(dp1, "desktop") && dp1.HideLocation;
         bool dynHideCredits = dynPrivacy is { } dp2 && StreamerPrivacyService.ShouldRedact(dp2, "desktop") && dp2.HideCredits;
-        string? eventCue = BuildDynamicEventCue(gameEvent, GetEffectiveStateForCopilot(), dynHideLoc, dynHideCredits);
+        ShipState? cueState = gameEvent.EventType == "StartJump" ? GetEffectiveStateForCopilot() : null;
+        string? eventCue = BuildDynamicEventCue(gameEvent, cueState, dynHideLoc, dynHideCredits);
         if (string.IsNullOrWhiteSpace(eventCue))
             return;
 
@@ -682,6 +703,17 @@ public sealed partial class AiCopilotService : IDisposable
         });
     }
 
+    private static bool ShouldHandleZeroTokenTacticalEvent(AppConfig cfg, string eventType) => eventType switch
+    {
+        "ApproachSettlement" or "SupercruiseExit" => cfg.AiApproachBriefing,
+        "Undocked" or "Interdicted" or "Docked" or "FSSAllBodiesFound" or "SAASignalsFound" => true,
+        "ApproachBody" => cfg.AiTacticalHighGravity,
+        "FSSSignalDiscovered" => cfg.AiTacticalValuableSignals,
+        "ProspectedAsteroid" => cfg.AiTacticalMiningProspector,
+        "ReceiveText" => cfg.AiTacticalRadioChatter,
+        _ => false
+    };
+
     /// <summary>
     /// Handles zero-token tactical announcements directly from Journal events without calling any LLM.
     /// Covers High-G approach warnings, valuable FSS signals (HGE/Thargoid/Guardian/Megaship),
@@ -689,6 +721,9 @@ public sealed partial class AiCopilotService : IDisposable
     /// </summary>
     private void TryHandleZeroTokenTacticalEvent(AppConfig cfg, GameJournalEvent gameEvent)
     {
+        if (!ShouldHandleZeroTokenTacticalEvent(cfg, gameEvent.EventType))
+            return;
+
         var data = gameEvent.Data;
         bool hasDataObject = data.ValueKind == JsonValueKind.Object;
         var ops = OperationsTranslations.ForLanguage(cfg.InterfaceLanguage);
@@ -833,7 +868,13 @@ public sealed partial class AiCopilotService : IDisposable
                         .Take(3)
                         .Select(static b => b.BodyName)
                         .ToList();
-                    long totalEst = st.ExplorationBodies.Sum(static b => b.EstimatedCredits ?? 0);
+                    long totalEst = 0;
+                    foreach (var b in st.ExplorationBodies)
+                    {
+                        long est = b.EstimatedCredits ?? 0;
+                        if (est > 0)
+                            totalEst = JournalEventHelpers.SaturatingAdd(totalEst, est, 0, 0);
+                    }
                     if (rawValuable.Count > 0 || totalEst >= 1_000_000)
                     {
                         bool isEs = string.Equals(cfg.InterfaceLanguage, "es-ES", StringComparison.OrdinalIgnoreCase);
@@ -873,7 +914,9 @@ public sealed partial class AiCopilotService : IDisposable
                                 sigType.Contains("Biolog", StringComparison.OrdinalIgnoreCase) ||
                                 sigType.Contains("Биолог", StringComparison.OrdinalIgnoreCase))
                             {
-                                bioCount += GetInt(sig, "Count") ?? 0;
+                                int sigCount = GetInt(sig, "Count") ?? 0;
+                                if (sigCount > 0)
+                                    bioCount = (int)Math.Min(int.MaxValue, (long)bioCount + sigCount);
                             }
                         }
                         if (bioCount > 0)
@@ -952,7 +995,9 @@ public sealed partial class AiCopilotService : IDisposable
                     if (prospectVoiceHandled)
                         break;
 
-                    var eval = MiningProspectorEvaluator.Evaluate(data, cfg);
+                    MiningEvaluationResult eval;
+                    lock (ConfigService.StateSyncRoot)
+                        eval = MiningProspectorEvaluator.Evaluate(data, cfg);
                     if (eval.IsDepleted)
                         break;
                     if (!string.IsNullOrWhiteSpace(eval.MatchedCore))
@@ -1086,7 +1131,12 @@ public sealed partial class AiCopilotService : IDisposable
             ttsNotes.Add(mNote);
         }
 
-        int illegalCargo = st.CargoInventory.Where(c => c.Stolen > 0).Sum(c => c.Stolen);
+        long illegalCargo = 0;
+        foreach (var c in st.CargoInventory)
+        {
+            if (c.Stolen > 0)
+                illegalCargo = JournalEventHelpers.SaturatingAdd(illegalCargo, c.Stolen, 0, 0);
+        }
         bool isWanted = st.LegalState.Contains("Wanted", StringComparison.OrdinalIgnoreCase) ||
                         st.LegalState.Contains("Hostile", StringComparison.OrdinalIgnoreCase) ||
                         st.LegalState.Contains("Buscado", StringComparison.OrdinalIgnoreCase);
@@ -1404,7 +1454,7 @@ public sealed partial class AiCopilotService : IDisposable
         if (allowActions && !string.IsNullOrEmpty(normalizedInput))
         {
             // 00. Instant zero-LLM voice/text confirmation or dismissal of pending COVAS config proposals (0 ms, 0 tokens)
-            var (proposalHandled, proposalReply) = _proposalManager.TryHandlePendingProposalVoiceCommand(cfg, originalPrompt, allowShortYesNo: true, speakOverride: speakOverride);
+            var (proposalHandled, proposalReply) = _proposalManager.TryHandlePendingProposalVoiceCommand(cfg, originalPrompt, allowShortYesNo: true, speakOverride: speakOverride, preNormalizedInput: normalizedInput);
             if (proposalHandled)
             {
                 RecordZeroTokenResponse();
@@ -1452,7 +1502,7 @@ public sealed partial class AiCopilotService : IDisposable
                 }
 
                 // 0b. Instant zero-LLM repeat-last-reply or single-stat cockpit telemetry query (0 ms, 0 tokens)
-                if (AiTextUtilities.IsRepeatVoiceCommand(originalPrompt, cfg.AiWakeWord))
+                if (!string.IsNullOrEmpty(normalizedInput) && AiTextUtilities.IsRepeatVoiceCommandNormalized(normalizedInput))
                 {
                     string lastSpoken = Volatile.Read(ref _lastSpokenReply);
                     if (!string.IsNullOrWhiteSpace(lastSpoken))
@@ -1489,19 +1539,22 @@ public sealed partial class AiCopilotService : IDisposable
                 }
 
                 // 0b-bis. Specialized Screen Vision triggers (Mission Board & Pioneer/Bartender scanner)
-                if (SpecializedVision is not null && AiTextUtilities.IsMissionBoardVisionPrompt(originalPrompt, cfg.AiWakeWord))
+                string visionNorm = originalPrompt.Length <= 140
+                    ? normalizedInput
+                    : AiTextUtilities.NormalizeVoiceMatchText(originalPrompt, cfg.AiWakeWord);
+                if (SpecializedVision is not null && AiTextUtilities.IsMissionBoardVisionPromptNormalized(visionNorm))
                 {
                     var (okScan, summary, _) = await SpecializedVision.ScanMissionBoardAsync(speakSummary: speakOverride, ct: ct).ConfigureAwait(false);
                     return (okScan, RedactForDisplayIfPrivacyActive(summary));
                 }
-                if (SpecializedVision is not null && AiTextUtilities.IsPioneerVisionPrompt(originalPrompt, cfg.AiWakeWord))
+                if (SpecializedVision is not null && AiTextUtilities.IsPioneerVisionPromptNormalized(visionNorm))
                 {
                     var (okShop, summary, _) = await SpecializedVision.ScanPioneerOrBartenderAsync(speakSummary: speakOverride, ct: ct).ConfigureAwait(false);
                     return (okShop, RedactForDisplayIfPrivacyActive(summary));
                 }
 
                 // 0c. Voice/text screen vision trigger ("mira mi pantalla" / "look at my screen")
-                if (AiTextUtilities.IsScreenVisionPrompt(originalPrompt, cfg.AiWakeWord))
+                if (AiTextUtilities.IsScreenVisionPromptNormalized(visionNorm))
                     return await AskWithScreenVisionAsync(originalPrompt, speakOverride, streamToUi, cancelPrevious: false, isHandsFree: isHandsFree, externalCt: ct).ConfigureAwait(false);
             }
 
@@ -1672,7 +1725,11 @@ public sealed partial class AiCopilotService : IDisposable
         var missingCargo = s.ActiveMissions
             .Where(static m => !string.IsNullOrWhiteSpace(m.Commodity) && m.Count is > 0 && m.PassengerMission != true)
             .GroupBy(static m => m.Commodity.Trim(), StringComparer.OrdinalIgnoreCase)
-            .Where(g => s.CargoInventory.Where(c => EliteFileWatcherService.CommodityMatches(c.Name, c.DisplayName, g.Key)).Sum(static c => c.Count) < g.Sum(static m => m.Count!.Value))
+            .Where(g =>
+                s.CargoInventory
+                    .Where(c => EliteFileWatcherService.CommodityMatches(c.Name, c.DisplayName, g.Key))
+                    .Aggregate(0L, static (acc, c) => c.Count > 0 ? JournalEventHelpers.SaturatingAdd(acc, c.Count, 0, 0) : acc) <
+                g.Aggregate(0L, static (acc, m) => m.Count!.Value > 0 ? JournalEventHelpers.SaturatingAdd(acc, m.Count!.Value, 0, 0) : acc))
             .Select(static g => g.Key)
             .ToList();
         if (missingCargo.Count > 0)
@@ -1801,8 +1858,7 @@ public sealed partial class AiCopilotService : IDisposable
         try
         {
             RecordLlmTurn();
-            var nullSpeaker = new SentenceStreamSpeaker(_speechService, cfg.InterfaceLanguage, speakEnabled: false, onTextChunk: null);
-            var (ok, rawReply) = await _providerClient.SendTextRequestAsync(cfg, systemPrompt, messages, thinkingBudget: 0, nullSpeaker, effectiveCt).ConfigureAwait(false);
+            var (ok, rawReply) = await _providerClient.SendTextRequestAsync(cfg, systemPrompt, messages, thinkingBudget: 0, streamSpeaker: null, ct: effectiveCt).ConfigureAwait(false);
             if (!ok || string.IsNullOrWhiteSpace(rawReply))
                 return (false, "", string.IsNullOrWhiteSpace(rawReply) ? "Empty AI response." : rawReply);
 
@@ -2164,7 +2220,7 @@ public sealed partial class AiCopilotService : IDisposable
         bool isHandsFree = false,
         CancellationToken externalCt = default)
     {
-        if (_disposed)
+        if (_disposed || externalCt.IsCancellationRequested)
             return (false, "");
 
         var cfg = _configService.Current;
@@ -2307,6 +2363,9 @@ public sealed partial class AiCopilotService : IDisposable
         CancellationToken externalCt = default,
         int? maxTokensOverride = 1600)
     {
+        if (externalCt.IsCancellationRequested)
+            return (false, "");
+
         var cfg = _configService.Current;
         if (!cfg.EnableAiCopilot || _disposed)
             return (false, "AI Copilot is disabled in Settings.");
@@ -2353,10 +2412,9 @@ public sealed partial class AiCopilotService : IDisposable
         {
             ct.ThrowIfCancellationRequested();
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var silentSpeaker = new SentenceStreamSpeaker(_speechService, cfg.InterfaceLanguage, speakEnabled: false);
             RecordLlmTurn();
             var (ok, rawReply) = await _providerClient
-                .SendVisionRequestAsync(cfg, systemPrompt, userPrompt, jpeg, silentSpeaker, ct, maxTokensOverride)
+                .SendVisionRequestAsync(cfg, systemPrompt, userPrompt, jpeg, streamSpeaker: null, ct: ct, maxTokensOverride: maxTokensOverride)
                 .ConfigureAwait(false);
             LastResponseLatencyMs = sw.ElapsedMilliseconds;
             return (ok, rawReply);

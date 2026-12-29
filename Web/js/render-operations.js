@@ -156,23 +156,40 @@ export function renderWebStoredModulesRows(payload = state.lastPayload) {
   }
   const sourceRows = (storedAnalysis && (storedAnalysis.FilteredRows || storedAnalysis.filteredRows))
     || (Array.isArray(payload.state.StoredModules) ? payload.state.StoredModules : []);
-  const q = (document.getElementById('webStoredModulesSearch')?.value || '').trim().toLowerCase();
+  const rawQ = (document.getElementById('webStoredModulesSearch')?.value || '').trim();
+  const q = rawQ ? rawQ.toLowerCase() : '';
   const engOnly = !!document.getElementById('chkWebStoredModEng')?.checked;
   const dupOnly = !!document.getElementById('chkWebStoredModDup')?.checked;
 
-  const filtered = sourceRows.filter(m => {
+  let sig = `${langKey}|${q}|${engOnly ? 1 : 0}|${dupOnly ? 1 : 0}|`;
+  for (let i = 0; i < sourceRows.length; i++) {
+    const m = sourceRows[i];
     const eng = (m.Engineering ?? m.engineering ?? '').trim();
     const isEng = eng.length > 0 && eng !== '—';
     const isDup = !!(m.IsDuplicate ?? m.isDuplicate);
-    if (engOnly && !isEng) return false;
-    if (dupOnly && !isDup) return false;
-    if (!q) return true;
-    const haystack = `${m.DisplayName || m.displayName || ''} ${m.Name || m.name || ''} ${eng} ${m.StarSystem || m.starSystem || ''} ${m.StationName || m.stationName || ''}`.toLowerCase();
-    return haystack.includes(q);
-  });
-
-  const sig = `${langKey}|${q}|${engOnly}|${dupOnly}|` + filtered.map(m => `${m.DisplayName || m.displayName || m.Name || m.name}:${m.Engineering || m.engineering || ''}:${m.Hot || m.hot ? 1 : 0}:${m.StarSystem || m.starSystem || ''}:${m.StationName || m.stationName || ''}:${m.IsCarrier ?? m.isCarrier ? 1 : 0}:${m.TransferDisplay || m.transferDisplay || ''}:${m.DuplicateBadge || m.duplicateBadge || ''}:${m.PriceDisplay || m.priceDisplay || ''}`).join('|');
+    if (engOnly && !isEng) continue;
+    if (dupOnly && !isDup) continue;
+    if (q) {
+      const haystack = `${m.DisplayName || m.displayName || ''} ${m.Name || m.name || ''} ${eng} ${m.StarSystem || m.starSystem || ''} ${m.StationName || m.stationName || ''}`.toLowerCase();
+      if (!haystack.includes(q)) continue;
+    }
+    sig += `${m.DisplayName || m.displayName || m.Name || m.name}:${m.Engineering || m.engineering || ''}:${m.Hot || m.hot ? 1 : 0}:${m.StarSystem || m.starSystem || ''}:${m.StationName || m.stationName || ''}:${m.IsCarrier ?? m.isCarrier ? 1 : 0}:${m.TransferDisplay || m.transferDisplay || ''}:${m.DuplicateBadge || m.duplicateBadge || ''}:${m.PriceDisplay || m.priceDisplay || ''}|`;
+  }
   renderMemoized('webStoredModulesTableBody', sig, () => {
+    const filtered = [];
+    for (let i = 0; i < sourceRows.length; i++) {
+      const m = sourceRows[i];
+      const eng = (m.Engineering ?? m.engineering ?? '').trim();
+      const isEng = eng.length > 0 && eng !== '—';
+      const isDup = !!(m.IsDuplicate ?? m.isDuplicate);
+      if (engOnly && !isEng) continue;
+      if (dupOnly && !isDup) continue;
+      if (q) {
+        const haystack = `${m.DisplayName || m.displayName || ''} ${m.Name || m.name || ''} ${eng} ${m.StarSystem || m.starSystem || ''} ${m.StationName || m.stationName || ''}`.toLowerCase();
+        if (!haystack.includes(q)) continue;
+      }
+      filtered.push(m);
+    }
     renderTableRows('webStoredModulesTableBody', filtered, [
       m => m.DisplayName || m.displayName || m.Name || m.name || '---',
       m => (m.Engineering || m.engineering || '—') + (m.Hot || m.hot ? ' [HOT]' : ''),

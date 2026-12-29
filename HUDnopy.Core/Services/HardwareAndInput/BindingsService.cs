@@ -294,7 +294,7 @@ public class BindingsService
                 }
 
                 if (pathAllowed && !string.IsNullOrEmpty(candidate) && File.Exists(candidate) &&
-                    !JournalEventHelpers.IsReparsePointPath(candidate))
+                    !JournalEventHelpers.HasReparsePointInPath(candidate))
                 {
                     result.Add((candidate, BindsSlotScope.All));
                     return result;
@@ -312,7 +312,7 @@ public class BindingsService
         try
         {
             var allBindsFiles = Directory.GetFiles(folder, "*.binds", new EnumerationOptions { MatchCasing = MatchCasing.CaseInsensitive })
-                .Where(static p => !JournalEventHelpers.IsReparsePointPath(p))
+                .Where(static p => !JournalEventHelpers.HasReparsePointInPath(p))
                 .ToArray();
             if (allBindsFiles.Length == 0)
                 return result;
@@ -322,7 +322,7 @@ public class BindingsService
             foreach (var sf in startFiles)
             {
                 string startPath = Path.Combine(folder, sf);
-                if (!File.Exists(startPath) || JournalEventHelpers.IsReparsePointPath(startPath))
+                if (!File.Exists(startPath) || JournalEventHelpers.HasReparsePointInPath(startPath))
                     continue;
 
                 bool isOdysseyPresetFile = sf.Equals("StartPreset.4.start", StringComparison.OrdinalIgnoreCase);
@@ -496,7 +496,7 @@ public class BindingsService
         out string presetName)
     {
         presetName = "";
-        if (JournalEventHelpers.IsReparsePointPath(filePath))
+        if (JournalEventHelpers.HasReparsePointInPath(filePath))
             return false;
         try
         {

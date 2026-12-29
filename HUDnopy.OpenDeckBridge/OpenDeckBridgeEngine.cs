@@ -374,7 +374,7 @@ internal sealed class OpenDeckBridgeEngine : IDisposable
         }
 
         int step = Math.Clamp(settings.DialStep ?? 5, 1, 25);
-        int delta = Math.Clamp(ticks * step, -50, 50);
+        int delta = (int)Math.Clamp((long)ticks * step, -50L, 50L);
         lock (binding.Sync)
         {
             if (binding.Removed || Volatile.Read(ref _disposed) != 0 || ct.IsCancellationRequested)
@@ -520,11 +520,12 @@ internal sealed class OpenDeckBridgeEngine : IDisposable
 
     private async Task RenderAllContextsAsync(BridgeHardwareState? state, bool force, CancellationToken ct)
     {
+        HardwareSvgData? svgData = state is not null ? state.ToSvgData() : null;
         foreach (var (_, binding) in _contexts)
-            await RenderContextAsync(binding, state, force, ct).ConfigureAwait(false);
+            await RenderContextAsync(binding, state, force, ct, svgData).ConfigureAwait(false);
     }
 
-    private async Task RenderContextAsync(ContextBinding binding, BridgeHardwareState? state, bool force, CancellationToken ct)
+    private async Task RenderContextAsync(ContextBinding binding, BridgeHardwareState? state, bool force, CancellationToken ct, HardwareSvgData? prebuiltSvgData = null)
     {
         if (binding.ActionUuid.Equals(DialUuid, StringComparison.OrdinalIgnoreCase))
         {
@@ -534,7 +535,7 @@ internal sealed class OpenDeckBridgeEngine : IDisposable
 
         string iconKey = ResolveIconKey(binding);
         string svg = state is not null
-            ? HardwareTelemetrySvgRenderer.BuildSvgIcon(iconKey, state.ToSvgData())
+            ? HardwareTelemetrySvgRenderer.BuildSvgIcon(iconKey, prebuiltSvgData ?? state.ToSvgData())
             : HardwareTelemetrySvgRenderer.BuildOfflineSvgIcon(iconKey);
 
         long nowMs = Environment.TickCount64;

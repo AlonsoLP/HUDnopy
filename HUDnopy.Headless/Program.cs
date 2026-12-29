@@ -214,13 +214,20 @@ internal static class Program
                 return 1;
             }
 
+            string journalFolder;
+            bool mcpEnabled;
+            lock (ConfigService.StateSyncRoot)
+            {
+                journalFolder = services.Configuration.Current.JournalFolderPath;
+                mcpEnabled = services.Configuration.Current.EnableMcpServer;
+            }
             Console.WriteLine($"HUDnopy.Headless v{HttpClientHeaderDefaults.ProductVersion} started.");
-            Console.WriteLine($"Journals: {services.Configuration.Current.JournalFolderPath}");
+            Console.WriteLine($"Journals: {journalFolder}");
             foreach (string url in services.WebServer.GetAccessUrls())
                 Console.WriteLine($"Web HUD:  {url}");
             if (!string.IsNullOrWhiteSpace(services.WebServer.SessionCode))
                 Console.WriteLine($"LAN PIN:  {services.WebServer.SessionCode}");
-            if (services.Configuration.Current.EnableMcpServer)
+            if (mcpEnabled)
                 Console.WriteLine($"MCP:      https://127.0.0.1:{services.WebServer.CurrentPort}/mcp (loopback only)");
             if (PlatformServices.InputInjector is LinuxInputInjector linuxInput)
             {

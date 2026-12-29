@@ -108,18 +108,18 @@ public sealed partial class AlertService
             {
                 string? sigType = GetJournalText(sig, "Type");
                 if (sigType is not null && sigType.Contains("Biological", StringComparison.OrdinalIgnoreCase) &&
-                    TryGetJournalNumber(sig, "Count", out double bioCount) && bioCount >= 1)
+                    TryGetJournalInt32(sig, "Count", out int bioCount) && bioCount >= 1)
                 {
                     NotifyActivity(
                         "high-value-body",
                         "Señales biológicas detectadas",
-                        $"{bodyName} · {(int)bioCount} bio.",
+                        $"{bodyName} · {bioCount} bio.",
                         AlertSeverity.Information,
                         gameEvent.Timestamp,
                         "highValueBodyTitle",
                         "highValueBody",
                         bodyName,
-                        $"Bio ×{(int)bioCount}");
+                        $"Bio ×{bioCount}");
                     break;
                 }
             }
@@ -139,9 +139,9 @@ public sealed partial class AlertService
         {
             case "FSSDiscoveryScan":
                 title = "Barrido FSS completado";
-                int bodies = TryGetJournalNumber(data, "BodyCount", out var bodyCount) ||
-                             TryGetJournalNumber(data, "Bodies", out bodyCount)
-                    ? (int)bodyCount
+                int bodies = TryGetJournalInt32(data, "BodyCount", out int bodyCount) ||
+                             TryGetJournalInt32(data, "Bodies", out bodyCount)
+                    ? Math.Max(0, bodyCount)
                     : 0;
                 message = bodies > 0
                     ? $"El escáner de espectro completo ha identificado {bodies} cuerpos."
@@ -542,9 +542,8 @@ public sealed partial class AlertService
     {
         if (GetJournalRawText(data, "BodyName") is string bn)
             return bn;
-        if (TryGetJournalNumber(data, "Body", out double bodyIdVal))
+        if (TryGetJournalInt32(data, "Body", out int bodyId))
         {
-            int bodyId = (int)bodyIdVal;
             string currentSys = _fileWatcher.State.CurrentSystem;
             var matched = _fileWatcher.State.ExplorationBodies.FirstOrDefault(b =>
                 b.BodyId == bodyId &&
@@ -623,6 +622,30 @@ public sealed partial class AlertService
         return false;
     }
 
+    private static bool TryGetJournalInt64(JsonElement data, string propertyName, out long number)
+    {
+        if (JsonElementExtensions.GetLong(data, propertyName) is long val)
+        {
+            number = val;
+            return true;
+        }
+
+        number = 0;
+        return false;
+    }
+
+    private static bool TryGetJournalInt32(JsonElement data, string propertyName, out int number)
+    {
+        if (JsonElementExtensions.GetInt(data, propertyName) is int val)
+        {
+            number = val;
+            return true;
+        }
+
+        number = 0;
+        return false;
+    }
+
     private static bool TryGetJournalNumber(
         JsonElement data,
         ReadOnlySpan<string> propertyNames,
@@ -663,10 +686,32 @@ public sealed partial class AlertService
 
         var st = _fileWatcher.State;
         string sysName = GetJournalRawText(data, "StarSystem") ?? st.CurrentSystem;
-        var sysBodies = st.ExplorationBodies
-            .Where(b => string.Equals(b.SystemName, sysName, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        var body = sysBodies.FirstOrDefault(b => string.Equals(b.BodyName, bodyName, StringComparison.OrdinalIgnoreCase));
+        IReadOnlyList<ExplorationBodyItem> sysBodies;
+        if (string.Equals(sysName, st.CurrentSystem, StringComparison.OrdinalIgnoreCase))
+        {
+            sysBodies = st.ExplorationBodies;
+        }
+        else
+        {
+            var filtered = new List<ExplorationBodyItem>();
+            for (int i = 0; i < st.ExplorationBodies.Count; i++)
+            {
+                var candidate = st.ExplorationBodies[i];
+                if (string.Equals(candidate.SystemName, sysName, StringComparison.OrdinalIgnoreCase))
+                    filtered.Add(candidate);
+            }
+            sysBodies = filtered;
+        }
+
+        ExplorationBodyItem? body = null;
+        for (int i = 0; i < sysBodies.Count; i++)
+        {
+            if (string.Equals(sysBodies[i].BodyName, bodyName, StringComparison.OrdinalIgnoreCase))
+            {
+                body = sysBodies[i];
+                break;
+            }
+        }
         if (body is null)
             return;
 

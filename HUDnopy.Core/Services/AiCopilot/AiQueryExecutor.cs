@@ -441,6 +441,18 @@ internal sealed class AiQueryExecutor
         return SanitizeExternalText(msg);
     }
 
+    private static long SaturatingSum<T>(IEnumerable<T> source, Func<T, long> selector)
+    {
+        long total = 0;
+        foreach (var item in source)
+        {
+            long val = selector(item);
+            if (val > 0)
+                total = JournalEventHelpers.SaturatingAdd(total, val, 0, 0);
+        }
+        return total;
+    }
+
     internal string QueryOdysseyGearReport(ShipState? stateOverride = null)
     {
         var s = stateOverride ?? _fileWatcher.State;
@@ -451,7 +463,7 @@ internal sealed class AiQueryExecutor
         string topItems = bp.Count > 0
             ? string.Join(", ", bp.OrderByDescending(static i => i.Count).Take(8).Select(static i => $"{i.DisplayName} ×{i.Count}"))
             : "Mochila vacía";
-        return $"Odyssey a pie: {suitInfo}{s.OnFootStatusDisplay} | Salud: {s.HealthDisplay} | Oxígeno: {s.OxygenDisplay} | Mochila ({bp.Sum(static i => i.Count)} ítems): {topItems}.";
+        return $"Odyssey a pie: {suitInfo}{s.OnFootStatusDisplay} | Salud: {s.HealthDisplay} | Oxígeno: {s.OxygenDisplay} | Mochila ({SaturatingSum(bp, static i => i.Count)} ítems): {topItems}.";
     }
 
     internal string QueryExobioAndCartoValueReport(ShipState? stateOverride = null)
@@ -599,11 +611,11 @@ internal sealed class AiQueryExecutor
             {
                 var m = marketItems.FirstOrDefault(x =>
                     EliteFileWatcherService.CommodityMatches(x.Name, x.DisplayName, c.Name, c.DisplayName));
-                if (m is not null && m.SellPrice > 0)
+                if (m is not null && m.SellPrice > 0 && c.Count > 0)
                 {
-                    totalSell += m.SellPrice * c.Count;
+                    totalSell = JournalEventHelpers.SaturatingAdd(totalSell, JournalEventHelpers.SaturatingMultiply(m.SellPrice, c.Count), 0, 0);
                     if (m.MeanPrice > 0 && m.SellPrice > m.MeanPrice)
-                        totalProfit += (m.SellPrice - m.MeanPrice) * c.Count;
+                        totalProfit = JournalEventHelpers.SaturatingAdd(totalProfit, JournalEventHelpers.SaturatingMultiply(m.SellPrice - m.MeanPrice, c.Count), 0, 0);
                 }
             }
             if (totalSell > 0)
@@ -714,11 +726,15 @@ internal sealed class AiQueryExecutor
         string server = string.IsNullOrWhiteSpace(snap.ServerMessage) ? "Sin datos" : snap.ServerMessage;
         var nowUtc = DateTimeOffset.UtcNow;
         string tickInfo;
-        if (snap.LastBgsTickUtc is DateTimeOffset lastTick)
+        if (snap.LastBgsTickUtc is DateTimeOffset lastTick &&
+            lastTick >= new DateTimeOffset(2014, 1, 1, 0, 0, 0, TimeSpan.Zero) &&
+            lastTick <= nowUtc.AddDays(1))
         {
-            var nextTick = lastTick.AddHours(24);
-            while (nextTick <= nowUtc)
-                nextTick = nextTick.AddHours(24);
+            double elapsedDays = (nowUtc - lastTick).TotalDays;
+            int daysToAdd = elapsedDays < 0 ? 1 : (int)Math.Floor(elapsedDays) + 1;
+            var nextTick = lastTick.AddDays(daysToAdd);
+            if (nextTick <= nowUtc)
+                nextTick = nextTick.AddDays(1);
             var remaining = nextTick - nowUtc;
             tickInfo = $"Último Tick BGS: {lastTick:yyyy-MM-dd HH:mm}Z | Próximo Tick BGS estimado: {nextTick:yyyy-MM-dd HH:mm}Z (quedan {(int)remaining.TotalHours}h {remaining.Minutes}m) | Hora UTC actual: {nowUtc:HH:mm}Z";
         }
@@ -886,7 +902,7 @@ internal sealed class AiQueryExecutor
         var (ok, offers, msg) = await _ardentMarket.SearchCommodityAsync(comm, "sell", st.CurrentSystem, ct: ct).ConfigureAwait(false);
         if (!ok || offers.Count == 0)
             return (false, SanitizeExternalText($"No Ardent sell offers found for {comm}: {msg}"));
-        var topOffers = offers.Take(3).Select(o => $"{o.StationName} ({o.SystemName}, {o.DistanceDisplay}, Pad {o.MaxLandingPad}): {o.PriceDisplay}/t (~{o.Price * topCargo.Count:N0} CR total)");
+        var topOffers = offers.Take(3).Select(o => $"{o.StationName} ({o.SystemName}, {o.DistanceDisplay}, Pad {o.MaxLandingPad}): {o.PriceDisplay}/t (~{JournalEventHelpers.SaturatingMultiply(Math.Max(0L, o.Price), Math.Max(0, topCargo.Count)):N0} CR total)");
         return (true, SanitizeExternalText($"Best Ardent sell stations for {topCargo.Count}t {comm}: {string.Join(" | ", topOffers)}"));
     }
 
@@ -994,7 +1010,7 @@ internal sealed class AiQueryExecutor
                             .Average();
                         return $"{g.Key}: {g.Count()} tipos ({full} llenos, {low} muy bajos ≤5, llenado medio {avgPct:0}%)";
                     });
-                return $"Resumen de materiales de nave: {string.Join(" | ", byCat)}. Taquilla Odyssey: {s.ShipLockerInventory.Count} tipos ({s.ShipLockerInventory.Sum(static l => l.Count)} ítems). Mochila: {s.BackpackInventory.Count} tipos.";
+                return $"Resumen de materiales de nave: {string.Join(" | ", byCat)}. Taquilla Odyssey: {s.ShipLockerInventory.Count} tipos ({SaturatingSum(s.ShipLockerInventory, static l => l.Count)} ítems). Mochila: {s.BackpackInventory.Count} tipos.";
             }
 
             if (filter is "odyssey" or "locker" or "taquilla")
@@ -1170,7 +1186,9 @@ internal sealed class AiQueryExecutor
             int fuelStars = s.NavRoute.Count(static w => w.IsFuelStar);
             int nonFuel = s.NavRoute.Count - fuelStars;
             var dest = s.NavRoute[^1];
-            double totalLy = s.NavRoute.Sum(static w => w.StepDistanceLy);
+            double totalLy = s.NavRoute
+                .Where(static w => double.IsFinite(w.StepDistanceLy) && w.StepDistanceLy > 0)
+                .Sum(static w => w.StepDistanceLy);
             return $"Ruta activa hacia {dest.StarSystem}: {s.NavRoute.Count} sistemas ({totalLy:0.0} AL totales), {fuelStars} estrellas repostables y {nonFuel} no repostables. Próxima repostable en: {(s.RouteHasNoFuelStar ? "NINGUNA" : (s.JumpsToNextFuelStar?.ToString() ?? "?"))} saltos.";
         }
 
@@ -1219,7 +1237,7 @@ internal sealed class AiQueryExecutor
 
         if (lower == "rewards")
         {
-            long total = s.ActiveMissions.Sum(static m => m.Reward ?? 0);
+            long total = SaturatingSum(s.ActiveMissions, static m => m.Reward ?? 0);
             var top = s.ActiveMissions
                 .OrderByDescending(static m => m.Reward ?? 0)
                 .Take(6)
@@ -1231,7 +1249,7 @@ internal sealed class AiQueryExecutor
         {
             if (s.MassacreStacks.Count == 0)
                 return "No tienes misiones de masacre apiladas actualmente.";
-            long totalRew = s.MassacreStacks.Sum(static m => m.TotalReward);
+            long totalRew = SaturatingSum(s.MassacreStacks, static m => m.TotalReward);
             var stacks = s.MassacreStacks.Select(static m => $"{m.IssuingFaction} contra {m.TargetFaction}: {m.MissionCount} misiones, {m.RequiredKills} bajas, {m.TotalReward:N0} CR");
             return $"Apilamiento de masacres ({totalRew:N0} CR totales): {string.Join(" | ", stacks)}";
         }
@@ -1243,11 +1261,11 @@ internal sealed class AiQueryExecutor
                 .GroupBy(static m => m.Commodity.Trim(), StringComparer.OrdinalIgnoreCase)
                 .Select(g =>
                 {
-                    int needed = g.Sum(static m => m.Count!.Value);
-                    int onBoard = s.CargoInventory
-                        .Where(c => EliteFileWatcherService.CommodityMatches(c.Name, c.DisplayName, g.Key))
-                        .Sum(static c => c.Count);
-                    int missing = Math.Max(0, needed - onBoard);
+                    long needed = SaturatingSum(g, static m => m.Count!.Value);
+                    long onBoard = SaturatingSum(
+                        s.CargoInventory.Where(c => EliteFileWatcherService.CommodityMatches(c.Name, c.DisplayName, g.Key)),
+                        static c => c.Count);
+                    long missing = Math.Max(0L, needed - onBoard);
                     return $"{g.Key}: necesitas {needed} t, llevas {onBoard} t{(missing > 0 ? $" (FALTAN {missing} t)" : " (OK)")}";
                 })
                 .ToList();
@@ -1258,12 +1276,12 @@ internal sealed class AiQueryExecutor
         }
 
         // Default summary
-        long totalCredits = s.ActiveMissions.Sum(static m => m.Reward ?? 0);
+        long totalCredits = SaturatingSum(s.ActiveMissions, static m => m.Reward ?? 0);
         var byDest = s.ActiveMissions
             .GroupBy(static m => string.IsNullOrWhiteSpace(m.DestinationSystem) ? "Sin destino" : m.DestinationSystem, StringComparer.OrdinalIgnoreCase)
             .OrderByDescending(static g => g.Count())
             .Take(6)
-            .Select(g => $"{g.Key} ({g.Count()} misiones, {g.Sum(static m => m.Reward ?? 0):N0} CR)");
+            .Select(g => $"{g.Key} ({g.Count()} misiones, {SaturatingSum(g, static m => m.Reward ?? 0):N0} CR)");
         var nextExp = s.ActiveMissions.Where(static m => m.Expiry.HasValue).OrderBy(static m => m.Expiry!.Value).FirstOrDefault();
         return $"Resumen misiones: {s.ActiveMissions.Count} activas, {totalCredits:N0} CR totales. Por destino: {string.Join(" | ", byDest)}.{(nextExp is not null ? $" Próxima en caducar: {nextExp.Name} ({nextExp.TimeRemaining})." : "")}";
     }
@@ -1278,10 +1296,12 @@ internal sealed class AiQueryExecutor
             if (s.Colonisation.Resources.Count == 0)
                 return "No hay datos de obra de colonización activos en esta sesión.";
 
-            long totalReq = s.Colonisation.Resources.Sum(static r => r.RequiredAmount);
-            long totalProv = s.Colonisation.Resources.Sum(static r => r.ProvidedAmount);
-            long remaining = Math.Max(0, totalReq - totalProv);
-            int trips = s.CargoCapacity > 0 ? (int)Math.Ceiling((double)remaining / s.CargoCapacity) : 0;
+            long totalReq = SaturatingSum(s.Colonisation.Resources, static r => r.RequiredAmount);
+            long totalProv = SaturatingSum(s.Colonisation.Resources, static r => r.ProvidedAmount);
+            long remaining = totalReq > totalProv ? totalReq - totalProv : 0;
+            long trips = s.CargoCapacity > 0 && remaining > 0
+                ? JournalEventHelpers.ClampDoubleToInt64(Math.Ceiling((double)remaining / s.CargoCapacity))
+                : 0;
             var pending = s.Colonisation.Resources
                 .Where(static r => r.RequiredAmount > r.ProvidedAmount)
                 .OrderByDescending(static r => r.RequiredAmount - r.ProvidedAmount)
@@ -1658,7 +1678,7 @@ internal sealed class AiQueryExecutor
         {
             if (s.CarrierCargo.Count == 0)
                 return "No hay datos de bodega del portanaves (cAPI) cargados.";
-            int totalTons = s.CarrierCargo.Sum(static c => c.Quantity);
+            long totalTons = SaturatingSum(s.CarrierCargo, static c => c.Quantity);
             var items = s.CarrierCargo.OrderByDescending(static c => c.Quantity).Take(15)
                 .Select(static c => $"{c.Commodity}: {c.Quantity} t");
             return $"Bodega del portanaves ({totalTons:N0} t en {s.CarrierCargo.Count} mercancías): {string.Join(" | ", items)}";

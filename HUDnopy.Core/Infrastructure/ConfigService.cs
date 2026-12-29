@@ -123,8 +123,12 @@ public class ConfigService
         {
             if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
                 return false;
+            if (JournalEventHelpers.HasReparsePointInPath(directory))
+                return false;
             string probe = Path.Combine(directory, $".hudnopy-write-{Environment.ProcessId}-{Guid.NewGuid():N}.tmp");
-            File.WriteAllText(probe, "");
+            using (var fs = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+            }
             File.Delete(probe);
             return true;
         }
@@ -199,7 +203,7 @@ public class ConfigService
                 {
                     if (!File.Exists(path))
                         continue;
-                    if (JournalEventHelpers.IsReparsePointPath(path))
+                    if (JournalEventHelpers.HasReparsePointInPath(path))
                     {
                         AppDiagnosticsLogger.Warn("ConfigService", $"Skipped reparse-point config file '{Path.GetFileName(path)}'.");
                         continue;
@@ -524,14 +528,29 @@ public class ConfigService
 
             lock (_writeLock)
             {
-                if (File.Exists(_configPath) && !JournalEventHelpers.IsReparsePointPath(_configPath))
+                if (File.Exists(_configPath) && !JournalEventHelpers.HasReparsePointInPath(_configPath))
                 {
                     string preImportBackup = Path.Combine(
                         Path.GetDirectoryName(_configPath) ?? ".",
                         "config.pre-import-backup.json");
-                    if (!JournalEventHelpers.IsReparsePointPath(preImportBackup))
+                    if (!JournalEventHelpers.HasReparsePointInPath(preImportBackup))
                     {
-                        try { File.Copy(_configPath, preImportBackup, overwrite: true); } catch { }
+                        string tmpBackup = $"{preImportBackup}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+                        try
+                        {
+                            using (var src = new FileStream(_configPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                            using (var dst = new FileStream(tmpBackup, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                            {
+                                src.CopyTo(dst);
+                                dst.Flush(flushToDisk: true);
+                            }
+                            File.Move(tmpBackup, preImportBackup, overwrite: true);
+                        }
+                        catch { }
+                        finally
+                        {
+                            try { if (File.Exists(tmpBackup)) File.Delete(tmpBackup); } catch { }
+                        }
                     }
                 }
 
@@ -820,12 +839,12 @@ public class ConfigService
             string? parentDir = Path.GetDirectoryName(_configPath);
             if (!string.IsNullOrWhiteSpace(parentDir))
             {
-                if (JournalEventHelpers.IsReparsePointPath(parentDir))
+                if (JournalEventHelpers.HasReparsePointInPath(parentDir))
                     throw new IOException($"Refusing to write config inside reparse-point directory '{parentDir}'.");
                 Directory.CreateDirectory(parentDir);
             }
-            if (JournalEventHelpers.IsReparsePointPath(_configPath) ||
-                JournalEventHelpers.IsReparsePointPath(_configPath + ".bak"))
+            if (JournalEventHelpers.HasReparsePointInPath(_configPath) ||
+                JournalEventHelpers.HasReparsePointInPath(_configPath + ".bak"))
             {
                 throw new IOException($"Refusing to overwrite reparse-point config file '{_configPath}'.");
             }

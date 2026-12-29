@@ -161,16 +161,16 @@ public sealed class ApplicationServices : IDisposable
             ShipAutonomy = new ShipAutonomyService(ShipState);
             ShipIntegrity = new ShipIntegrityService(ShipState, GameEvents);
             Alerts.ShipIntegrity = ShipIntegrity;
-            AsteroidRespawns = new AsteroidRespawnService(null, () => ShipState.State, GameEvents, () => Configuration.Current.InterfaceLanguage);
-            NotorietyTracker = new NotorietyTrackerService(null, ShipState, GameEvents, () => Configuration.Current.InterfaceLanguage);
-            SlfCrewTracker = new SlfCrewTrackerService(null, ShipState, GameEvents, () => Configuration.Current.InterfaceLanguage);
-            CombatPostMortem = new CombatPostMortemService(null, ShipState, GameEvents, () => Configuration.Current.InterfaceLanguage);
-            BuckyballTimer = new BuckyballTimerService(null, ShipState, GameEvents, () => Configuration.Current.InterfaceLanguage);
-            AfkGuardian = new AfkGuardianService(ShipState, GameEvents, () => Configuration.Current.InterfaceLanguage);
+            AsteroidRespawns = new AsteroidRespawnService(null, () => ShipState.State, GameEvents, GetInterfaceLanguage);
+            NotorietyTracker = new NotorietyTrackerService(null, ShipState, GameEvents, GetInterfaceLanguage);
+            SlfCrewTracker = new SlfCrewTrackerService(null, ShipState, GameEvents, GetInterfaceLanguage);
+            CombatPostMortem = new CombatPostMortemService(null, ShipState, GameEvents, GetInterfaceLanguage);
+            BuckyballTimer = new BuckyballTimerService(null, ShipState, GameEvents, GetInterfaceLanguage);
+            AfkGuardian = new AfkGuardianService(ShipState, GameEvents, GetInterfaceLanguage);
             CadetTutor = new CadetTutorService(Configuration, ShipState, GameEvents);
-            CqcTracker = new CqcTrackerService(null, ShipState, GameEvents, () => Configuration.Current.InterfaceLanguage);
-            CodexTracker = new CodexTrackerService(null, ShipState, GameEvents, () => Configuration.Current.InterfaceLanguage);
-            LoreRadar = new LoreRadarService(null, ShipState, GameEvents, () => Configuration.Current.InterfaceLanguage);
+            CqcTracker = new CqcTrackerService(null, ShipState, GameEvents, GetInterfaceLanguage);
+            CodexTracker = new CodexTrackerService(null, ShipState, GameEvents, GetInterfaceLanguage);
+            LoreRadar = new LoreRadarService(null, ShipState, GameEvents, GetInterfaceLanguage);
             RebuyAudit = new RebuyAuditService(Configuration, ShipState, GameEvents);
             _onRebuyRisk = snap => Alerts?.NotifyRebuyRisk(snap);
             RebuyAudit.RiskDetected += _onRebuyRisk;
@@ -184,28 +184,27 @@ public sealed class ApplicationServices : IDisposable
             AlertSpeech.TextSanitizer = text => StreamerPrivacy.RedactFreeText(text, ShipState.State, "tts");
             _onSlfUndockWithoutPilot = msg =>
             {
-                Alerts?.NotifyPluginAlert("SLF Crew Warning", msg);
+                NotifyRedactedPluginAlert("SLF Crew Warning", msg);
                 AlertSpeech?.SpeakCustomText(msg);
             };
             SlfCrewTracker.UndockWithoutPilotDetected += _onSlfUndockWithoutPilot;
             _onAfkGuardianPulse = msg =>
             {
                 AlertSounds?.PlayInstrumentTone(880, 320);
-                Alerts?.NotifyPluginAlert("AFK GUARDIAN", msg);
+                NotifyRedactedPluginAlert("AFK GUARDIAN", msg);
                 AlertSpeech?.SpeakCustomText($"AFK Guardian alert: {msg}");
             };
             AfkGuardian.AlarmPulseRaised += _onAfkGuardianPulse;
             _onPaintRepairedWarning = msg =>
             {
-                string safeMsg = StreamerPrivacy.RedactFreeText(msg, ShipState.State, "alert");
-                Alerts?.NotifyPluginAlert("Paint Trophy Guard", safeMsg);
+                NotifyRedactedPluginAlert("Paint Trophy Guard", msg);
                 string safeTts = StreamerPrivacy.RedactFreeText(msg, ShipState.State, "tts");
                 AlertSpeech?.SpeakCustomText(safeTts);
             };
             ShipIntegrity.PaintRepairedWarningRaised += _onPaintRepairedWarning;
             _onCadetTipTriggered = tip =>
             {
-                Alerts?.NotifyPluginAlert($"Cadet: {tip.Title}", tip.Explanation);
+                NotifyRedactedPluginAlert($"Cadet: {tip.Title}", tip.Explanation);
                 bool speakTts;
                 lock (ConfigService.StateSyncRoot)
                     speakTts = Configuration.Current.CadetTutorSpeakTts;
@@ -240,7 +239,7 @@ public sealed class ApplicationServices : IDisposable
             CanopyBreach.BreachActivated += _onCanopyBreach;
             GroundCz = new GroundConflictZoneService(ShipState, GameEvents);
             FlightChecklist = new FlightChecklistService(ShipState, GameEvents);
-            _onChecklistUndockWarning = msg => Alerts?.NotifyPluginAlert("Pre-Flight Checklist", msg);
+            _onChecklistUndockWarning = msg => NotifyRedactedPluginAlert("Pre-Flight Checklist", msg);
             FlightChecklist.UndockWarningRaised += _onChecklistUndockWarning;
             PlanetaryNav = new PlanetaryNavigationAssistService(Configuration, ShipState);
             _onPlanetaryVoiceGuidance = msg => AlertSpeech?.SpeakCustomText(msg);
@@ -267,12 +266,12 @@ public sealed class ApplicationServices : IDisposable
             EliteBgsWatchlist.ChangeDetected += _onBgsWatchChange;
             ArdentMarket = new ArdentMarketService(Configuration, ShipState);
             CarrierAnalytics = new CarrierOperationsAnalyticsService(Configuration, ShipState, GameEvents, ArdentMarket);
-            _onCarrierAnalyticsAlert = (title, msg, _) => Alerts?.NotifyPluginAlert(title, msg);
+            _onCarrierAnalyticsAlert = (title, msg, _) => NotifyRedactedPluginAlert(title, msg);
             CarrierAnalytics.CarrierAlertRaised += _onCarrierAnalyticsAlert;
             AntiXenoTactical = new AntiXenoTacticalService(ShipState, GameEvents, Configuration);
             _onAxPriorityAlert = (title, msg, isCritical) =>
             {
-                Alerts?.NotifyPluginAlert(title, msg);
+                NotifyRedactedPluginAlert(title, msg);
                 if (isCritical)
                     AlertSpeech?.SpeakCustomText(msg);
             };
@@ -280,7 +279,7 @@ public sealed class ApplicationServices : IDisposable
             SmugglingAndRareGoods = new SmugglingAndRareGoodsService(ShipState, GameEvents, Configuration);
             _onSmugglingTacticalAlert = (title, msg, isCritical) =>
             {
-                Alerts?.NotifyPluginAlert(title, msg);
+                NotifyRedactedPluginAlert(title, msg);
                 bool smugglingAlertsEnabled;
                 lock (ConfigService.StateSyncRoot)
                     smugglingAlertsEnabled = Configuration.Current.EnableSmugglingProtocolAlerts;
@@ -566,5 +565,19 @@ public sealed class ApplicationServices : IDisposable
         SafeDispose(CockpitRadio);
         SafeDispose(WhisperStt);
         SafeDispose(PiperTts);
+    }
+
+    private string GetInterfaceLanguage()
+    {
+        lock (ConfigService.StateSyncRoot)
+            return Configuration.Current.InterfaceLanguage;
+    }
+
+    private void NotifyRedactedPluginAlert(string title, string message)
+    {
+        var state = ShipState.State;
+        string safeTitle = StreamerPrivacy.RedactFreeText(title ?? "", state, "alert");
+        string safeMessage = StreamerPrivacy.RedactFreeText(message ?? "", state, "alert");
+        Alerts?.NotifyPluginAlert(safeTitle, safeMessage);
     }
 }

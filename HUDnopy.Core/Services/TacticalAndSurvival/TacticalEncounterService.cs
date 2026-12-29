@@ -47,6 +47,7 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
     private string _activeTargetPilotKey = "";
     private string _lastLockedPilotKey = "";
     private DateTimeOffset _lastLockedUtc = DateTimeOffset.MinValue;
+    private int _recordCount;
     private TacticalEncounterRecord[]? _cachedRecentTop20;
     private bool _dirty;
     private int _disposed;
@@ -119,20 +120,22 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
                 _activeTargetPilotKey = "";
                 _lastLockedPilotKey = "";
                 _lastLockedUtc = DateTimeOffset.MinValue;
-                _cachedRecentTop20 = null;
+                Volatile.Write(ref _cachedRecentTop20, null);
                 _dirty = false;
 
                 if (targetHasData)
                 {
                     AddSanitizedRecordsLocked(loaded);
                 }
-                else if (isInitialAdoption && _records.Count > 0)
+                else if (isInitialAdoption && newRepo is not null)
                 {
-                    recordsToAdopt = _records.Values.OrderByDescending(static r => r.LastSeenUtc).Select(static r => r.Snapshot()).ToList();
+                    if (_records.Count > 0)
+                        recordsToAdopt = _records.Values.OrderByDescending(static r => r.LastSeenUtc).Select(static r => r.Snapshot()).ToList();
                 }
-                else if (!isInitialAdoption)
+                else
                 {
                     _records.Clear();
+                    Volatile.Write(ref _recordCount, 0);
                 }
             }
 
@@ -175,8 +178,9 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
             lock (_syncLock)
             {
                 _dirty = false;
-                _cachedRecentTop20 = null;
+                Volatile.Write(ref _cachedRecentTop20, null);
                 _records.Clear();
+                Volatile.Write(ref _recordCount, 0);
                 if (loaded.Count > 0)
                     AddSanitizedRecordsLocked(loaded);
             }
@@ -185,14 +189,7 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
         PublishEncountersChanged();
     }
 
-    public int Count
-    {
-        get
-        {
-            lock (_syncLock)
-                return _records.Count;
-        }
-    }
+    public int Count => Volatile.Read(ref _recordCount);
 
     public TacticalEncounterRecord? Lookup(string? pilotName) => Lookup(pilotName, hideLocation: false, hideTargetsAndCmdr: false);
 
@@ -217,28 +214,38 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
     {
         int capped = Math.Clamp(limit, 1, 500);
         TacticalEncounterRecord[] raw;
-        lock (_syncLock)
+        if (capped <= 20 && Volatile.Read(ref _cachedRecentTop20) is { } cachedTop20)
         {
-            if (capped <= 20)
+            raw = cachedTop20.Length <= capped ? cachedTop20 : cachedTop20[..capped];
+        }
+        else
+        {
+            lock (_syncLock)
             {
-                _cachedRecentTop20 ??= _records.Values
-                    .OrderByDescending(static r => !string.IsNullOrEmpty(r.WatchlistTag))
-                    .ThenByDescending(static r => r.LastSeenUtc)
-                    .Take(20)
-                    .Select(static r => r.Snapshot())
-                    .ToArray();
-                raw = capped == _cachedRecentTop20.Length || _cachedRecentTop20.Length <= capped
-                    ? _cachedRecentTop20
-                    : _cachedRecentTop20[..capped];
-            }
-            else
-            {
-                raw = _records.Values
-                    .OrderByDescending(static r => !string.IsNullOrEmpty(r.WatchlistTag))
-                    .ThenByDescending(static r => r.LastSeenUtc)
-                    .Take(capped)
-                    .Select(static r => r.Snapshot())
-                    .ToArray();
+                if (capped <= 20)
+                {
+                    var top20 = Volatile.Read(ref _cachedRecentTop20);
+                    if (top20 is null)
+                    {
+                        top20 = _records.Values
+                            .OrderByDescending(static r => !string.IsNullOrEmpty(r.WatchlistTag))
+                            .ThenByDescending(static r => r.LastSeenUtc)
+                            .Take(20)
+                            .Select(static r => r.Snapshot())
+                            .ToArray();
+                        Volatile.Write(ref _cachedRecentTop20, top20);
+                    }
+                    raw = top20.Length <= capped ? top20 : top20[..capped];
+                }
+                else
+                {
+                    raw = _records.Values
+                        .OrderByDescending(static r => !string.IsNullOrEmpty(r.WatchlistTag))
+                        .ThenByDescending(static r => r.LastSeenUtc)
+                        .Take(capped)
+                        .Select(static r => r.Snapshot())
+                        .ToArray();
+                }
             }
         }
 
@@ -309,7 +316,8 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
             if (notes is not null)
                 rec.WatchlistNotes = cleanNotes;
             rec.LastSeenUtc = now;
-            _cachedRecentTop20 = null;
+            Volatile.Write(ref _recordCount, _records.Count);
+            Volatile.Write(ref _cachedRecentTop20, null);
             _dirty = true;
         }
 
@@ -423,6 +431,8 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
                         if (!string.IsNullOrWhiteSpace(system) && system != "---") rec.LastSystem = system;
                         if (newLock) rec.TimesSeen++;
                         rec.LastSeenUtc = ts;
+                        Volatile.Write(ref _recordCount, _records.Count);
+                        Volatile.Write(ref _cachedRecentTop20, null);
                         _dirty = true;
                         changed = true;
                     }
@@ -455,6 +465,8 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
                         rec.InterdictionsByPilot++;
                         if (!string.IsNullOrWhiteSpace(system) && system != "---") rec.LastSystem = system;
                         rec.LastSeenUtc = ts;
+                        Volatile.Write(ref _recordCount, _records.Count);
+                        Volatile.Write(ref _cachedRecentTop20, null);
                         _dirty = true;
                         changed = true;
                     }
@@ -475,6 +487,7 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
                             // Consume the last-locked target so multi-bounty or wing payouts do not double-count kills.
                             _lastLockedPilotKey = "";
                             _lastLockedUtc = DateTimeOffset.MinValue;
+                            Volatile.Write(ref _cachedRecentTop20, null);
                             _dirty = true;
                             changed = true;
                         }
@@ -485,8 +498,6 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
 
         if (changed)
         {
-            lock (_syncLock)
-                _cachedRecentTop20 = null;
             ScheduleSave();
             PublishEncountersChanged();
         }
@@ -525,6 +536,7 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
                 break;
             _records.Remove(oldestKey);
         }
+        Volatile.Write(ref _recordCount, _records.Count);
     }
 
     private void AddSanitizedRecordsLocked(List<TacticalEncounterRecord> loaded)
@@ -548,7 +560,8 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
             rec.KillsOfPilot = Math.Max(0, rec.KillsOfPilot);
             _records[key] = rec;
         }
-        _cachedRecentTop20 = null;
+        Volatile.Write(ref _recordCount, _records.Count);
+        Volatile.Write(ref _cachedRecentTop20, null);
     }
 
     private void LoadFromDisk()

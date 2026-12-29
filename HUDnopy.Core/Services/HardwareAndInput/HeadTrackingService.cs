@@ -229,10 +229,11 @@ public sealed class HeadTrackingService : IDisposable
     {
         try
         {
+            byte[] buffer = new byte[128];
             while (!ct.IsCancellationRequested)
             {
-                UdpReceiveResult packet = await udp.ReceiveAsync(ct).ConfigureAwait(false);
-                if (TryParseOpenTrackPacket(packet.Buffer, out var sample, DateTimeOffset.UtcNow))
+                int received = await udp.Client.ReceiveAsync(buffer.AsMemory(), SocketFlags.None, ct).ConfigureAwait(false);
+                if (received > 0 && TryParseOpenTrackPacket(buffer.AsSpan(0, received), out var sample, DateTimeOffset.UtcNow))
                 {
                     lock (_sync)
                     {

@@ -40,13 +40,14 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
     private readonly Lock _syncLock = new();
     private readonly Lock _ioLock = new();
 
+    private sealed record LastPosKey(double X, double Y, double Z);
+
     private readonly HashSet<string> _visitedIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _notifiedThisSessionIds = new(StringComparer.OrdinalIgnoreCase);
     private string _storagePath;
-    private bool _hasLastPos;
-    private double _lastPosX;
-    private double _lastPosY;
-    private double _lastPosZ;
+    private LastPosKey? _lastPosKey;
+    private int _mutationVersion;
+    private (int Version, bool HasPos, double Sx, double Sy, double Sz, bool HideLoc, string Lang, LoreRadarSnapshot Snapshot)? _cachedSnapshot;
     private int _disposed;
 
     public event Action? Changed;
@@ -100,7 +101,9 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
             {
                 _storagePath = targetPath;
                 _notifiedThisSessionIds.Clear();
-                _hasLastPos = false;
+                Volatile.Write(ref _lastPosKey, null);
+                _mutationVersion++;
+                _cachedSnapshot = null;
                 if (loaded is not null)
                 {
                     _visitedIds.Clear();
@@ -167,6 +170,8 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
 
                 if (changed)
                 {
+                    _mutationVersion++;
+                    _cachedSnapshot = null;
                     path = _storagePath;
                     json = JsonSerializer.Serialize(_visitedIds.OrderBy(static x => x).ToList(), JsonOptions);
                 }
@@ -184,7 +189,6 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
     public LoreRadarSnapshot GetSnapshot(bool hideSensitiveLocation = false, string? language = null)
     {
         string lang = !string.IsNullOrWhiteSpace(language) ? language : (_getLanguage?.Invoke() ?? "en-GB");
-        var flight = FlightTranslations.ForLanguage(lang);
         ShipState state = _fileWatcher.State;
         bool hasPos = state.StarPos is { Length: >= 3 } &&
                       double.IsFinite(state.StarPos[0]) &&
@@ -194,9 +198,26 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
         double sy = hasPos ? state.StarPos![1] : 0;
         double sz = hasPos ? state.StarPos![2] : 0;
 
+        int version;
         HashSet<string> visitedCopy;
         lock (_syncLock)
+        {
+            if (_cachedSnapshot is { } cached &&
+                cached.Version == _mutationVersion &&
+                cached.HasPos == hasPos &&
+                cached.Sx == sx &&
+                cached.Sy == sy &&
+                cached.Sz == sz &&
+                cached.HideLoc == hideSensitiveLocation &&
+                string.Equals(cached.Lang, lang, StringComparison.OrdinalIgnoreCase))
+            {
+                return cached.Snapshot;
+            }
+            version = _mutationVersion;
             visitedCopy = _visitedIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+
+        var flight = FlightTranslations.ForLanguage(lang);
 
         var rows = new List<LoreLandmarkRow>(LoreRadarCatalog.Sites.Length);
         int nearbyUnvisited = 0;
@@ -289,7 +310,7 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
             LoreRadarCatalog.Sites.Length,
             nearestText);
 
-        return new LoreRadarSnapshot(
+        var snapshot = new LoreRadarSnapshot(
             AlertRadiusLy: DefaultAlertRadiusLy,
             NearbyUnvisitedCount: hideSensitiveLocation ? 0 : nearbyUnvisited,
             TotalVisitedCount: visitedCopy.Count,
@@ -297,6 +318,12 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
             AlertBanner: alertBanner,
             Summary: summary,
             NearestLandmarks: ordered);
+        lock (_syncLock)
+        {
+            if (_mutationVersion == version)
+                _cachedSnapshot = (version, hasPos, sx, sy, sz, hideSensitiveLocation, lang, snapshot);
+        }
+        return snapshot;
     }
 
     private void OnShipStateUpdated(ShipState state)
@@ -335,6 +362,8 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
                     }
                     if (newlyVisited)
                     {
+                        _mutationVersion++;
+                        _cachedSnapshot = null;
                         path = _storagePath;
                         json = JsonSerializer.Serialize(_visitedIds.OrderBy(static x => x).ToList(), JsonOptions);
                     }
@@ -357,16 +386,17 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
         if (!double.IsFinite(sx) || !double.IsFinite(sy) || !double.IsFinite(sz))
             return;
 
-        var newlyTriggered = new List<LoreLandmarkRow>();
+        var prevPos = Volatile.Read(ref _lastPosKey);
+        if (prevPos is not null && prevPos.X == sx && prevPos.Y == sy && prevPos.Z == sz)
+            return;
+
+        List<LoreLandmarkRow>? newlyTriggered = null;
         const double radiusSq = DefaultAlertRadiusLy * DefaultAlertRadiusLy;
         lock (_syncLock)
         {
-            if (_hasLastPos && _lastPosX == sx && _lastPosY == sy && _lastPosZ == sz)
+            if (_lastPosKey is { } lockedPrev && lockedPrev.X == sx && lockedPrev.Y == sy && lockedPrev.Z == sz)
                 return;
-            _hasLastPos = true;
-            _lastPosX = sx;
-            _lastPosY = sy;
-            _lastPosZ = sz;
+            Volatile.Write(ref _lastPosKey, new LastPosKey(sx, sy, sz));
 
             foreach (var site in LoreRadarCatalog.Sites)
             {
@@ -383,6 +413,7 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
                 if (dist <= DefaultAlertRadiusLy)
                 {
                     _notifiedThisSessionIds.Add(site.Id);
+                    newlyTriggered ??= new List<LoreLandmarkRow>();
                     newlyTriggered.Add(new LoreLandmarkRow(
                         site.Id,
                         site.Category,
@@ -397,10 +428,12 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
             }
         }
 
-        foreach (var hit in newlyTriggered)
-            PublishNearbyLore(hit);
-        if (newlyTriggered.Count > 0)
+        if (newlyTriggered is { Count: > 0 })
+        {
+            foreach (var hit in newlyTriggered)
+                PublishNearbyLore(hit);
             PublishChanged();
+        }
     }
 
     private void LoadFromDisk()
@@ -419,6 +452,8 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
                     if (!string.IsNullOrWhiteSpace(id) && ValidSiteIds.Contains(id.Trim()))
                         _visitedIds.Add(id.Trim());
                 }
+                _mutationVersion++;
+                _cachedSnapshot = null;
             }
         }
     }

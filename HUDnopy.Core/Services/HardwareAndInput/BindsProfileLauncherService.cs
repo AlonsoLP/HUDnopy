@@ -176,9 +176,15 @@ public sealed class BindsProfileLauncherService : IDisposable
             {
                 string id = GenerateUniqueTimestampId(_backupsRoot, "bkp");
                 string dir = Path.Combine(_backupsRoot, id);
+                if (JournalEventHelpers.HasReparsePointInPath(_backupsRoot) || JournalEventHelpers.HasReparsePointInPath(dir))
+                    throw new IOException("Refusing to create bindings backup through a symbolic link or reparse point.");
                 Directory.CreateDirectory(dir);
                 foreach (var (fileName, bytes) in fileContents)
-                    File.WriteAllBytes(Path.Combine(dir, fileName), bytes);
+                {
+                    using var fs = new FileStream(Path.Combine(dir, fileName), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    fs.Write(bytes);
+                    fs.Flush(flushToDisk: true);
+                }
 
                 string nowUtc = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
                 var manifest = new VaultManifestDto
@@ -289,9 +295,15 @@ public sealed class BindsProfileLauncherService : IDisposable
             bool movedOld = false;
             try
             {
+                if (JournalEventHelpers.HasReparsePointInPath(_profilesRoot) || JournalEventHelpers.HasReparsePointInPath(stageDir))
+                    throw new IOException("Refusing to save bindings profile through a symbolic link or reparse point.");
                 Directory.CreateDirectory(stageDir);
                 foreach (var (fileName, bytes) in fileContents)
-                    File.WriteAllBytes(Path.Combine(stageDir, fileName), bytes);
+                {
+                    using var fs = new FileStream(Path.Combine(stageDir, fileName), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    fs.Write(bytes);
+                    fs.Flush(flushToDisk: true);
+                }
 
                 JournalEventHelpers.AtomicWriteUtf8File(
                     Path.Combine(stageDir, "profile.json"),
@@ -870,7 +882,7 @@ public sealed class BindsProfileLauncherService : IDisposable
     private List<BindsNamedProfileEntry> LoadProfilesLocked()
     {
         var list = new List<BindsNamedProfileEntry>();
-        if (!Directory.Exists(_profilesRoot))
+        if (!Directory.Exists(_profilesRoot) || JournalEventHelpers.HasReparsePointInPath(_profilesRoot))
             return list;
 
         try
@@ -880,7 +892,7 @@ public sealed class BindsProfileLauncherService : IDisposable
                 string id = Path.GetFileName(dir);
                 if (id.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) ||
                     id.EndsWith(".old", StringComparison.OrdinalIgnoreCase) ||
-                    (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                    JournalEventHelpers.HasReparsePointInPath(dir))
                 {
                     continue;
                 }
@@ -909,7 +921,7 @@ public sealed class BindsProfileLauncherService : IDisposable
     private List<BindsBackupEntry> LoadBackupsLocked()
     {
         var list = new List<BindsBackupEntry>();
-        if (!Directory.Exists(_backupsRoot))
+        if (!Directory.Exists(_backupsRoot) || JournalEventHelpers.HasReparsePointInPath(_backupsRoot))
             return list;
 
         try
@@ -919,7 +931,7 @@ public sealed class BindsProfileLauncherService : IDisposable
                 string id = Path.GetFileName(dir);
                 if (id.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) ||
                     id.EndsWith(".old", StringComparison.OrdinalIgnoreCase) ||
-                    (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                    JournalEventHelpers.HasReparsePointInPath(dir))
                 {
                     continue;
                 }
@@ -995,13 +1007,14 @@ public sealed class BindsProfileLauncherService : IDisposable
     private static List<string> CollectBindsSourceFiles(string folder)
     {
         var files = new List<string>();
-        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
+        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder) ||
+            JournalEventHelpers.HasReparsePointInPath(folder))
             return files;
 
         foreach (string path in Directory.GetFiles(folder))
         {
             if (IsRelevantBindsFilename(Path.GetFileName(path)) &&
-                (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0)
+                !JournalEventHelpers.HasReparsePointInPath(path))
             {
                 files.Add(path);
             }
@@ -1075,21 +1088,24 @@ public sealed class BindsProfileLauncherService : IDisposable
 
     private static void CopyVaultFilesToTarget(List<string> sourceFiles, string targetFolder)
     {
-        if (JournalEventHelpers.IsReparsePointPath(targetFolder))
+        if (JournalEventHelpers.HasReparsePointInPath(targetFolder))
             throw new IOException($"Refusing to copy bindings into reparse-point directory '{targetFolder}'.");
 
         foreach (string srcPath in sourceFiles)
         {
             string name = Path.GetFileName(srcPath);
             string dstPath = Path.Combine(targetFolder, name);
-            if (JournalEventHelpers.IsReparsePointPath(dstPath))
+            if (JournalEventHelpers.HasReparsePointInPath(dstPath))
                 throw new IOException($"Refusing to overwrite reparse-point bindings file '{dstPath}'.");
             string tmpPath = $"{dstPath}.{Guid.NewGuid():N}.hudnopy.tmp";
             try
             {
                 byte[] data = ReadAllBytesShared(srcPath);
                 using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
                     fs.Write(data);
+                    fs.Flush(flushToDisk: true);
+                }
                 File.Move(tmpPath, dstPath, overwrite: true);
             }
             finally

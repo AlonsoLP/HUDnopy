@@ -33,6 +33,8 @@ public sealed class AfkGuardianService : IDisposable
     private readonly Lock _syncLock = new();
     private readonly Timer _pulseTimer;
 
+    private sealed record CachedAfkSnapshot(long Version, string Lang, AfkGuardianSnapshot Snapshot);
+
     private readonly Dictionary<string, int> _lastAmmoTotals = new(StringComparer.OrdinalIgnoreCase);
     private string _lastShipKey = "";
     private readonly List<string> _triggeredReasons = new();
@@ -45,6 +47,8 @@ public sealed class AfkGuardianService : IDisposable
     private bool? _lastShieldsUp;
     private bool _fuelLowLatched;
     private int _lastLimpetCount = -1;
+    private long _stateVersion;
+    private CachedAfkSnapshot? _cachedSnapshot;
     private bool _timerDisposed;
     private int _disposed;
 
@@ -103,6 +107,7 @@ public sealed class AfkGuardianService : IDisposable
                     pulseMsg = string.Join(" · ", immediateReasons);
                 }
             }
+            Interlocked.Increment(ref _stateVersion);
         }
 
         if (pulseMsg is not null)
@@ -143,6 +148,7 @@ public sealed class AfkGuardianService : IDisposable
             {
                 try { _pulseTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch (ObjectDisposedException) { }
             }
+            Interlocked.Increment(ref _stateVersion);
         }
         PublishChanged();
     }
@@ -162,6 +168,7 @@ public sealed class AfkGuardianService : IDisposable
             {
                 try { _pulseTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch (ObjectDisposedException) { }
             }
+            Interlocked.Increment(ref _stateVersion);
         }
 
         PublishChanged();
@@ -177,6 +184,7 @@ public sealed class AfkGuardianService : IDisposable
         {
             _fuelThresholdPercent = Math.Clamp(Math.Round(thresholdPercent, 1), 5.0, 50.0);
             _fuelLowLatched = false;
+            Interlocked.Increment(ref _stateVersion);
         }
 
         PublishChanged();
@@ -186,6 +194,15 @@ public sealed class AfkGuardianService : IDisposable
     public AfkGuardianSnapshot GetSnapshot(string? language = null)
     {
         string lang = !string.IsNullOrWhiteSpace(language) ? language : (_getLanguage?.Invoke() ?? "en-GB");
+        long curVer = Volatile.Read(ref _stateVersion);
+        var cached = Volatile.Read(ref _cachedSnapshot);
+        if (cached is not null &&
+            cached.Version == curVer &&
+            string.Equals(cached.Lang, lang, StringComparison.Ordinal))
+        {
+            return cached.Snapshot;
+        }
+
         var flight = FlightTranslations.ForLanguage(lang);
 
         bool enabled;
@@ -194,6 +211,7 @@ public sealed class AfkGuardianService : IDisposable
         List<string> reasonsCopy;
         DateTimeOffset? triggeredAt;
         double threshold;
+        long lockedVer;
         lock (_syncLock)
         {
             enabled = _enabled;
@@ -202,6 +220,7 @@ public sealed class AfkGuardianService : IDisposable
             reasonsCopy = new List<string>(_triggeredReasons);
             triggeredAt = _triggeredAtUtc;
             threshold = _fuelThresholdPercent;
+            lockedVer = Volatile.Read(ref _stateVersion);
         }
 
         string statusBadge;
@@ -226,7 +245,7 @@ public sealed class AfkGuardianService : IDisposable
             summary = string.Format(CultureInfo.InvariantCulture, fmt, threshold);
         }
 
-        return new AfkGuardianSnapshot(
+        var snap = new AfkGuardianSnapshot(
             enabled,
             alarm,
             reason,
@@ -235,6 +254,8 @@ public sealed class AfkGuardianService : IDisposable
             threshold,
             statusBadge,
             summary);
+        Volatile.Write(ref _cachedSnapshot, new CachedAfkSnapshot(lockedVer, lang, snap));
+        return snap;
     }
 
     private void OnShipStateUpdated(ShipState state)
@@ -434,6 +455,7 @@ public sealed class AfkGuardianService : IDisposable
         }
 
         bool wasInactive = !_alarmActive;
+        bool reasonChanged = !string.Equals(_activeReason, reason, StringComparison.Ordinal);
         _alarmActive = true;
         _activeReason = reason;
         _triggeredAtUtc ??= DateTimeOffset.UtcNow;
@@ -443,6 +465,9 @@ public sealed class AfkGuardianService : IDisposable
             try { _pulseTimer.Change(PulseIntervalMs, PulseIntervalMs); }
             catch (ObjectDisposedException) { }
         }
+
+        if (wasInactive || newlyAdded || reasonChanged)
+            Interlocked.Increment(ref _stateVersion);
 
         return wasInactive || newlyAdded;
     }

@@ -59,15 +59,11 @@ public static class ProfileBundleService
             : string.IsNullOrWhiteSpace(appDataDir)
                 ? HttpClientHeaderDefaults.GetLocalDataPath("Logbook")
                 : Path.Combine(dataRoot, "Logbook");
+        if (JournalEventHelpers.HasReparsePointInPath(destinationZipPath))
+            return (false, "Refused to export bundle through a symbolic link or reparse point.", 0);
         string? outDir = Path.GetDirectoryName(destinationZipPath);
         if (!string.IsNullOrEmpty(outDir))
-        {
-            if (JournalEventHelpers.IsReparsePointPath(outDir))
-                return (false, "Refused to export bundle through a symbolic link or reparse point.", 0);
             Directory.CreateDirectory(outDir);
-        }
-        if (JournalEventHelpers.IsReparsePointPath(destinationZipPath))
-            return (false, "Refused to export bundle through a symbolic link or reparse point.", 0);
 
         string tempZip = $"{destinationZipPath}.{Guid.NewGuid():N}.tmp";
         int fileCount = 0;
@@ -87,7 +83,7 @@ public static class ProfileBundleService
                 {
                     var historyDbInfo = new FileInfo(historyDbPath);
                     if (historyDbInfo.Exists &&
-                        (historyDbInfo.Attributes & FileAttributes.ReparsePoint) == 0 &&
+                        !JournalEventHelpers.HasReparsePointInPath(historyDbPath) &&
                         historyDbInfo.Length <= MaxSingleFileBytes)
                     {
                         historyDb = new CommanderHistoryDatabase(historyDbPath, readOnly: true);
@@ -106,7 +102,7 @@ public static class ProfileBundleService
                         if (File.Exists(src))
                         {
                             var info = new FileInfo(src);
-                            if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length > MaxSingleFileBytes)
+                            if (JournalEventHelpers.HasReparsePointInPath(src) || info.Length > MaxSingleFileBytes)
                                 continue;
 
                             WriteUtf8Entry(archive, companion, File.ReadAllText(src, Encoding.UTF8));
@@ -151,11 +147,11 @@ public static class ProfileBundleService
 
                 string logbookFile = Path.Combine(logbookDir, "logbook-entries.json");
                 if (Directory.Exists(logbookDir) &&
-                    (new DirectoryInfo(logbookDir).Attributes & FileAttributes.ReparsePoint) == 0 &&
+                    !JournalEventHelpers.HasReparsePointInPath(logbookDir) &&
                     File.Exists(logbookFile))
                 {
                     var logbookInfo = new FileInfo(logbookFile);
-                    if ((logbookInfo.Attributes & FileAttributes.ReparsePoint) == 0 && logbookInfo.Length <= MaxSingleFileBytes)
+                    if (!JournalEventHelpers.HasReparsePointInPath(logbookFile) && logbookInfo.Length <= MaxSingleFileBytes)
                     {
                         WriteUtf8Entry(archive, "Logbook/logbook-entries.json", File.ReadAllText(logbookFile, Encoding.UTF8));
                         includedCompanions.Add("Logbook/logbook-entries.json");
@@ -166,12 +162,12 @@ public static class ProfileBundleService
                 string pluginsDir = Path.Combine(dataRoot, "Plugins");
                 int pluginCount = 0;
                 if (Directory.Exists(pluginsDir) &&
-                    (new DirectoryInfo(pluginsDir).Attributes & FileAttributes.ReparsePoint) == 0)
+                    !JournalEventHelpers.HasReparsePointInPath(pluginsDir))
                 {
                     foreach (string pluginFile in Directory.GetFiles(pluginsDir, "*.plugin.json").Take(50))
                     {
                         var info = new FileInfo(pluginFile);
-                        if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length > MaxPluginFileBytes)
+                        if (JournalEventHelpers.HasReparsePointInPath(pluginFile) || info.Length > MaxPluginFileBytes)
                             continue;
                         string safeName = Path.GetFileName(pluginFile);
                         WriteUtf8Entry(archive, $"Plugins/{safeName}", File.ReadAllText(pluginFile, Encoding.UTF8));
@@ -216,13 +212,13 @@ public static class ProfileBundleService
         ArgumentNullException.ThrowIfNull(configService);
         if (string.IsNullOrWhiteSpace(sourceZipPath) || !File.Exists(sourceZipPath))
             return (false, "Bundle file not found.", 0);
-        if (JournalEventHelpers.IsReparsePointPath(sourceZipPath))
+        if (JournalEventHelpers.HasReparsePointInPath(sourceZipPath))
             return (false, "Refused to import bundle from a symbolic link or reparse point.", 0);
 
         string dataRoot = string.IsNullOrWhiteSpace(appDataDir) ? DefaultAppDataDir : appDataDir;
         string fullDataRoot = Path.GetFullPath(dataRoot);
         string dataRootPrefix = Path.TrimEndingDirectorySeparator(fullDataRoot) + Path.DirectorySeparatorChar;
-        if (JournalEventHelpers.IsReparsePointPath(fullDataRoot))
+        if (JournalEventHelpers.HasReparsePointInPath(fullDataRoot))
             return (false, "Refused to import bundle into a symbolic link or reparse point directory.", 0);
         Directory.CreateDirectory(fullDataRoot);
 
@@ -317,7 +313,7 @@ public static class ProfileBundleService
             {
                 string target = Path.GetFullPath(Path.Combine(fullDataRoot, name));
                 if (!target.StartsWith(dataRootPrefix, pathCmp) ||
-                    (File.Exists(target) && (File.GetAttributes(target) & FileAttributes.ReparsePoint) != 0))
+                    JournalEventHelpers.HasReparsePointInPath(target))
                 {
                     continue;
                 }
@@ -326,21 +322,19 @@ public static class ProfileBundleService
             }
 
             if (logbookEntriesJson is not null &&
-                fullLogbookRoot.StartsWith(logbookParentPrefix, pathCmp))
+                fullLogbookRoot.StartsWith(logbookParentPrefix, pathCmp) &&
+                !JournalEventHelpers.HasReparsePointInPath(fullLogbookRoot))
             {
                 if (!Directory.Exists(fullLogbookRoot))
                     Directory.CreateDirectory(fullLogbookRoot);
 
-                if ((new DirectoryInfo(fullLogbookRoot).Attributes & FileAttributes.ReparsePoint) == 0)
+                string logbookPrefix = Path.TrimEndingDirectorySeparator(fullLogbookRoot) + Path.DirectorySeparatorChar;
+                string target = Path.GetFullPath(Path.Combine(fullLogbookRoot, "logbook-entries.json"));
+                if (target.StartsWith(logbookPrefix, pathCmp) &&
+                    !JournalEventHelpers.HasReparsePointInPath(target))
                 {
-                    string logbookPrefix = Path.TrimEndingDirectorySeparator(fullLogbookRoot) + Path.DirectorySeparatorChar;
-                    string target = Path.GetFullPath(Path.Combine(fullLogbookRoot, "logbook-entries.json"));
-                    if (target.StartsWith(logbookPrefix, pathCmp) &&
-                        (!File.Exists(target) || (File.GetAttributes(target) & FileAttributes.ReparsePoint) == 0))
-                    {
-                        JournalEventHelpers.AtomicWriteUtf8File(target, logbookEntriesJson);
-                        imported++;
-                    }
+                    JournalEventHelpers.AtomicWriteUtf8File(target, logbookEntriesJson);
+                    imported++;
                 }
             }
 
@@ -348,22 +342,20 @@ public static class ProfileBundleService
             {
                 string pluginsRoot = Path.GetFullPath(Path.Combine(fullDataRoot, "Plugins"));
                 string pluginsPrefix = Path.TrimEndingDirectorySeparator(pluginsRoot) + Path.DirectorySeparatorChar;
-                if (pluginsRoot.StartsWith(dataRootPrefix, pathCmp))
+                if (pluginsRoot.StartsWith(dataRootPrefix, pathCmp) &&
+                    !JournalEventHelpers.HasReparsePointInPath(pluginsRoot))
                 {
                     Directory.CreateDirectory(pluginsRoot);
-                    if ((new DirectoryInfo(pluginsRoot).Attributes & FileAttributes.ReparsePoint) == 0)
+                    foreach (var (name, content) in pluginPayloads)
                     {
-                        foreach (var (name, content) in pluginPayloads)
+                        string target = Path.GetFullPath(Path.Combine(pluginsRoot, name));
+                        if (!target.StartsWith(pluginsPrefix, pathCmp) ||
+                            JournalEventHelpers.HasReparsePointInPath(target))
                         {
-                            string target = Path.GetFullPath(Path.Combine(pluginsRoot, name));
-                            if (!target.StartsWith(pluginsPrefix, pathCmp) ||
-                                (File.Exists(target) && (File.GetAttributes(target) & FileAttributes.ReparsePoint) != 0))
-                            {
-                                continue;
-                            }
-                            JournalEventHelpers.AtomicWriteUtf8File(target, content);
-                            imported++;
+                            continue;
                         }
+                        JournalEventHelpers.AtomicWriteUtf8File(target, content);
+                        imported++;
                     }
                 }
             }

@@ -31,20 +31,48 @@ internal static class LanguageCatalog
             CultureInfo.GetCultureInfo,
             StringComparer.OrdinalIgnoreCase);
 
+    private static readonly FrozenDictionary<string, string> FastNormalizedMap =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["en-GB"] = "en-GB", ["en"] = "en-GB",
+            ["es-ES"] = "es-ES", ["es"] = "es-ES",
+            ["fr-FR"] = "fr-FR", ["fr"] = "fr-FR",
+            ["de-DE"] = "de-DE", ["de"] = "de-DE",
+            ["ru-RU"] = "ru-RU", ["ru"] = "ru-RU",
+            ["pt-BR"] = "pt-BR", ["pt"] = "pt-BR"
+        }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+
     private static readonly IReadOnlyDictionary<string, JsonElement> Documents = Load();
 
     public static bool TryNormalize(string? language, out string normalized)
     {
-        string clean = (language ?? "").Trim().Replace('_', '-');
-        string? match = Languages.FirstOrDefault(item => string.Equals(item, clean, StringComparison.OrdinalIgnoreCase));
-        if (match is null && (clean.Length == 2 || (clean.Length > 2 && clean[2] == '-')))
+        if (string.IsNullOrEmpty(language))
         {
-            // Also accept base ISO-639 codes ("en", "es", "fr", "de", "ru", "pt") and any regional variant ("en-US", "es-MX", "pt-PT")
-            string prefix = clean[..2];
-            match = Languages.FirstOrDefault(item => item.StartsWith(prefix + "-", StringComparison.OrdinalIgnoreCase));
+            normalized = "";
+            return false;
         }
-        normalized = match ?? "";
-        return match is not null;
+
+        if (FastNormalizedMap.TryGetValue(language, out string? fast))
+        {
+            normalized = fast;
+            return true;
+        }
+
+        string clean = language.Trim().Replace('_', '-');
+        if (FastNormalizedMap.TryGetValue(clean, out fast))
+        {
+            normalized = fast;
+            return true;
+        }
+
+        if (clean.Length > 2 && clean[2] == '-' && FastNormalizedMap.TryGetValue(clean[..2], out fast))
+        {
+            normalized = fast;
+            return true;
+        }
+
+        normalized = "";
+        return false;
     }
 
     public static string ResolveOrDefault(string? language) =>

@@ -75,7 +75,7 @@ internal sealed class EddnSyncClient
     private long _cooldownUntilTicks;
     private int _queuedUploads;
     private int _uploadedCount;
-    private string _lastStatus = "";
+    private volatile string _lastStatus = "";
     private string _cachedUploaderSource = "";
     private string _cachedUploaderId = "";
 
@@ -89,8 +89,8 @@ internal sealed class EddnSyncClient
         _reportStatus = reportStatus;
     }
 
-    public int UploadedCount { get { lock (_stateLock) return _uploadedCount; } }
-    public string LastStatus { get { lock (_stateLock) return _lastStatus; } }
+    public int UploadedCount => Volatile.Read(ref _uploadedCount);
+    public string LastStatus => _lastStatus;
 
     public static bool TryGetJournalSchema(string eventType, out string? schemaRef) =>
         EddnJournalSchemas.TryGetValue(eventType, out schemaRef);

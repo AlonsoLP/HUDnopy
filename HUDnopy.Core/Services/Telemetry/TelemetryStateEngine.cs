@@ -43,6 +43,7 @@ internal sealed partial class TelemetryStateEngine
     private readonly Dictionary<string, HashSet<string>> _bodyKeysBySystem = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<string> _explorationBodyOrder = new();
     private readonly HashSet<string> _explorationHistoryResolvedSystems = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _pendingInsightBodyKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<string>> _pendingStationsByBodyKey = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<(double Lat, double Lon)> _activeExoSampleCoords = new();
     private readonly Dictionary<string, (string SystemName, long Credits)> _unsoldCartographyByBody = new(StringComparer.OrdinalIgnoreCase);
@@ -99,6 +100,8 @@ internal sealed partial class TelemetryStateEngine
     private double _lastExoProjHeading = double.NaN;
     private double _lastExoProjRadius = double.NaN;
     private int _lastExoProjCount = -1;
+    private (bool Enable, long HighGBits, long EccBits, bool Shepherd, bool Grazing, bool Helium) _cachedAnomalyKey;
+    private AppConfig? _cachedAnomalyConfig;
     private bool _stateDirty = true;
 
     private void ResetExoProjectionCache()
@@ -256,6 +259,8 @@ internal sealed partial class TelemetryStateEngine
             _missionsChanged = false;
             changed = true;
         }
+        if (FlushPendingBodyInsights())
+            changed = true;
         if (_explorationBodiesChanged)
         {
             RebuildExplorationBodiesSnapshot();
@@ -516,7 +521,7 @@ internal sealed partial class TelemetryStateEngine
         if (_sessionStartedUtc.HasValue && net != 0)
         {
             double hours = Math.Max(1.0 / 60.0, (utcNow - _sessionStartedUtc.Value).TotalHours);
-            crPerHour = (long)Math.Round(net / hours);
+            crPerHour = JournalEventHelpers.ClampDoubleToInt64(net / hours);
         }
 
         int visited = _sessionVisitedSystems.Count;

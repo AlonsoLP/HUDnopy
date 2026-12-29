@@ -14,6 +14,7 @@ using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using System.Threading;
 
 namespace HUDnopy.OpenDeckBridge;
 
@@ -84,6 +85,17 @@ internal static class BridgeConfigLoader
         return new BridgeConfigFile();
     }
 
+    private sealed record DiscoveryCacheEntry(
+        string Path,
+        int FallbackPort,
+        string FallbackCertSha,
+        long LastWriteUtcTicks,
+        long Length,
+        BridgeEndpoint Endpoint);
+
+    private static readonly Lock DiscoveryCacheLock = new();
+    private static DiscoveryCacheEntry? _discoveryCache;
+
     public static BridgeEndpoint ResolveEndpoint(BridgeConfigFile staticConfig)
     {
         int port = staticConfig.Port is >= 1024 and <= 65535 ? staticConfig.Port : 5050;
@@ -94,19 +106,44 @@ internal static class BridgeConfigLoader
             try
             {
                 string discPath = staticConfig.RuntimeDiscoveryPath.Trim();
-                if (File.Exists(discPath) && !HasReparsePointInPath(discPath))
+                if (!HasReparsePointInPath(discPath))
                 {
-                    byte[]? bytes = ReadSharedFileBounded(discPath, 64 * 1024);
-                    if (bytes is not null)
+                    var fi = new FileInfo(discPath);
+                    if (fi.Exists)
                     {
-                        var disc = JsonSerializer.Deserialize(bytes, BridgeJsonContext.Default.BridgeDiscoveryFile);
-                        if (disc is not null)
+                        long mtime = fi.LastWriteTimeUtc.Ticks;
+                        long len = fi.Length;
+                        lock (DiscoveryCacheLock)
                         {
-                            if (disc.Port is >= 1024 and <= 65535)
-                                port = disc.Port;
-                            string discSha = NormalizeThumbprint(disc.CertSha256);
-                            if (discSha.Length == 64)
-                                certSha = discSha;
+                            if (_discoveryCache is { } cached &&
+                                cached.FallbackPort == port &&
+                                cached.LastWriteUtcTicks == mtime &&
+                                cached.Length == len &&
+                                string.Equals(cached.Path, discPath, StringComparison.OrdinalIgnoreCase) &&
+                                string.Equals(cached.FallbackCertSha, certSha, StringComparison.Ordinal))
+                            {
+                                return cached.Endpoint;
+                            }
+                        }
+
+                        byte[]? bytes = ReadSharedFileBounded(discPath, 64 * 1024);
+                        if (bytes is not null)
+                        {
+                            int resolvedPort = port;
+                            string resolvedSha = certSha;
+                            var disc = JsonSerializer.Deserialize(bytes, BridgeJsonContext.Default.BridgeDiscoveryFile);
+                            if (disc is not null)
+                            {
+                                if (disc.Port is >= 1024 and <= 65535)
+                                    resolvedPort = disc.Port;
+                                string discSha = NormalizeThumbprint(disc.CertSha256);
+                                if (discSha.Length == 64)
+                                    resolvedSha = discSha;
+                            }
+                            var resolved = new BridgeEndpoint(resolvedPort, resolvedSha);
+                            lock (DiscoveryCacheLock)
+                                _discoveryCache = new DiscoveryCacheEntry(discPath, port, certSha, mtime, len, resolved);
+                            return resolved;
                         }
                     }
                 }

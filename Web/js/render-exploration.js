@@ -227,6 +227,11 @@ export function recalculateWebJumpSandbox(flight = state.flightTranslations) {
   const cargo = Math.max(0, Number(cargoInp.value || 0));
   const fuel = Math.max(0, Number(fuelInp.value || 0));
   const boost = boostSel ? boostSel.value : 'none';
+  const sandboxSig = !tel
+    ? `${state.sectionLanguage || ''}|${cargo}|${fuel}|${boost}|none`
+    : `${state.sectionLanguage || ''}|${cargo}|${fuel}|${boost}|${flight?.jumpSandboxResultFmt || ''}|${tel.UnladenMassTons ?? tel.unladenMassTons ?? ''}|${tel.MaxJumpRangeLy ?? tel.maxJumpRangeLy ?? ''}|${tel.FuelReserveTons ?? tel.fuelReserveTons ?? ''}|${tel.FsdMaxFuelPerJumpTons ?? tel.fsdMaxFuelPerJumpTons ?? ''}|${tel.FsdBoosterBonusLy ?? tel.fsdBoosterBonusLy ?? ''}|${tel.NextRouteJumpLy ?? tel.nextRouteJumpLy ?? ''}|${tel.FuelMaxTons ?? tel.fuelMaxTons ?? ''}|${tel.CargoCapacityTons ?? tel.cargoCapacityTons ?? ''}`;
+  if (state.renderSigs.get('webJumpSandbox') === sandboxSig) return;
+  state.renderSigs.set('webJumpSandbox', sandboxSig);
   if (cargoValEl) cargoValEl.textContent = `${Math.round(cargo)} t`;
   if (fuelValEl) fuelValEl.textContent = `${fuel.toFixed(1)} t`;
   if (!tel) {

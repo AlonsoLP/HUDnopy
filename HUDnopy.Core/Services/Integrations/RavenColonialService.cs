@@ -254,6 +254,10 @@ public sealed partial class RavenColonialService : IDisposable
         {
             throw;
         }
+        catch (OperationCanceledException) when (!_lifetimeToken.IsCancellationRequested)
+        {
+            outcome = StoreStatus(false, "Raven Colonial timed out.");
+        }
         catch (OperationCanceledException)
         {
             return (false, "Raven Colonial service disposed.");
@@ -324,7 +328,10 @@ public sealed partial class RavenColonialService : IDisposable
             {
                 string normKey = EliteFileWatcherService.NormalizeCommodityKey(name);
                 if (!string.IsNullOrEmpty(normKey))
-                    CollectionsMarshal.GetValueRefOrAddDefault(dict, normKey, out _) += amount;
+                {
+                    ref long currentAmt = ref CollectionsMarshal.GetValueRefOrAddDefault(dict, normKey, out _);
+                    currentAmt = JournalEventHelpers.SaturatingAdd(currentAmt, amount, 0, 0);
+                }
             }
         }
         if (dict.Count == 0)
@@ -383,7 +390,10 @@ public sealed partial class RavenColonialService : IDisposable
             {
                 Interlocked.Increment(ref _contribEpoch);
                 Volatile.Write(ref _lastRemoteStamp, "");
-                SetStatus(true, $"Raven contribution sent ({cargo.Values.Sum():N0} t).");
+                long totalTons = 0;
+                foreach (long v in cargo.Values)
+                    totalTons = JournalEventHelpers.SaturatingAdd(totalTons, Math.Max(0L, v), 0, 0);
+                SetStatus(true, $"Raven contribution sent ({totalTons:N0} t).");
             }
             else
             {

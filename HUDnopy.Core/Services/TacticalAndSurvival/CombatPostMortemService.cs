@@ -9,6 +9,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -36,6 +37,31 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
     private const long MaxFileBytes = 2L * 1024 * 1024;
     private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
+    private static readonly FrozenSet<string> TrackedJournalEvents = new[]
+    {
+        "Docked", "FSDJump", "SupercruiseEntry", "LoadGame",
+        "UnderAttack", "ShieldState", "HullDamage", "HeatDamage",
+        "CockpitBreached", "Died", "Resurrect"
+    }.ToFrozenSet(StringComparer.Ordinal);
+
+    private sealed record CachedPostMortemSnapshot(
+        long Version,
+        string Lang,
+        bool HideLoc,
+        bool HideCmdr,
+        bool HideCredits,
+        CombatPostMortemSnapshot Snapshot);
+
+    private sealed record LastSeenTelemetry(
+        bool AliveOrNoHull,
+        long Rebuy,
+        long Carto,
+        long Exo,
+        long Bounties,
+        string? System,
+        string? ShipName,
+        string? ShipType);
+
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     private readonly EliteFileWatcherService _fileWatcher;
@@ -55,8 +81,11 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
     private DateTimeOffset? _combatStartUtc;
     private DateTimeOffset? _shieldsDownUtc;
     private string _lastAttacker = "";
-    private bool _hasActiveIncident;
+    private volatile bool _hasActiveIncident;
     private bool _shieldWasUp = true;
+    private long _stateVersion;
+    private int _reportsCount;
+    private CachedPostMortemSnapshot? _cachedSnapshot;
 
     // Pre-death financial snapshot preserved in case Elite resets unsold data upon Died
     private long _lastKnownRebuyCredits;
@@ -66,6 +95,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
     private string _lastKnownSystem = "—";
     private string _lastKnownShipName = "—";
     private string _lastKnownShipType = "";
+    private volatile LastSeenTelemetry? _lastSeenTelemetry;
     private int _disposed;
 
     /// <summary>Raised outside locks whenever a post-mortem report or timeline entry changes.</summary>
@@ -134,18 +164,22 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
                 {
                     _reports.Clear();
                     _reports.AddRange(loaded);
+                    Volatile.Write(ref _reportsCount, _reports.Count);
                 }
-                else if (isInitialAdoption && _reports.Count > 0)
+                else if (isInitialAdoption && newRepo is not null)
                 {
-                    reportsToAdopt = _reports.ToList();
+                    if (_reports.Count > 0)
+                        reportsToAdopt = _reports.ToList();
                 }
-                else if (!isInitialAdoption)
+                else
                 {
                     _reports.Clear();
+                    Volatile.Write(ref _reportsCount, 0);
                 }
 
                 ResetTransientIncidentLocked();
                 ResetLastKnownLocked();
+                Interlocked.Increment(ref _stateVersion);
             }
 
             if (reportsToAdopt is not null && newRepo is not null)
@@ -179,7 +213,9 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
                 lock (_syncLock)
                 {
                     _reports.Clear();
+                    Volatile.Write(ref _reportsCount, 0);
                     ResetTransientIncidentLocked();
+                    Interlocked.Increment(ref _stateVersion);
                     empty = new List<CombatPostMortemReport>();
                 }
                 WriteReportsLocked(empty);
@@ -196,20 +232,39 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
     public CombatPostMortemSnapshot GetSnapshot(bool hideSensitiveLocation = false, string? language = null, bool hideTargetsAndCmdr = false, bool hideCredits = false)
     {
         string lang = !string.IsNullOrWhiteSpace(language) ? language : (_getLanguage?.Invoke() ?? "en-GB");
+        bool hasNoRedaction = !hideSensitiveLocation && !hideTargetsAndCmdr && !hideCredits;
+        bool canCache = hasNoRedaction || Volatile.Read(ref _reportsCount) == 0;
+        if (canCache)
+        {
+            var cached = Volatile.Read(ref _cachedSnapshot);
+            long curVer = Volatile.Read(ref _stateVersion);
+            if (cached is not null &&
+                cached.Version == curVer &&
+                cached.HideLoc == hideSensitiveLocation &&
+                cached.HideCmdr == hideTargetsAndCmdr &&
+                cached.HideCredits == hideCredits &&
+                string.Equals(cached.Lang, lang, StringComparison.Ordinal))
+            {
+                return cached.Snapshot;
+            }
+        }
+
         var ops = OperationsTranslations.ForLanguage(lang);
         ShipState rawState = _fileWatcher.State;
 
         bool hasActive;
         int recentCount;
         List<CombatPostMortemReport> reportsCopy;
+        long lockedVersion;
         lock (_syncLock)
         {
             hasActive = _hasActiveIncident;
             recentCount = _buffer.Count;
             reportsCopy = _reports.ToList();
+            lockedVersion = Volatile.Read(ref _stateVersion);
         }
 
-        if ((hideSensitiveLocation || hideTargetsAndCmdr || hideCredits) && reportsCopy.Count > 0)
+        if (!hasNoRedaction && reportsCopy.Count > 0)
         {
             reportsCopy = reportsCopy.Select(r => RedactReport(r, rawState, hideSensitiveLocation, hideTargetsAndCmdr, hideCredits)).ToList();
         }
@@ -238,13 +293,21 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
                 lossDisplay);
         }
 
-        return new CombatPostMortemSnapshot(
+        var result = new CombatPostMortemSnapshot(
             HasReport: latest is not null,
             HasActiveIncident: hasActive,
             RecentEventsCount: recentCount,
             Summary: summary,
             LatestReport: latest,
             RecentReports: reportsCopy);
+
+        if (hasNoRedaction || reportsCopy.Count == 0)
+        {
+            Volatile.Write(
+                ref _cachedSnapshot,
+                new CachedPostMortemSnapshot(lockedVersion, lang, hideSensitiveLocation, hideTargetsAndCmdr, hideCredits, result));
+        }
+        return result;
     }
 
     private void OnShipStateUpdated(ShipState state)
@@ -252,24 +315,50 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
         if (Volatile.Read(ref _disposed) != 0 || state is null || _fileWatcher.IsReplayMode)
             return;
 
+        bool aliveOrNoHull = !state.HasHullTelemetry || (double.IsFinite(state.HullHealth) && state.HullHealth > 0.01);
+        long pendingBounties = state.CombatSession.PendingCredits;
+        if (!_hasActiveIncident &&
+            _lastSeenTelemetry is { } prev &&
+            aliveOrNoHull == prev.AliveOrNoHull &&
+            state.ShipRebuyCost == prev.Rebuy &&
+            state.UnsoldCartographyCredits == prev.Carto &&
+            state.UnsoldExobiologyCredits == prev.Exo &&
+            pendingBounties == prev.Bounties &&
+            string.Equals(state.CurrentSystem, prev.System, StringComparison.Ordinal) &&
+            string.Equals(state.ShipName, prev.ShipName, StringComparison.Ordinal) &&
+            string.Equals(state.ShipType, prev.ShipType, StringComparison.Ordinal))
+        {
+            return;
+        }
+
         lock (_syncLock)
         {
-            bool aliveOrNoHull = !state.HasHullTelemetry || (double.IsFinite(state.HullHealth) && state.HullHealth > 0.01);
+            var prevLocked = _lastSeenTelemetry;
             if (state.ShipRebuyCost > 0)
                 _lastKnownRebuyCredits = state.ShipRebuyCost;
             if (state.UnsoldCartographyCredits > 0 || aliveOrNoHull)
                 _lastKnownCartographyCredits = state.UnsoldCartographyCredits;
             if (state.UnsoldExobiologyCredits > 0 || aliveOrNoHull)
                 _lastKnownExobiologyCredits = state.UnsoldExobiologyCredits;
-            if (state.CombatSession.PendingCredits > 0 || aliveOrNoHull)
-                _lastKnownBountiesCredits = state.CombatSession.PendingCredits;
+            if (pendingBounties > 0 || aliveOrNoHull)
+                _lastKnownBountiesCredits = pendingBounties;
 
-            if (!string.IsNullOrWhiteSpace(state.CurrentSystem))
+            if (!string.IsNullOrWhiteSpace(state.CurrentSystem) && !string.Equals(state.CurrentSystem, prevLocked?.System, StringComparison.Ordinal))
                 _lastKnownSystem = state.CurrentSystem.Trim();
-            if (!string.IsNullOrWhiteSpace(state.ShipName))
+            if (!string.IsNullOrWhiteSpace(state.ShipName) && !string.Equals(state.ShipName, prevLocked?.ShipName, StringComparison.Ordinal))
                 _lastKnownShipName = state.ShipName.Trim();
-            if (!string.IsNullOrWhiteSpace(state.ShipType))
+            if (!string.IsNullOrWhiteSpace(state.ShipType) && !string.Equals(state.ShipType, prevLocked?.ShipType, StringComparison.Ordinal))
                 _lastKnownShipType = state.ShipType.Trim();
+
+            _lastSeenTelemetry = new LastSeenTelemetry(
+                aliveOrNoHull,
+                state.ShipRebuyCost,
+                state.UnsoldCartographyCredits,
+                state.UnsoldExobiologyCredits,
+                pendingBounties,
+                state.CurrentSystem,
+                state.ShipName,
+                state.ShipType);
 
             if (_hasActiveIncident && state.ShipModules.Count > 0)
             {
@@ -284,16 +373,16 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
         if (Volatile.Read(ref _disposed) != 0 || ev.IsHistorical || ev.IsReplay || _fileWatcher.IsReplayMode)
             return;
 
+        if (!TrackedJournalEvents.Contains(ev.EventType))
+            return;
+
         ShipState state = _fileWatcher.State;
         DateTimeOffset evUtc = ev.Timestamp == default ? DateTimeOffset.UtcNow : ev.Timestamp.ToUniversalTime();
         bool shouldSave = false;
         bool shouldNotify = false;
 
-        lock (_ioLock)
+        if (ev.EventType is not ("ShieldState" or "Died" or "Resurrect"))
         {
-            CombatPostMortemReport? createdOrUpdated = null;
-            List<CombatPostMortemReport>? reportsToSave = null;
-
             switch (ev.EventType)
             {
                 case "Docked":
@@ -322,49 +411,6 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
                         _lastAttacker = target;
                         AppendEntryLocked(new CombatTimelineEntry(evUtc, "UnderAttack", $"Under attack ({target})", target));
                         shouldNotify = true;
-                    }
-                    break;
-                }
-                case "ShieldState":
-                {
-                    if (ev.Data.ValueKind != JsonValueKind.Object ||
-                        !ev.Data.TryGetProperty("ShieldsUp", out var su) ||
-                        (su.ValueKind != JsonValueKind.True && su.ValueKind != JsonValueKind.False))
-                    {
-                        break;
-                    }
-                    bool shieldsUp = su.GetBoolean();
-                    lock (_syncLock)
-                    {
-                        PruneBufferLocked(evUtc);
-                        bool inCombat = _hasActiveIncident || state.IsInDanger;
-                        if (!shieldsUp && _shieldWasUp && inCombat)
-                        {
-                            _hasActiveIncident = true;
-                            _combatStartUtc ??= evUtc;
-                            _shieldWasUp = false;
-                            _shieldsDownUtc ??= evUtc;
-                            AppendEntryLocked(new CombatTimelineEntry(evUtc, "ShieldState", "Shields offline!", _lastAttacker, 0.0));
-                            createdOrUpdated = BuildReportLocked(evUtc, "Shield Collapse", state, killerOverride: null, includeCargoAndRiskLoss: false);
-                            InsertReportLocked(createdOrUpdated);
-                            reportsToSave = _reports.ToList();
-                            shouldSave = true;
-                            shouldNotify = true;
-                        }
-                        else if (!shieldsUp)
-                        {
-                            _shieldWasUp = false;
-                        }
-                        else
-                        {
-                            _shieldWasUp = true;
-                            _shieldsDownUtc = null;
-                            if (_hasActiveIncident)
-                            {
-                                AppendEntryLocked(new CombatTimelineEntry(evUtc, "ShieldState", "Shields restored", _lastAttacker, 100.0));
-                                shouldNotify = true;
-                            }
-                        }
                     }
                     break;
                 }
@@ -422,6 +468,63 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
                     }
                     break;
                 }
+            }
+
+            if (shouldNotify)
+                PublishChanged();
+            return;
+        }
+
+        lock (_ioLock)
+        {
+            CombatPostMortemReport? createdOrUpdated = null;
+            List<CombatPostMortemReport>? reportsToSave = null;
+
+            switch (ev.EventType)
+            {
+                case "ShieldState":
+                {
+                    if (ev.Data.ValueKind != JsonValueKind.Object ||
+                        !ev.Data.TryGetProperty("ShieldsUp", out var su) ||
+                        (su.ValueKind != JsonValueKind.True && su.ValueKind != JsonValueKind.False))
+                    {
+                        break;
+                    }
+                    bool shieldsUp = su.GetBoolean();
+                    lock (_syncLock)
+                    {
+                        PruneBufferLocked(evUtc);
+                        bool inCombat = _hasActiveIncident || state.IsInDanger;
+                        if (!shieldsUp && _shieldWasUp && inCombat)
+                        {
+                            _hasActiveIncident = true;
+                            _combatStartUtc ??= evUtc;
+                            _shieldWasUp = false;
+                            _shieldsDownUtc ??= evUtc;
+                            AppendEntryLocked(new CombatTimelineEntry(evUtc, "ShieldState", "Shields offline!", _lastAttacker, 0.0));
+                            createdOrUpdated = BuildReportLocked(evUtc, "Shield Collapse", state, killerOverride: null, includeCargoAndRiskLoss: false);
+                            InsertReportLocked(createdOrUpdated);
+                            reportsToSave = _reports.ToList();
+                            shouldSave = true;
+                            shouldNotify = true;
+                        }
+                        else if (!shieldsUp)
+                        {
+                            _shieldWasUp = false;
+                        }
+                        else
+                        {
+                            _shieldWasUp = true;
+                            _shieldsDownUtc = null;
+                            if (_hasActiveIncident)
+                            {
+                                AppendEntryLocked(new CombatTimelineEntry(evUtc, "ShieldState", "Shields restored", _lastAttacker, 100.0));
+                                shouldNotify = true;
+                            }
+                        }
+                    }
+                    break;
+                }
                 case "Died":
                 {
                     string killer = ParseKiller(ev.Data);
@@ -472,6 +575,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
                                 RebuyCostCredits = rebuyPaid,
                                 EstimatedLossCredits = totalLoss
                             };
+                            Interlocked.Increment(ref _stateVersion);
                             reportsToSave = _reports.ToList();
                             shouldSave = true;
                             shouldNotify = true;
@@ -479,8 +583,6 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
                     }
                     break;
                 }
-                default:
-                    return;
             }
 
             if (shouldSave && reportsToSave is not null)
@@ -560,6 +662,8 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
         _reports.Insert(0, report);
         if (_reports.Count > MaxStoredReports)
             _reports.RemoveRange(MaxStoredReports, _reports.Count - MaxStoredReports);
+        Volatile.Write(ref _reportsCount, _reports.Count);
+        Interlocked.Increment(ref _stateVersion);
     }
 
     private void AppendEntryLocked(CombatTimelineEntry entry)
@@ -567,6 +671,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
         _buffer.Add(entry);
         if (_buffer.Count > MaxTimelineEntries)
             _buffer.RemoveRange(0, _buffer.Count - MaxTimelineEntries);
+        Interlocked.Increment(ref _stateVersion);
     }
 
     private void PruneBufferLocked(DateTimeOffset nowUtc)
@@ -580,6 +685,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
             _lastAttacker = "";
             _degradedModulesOrder.Clear();
             _degradedModulesSet.Clear();
+            Interlocked.Increment(ref _stateVersion);
         }
     }
 
@@ -593,6 +699,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
         _lastAttacker = "";
         _hasActiveIncident = false;
         _shieldWasUp = true;
+        Interlocked.Increment(ref _stateVersion);
     }
 
     private void ResetLastKnownLocked()
@@ -604,6 +711,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
         _lastKnownSystem = "—";
         _lastKnownShipName = "—";
         _lastKnownShipType = "";
+        _lastSeenTelemetry = null;
     }
 
     private static long SaturatingAddLoss(long a, long b, long c, long d) =>
@@ -767,6 +875,8 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
             {
                 _reports.Clear();
                 _reports.AddRange(loaded);
+                Volatile.Write(ref _reportsCount, _reports.Count);
+                Interlocked.Increment(ref _stateVersion);
             }
         }
     }

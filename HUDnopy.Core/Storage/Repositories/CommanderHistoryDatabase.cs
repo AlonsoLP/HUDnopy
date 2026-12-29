@@ -173,8 +173,8 @@ public sealed class CommanderHistoryDatabase : IDisposable
         try
         {
             string backupPath = legacyJsonPath + ".bak";
-            if (JournalEventHelpers.IsReparsePointPath(legacyJsonPath) ||
-                JournalEventHelpers.IsReparsePointPath(backupPath))
+            if (JournalEventHelpers.HasReparsePointInPath(legacyJsonPath) ||
+                JournalEventHelpers.HasReparsePointInPath(backupPath))
             {
                 AppDiagnosticsLogger.Warn("CommanderHistoryDb", $"Refusing to back up reparse-point file '{legacyJsonPath}'.");
                 return;

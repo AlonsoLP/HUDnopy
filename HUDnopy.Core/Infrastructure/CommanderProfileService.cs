@@ -590,7 +590,9 @@ public sealed class CommanderProfileService : IDisposable
 
         try
         {
-            if (File.Exists(_registryPath) && new FileInfo(_registryPath).Length <= MaxProfileFileBytes)
+            if (File.Exists(_registryPath) &&
+                !JournalEventHelpers.HasReparsePointInPath(_registryPath) &&
+                new FileInfo(_registryPath).Length <= MaxProfileFileBytes)
             {
                 string json = File.ReadAllText(_registryPath, Encoding.UTF8);
                 var dto = JsonSerializer.Deserialize(json, CoreJsonContext.Default.CommanderRegistryDto);
@@ -655,7 +657,9 @@ public sealed class CommanderProfileService : IDisposable
         string path = Path.Combine(commanderDir, "profile.json");
         try
         {
-            if (File.Exists(path) && new FileInfo(path).Length <= MaxProfileFileBytes)
+            if (File.Exists(path) &&
+                !JournalEventHelpers.HasReparsePointInPath(path) &&
+                new FileInfo(path).Length <= MaxProfileFileBytes)
             {
                 string json = File.ReadAllText(path, Encoding.UTF8);
                 var dto = JsonSerializer.Deserialize(json, CoreJsonContext.Default.CommanderProfilePayloadDto);

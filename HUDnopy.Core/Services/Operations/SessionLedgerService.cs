@@ -9,6 +9,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -43,6 +44,32 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
         "colonisation"
     ];
 
+    private static readonly string[] ActivityLabels =
+    [
+        "Combat",
+        "Exobiology",
+        "Exploration",
+        "Mining",
+        "Trade",
+        "Missions",
+        "Colonisation"
+    ];
+
+    private static readonly FrozenSet<string> TrackedEventTypes = new[]
+    {
+        "MiningRefined", "EjectCargo", "Died", "SelfDestruct", "Resurrect",
+        "Bounty", "FactionKillBond", "RedeemVoucher", "SellOrganicData",
+        "SellExplorationData", "MultiSellExplorationData", "MarketSell",
+        "MarketBuy", "MissionCompleted", "ColonisationContribution",
+        "MaterialCollected", "BackpackChange"
+    }.ToFrozenSet(StringComparer.Ordinal);
+
+    private sealed record CachedLedgerSnapshot(
+        long Version,
+        long ElapsedTenths,
+        bool HideCredits,
+        SessionLedgerSnapshot Snapshot);
+
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private readonly GameEventHub _gameEvents;
     private CommanderHistoryDatabase? _historyDb;
@@ -60,8 +87,11 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
     private DateTimeOffset? _startedAtUtc;
     private DateTimeOffset? _lastActivityUtc;
     private long _saveVersion;
+    private long _stateVersion;
+    private CachedLedgerSnapshot? _cachedSnapshot;
     private int _rareMaterialsCollected;
     private int _totalEvents;
+    private volatile bool _sessionClockRunning;
     private int _disposed;
 
     public event Action? LedgerUpdated;
@@ -130,15 +160,17 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
                     _history.AddRange(loaded);
                     ResetCountersLocked();
                 }
-                else if (isInitialAdoption && _history.Count > 0)
+                else if (isInitialAdoption && newRepo is not null)
                 {
-                    entriesToAdopt = _history.Select(static h => h.Snapshot()).ToList();
+                    if (_history.Count > 0)
+                        entriesToAdopt = _history.Select(static h => h.Snapshot()).ToList();
                 }
-                else if (!isInitialAdoption)
+                else
                 {
                     _history.Clear();
                     ResetCountersLocked();
                 }
+                Interlocked.Increment(ref _stateVersion);
             }
 
             if (entriesToAdopt is not null && newRepo is not null)
@@ -186,15 +218,43 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
 
     public SessionLedgerSnapshot GetSnapshot(bool hideCredits)
     {
+        if (!_sessionClockRunning)
+        {
+            var idleCached = Volatile.Read(ref _cachedSnapshot);
+            long curVer = Volatile.Read(ref _stateVersion);
+            if (idleCached is not null &&
+                idleCached.Version == curVer &&
+                idleCached.ElapsedTenths == 0L &&
+                idleCached.HideCredits == hideCredits)
+            {
+                return idleCached.Snapshot;
+            }
+        }
+
         lock (_syncLock)
         {
+            long version = Volatile.Read(ref _stateVersion);
             double elapsedMinutes = ComputeElapsedMinutesLocked(DateTimeOffset.UtcNow);
+            long elapsedTenths = _startedAtUtc.HasValue
+                ? (long)Math.Round(elapsedMinutes * 10.0, MidpointRounding.AwayFromZero)
+                : 0L;
+
+            var cached = Volatile.Read(ref _cachedSnapshot);
+            if (cached is not null &&
+                cached.Version == version &&
+                cached.ElapsedTenths == elapsedTenths &&
+                cached.HideCredits == hideCredits)
+            {
+                return cached.Snapshot;
+            }
+
             double billingHours = _totalEvents > 0 ? Math.Max(elapsedMinutes, 1.0) / 60.0 : 0.0;
 
             var rows = new List<SessionLedgerActivityRow>(ActivityOrder.Length);
             long totalNet = 0;
-            foreach (string key in ActivityOrder)
+            for (int i = 0; i < ActivityOrder.Length; i++)
             {
+                string key = ActivityOrder[i];
                 long net = _activityCredits.GetValueOrDefault(key);
                 int count = _activityEvents.GetValueOrDefault(key);
                 long crPerHour = SafeCreditsPerHour(net, billingHours);
@@ -202,7 +262,7 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
                 rows.Add(new SessionLedgerActivityRow
                 {
                     ActivityKey = key,
-                    ActivityLabel = CultureInfo.InvariantCulture.TextInfo.ToTitleCase(key),
+                    ActivityLabel = ActivityLabels[i],
                     NetCredits = hideCredits ? 0 : net,
                     CreditsPerHour = hideCredits ? 0 : crPerHour,
                     EventCount = count
@@ -211,13 +271,13 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
 
             long totalCrPerHour = SafeCreditsPerHour(totalNet, billingHours);
             long histAvg = _history.Count > 0
-                ? (long)Math.Round(_history.Average(static h => (double)h.CreditsPerHour))
+                ? JournalEventHelpers.ClampDoubleToInt64(_history.Average(static h => (double)h.CreditsPerHour))
                 : 0;
             double? deltaPct = !hideCredits && _history.Count > 0 && histAvg > 0 && _totalEvents > 0
-                ? Math.Round(((totalCrPerHour - histAvg) * 100.0) / histAvg, 1)
+                ? Math.Round((((double)totalCrPerHour - histAvg) * 100.0) / histAvg, 1)
                 : null;
 
-            return new SessionLedgerSnapshot
+            var snap = new SessionLedgerSnapshot
             {
                 StartedAtUtc = _startedAtUtc,
                 ElapsedMinutes = Math.Round(elapsedMinutes, 1),
@@ -247,6 +307,9 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
                     })
                     .ToList()
             };
+
+            Volatile.Write(ref _cachedSnapshot, new CachedLedgerSnapshot(version, elapsedTenths, hideCredits, snap));
+            return snap;
         }
     }
 
@@ -374,6 +437,9 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
         if (Volatile.Read(ref _disposed) != 0 || data.ValueKind != JsonValueKind.Object)
             return;
 
+        if (!TrackedEventTypes.Contains(eventType))
+            return;
+
         bool updated = false;
         DateTimeOffset utc = timestamp == default ? DateTimeOffset.UtcNow : timestamp.ToUniversalTime();
 
@@ -494,8 +560,8 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
                             {
                                 earned = JournalEventHelpers.SaturatingAdd(
                                     earned,
-                                    JsonElementExtensions.GetLong(item, "Value") ?? 0,
-                                    JsonElementExtensions.GetLong(item, "Bonus") ?? 0,
+                                    Math.Max(0L, JsonElementExtensions.GetLong(item, "Value") ?? 0),
+                                    Math.Max(0L, JsonElementExtensions.GetLong(item, "Bonus") ?? 0),
                                     0);
                             }
                         }
@@ -542,7 +608,9 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
                                     _refinedTonsByCommodity[commodity] = remaining;
                                 else
                                     _refinedTonsByCommodity.Remove(commodity);
-                                long minedCredits = (long)Math.Round(sale * ((double)minedUsed / count));
+                                long minedCredits = minedUsed >= count
+                                    ? sale
+                                    : (long)Math.Clamp(Math.Round((decimal)sale * minedUsed / count, MidpointRounding.AwayFromZero), 0m, sale);
                                 long tradeCredits = sale - minedCredits;
                                 AddActivityLocked("mining", minedCredits, utc);
                                 if (tradeCredits > 0)
@@ -635,6 +703,9 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
                         break;
                     }
             }
+
+            if (updated)
+                Interlocked.Increment(ref _stateVersion);
         }
 
         if (updated)
@@ -677,6 +748,7 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
             _startedAtUtc = utc;
         if (_lastActivityUtc is null || utc > _lastActivityUtc.Value)
             _lastActivityUtc = utc;
+        _sessionClockRunning = true;
     }
 
     private double ComputeElapsedMinutesLocked(DateTimeOffset nowUtc)
@@ -691,6 +763,7 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
     {
         _startedAtUtc = null;
         _lastActivityUtc = null;
+        _sessionClockRunning = false;
         _rareMaterialsCollected = 0;
         _totalEvents = 0;
         _refinedTonsByCommodity.Clear();
@@ -700,6 +773,7 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
             _activityCredits[key] = 0;
             _activityEvents[key] = 0;
         }
+        Interlocked.Increment(ref _stateVersion);
     }
 
     private void LoadFromDisk()
@@ -719,6 +793,7 @@ public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
             {
                 _history.Clear();
                 _history.AddRange(loaded);
+                Interlocked.Increment(ref _stateVersion);
             }
         }
     }

@@ -146,6 +146,15 @@ internal static partial class Program
             File.ReadAllText(Path.Combine(FindRepoRoot(), path), Encoding.UTF8));
     }
 
+    private static string ReadRepoPathCached(string fullPath)
+    {
+        string repoRoot = FindRepoRoot();
+        string rel = Path.GetRelativePath(repoRoot, fullPath);
+        if (!rel.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(rel))
+            return CachedRepoTextFiles.GetOrAdd(rel, _ => File.ReadAllText(fullPath, Encoding.UTF8));
+        return File.ReadAllText(fullPath, Encoding.UTF8);
+    }
+
     private static IReadOnlyList<(string RelativeName, string Content)> LoadWebHudJsFiles()
     {
         if (_cachedWebHudJsFiles is not null)

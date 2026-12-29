@@ -133,11 +133,11 @@ public sealed class FlightRecorderService : IDisposable
             string? dir = Path.GetDirectoryName(finalPath);
             if (!string.IsNullOrEmpty(dir))
             {
-                if (JournalEventHelpers.IsReparsePointPath(dir))
+                if (JournalEventHelpers.HasReparsePointInPath(dir))
                     return (false, "Recording failed to start: target directory is a symbolic link.", "");
                 Directory.CreateDirectory(dir);
             }
-            if (JournalEventHelpers.IsReparsePointPath(finalPath))
+            if (JournalEventHelpers.HasReparsePointInPath(finalPath))
                 return (false, "Recording failed to start: target file is a symbolic link.", "");
 
             lock (_syncLock)
@@ -201,7 +201,7 @@ public sealed class FlightRecorderService : IDisposable
             return (false, "Recorder disposed.");
         if (string.IsNullOrWhiteSpace(inputPath) || !File.Exists(inputPath))
             return (false, "Recording file not found.");
-        if (JournalEventHelpers.IsReparsePointPath(inputPath))
+        if (JournalEventHelpers.HasReparsePointInPath(inputPath))
             return (false, "Invalid recording: symbolic links are not allowed.");
 
         List<RecordedTelemetryFrame> frames;
@@ -488,7 +488,7 @@ public sealed class FlightRecorderService : IDisposable
 
     private static List<RecordedTelemetryFrame> ReadFramesBounded(string path, long maxReplayBytes)
     {
-        if (JournalEventHelpers.IsReparsePointPath(path))
+        if (JournalEventHelpers.HasReparsePointInPath(path))
             throw new IOException("Refusing to read symbolic link recording file.");
 
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -591,7 +591,7 @@ public sealed class FlightRecorderService : IDisposable
             {
                 if (commit && !string.IsNullOrEmpty(finalPath))
                 {
-                    if (JournalEventHelpers.IsReparsePointPath(finalPath))
+                    if (JournalEventHelpers.HasReparsePointInPath(finalPath))
                     {
                         AppDiagnosticsLogger.Warn("FlightRecorder", $"Refusing to overwrite symbolic link '{finalPath}'.");
                         File.Delete(tempPath);
@@ -620,10 +620,6 @@ public sealed class FlightRecorderService : IDisposable
                 }
                 catch { }
             }
-        }
-        else if (commit && !string.IsNullOrEmpty(finalPath) && File.Exists(finalPath))
-        {
-            committed = true;
         }
 
         return committed;

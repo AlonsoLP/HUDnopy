@@ -8,7 +8,7 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { escapeHtml, formatCount, formatText, isValidCssHexColor, renderTableRows, safeHttpsUrl, updateSectionTabs } from './utils.js';
+import { escapeHtml, formatCount, formatDecimal, formatLocalHm, formatText, isValidCssHexColor, renderTableRows, safeHttpsUrl, updateSectionTabs } from './utils.js';
 import { renderWebAudioMixer, renderWebCockpitRadio } from './audio-radio.js';
 import { refreshWebJournalFiles, renderWebGalpedia, renderWebShipLockerFilter } from './operations.js';
 import { renderWebBoxelSurvey } from './ops-exploration.js';
@@ -30,6 +30,28 @@ const SAR_OTHER_ITEM_IDS = new Set([
   'usscargoprototypetech', 'usscargorebeltransmissions', 'usscargotechnicalblueprints',
   'usscargotradedata', 'usscargodiplomaticbag'
 ]);
+
+const EXPLORATION_EVENT_TYPES = new Set([
+  'FSSDiscoveryScan',
+  'FSSAllBodiesFound',
+  'SAAScanComplete',
+  'ScanOrganic',
+  'CodexEntry',
+  'SellExplorationData',
+  'MultiSellExplorationData'
+]);
+
+function normalizeCommodityKey(raw) {
+  return String(raw || '').trim().replace(/_name;/gi, '').replace(/[$_\s]+/g, '').toLowerCase();
+}
+
+function commoditiesMatch(a1, a2, b1, b2 = '') {
+  const ka1 = normalizeCommodityKey(a1);
+  const ka2 = normalizeCommodityKey(a2);
+  const kb1 = normalizeCommodityKey(b1);
+  const kb2 = normalizeCommodityKey(b2);
+  return (!!ka1 && (ka1 === kb1 || ka1 === kb2)) || (!!ka2 && (ka2 === kb1 || ka2 === kb2));
+}
 
 export function renderState(payload) {
   state.lastPayload = payload;
@@ -299,7 +321,11 @@ export function renderState(payload) {
   const nightOn = !!(nm && (nm.isActiveNow ?? nm.IsActiveNow));
   document.body.classList.toggle('night-red-shift', nightOn);
   const themeMeta = document.getElementById('pwaThemeColor');
-  if (themeMeta) themeMeta.setAttribute('content', nightOn ? '#D93636' : (state.lastThemeAccent || '#FF7100'));
+  const nextThemeColor = nightOn ? '#D93636' : (state.lastThemeAccent || '#FF7100');
+  if (themeMeta && state.lastThemeColorMeta !== nextThemeColor) {
+    state.lastThemeColorMeta = nextThemeColor;
+    themeMeta.setAttribute('content', nextThemeColor);
+  }
   if (nightBtn) {
     nightBtn.classList.toggle('night-active', nightOn);
     nightBtn.setAttribute('aria-pressed', nightOn ? 'true' : 'false');
@@ -334,7 +360,7 @@ export function renderState(payload) {
 
   document.getElementById('onFootStatus').textContent = payload.onFootStatus;
   const telemetry = (value, fractionDigits, multiplier, unit) => value == null
-    ? '---' : (value * multiplier).toLocaleString(state.sectionLanguage, { maximumFractionDigits: fractionDigits, useGrouping: false }) + unit;
+    ? '---' : formatDecimal(value * multiplier, 0, fractionDigits, false) + unit;
   document.getElementById('onFootOxygen').textContent = telemetry(s.Oxygen, 1, 100, '%');
   document.getElementById('onFootHealth').textContent = telemetry(s.Health, 1, 100, '%');
   document.getElementById('onFootTemperature').textContent = telemetry(s.TemperatureKelvin, 2, 1, ' K');
@@ -486,7 +512,11 @@ export function renderState(payload) {
 
   // Full v0.2.0 Desktop <-> Web parity rendering
   if (payload.appVersion) {
-    document.title = `HUDnopy v${payload.appVersion} // MFD WEB HUD`;
+    const nextTitle = `HUDnopy v${payload.appVersion} // MFD WEB HUD`;
+    if (state.lastDocTitle !== nextTitle) {
+      state.lastDocTitle = nextTitle;
+      document.title = nextTitle;
+    }
   }
   const padBanner = document.getElementById('webLandingPadBanner');
   if (padBanner) {
@@ -512,30 +542,34 @@ export function renderState(payload) {
 
   // Galaxy Server Status + Last BGS Tick
   const gs = payload.galaxyStatus || {};
-  const gsLine = document.getElementById('webGalaxyStatusLine');
-  const bgsLine = document.getElementById('webBgsTickInfo');
   const serverMsg = gs.ServerMessage || '---';
-  let tickShort = '---';
-  let tickFull = (state.flightTranslations && state.flightTranslations.bgsTickUnavailable) || '---';
-  if (gs.LastBgsTickUtc) {
-    const tickDate = new Date(gs.LastBgsTickUtc);
-    if (!isNaN(tickDate.getTime())) {
-      const diffMin = Math.max(0, Math.floor((Date.now() - tickDate.getTime()) / 60000));
-      const elapsed = diffMin >= 60 ? `${Math.floor(diffMin / 60)}h ${String(diffMin % 60).padStart(2, '0')}m` : `${diffMin}m`;
-      const utcStr = tickDate.toISOString().slice(0, 16).replace('T', ' ');
-      const localStr = tickDate.toLocaleTimeString(state.sectionLanguage || undefined, { hour: '2-digit', minute: '2-digit' });
-      tickShort = `${localStr} (${elapsed})`;
-      tickFull = (state.flightTranslations && state.flightTranslations.bgsTickInfo)
-        ? formatText(state.flightTranslations.bgsTickInfo, utcStr, localStr, elapsed)
-        : `${utcStr} UTC (${localStr} · ${elapsed})`;
+  const bgsTickRaw = gs.LastBgsTickUtc || '';
+  const bgsMinuteBucket = bgsTickRaw ? Math.floor(Date.now() / 60000) : 0;
+  renderMemoized('webGalaxyStatus', `${langKey}|${serverMsg}|${bgsTickRaw}|${bgsMinuteBucket}`, () => {
+    const gsLine = document.getElementById('webGalaxyStatusLine');
+    const bgsLine = document.getElementById('webBgsTickInfo');
+    let tickShort = '---';
+    let tickFull = (state.flightTranslations && state.flightTranslations.bgsTickUnavailable) || '---';
+    if (bgsTickRaw) {
+      const tickDate = new Date(bgsTickRaw);
+      if (!isNaN(tickDate.getTime())) {
+        const diffMin = Math.max(0, Math.floor((Date.now() - tickDate.getTime()) / 60000));
+        const elapsed = diffMin >= 60 ? `${Math.floor(diffMin / 60)}h ${String(diffMin % 60).padStart(2, '0')}m` : `${diffMin}m`;
+        const utcStr = tickDate.toISOString().slice(0, 16).replace('T', ' ');
+        const localStr = formatLocalHm(tickDate);
+        tickShort = `${localStr} (${elapsed})`;
+        tickFull = (state.flightTranslations && state.flightTranslations.bgsTickInfo)
+          ? formatText(state.flightTranslations.bgsTickInfo, utcStr, localStr, elapsed)
+          : `${utcStr} UTC (${localStr} · ${elapsed})`;
+      }
     }
-  }
-  if (gsLine) {
-    gsLine.textContent = (state.flightTranslations && state.flightTranslations.galaxyServerStatus)
-      ? formatText(state.flightTranslations.galaxyServerStatus, serverMsg, tickShort)
-      : `Elite Servers: ${serverMsg} · BGS Tick: ${tickShort}`;
-  }
-  if (bgsLine) bgsLine.textContent = tickFull;
+    if (gsLine) {
+      gsLine.textContent = (state.flightTranslations && state.flightTranslations.galaxyServerStatus)
+        ? formatText(state.flightTranslations.galaxyServerStatus, serverMsg, tickShort)
+        : `Elite Servers: ${serverMsg} · BGS Tick: ${tickShort}`;
+    }
+    if (bgsLine) bgsLine.textContent = tickFull;
+  });
 
   // EDSY / Coriolis ship loadout links
   const loadoutRow = document.getElementById('webLoadoutExportRow');
@@ -684,38 +718,74 @@ export function renderState(payload) {
 
   // Cargo instant sell value + colonisation cross-reference
   const cargoProfitEl = document.getElementById('webCargoTradeProfit');
+  const cargoList = Array.isArray(s.CargoInventory) ? s.CargoInventory : [];
   if (cargoProfitEl) {
-    const cargoList = Array.isArray(s.CargoInventory) ? s.CargoInventory : [];
     const marketItems = (s.Market && Array.isArray(s.Market.Items)) ? s.Market.Items : [];
-    const notes = [];
-    if (cargoList.length > 0 && marketItems.length > 0) {
-      let totalSell = 0, totalProfit = 0;
-      for (const c of cargoList) {
-        const m = marketItems.find(x => (x.DisplayName || '').toLowerCase() === (c.Name || '').toLowerCase() || (x.Name || '').toLowerCase() === (c.Name || '').toLowerCase());
-        if (m && m.SellPrice > 0) {
-          totalSell += m.SellPrice * c.Count;
-          if (m.MeanPrice > 0 && m.SellPrice > m.MeanPrice) totalProfit += (m.SellPrice - m.MeanPrice) * c.Count;
+    const colRes = (s.Colonisation && Array.isArray(s.Colonisation.Resources)) ? s.Colonisation.Resources : [];
+    const hideCredits = !!(payload.streamerPrivacy?.activeForWeb && payload.streamerPrivacy?.hideCredits);
+    let cargoProfitSig = `${langKey}|${hideCredits ? 1 : 0}|${s.Market?.Timestamp || ''}|${s.Market?.StationName || ''}|${marketItems.length}|`;
+    for (let i = 0; i < cargoList.length; i++) {
+      const c = cargoList[i];
+      cargoProfitSig += `${c.Name || ''}:${c.DisplayName || ''}:${c.Count || 0};`;
+    }
+    cargoProfitSig += '|';
+    for (let i = 0; i < colRes.length; i++) {
+      const r = colRes[i];
+      cargoProfitSig += `${r.Name || ''}:${r.DisplayName || ''}:${r.RequiredAmount || 0}:${r.ProvidedAmount || 0};`;
+    }
+    renderMemoized('webCargoTradeProfit', cargoProfitSig, () => {
+      const notes = [];
+      if (!hideCredits && cargoList.length > 0 && marketItems.length > 0) {
+        const marketByKey = new Map();
+        for (let i = 0; i < marketItems.length; i++) {
+          const x = marketItems[i];
+          const k1 = normalizeCommodityKey(x.Name);
+          if (k1 && !marketByKey.has(k1)) marketByKey.set(k1, x);
+          const k2 = normalizeCommodityKey(x.DisplayName);
+          if (k2 && !marketByKey.has(k2)) marketByKey.set(k2, x);
+        }
+        let totalSell = 0, totalProfit = 0;
+        for (const c of cargoList) {
+          const m = marketByKey.get(normalizeCommodityKey(c.Name)) || marketByKey.get(normalizeCommodityKey(c.DisplayName));
+          if (m && m.SellPrice > 0) {
+            totalSell += m.SellPrice * c.Count;
+            if (m.MeanPrice > 0 && m.SellPrice > m.MeanPrice) totalProfit += (m.SellPrice - m.MeanPrice) * c.Count;
+          }
+        }
+        if (totalSell > 0) {
+          notes.push((operations && operations.cargoMarketSummary)
+            ? formatText(operations.cargoMarketSummary, formatCount(totalSell), formatCount(totalProfit), '')
+            : `${formatCount(totalSell)} CR (+${formatCount(totalProfit)} CR)`);
         }
       }
-      if (totalSell > 0) {
-        notes.push((operations && operations.cargoMarketSummary)
-          ? formatText(operations.cargoMarketSummary, formatCount(totalSell), formatCount(totalProfit), '')
-          : `${formatCount(totalSell)} CR (+${formatCount(totalProfit)} CR)`);
+      if (cargoList.length > 0 && colRes.length > 0) {
+        const neededColKeys = new Set();
+        for (let i = 0; i < colRes.length; i++) {
+          const r = colRes[i];
+          if (r.RequiredAmount > r.ProvidedAmount) {
+            const k1 = normalizeCommodityKey(r.Name);
+            if (k1) neededColKeys.add(k1);
+            const k2 = normalizeCommodityKey(r.DisplayName);
+            if (k2) neededColKeys.add(k2);
+          }
+        }
+        if (neededColKeys.size > 0) {
+          const matches = [];
+          for (const c of cargoList) {
+            if (neededColKeys.has(normalizeCommodityKey(c.Name)) || neededColKeys.has(normalizeCommodityKey(c.DisplayName))) {
+              matches.push(`${c.DisplayName || c.Name} (${c.Count} t)`);
+            }
+          }
+          if (matches.length > 0) {
+            notes.push((operations && operations.cargoColonisationMatches)
+              ? formatText(operations.cargoColonisationMatches, matches.join(', '))
+              : `★ ${matches.join(', ')}`);
+          }
+        }
       }
-    }
-    const colRes = (s.Colonisation && Array.isArray(s.Colonisation.Resources)) ? s.Colonisation.Resources : [];
-    if (cargoList.length > 0 && colRes.length > 0) {
-      const matches = cargoList
-        .filter(c => colRes.some(r => r.RequiredAmount > r.ProvidedAmount && (r.DisplayName || '').toLowerCase() === (c.Name || '').toLowerCase()))
-        .map(c => `${c.Name} (${c.Count} t)`);
-      if (matches.length > 0) {
-        notes.push((operations && operations.cargoColonisationMatches)
-          ? formatText(operations.cargoColonisationMatches, matches.join(', '))
-          : `★ ${matches.join(', ')}`);
-      }
-    }
-    cargoProfitEl.textContent = notes.join('  |  ');
-    cargoProfitEl.hidden = notes.length === 0;
+      cargoProfitEl.textContent = notes.join('  |  ');
+      cargoProfitEl.hidden = notes.length === 0;
+    });
   }
 
   // Missions grouped by system + missing cargo warning
@@ -723,48 +793,77 @@ export function renderState(payload) {
   const mWarnEl = document.getElementById('webMissionsCargoWarning');
   if (mGroupEl && mWarnEl) {
     const missions = Array.isArray(s.ActiveMissions) ? s.ActiveMissions : [];
-    const bySys = new Map();
-    const reqByComm = new Map();
-    for (const m of missions) {
-      if (m.DestinationSystem) {
-        const k = m.DestinationSystem;
-        const prev = bySys.get(k) || { count: 0, cr: 0, tons: 0 };
-        prev.count++;
-        prev.cr += m.Reward || 0;
-        if (m.Commodity && m.Count) prev.tons += m.Count;
-        bySys.set(k, prev);
+    const hideCredits = !!(payload.streamerPrivacy?.activeForWeb && payload.streamerPrivacy?.hideCredits);
+    let missionsSumSig = `${langKey}|${hideCredits ? 1 : 0}|`;
+    for (let i = 0; i < missions.length; i++) {
+      const m = missions[i];
+      missionsSumSig += `${m.DestinationSystem || ''}:${m.Reward || 0}:${m.Commodity || ''}:${m.Count || 0}:${m.PassengerMission === true ? 1 : 0};`;
+    }
+    missionsSumSig += '|';
+    for (let i = 0; i < cargoList.length; i++) {
+      const c = cargoList[i];
+      missionsSumSig += `${c.Name || ''}:${c.DisplayName || ''}:${c.Count || 0};`;
+    }
+    renderMemoized('webMissionsSummary', missionsSumSig, () => {
+      const bySys = new Map();
+      const reqByComm = new Map();
+      for (const m of missions) {
+        const sysName = typeof m.DestinationSystem === 'string' ? m.DestinationSystem.trim() : '';
+        if (sysName) {
+          const k = sysName.toLowerCase();
+          const prev = bySys.get(k) || { label: sysName, count: 0, cr: 0, tons: 0 };
+          prev.count++;
+          prev.cr += m.Reward || 0;
+          if (m.Commodity && m.Count) prev.tons += m.Count;
+          bySys.set(k, prev);
+        }
+        if (m.Commodity && m.Count > 0 && m.PassengerMission !== true) {
+          const ck = m.Commodity.trim().toLowerCase();
+          const prev = reqByComm.get(ck) || { name: m.Commodity.trim(), req: 0 };
+          prev.req += m.Count;
+          reqByComm.set(ck, prev);
+        }
       }
-      if (m.Commodity && m.Count > 0 && m.PassengerMission !== true) {
-        const ck = m.Commodity.trim().toLowerCase();
-        const prev = reqByComm.get(ck) || { name: m.Commodity.trim(), req: 0 };
-        prev.req += m.Count;
-        reqByComm.set(ck, prev);
+      if (bySys.size > 0) {
+        const parts = [...bySys.values()].sort((a, b) => b.count - a.count || b.cr - a.cr).slice(0, 5)
+          .map(v => {
+            const crText = hideCredits
+              ? '[HIDDEN]'
+              : (v.cr >= 1e6 ? (v.cr / 1e6).toFixed(1) + 'M CR' : formatCount(v.cr) + ' CR');
+            return `${v.label} (${v.count} · ${crText}${v.tons > 0 ? ' · ' + v.tons + ' t' : ''})`;
+          });
+        mGroupEl.textContent = (operations && operations.missionsBySystem)
+          ? formatText(operations.missionsBySystem, parts.join('  |  '))
+          : parts.join('  |  ');
+        mGroupEl.hidden = false;
+      } else {
+        mGroupEl.hidden = true;
       }
-    }
-    if (bySys.size > 0) {
-      const parts = [...bySys.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 5)
-        .map(([sys, v]) => `${sys} (${v.count} · ${v.cr >= 1e6 ? (v.cr / 1e6).toFixed(1) + 'M CR' : formatCount(v.cr) + ' CR'}${v.tons > 0 ? ' · ' + v.tons + ' t' : ''})`);
-      mGroupEl.textContent = (operations && operations.missionsBySystem)
-        ? formatText(operations.missionsBySystem, parts.join('  |  '))
-        : parts.join('  |  ');
-      mGroupEl.hidden = false;
-    } else {
-      mGroupEl.hidden = true;
-    }
-    const cargoList = Array.isArray(s.CargoInventory) ? s.CargoInventory : [];
-    const missing = [];
-    for (const [, info] of reqByComm) {
-      const carried = cargoList.filter(c => (c.Name || '').trim().toLowerCase() === info.name.toLowerCase()).reduce((acc, c) => acc + (c.Count || 0), 0);
-      if (carried < info.req) missing.push(`${info.name} (${carried}/${info.req} t)`);
-    }
-    if (missing.length > 0) {
-      mWarnEl.textContent = (operations && operations.missionsMissingCargo)
-        ? formatText(operations.missionsMissingCargo, missing.slice(0, 4).join(', '))
-        : `⚠ ${missing.slice(0, 4).join(', ')}`;
-      mWarnEl.hidden = false;
-    } else {
-      mWarnEl.hidden = true;
-    }
+      const missing = [];
+      if (reqByComm.size > 0) {
+        const cargoCountByKey = new Map();
+        for (const c of cargoList) {
+          const cnt = c.Count || 0;
+          if (!cnt) continue;
+          const k1 = normalizeCommodityKey(c.Name);
+          if (k1) cargoCountByKey.set(k1, (cargoCountByKey.get(k1) || 0) + cnt);
+          const k2 = normalizeCommodityKey(c.DisplayName);
+          if (k2 && k2 !== k1) cargoCountByKey.set(k2, (cargoCountByKey.get(k2) || 0) + cnt);
+        }
+        for (const [, info] of reqByComm) {
+          const carried = cargoCountByKey.get(normalizeCommodityKey(info.name)) || 0;
+          if (carried < info.req) missing.push(`${info.name} (${carried}/${info.req} t)`);
+        }
+      }
+      if (missing.length > 0) {
+        mWarnEl.textContent = (operations && operations.missionsMissingCargo)
+          ? formatText(operations.missionsMissingCargo, missing.slice(0, 4).join(', '))
+          : `⚠ ${missing.slice(0, 4).join(', ')}`;
+        mWarnEl.hidden = false;
+      } else {
+        mWarnEl.hidden = true;
+      }
+    });
   }
 
   // Engineering Wishlist (live + interactive blueprint planner)
@@ -808,16 +907,26 @@ export function renderState(payload) {
   const mktColEl = document.getElementById('webMarketColonisationSummary');
   if (mktColEl) {
     const mktItems = (s.Market && Array.isArray(s.Market.Items)) ? s.Market.Items : [];
-    const colMatches = mktItems
-      .filter(m => (m.ColonisationNeeded || 0) > 0 && m.Stock > 0)
-      .sort((a, b) => (b.ColonisationNeeded || 0) - (a.ColonisationNeeded || 0))
-      .slice(0, 6);
-    if (colMatches.length > 0) {
-      mktColEl.textContent = formatText(state.operationsTranslations.marketColonisationMatch || '★ Colonisation supplies in stock ({0}): {1}', colMatches.length, colMatches.map(m => `${m.DisplayName}: ${formatCount(m.ColonisationNeeded || m.Stock)} t`).join(' · '));
-      mktColEl.hidden = false;
-    } else {
-      mktColEl.hidden = true;
+    let colMatches = null;
+    let mktColSig = `${langKey}|`;
+    for (let i = 0; i < mktItems.length; i++) {
+      const m = mktItems[i];
+      if ((m.ColonisationNeeded || 0) > 0 && m.Stock > 0) {
+        if (!colMatches) colMatches = [];
+        colMatches.push(m);
+        mktColSig += `${m.DisplayName || ''}:${m.ColonisationNeeded || 0}:${m.Stock || 0};`;
+      }
     }
+    renderMemoized('webMarketColonisationSummary', mktColSig, () => {
+      if (colMatches && colMatches.length > 0) {
+        colMatches.sort((a, b) => (b.ColonisationNeeded || 0) - (a.ColonisationNeeded || 0));
+        const top = colMatches.slice(0, 6);
+        mktColEl.textContent = formatText(state.operationsTranslations.marketColonisationMatch || '★ Colonisation supplies in stock ({0}): {1}', top.length, top.map(m => `${m.DisplayName}: ${formatCount(m.ColonisationNeeded || m.Stock)} t`).join(' · '));
+        mktColEl.hidden = false;
+      } else {
+        mktColEl.hidden = true;
+      }
+    });
   }
 
   // Frontier cAPI Stored Ships, Community Goals & Dashboard summary
@@ -944,7 +1053,7 @@ export function renderState(payload) {
   const hasSessionData = s.CommanderName && s.CommanderName !== 'CMDR DESCONOCIDO';
   const text = state.dashboardTranslations;
   const shipName = !hasSessionData && s.ShipName === 'SIN SEÑAL' ? text.noSignal : (s.ShipName || '---');
-  const oneDecimal = value => Number(value).toLocaleString(state.sectionLanguage, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const oneDecimal = value => formatDecimal(value, 1, 1, true);
   renderHeaderModules(payload.headerModules);
   document.getElementById('shipTitle').textContent = `${shipName} [${s.ShipIdent || '---'}]`;
   document.getElementById('shipSubHeader').textContent = `${s.ShipType || '---'} // ${text.profile}: ${payload.presetName || 'ED'}`;
@@ -1729,9 +1838,7 @@ export function renderState(payload) {
   document.getElementById('navEco').textContent = s.Economy || '---';
   document.getElementById('navAll').textContent = s.AllegianceIsFallback ? state.flightTranslations.independent : (s.Allegiance || '---');
   document.getElementById('navBody').textContent = s.StationName || s.BodyName || '---';
-  const surfaceNumber = (value, digits) => Number(value || 0).toLocaleString(state.sectionLanguage, {
-    minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false
-  });
+  const surfaceNumber = (value, digits) => formatDecimal(value || 0, digits, digits, false);
   document.getElementById('navCoords').textContent = s.HasLatLong
     ? `LAT: ${surfaceNumber(s.Latitude, 4)}° | LON: ${surfaceNumber(s.Longitude, 4)}° | ALT: ${surfaceNumber(s.Altitude, 1)} m | ${state.flightTranslations.heading}: ${surfaceNumber(s.Heading, 0)}°`
     : state.flightTranslations.noSurface;
@@ -2099,16 +2206,7 @@ export function renderState(payload) {
     }
   });
 
-  const explorationEvents = new Set([
-    'FSSDiscoveryScan',
-    'FSSAllBodiesFound',
-    'SAAScanComplete',
-    'ScanOrganic',
-    'CodexEntry',
-    'SellExplorationData',
-    'MultiSellExplorationData'
-  ]);
-  const milestones = events.filter(ev => explorationEvents.has(ev.EventType));
+  const milestones = events.filter(ev => EXPLORATION_EVENT_TYPES.has(ev.EventType));
   const eventColumns = [ev => ev.Timestamp, ev => ev.EventType, ev => ev.Summary];
   const milestonesSig = `${langKey}|${exploration.milestonesEmpty}|` + milestones.map(e => `${e.Timestamp}:${e.EventType}:${e.Summary}`).join('|');
   renderMemoized('explorationTableBody', milestonesSig, () => {

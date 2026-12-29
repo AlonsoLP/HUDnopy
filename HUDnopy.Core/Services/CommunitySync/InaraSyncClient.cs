@@ -87,7 +87,7 @@ internal sealed class InaraSyncClient
         _getLifetimeToken = getLifetimeToken;
     }
 
-    public int UploadedCount { get { lock (_stateLock) return _uploadedCount; } }
+    public int UploadedCount => Volatile.Read(ref _uploadedCount);
 
     public int GetUploadCooldownRemainingSeconds() =>
         HttpClientHeaderDefaults.GetCooldownRemainingSeconds(
@@ -490,7 +490,7 @@ internal sealed class InaraSyncClient
     public void EnqueueEvents(GameJournalEvent gameEvent, ShipState state)
     {
         var mapped = MapJournalToInaraEvents(gameEvent, state);
-        if (mapped.Count == 0)
+        if (mapped is null || mapped.Count == 0)
             return;
 
         var prepared = new List<QueuedInaraEntry>(mapped.Count);
@@ -900,18 +900,23 @@ internal sealed class InaraSyncClient
             : null;
     }
 
-    private static List<Dictionary<string, object>> MapJournalToInaraEvents(GameJournalEvent gameEvent, ShipState state)
+    private static List<Dictionary<string, object>>? MapJournalToInaraEvents(GameJournalEvent gameEvent, ShipState state)
     {
-        var list = new List<Dictionary<string, object>>();
+        List<Dictionary<string, object>>? list = null;
         var data = gameEvent.Data;
-        string ts = gameEvent.Timestamp.ToUniversalTime().ToString("O");
+        string? ts = null;
 
-        void Add(string eventName, object eventData) => list.Add(new Dictionary<string, object>
+        void Add(string eventName, object eventData)
         {
-            ["eventName"] = eventName,
-            ["eventTimestamp"] = ts,
-            ["eventData"] = eventData
-        });
+            list ??= new List<Dictionary<string, object>>();
+            ts ??= gameEvent.Timestamp.ToUniversalTime().ToString("O");
+            list.Add(new Dictionary<string, object>
+            {
+                ["eventName"] = eventName,
+                ["eventTimestamp"] = ts,
+                ["eventData"] = eventData
+            });
+        }
 
         switch (gameEvent.EventType)
         {

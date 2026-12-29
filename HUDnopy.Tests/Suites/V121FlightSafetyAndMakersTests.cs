@@ -21,6 +21,7 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using HUDnopy.Models;
 using HUDnopy.Services;
+using HUDnopy.Services.AiCopilot;
 
 namespace HUDnopy.Tests;
 
@@ -862,15 +863,15 @@ internal static partial class Program
 
             // 15e. Source security contracts for Block 2 hardening
             string repoRoot = FindRepoRoot();
-            string dbSrc = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Core", "Storage", "Sqlite", "HudnopyDatabase.cs"));
-            string recSrc = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Core", "Services", "Telemetry", "FlightRecorderService.cs"));
-            string snapSrc = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Core", "Services", "Telemetry", "EliteFileWatcherService.Snapshots.cs"));
-            string fwSrc = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Core", "Services", "Telemetry", "EliteFileWatcherService.cs"));
-            string jehSrc = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Core", "Services", "Telemetry", "JournalEventHelpers.cs"));
-            Assert(dbSrc.Contains("IsReparsePointPath", StringComparison.Ordinal), "HudnopyDatabase must guard paths against reparse points.");
-            Assert(recSrc.Contains("IsReparsePointPath", StringComparison.Ordinal) && recSrc.Contains("FileMode.CreateNew", StringComparison.Ordinal),
+            string dbSrc = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Core", "Storage", "Sqlite", "HudnopyDatabase.cs"));
+            string recSrc = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Core", "Services", "Telemetry", "FlightRecorderService.cs"));
+            string snapSrc = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Core", "Services", "Telemetry", "EliteFileWatcherService.Snapshots.cs"));
+            string fwSrc = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Core", "Services", "Telemetry", "EliteFileWatcherService.cs"));
+            string jehSrc = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Core", "Services", "Telemetry", "JournalEventHelpers.cs"));
+            Assert(dbSrc.Contains("HasReparsePointInPath", StringComparison.Ordinal), "HudnopyDatabase must guard paths against reparse points.");
+            Assert(recSrc.Contains("HasReparsePointInPath", StringComparison.Ordinal) && recSrc.Contains("FileMode.CreateNew", StringComparison.Ordinal),
                 "FlightRecorderService must guard against reparse points and open temp files with FileMode.CreateNew.");
-            Assert(snapSrc.Contains("FileAttributes.ReparsePoint", StringComparison.Ordinal) && snapSrc.Contains("MaxSnapshotJsonFileBytes", StringComparison.Ordinal),
+            Assert(snapSrc.Contains("HasReparsePointInPath", StringComparison.Ordinal) && snapSrc.Contains("MaxSnapshotJsonFileBytes", StringComparison.Ordinal),
                 "EliteFileWatcherService.Snapshots must skip reparse points and cap JSON snapshot size.");
             Assert(fwSrc.Contains("watcher.Error += OnWatcherError", StringComparison.Ordinal) && fwSrc.Contains("JournalEventHelpers.AtomicWriteUtf8File", StringComparison.Ordinal),
                 "EliteFileWatcherService must handle FileSystemWatcher.Error and reuse JournalEventHelpers.AtomicWriteUtf8File.");
@@ -954,10 +955,10 @@ internal static partial class Program
 
             // 16d. Source contracts for centralized symlink guards, FileMode.CreateNew, and StateSyncRoot lock
             string repoRootB3 = FindRepoRoot();
-            string whisperSrc = File.ReadAllText(Path.Combine(repoRootB3, "HUDnopy.Core", "Audio", "WhisperSttService.cs"));
-            string piperSrc = File.ReadAllText(Path.Combine(repoRootB3, "HUDnopy.Core", "Audio", "PiperTtsService.cs"));
-            string helperSrc = File.ReadAllText(Path.Combine(repoRootB3, "HUDnopy.Core", "Audio", "AudioPlaybackHelper.cs"));
-            string soundSrc = File.ReadAllText(Path.Combine(repoRootB3, "HUDnopy.Core", "Audio", "AlertSoundService.cs"));
+            string whisperSrc = ReadRepoPathCached(Path.Combine(repoRootB3, "HUDnopy.Core", "Audio", "WhisperSttService.cs"));
+            string piperSrc = ReadRepoPathCached(Path.Combine(repoRootB3, "HUDnopy.Core", "Audio", "PiperTtsService.cs"));
+            string helperSrc = ReadRepoPathCached(Path.Combine(repoRootB3, "HUDnopy.Core", "Audio", "AudioPlaybackHelper.cs"));
+            string soundSrc = ReadRepoPathCached(Path.Combine(repoRootB3, "HUDnopy.Core", "Audio", "AlertSoundService.cs"));
             Assert(whisperSrc.Contains("JournalEventHelpers.HasReparsePointInPath", StringComparison.Ordinal) &&
                    !whisperSrc.Contains("private static bool HasReparsePointInPath", StringComparison.Ordinal),
                 "WhisperSttService must reuse JournalEventHelpers.HasReparsePointInPath without duplicating it.");
@@ -969,8 +970,8 @@ internal static partial class Program
                    helperSrc.Contains("FileMode.CreateNew", StringComparison.Ordinal) &&
                    helperSrc.Contains("lock (ConfigService.StateSyncRoot)", StringComparison.Ordinal),
                 "AudioPlaybackHelper must guard archives/merges against reparse points, use FileMode.CreateNew, and lock ConfigService.StateSyncRoot in PlayDeckClickSfx.");
-            Assert(soundSrc.Contains("JournalEventHelpers.IsReparsePointPath", StringComparison.Ordinal),
-                "AlertSoundService must skip/reject reparse points for custom alert sound files.");
+            Assert(soundSrc.Contains("JournalEventHelpers.HasReparsePointInPath", StringComparison.Ordinal),
+                "AlertSoundService must skip/reject reparse points across all parent segments for custom alert sound files.");
         }
 
         // 17. Block 4 audit regressions (COVAS AI Copilot)
@@ -1031,11 +1032,11 @@ internal static partial class Program
 
             // 17c. Source contracts for Block 4 hardening
             string repoRootB4 = FindRepoRoot();
-            string localQSrc = File.ReadAllText(Path.Combine(repoRootB4, "HUDnopy.Core", "Services", "AiCopilot", "AiCopilotService.LocalQueries.cs"));
-            string actionsSrc = File.ReadAllText(Path.Combine(repoRootB4, "HUDnopy.Core", "Services", "AiCopilot", "AiCopilotService.Actions.cs"));
-            string visionSrc = File.ReadAllText(Path.Combine(repoRootB4, "HUDnopy.Core", "Services", "AiCopilot", "SpecializedVisionService.cs"));
-            string cadetSrc = File.ReadAllText(Path.Combine(repoRootB4, "HUDnopy.Core", "Services", "AiCopilot", "CadetTutorService.cs"));
-            string promptSrc = File.ReadAllText(Path.Combine(repoRootB4, "HUDnopy.Core", "Services", "AiCopilot", "AiPromptBuilder.cs"));
+            string localQSrc = ReadRepoPathCached(Path.Combine(repoRootB4, "HUDnopy.Core", "Services", "AiCopilot", "AiCopilotService.LocalQueries.cs"));
+            string actionsSrc = ReadRepoPathCached(Path.Combine(repoRootB4, "HUDnopy.Core", "Services", "AiCopilot", "AiCopilotService.Actions.cs"));
+            string visionSrc = ReadRepoPathCached(Path.Combine(repoRootB4, "HUDnopy.Core", "Services", "AiCopilot", "SpecializedVisionService.cs"));
+            string cadetSrc = ReadRepoPathCached(Path.Combine(repoRootB4, "HUDnopy.Core", "Services", "AiCopilot", "CadetTutorService.cs"));
+            string promptSrc = ReadRepoPathCached(Path.Combine(repoRootB4, "HUDnopy.Core", "Services", "AiCopilot", "AiPromptBuilder.cs"));
             Assert(!localQSrc.Contains("!OperatingSystem.IsWindows()", StringComparison.Ordinal) &&
                    localQSrc.Contains("AudioPlaybackHelper.IsRadioStreamDecoderSupported", StringComparison.Ordinal),
                 "AiCopilotService.LocalQueries must check AudioPlaybackHelper capabilities instead of !OperatingSystem.IsWindows().");
@@ -1092,14 +1093,14 @@ internal static partial class Program
             // 18c. Source security & cleanliness contracts for Block 5
             string repoRootB5 = FindRepoRoot();
             string expDir = Path.Combine(repoRootB5, "HUDnopy.Core", "Services", "Exploration");
-            string codexSrc = File.ReadAllText(Path.Combine(expDir, "CodexTrackerService.cs"));
-            string loreSrc = File.ReadAllText(Path.Combine(expDir, "LoreRadarService.cs"));
-            string logbookSrc = File.ReadAllText(Path.Combine(expDir, "CommanderLogbookService.cs"));
-            string feederSrc = File.ReadAllText(Path.Combine(expDir, "RouteFeederService.cs"));
-            string notesSrc = File.ReadAllText(Path.Combine(expDir, "FieldNotesService.cs"));
-            string buckySrc = File.ReadAllText(Path.Combine(expDir, "BuckyballTimerService.cs"));
-            string shotSrc = File.ReadAllText(Path.Combine(expDir, "ScreenshotManagerService.cs"));
-            string analyticsSrc = File.ReadAllText(Path.Combine(expDir, "ExpeditionAnalyticsService.cs"));
+            string codexSrc = ReadRepoPathCached(Path.Combine(expDir, "CodexTrackerService.cs"));
+            string loreSrc = ReadRepoPathCached(Path.Combine(expDir, "LoreRadarService.cs"));
+            string logbookSrc = ReadRepoPathCached(Path.Combine(expDir, "CommanderLogbookService.cs"));
+            string feederSrc = ReadRepoPathCached(Path.Combine(expDir, "RouteFeederService.cs"));
+            string notesSrc = ReadRepoPathCached(Path.Combine(expDir, "FieldNotesService.cs"));
+            string buckySrc = ReadRepoPathCached(Path.Combine(expDir, "BuckyballTimerService.cs"));
+            string shotSrc = ReadRepoPathCached(Path.Combine(expDir, "ScreenshotManagerService.cs"));
+            string analyticsSrc = ReadRepoPathCached(Path.Combine(expDir, "ExpeditionAnalyticsService.cs"));
             Assert(!codexSrc.Contains("private string SerializeLocked()", StringComparison.Ordinal) &&
                    codexSrc.Contains("JournalEventHelpers.HasReparsePointInPath", StringComparison.Ordinal),
                 "CodexTrackerService must drop dead SerializeLocked and use HasReparsePointInPath.");
@@ -1137,17 +1138,17 @@ internal static partial class Program
             string repoRootB6 = FindRepoRoot();
             string intDir = Path.Combine(repoRootB6, "HUDnopy.Core", "Services", "Integrations");
             string syncDir = Path.Combine(repoRootB6, "HUDnopy.Core", "Services", "CommunitySync");
-            string capiSrc = File.ReadAllText(Path.Combine(intDir, "FrontierCapiService.cs"));
-            string factionsSrc = File.ReadAllText(Path.Combine(intDir, "SpanshFactionsDumpService.cs"));
-            string spanshSrc = File.ReadAllText(Path.Combine(intDir, "SpanshSystemDataService.cs"));
-            string spanshRoutesSrc = File.ReadAllText(Path.Combine(intDir, "SpanshSystemDataService.Routes.cs"));
-            string galpediaSrc = File.ReadAllText(Path.Combine(intDir, "GalpediaService.cs"));
-            string bgsSrc = File.ReadAllText(Path.Combine(intDir, "EliteBgsWatchlistService.cs"));
-            string ravenSrc = File.ReadAllText(Path.Combine(intDir, "RavenColonialService.cs"));
-            string pushSrc = File.ReadAllText(Path.Combine(intDir, "MobilePushNotificationService.cs"));
-            string discordSrc = File.ReadAllText(Path.Combine(intDir, "DiscordIntegrationService.cs"));
-            string eddnSrc = File.ReadAllText(Path.Combine(syncDir, "EddnSyncClient.cs"));
-            string edsmSrc = File.ReadAllText(Path.Combine(syncDir, "EdsmSyncClient.cs"));
+            string capiSrc = ReadRepoPathCached(Path.Combine(intDir, "FrontierCapiService.cs"));
+            string factionsSrc = ReadRepoPathCached(Path.Combine(intDir, "SpanshFactionsDumpService.cs"));
+            string spanshSrc = ReadRepoPathCached(Path.Combine(intDir, "SpanshSystemDataService.cs"));
+            string spanshRoutesSrc = ReadRepoPathCached(Path.Combine(intDir, "SpanshSystemDataService.Routes.cs"));
+            string galpediaSrc = ReadRepoPathCached(Path.Combine(intDir, "GalpediaService.cs"));
+            string bgsSrc = ReadRepoPathCached(Path.Combine(intDir, "EliteBgsWatchlistService.cs"));
+            string ravenSrc = ReadRepoPathCached(Path.Combine(intDir, "RavenColonialService.cs"));
+            string pushSrc = ReadRepoPathCached(Path.Combine(intDir, "MobilePushNotificationService.cs"));
+            string discordSrc = ReadRepoPathCached(Path.Combine(intDir, "DiscordIntegrationService.cs"));
+            string eddnSrc = ReadRepoPathCached(Path.Combine(syncDir, "EddnSyncClient.cs"));
+            string edsmSrc = ReadRepoPathCached(Path.Combine(syncDir, "EdsmSyncClient.cs"));
 
             Assert(capiSrc.Contains("JournalEventHelpers.HasReparsePointInPath(_tokenFilePath)", StringComparison.Ordinal) &&
                    !capiSrc.Contains("JournalEventHelpers.IsReparsePointPath", StringComparison.Ordinal) &&
@@ -1258,11 +1259,11 @@ internal static partial class Program
 
             // 20d. Source security, privacy & saturation contracts for Block 7
             string repoRootB7 = FindRepoRoot();
-            string helpersSrc = File.ReadAllText(Path.Combine(repoRootB7, "HUDnopy.Core", "Services", "Telemetry", "JournalEventHelpers.cs"));
-            string appSvcSrc = File.ReadAllText(Path.Combine(repoRootB7, "HUDnopy.Core", "Services", "ApplicationServices.cs"));
-            string wingSrc = File.ReadAllText(Path.Combine(repoRootB7, "HUDnopy.Core", "Services", "TacticalAndSurvival", "WingSyncService.cs"));
-            string slfSrc = File.ReadAllText(Path.Combine(repoRootB7, "HUDnopy.Core", "Services", "TacticalAndSurvival", "SlfCrewTrackerService.cs"));
-            string quickFlipSrc = File.ReadAllText(Path.Combine(repoRootB7, "HUDnopy.Core", "Services", "Operations", "Trade", "StationQuickFlipEvaluator.cs"));
+            string helpersSrc = ReadRepoPathCached(Path.Combine(repoRootB7, "HUDnopy.Core", "Services", "Telemetry", "JournalEventHelpers.cs"));
+            string appSvcSrc = ReadRepoPathCached(Path.Combine(repoRootB7, "HUDnopy.Core", "Services", "ApplicationServices.cs"));
+            string wingSrc = ReadRepoPathCached(Path.Combine(repoRootB7, "HUDnopy.Core", "Services", "TacticalAndSurvival", "WingSyncService.cs"));
+            string slfSrc = ReadRepoPathCached(Path.Combine(repoRootB7, "HUDnopy.Core", "Services", "TacticalAndSurvival", "SlfCrewTrackerService.cs"));
+            string quickFlipSrc = ReadRepoPathCached(Path.Combine(repoRootB7, "HUDnopy.Core", "Services", "Operations", "Trade", "StationQuickFlipEvaluator.cs"));
 
             Assert(helpersSrc.Contains("if (HasReparsePointInPath(dir))", StringComparison.Ordinal) &&
                    helpersSrc.Contains("if (HasReparsePointInPath(filePath))", StringComparison.Ordinal),
@@ -1359,12 +1360,12 @@ internal static partial class Program
 
             // 21b. Source security, privacy, concurrency & dead-code contracts for Block 8
             string repoRootB8 = FindRepoRoot();
-            string certSrc = File.ReadAllText(Path.Combine(repoRootB8, "HUDnopy.Core", "Services", "WebServer", "WebHttpsCertificate.cs"));
-            string secSrc = File.ReadAllText(Path.Combine(repoRootB8, "HUDnopy.Core", "Services", "WebServer", "WebServerService.Security.cs"));
-            string immSrc = File.ReadAllText(Path.Combine(repoRootB8, "HUDnopy.Core", "Services", "WebServer", "WebServerService.Endpoints.Immersion.cs"));
-            string snapSrc = File.ReadAllText(Path.Combine(repoRootB8, "HUDnopy.Core", "Services", "WebServer", "WebServerService.Snapshot.cs"));
-            string epSrc = File.ReadAllText(Path.Combine(repoRootB8, "HUDnopy.Core", "Services", "WebServer", "WebServerService.Endpoints.cs"));
-            string mcpSrc = File.ReadAllText(Path.Combine(repoRootB8, "HUDnopy.Core", "Services", "Mcp", "HudnopyMcpServerService.cs"));
+            string certSrc = ReadRepoPathCached(Path.Combine(repoRootB8, "HUDnopy.Core", "Services", "WebServer", "WebHttpsCertificate.cs"));
+            string secSrc = ReadRepoPathCached(Path.Combine(repoRootB8, "HUDnopy.Core", "Services", "WebServer", "WebServerService.Security.cs"));
+            string immSrc = ReadRepoPathCached(Path.Combine(repoRootB8, "HUDnopy.Core", "Services", "WebServer", "WebServerService.Endpoints.Immersion.cs"));
+            string snapSrc = ReadRepoPathCached(Path.Combine(repoRootB8, "HUDnopy.Core", "Services", "WebServer", "WebServerService.Snapshot.cs"));
+            string epSrc = ReadRepoPathCached(Path.Combine(repoRootB8, "HUDnopy.Core", "Services", "WebServer", "WebServerService.Endpoints.cs"));
+            string mcpSrc = ReadRepoPathCached(Path.Combine(repoRootB8, "HUDnopy.Core", "Services", "Mcp", "HudnopyMcpServerService.cs"));
 
             foreach (var (name, src) in new[]
             {
@@ -1415,15 +1416,15 @@ internal static partial class Program
         // --- 22. Block 9 audit regression checks (Web/ MFD, PWA & ES modules) ---
         {
             string repoRootB9 = FindRepoRoot();
-            string utilsJs = File.ReadAllText(Path.Combine(repoRootB9, "Web", "js", "utils.js"));
-            string immJs = File.ReadAllText(Path.Combine(repoRootB9, "Web", "js", "ops-immersion.js"));
-            string expJs = File.ReadAllText(Path.Combine(repoRootB9, "Web", "js", "ops-exploration.js"));
-            string tacJs = File.ReadAllText(Path.Combine(repoRootB9, "Web", "js", "ops-tactical.js"));
-            string opsJs = File.ReadAllText(Path.Combine(repoRootB9, "Web", "js", "operations.js"));
-            string stateJs = File.ReadAllText(Path.Combine(repoRootB9, "Web", "js", "state.js"));
-            string panelsJs = File.ReadAllText(Path.Combine(repoRootB9, "Web", "js", "render-panels.js"));
-            string avionicsJs = File.ReadAllText(Path.Combine(repoRootB9, "Web", "js", "avionics-maps.js"));
-            string helpersJs = File.ReadAllText(Path.Combine(repoRootB9, "Web", "js", "render-helpers.js"));
+            string utilsJs = ReadRepoPathCached(Path.Combine(repoRootB9, "Web", "js", "utils.js"));
+            string immJs = ReadRepoPathCached(Path.Combine(repoRootB9, "Web", "js", "ops-immersion.js"));
+            string expJs = ReadRepoPathCached(Path.Combine(repoRootB9, "Web", "js", "ops-exploration.js"));
+            string tacJs = ReadRepoPathCached(Path.Combine(repoRootB9, "Web", "js", "ops-tactical.js"));
+            string opsJs = ReadRepoPathCached(Path.Combine(repoRootB9, "Web", "js", "operations.js"));
+            string stateJs = ReadRepoPathCached(Path.Combine(repoRootB9, "Web", "js", "state.js"));
+            string panelsJs = ReadRepoPathCached(Path.Combine(repoRootB9, "Web", "js", "render-panels.js"));
+            string avionicsJs = ReadRepoPathCached(Path.Combine(repoRootB9, "Web", "js", "avionics-maps.js"));
+            string helpersJs = ReadRepoPathCached(Path.Combine(repoRootB9, "Web", "js", "render-helpers.js"));
 
             Assert(utilsJs.Contains("export async function downloadWebApiFile(", StringComparison.Ordinal) &&
                    utilsJs.Contains("res.status === 401", StringComparison.Ordinal) &&
@@ -1477,18 +1478,18 @@ internal static partial class Program
                     $"{fileName} must use HasReparsePointInPath and AtomicWriteUtf8File without raw File.WriteAll* or IsReparsePointPath.");
             }
 
-            string explSrc = File.ReadAllText(Path.Combine(repoRootB10, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.ExplorationAndLore.cs"));
+            string explSrc = ReadRepoPathCached(Path.Combine(repoRootB10, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.ExplorationAndLore.cs"));
             Assert(explSrc.Contains("LastDiscoveryCardHiddenLocation", StringComparison.Ordinal) &&
                    explSrc.Contains("LastDiscoveryCardHiddenCmdr", StringComparison.Ordinal) &&
                    explSrc.Contains("Path.GetExtension(path), \".png\"", StringComparison.Ordinal),
                 "BtnOpenLastDiscoveryCard_Click must validate Streamer Privacy flags, reparse points, and .png extension.");
 
-            string tacSrc = File.ReadAllText(Path.Combine(repoRootB10, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.TacticalAndUtilities.cs"));
+            string tacSrc = ReadRepoPathCached(Path.Combine(repoRootB10, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.TacticalAndUtilities.cs"));
             int hideCarrierFieldNoteCount = tacSrc.Split("privacy.HideLocation || privacy.HideCarrier || privacy.HideTargetsAndCmdr", StringSplitOptions.None).Length - 1;
             Assert(hideCarrierFieldNoteCount >= 2,
                 $"ApplyFieldNotesToUi and BtnAddFieldNote_Click must include privacy.HideCarrier, found {hideCarrierFieldNoteCount}.");
 
-            string telSrc = File.ReadAllText(Path.Combine(repoRootB10, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Telemetry.cs"));
+            string telSrc = ReadRepoPathCached(Path.Combine(repoRootB10, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Telemetry.cs"));
             Assert(telSrc.Contains("or '\\t' or '\\r' or '\\n'", StringComparison.Ordinal),
                 "ExportJournalCurrentView CSV formula guard must include '\\n'.");
         }
@@ -1512,7 +1513,7 @@ internal static partial class Program
                     $"{fileName} must use HasReparsePointInPath and FileMode.CreateNew without IsReparsePointPath or FileMode.Create.");
             }
 
-            string overlaySrc = File.ReadAllText(Path.Combine(repoRootB11, "HUDnopy.Desktop", "UI", "Windows", "HudOverlayWindow.cs"));
+            string overlaySrc = ReadRepoPathCached(Path.Combine(repoRootB11, "HUDnopy.Desktop", "UI", "Windows", "HudOverlayWindow.cs"));
             int ctorStart = overlaySrc.IndexOf("public HudOverlayWindow(", StringComparison.Ordinal);
             int ctorEnd = overlaySrc.IndexOf("LocationChanged += (_, _) =>", StringComparison.Ordinal);
             Assert(ctorStart >= 0 && ctorEnd > ctorStart, "Could not locate HudOverlayWindow constructor boundaries.");
@@ -1593,22 +1594,22 @@ internal static partial class Program
                 }
             }
 
-            string wikiAlerts = File.ReadAllText(Path.Combine(wikiDirB12, "Alerts-System.md"));
+            string wikiAlerts = ReadRepoPathCached(Path.Combine(wikiDirB12, "Alerts-System.md"));
             Assert(wikiAlerts.Contains("`srv-copilot`", StringComparison.Ordinal),
                 "wiki/Alerts-System.md must document the 82nd native alert 'srv-copilot'.");
 
-            string wikiAudio = File.ReadAllText(Path.Combine(wikiDirB12, "Audio-Mixer-and-Cockpit-Radio.md"));
+            string wikiAudio = ReadRepoPathCached(Path.Combine(wikiDirB12, "Audio-Mixer-and-Cockpit-Radio.md"));
             Assert(wikiAudio.Contains("`high_g_creak`", StringComparison.Ordinal) &&
                    wikiAudio.Contains("`neutron_crackle`", StringComparison.Ordinal) &&
                    wikiAudio.Contains("`thermal_pulse`", StringComparison.Ordinal),
                 "wiki/Audio-Mixer-and-Cockpit-Radio.md must document all 8 soundboard cues.");
 
-            string wikiArch = File.ReadAllText(Path.Combine(wikiDirB12, "Architecture-and-Testing.md"));
+            string wikiArch = ReadRepoPathCached(Path.Combine(wikiDirB12, "Architecture-and-Testing.md"));
             Assert(wikiArch.Contains("OpenDeck/", StringComparison.Ordinal) &&
                    wikiArch.Contains("Endpoints.{Navigation,Operations,Tactical,Immersion,Hardware,Mcp}", StringComparison.Ordinal),
                 "wiki/Architecture-and-Testing.md must list OpenDeck/ and Endpoints.Hardware.");
 
-            string gitignoreB12 = File.ReadAllText(Path.Combine(repoRootB12, ".gitignore"));
+            string gitignoreB12 = ReadRepoPathCached(Path.Combine(repoRootB12, ".gitignore"));
             Assert(gitignoreB12.Contains("hardware-bridge.json", StringComparison.Ordinal) &&
                    gitignoreB12.Contains("*.sdPlugin/", StringComparison.Ordinal) &&
                    gitignoreB12.Contains("/OpenDeck/", StringComparison.Ordinal) &&
@@ -1617,12 +1618,12 @@ internal static partial class Program
 
             foreach (string metaFile in new[] { "BannedSymbols.txt", "BannedSymbols.NoUi.txt", "coverage.settings.xml" })
             {
-                string metaTxt = File.ReadAllText(Path.Combine(repoRootB12, metaFile));
+                string metaTxt = ReadRepoPathCached(Path.Combine(repoRootB12, metaFile));
                 Assert(metaTxt.Contains("OpenDeckBridge", StringComparison.Ordinal),
                     $"{metaFile} header comment must include OpenDeckBridge.");
             }
 
-            string docsI18nB12 = File.ReadAllText(Path.Combine(repoRootB12, "docs", "i18n.js"));
+            string docsI18nB12 = ReadRepoPathCached(Path.Combine(repoRootB12, "docs", "i18n.js"));
             HashSet<string>? docsEnKeys = null;
             foreach (string lang in new[] { "en", "es", "fr", "de", "ru", "pt" })
             {
@@ -1637,6 +1638,2877 @@ internal static partial class Program
                 else
                     Assert(docsEnKeys.SetEquals(keys), $"docs/i18n.js '{lang}' keys do not match 'en'.");
             }
+        }
+
+        // --- 26. v1.3.1 Block 1 bug-fix regression checks ---
+        {
+            using var b1Scope = new TempTestDir("v131_b1_plugins");
+            string cfgPath = b1Scope.Combine("config.json");
+            var b1Cfg = new ConfigService(cfgPath);
+            lock (ConfigService.StateSyncRoot)
+            {
+                b1Cfg.Current.StreamerPrivacyEnabled = true;
+                b1Cfg.Current.StreamerPrivacyScope = "global";
+                b1Cfg.Current.StreamerPrivacyHideLocation = true;
+                b1Cfg.Current.StreamerPrivacyHideCredits = true;
+                b1Cfg.Current.EnabledPluginIds = ["privacy-test"];
+            }
+            string pluginsDir = b1Scope.Combine("Plugins");
+            Directory.CreateDirectory(pluginsDir);
+            string pluginJson = """
+                {
+                  "id": "privacy-test",
+                  "name": "Privacy Test",
+                  "eventRules": [
+                    {
+                      "eventType": "FSDJump",
+                      "alertTitle": "Jump to {CurrentSystem}",
+                      "alertMessage": "Sys={CurrentSystem}|Raw={Event:StarSystem}|Cr={Credits}|Fuel={FuelPercent}"
+                    }
+                  ],
+                  "widgets": [
+                    {
+                      "title": "Fuel Check",
+                      "template": "Fuel={FuelPercent}"
+                    }
+                  ]
+                }
+                """;
+            File.WriteAllText(Path.Combine(pluginsDir, "privacy-test.plugin.json"), pluginJson);
+
+            var b1Events = new GameEventHub();
+            var b1Bindings = new BindingsService(b1Cfg);
+            using var b1InputSim = new InputSimulatorService(b1Bindings, b1Cfg);
+            using var b1Watcher = new EliteFileWatcherService(b1Cfg, b1InputSim, b1Events, autoStart: false);
+            using var b1Plugins = new DeclarativePluginService(b1Cfg, b1Watcher, b1Events, pluginsDir)
+            {
+                StreamerPrivacy = new StreamerPrivacyService(b1Cfg)
+            };
+
+            string? capturedTitle = null;
+            string? capturedBody = null;
+            b1Plugins.PluginAlertRaised += (t, b) =>
+            {
+                capturedTitle = t;
+                capturedBody = b;
+            };
+
+            using (var jumpDoc = JsonDocument.Parse("""{"event":"FSDJump","StarSystem":"Shinrarta Dezhra"}"""))
+            {
+                b1Events.Publish(new GameJournalEvent("FSDJump", DateTimeOffset.UtcNow, jumpDoc.RootElement.Clone(), IsHistorical: false, IsReplay: false));
+            }
+            Assert(capturedTitle is not null && capturedBody is not null,
+                "DeclarativePluginService must fire PluginAlertRaised for matching FSDJump rule.");
+            Assert(!capturedTitle!.Contains("Shinrarta Dezhra", StringComparison.OrdinalIgnoreCase) &&
+                   !capturedBody!.Contains("Shinrarta Dezhra", StringComparison.OrdinalIgnoreCase) &&
+                   capturedBody.Contains("Cr=0", StringComparison.Ordinal),
+                $"DeclarativePluginService must redact system name, mask credits, and avoid leaking raw Event tokens under global Streamer Privacy (title='{capturedTitle}', body='{capturedBody}').");
+
+            var pluginSrvState = new ShipState
+            {
+                RawFlags = (uint)(EliteStatusFlags.InSRV | EliteStatusFlags.HasLatLong),
+                FuelMain = 0.45,
+                FuelMax = 32.0
+            };
+            var widgets = b1Plugins.GetRenderedWidgets(pluginSrvState);
+            Assert(widgets.Count == 1 && widgets[0].Body == "Fuel=100%",
+                $"DeclarativePluginService must compute SRV fuel against SrvDefaultTankTons (got '{(widgets.Count > 0 ? widgets[0].Body : "<none>")}').");
+
+            string repoRootB1 = FindRepoRoot();
+            string[] zeroIsReparseFiles =
+            [
+                Path.Combine(repoRootB1, "HUDnopy.Core", "Infrastructure", "GameHudThemeImportService.cs"),
+                Path.Combine(repoRootB1, "HUDnopy.Core", "Infrastructure", "ConfigService.cs"),
+                Path.Combine(repoRootB1, "HUDnopy.Core", "Infrastructure", "ProfileBundleService.cs"),
+                Path.Combine(repoRootB1, "HUDnopy.Core", "Infrastructure", "UpdateCheckService.cs"),
+                Path.Combine(repoRootB1, "HUDnopy.Core", "Services", "HardwareAndInput", "BindsProfileLauncherService.cs")
+            ];
+            foreach (string path in zeroIsReparseFiles)
+            {
+                string src = File.ReadAllText(path);
+                string fileName = Path.GetFileName(path);
+                Assert(src.Contains("JournalEventHelpers.HasReparsePointInPath", StringComparison.Ordinal) &&
+                       !src.Contains("JournalEventHelpers.IsReparsePointPath", StringComparison.Ordinal),
+                    $"{fileName} must use HasReparsePointInPath without leaf-only IsReparsePointPath.");
+            }
+
+            string archiverSrc = ReadRepoPathCached(Path.Combine(repoRootB1, "HUDnopy.Core", "Infrastructure", "JournalArchiverService.cs"));
+            Assert(archiverSrc.Contains("JournalEventHelpers.HasReparsePointInPath(archiveDir)", StringComparison.Ordinal) &&
+                   archiverSrc.Contains("JournalEventHelpers.HasReparsePointInPath(zipPath)", StringComparison.Ordinal),
+                "JournalArchiverService must use HasReparsePointInPath on archiveDir and zipPath.");
+
+            string packagerSrc = ReadRepoPathCached(Path.Combine(repoRootB1, "HUDnopy.Core", "Services", "OpenDeck", "OpenDeckPluginPackager.cs"));
+            Assert(packagerSrc.Contains("new FileStreamOptions", StringComparison.Ordinal) &&
+                   packagerSrc.Contains("Mode = FileMode.CreateNew", StringComparison.Ordinal) &&
+                   packagerSrc.Contains("opts.UnixCreateMode", StringComparison.Ordinal) &&
+                   packagerSrc.Contains("dst.Flush(flushToDisk: true);", StringComparison.Ordinal) &&
+                   packagerSrc.Contains("fs.Flush(flushToDisk: true);", StringComparison.Ordinal) &&
+                   !packagerSrc.Contains("File.WriteAllBytes(", StringComparison.Ordinal) &&
+                   !packagerSrc.Contains("File.Copy(", StringComparison.Ordinal),
+                "OpenDeckPluginPackager must create temp files with FileStreamOptions/CreateNew/UnixCreateMode and Flush(true).");
+
+            string bridgeEngineSrc = ReadRepoPathCached(Path.Combine(repoRootB1, "HUDnopy.OpenDeckBridge", "OpenDeckBridgeEngine.cs"));
+            Assert(bridgeEngineSrc.Contains("(int)Math.Clamp((long)ticks * step, -50L, 50L)", StringComparison.Ordinal),
+                "OpenDeckBridgeEngine.HandleDialRotate must widen ticks * step to long before clamping.");
+
+            string headlessSrc = ReadRepoPathCached(Path.Combine(repoRootB1, "HUDnopy.Headless", "Program.cs"));
+            Assert(headlessSrc.Contains("journalFolder = services.Configuration.Current.JournalFolderPath;", StringComparison.Ordinal) &&
+                   headlessSrc.Contains("mcpEnabled = services.Configuration.Current.EnableMcpServer;", StringComparison.Ordinal),
+                "HUDnopy.Headless Program.cs must read JournalFolderPath and EnableMcpServer under ConfigService.StateSyncRoot.");
+        }
+
+        // --- 27. v1.3.1 Block 1 pass-2 bug-fix regression checks ---
+        {
+            var nonFinitePipsState = new ShipState
+            {
+                PipsSys = double.NaN,
+                PipsEng = double.PositiveInfinity,
+                PipsWep = double.NegativeInfinity
+            };
+            var hwDto = HardwareTelemetrySnapshotBuilder.Build(nonFinitePipsState, "#FF7100");
+            Assert(hwDto.PipsSys == 0 && hwDto.PipsEng == 0 && hwDto.PipsWep == 0,
+                $"HardwareTelemetrySnapshotBuilder must sanitize non-finite pips (got {hwDto.PipsSys}/{hwDto.PipsEng}/{hwDto.PipsWep}).");
+            byte[] serializedHw = JsonSerializer.SerializeToUtf8Bytes(hwDto, CoreJsonContext.Default.HardwareTelemetrySnapshot);
+            Assert(serializedHw.Length > 0, "Sanitized HardwareTelemetrySnapshot must serialize cleanly.");
+
+            string repoRootB1P2 = FindRepoRoot();
+            string diagSrc = ReadRepoPathCached(Path.Combine(repoRootB1P2, "HUDnopy.Core", "Infrastructure", "AppDiagnosticsLogger.cs"));
+            Assert(diagSrc.Contains("JournalEventHelpers.HasReparsePointInPath(fullTargetZip)", StringComparison.Ordinal) &&
+                   diagSrc.Contains("!JournalEventHelpers.HasReparsePointInPath(LogsDirectory)", StringComparison.Ordinal) &&
+                   diagSrc.Contains("JournalEventHelpers.HasReparsePointInPath(dir)", StringComparison.Ordinal) &&
+                   diagSrc.Contains("JournalEventHelpers.HasReparsePointInPath(candidate)", StringComparison.Ordinal),
+                "AppDiagnosticsLogger must guard support bundle, log directory, and rolling log files with HasReparsePointInPath.");
+
+            string cmdrSrc = ReadRepoPathCached(Path.Combine(repoRootB1P2, "HUDnopy.Core", "Infrastructure", "CommanderProfileService.cs"));
+            Assert(cmdrSrc.Contains("!JournalEventHelpers.HasReparsePointInPath(_registryPath)", StringComparison.Ordinal) &&
+                   cmdrSrc.Contains("!JournalEventHelpers.HasReparsePointInPath(path)", StringComparison.Ordinal),
+                "CommanderProfileService must guard registry.json and profile.json reads with HasReparsePointInPath.");
+
+            string bindingsSrc = ReadRepoPathCached(Path.Combine(repoRootB1P2, "HUDnopy.Core", "Services", "HardwareAndInput", "BindingsService.cs"));
+            Assert(bindingsSrc.Contains("JournalEventHelpers.HasReparsePointInPath", StringComparison.Ordinal) &&
+                   !bindingsSrc.Contains("JournalEventHelpers.IsReparsePointPath", StringComparison.Ordinal),
+                "BindingsService must use HasReparsePointInPath without leaf-only IsReparsePointPath.");
+
+            string linuxCertSrc = ReadRepoPathCached(Path.Combine(repoRootB1P2, "HUDnopy.Platform.Linux", "LinuxCertificateTrustStore.cs"));
+            int nssGuardCount = linuxCertSrc.Split("JournalEventHelpers.HasReparsePointInPath(_nssDbPath)").Length - 1;
+            Assert(nssGuardCount >= 3,
+                $"LinuxCertificateTrustStore must guard _nssDbPath in IsRootTrusted, TryInstallRootCertificate, and TryRemoveRootCertificate (found {nssGuardCount}).");
+        }
+
+        // --- 28. v1.3.1 Block 1 pass-3 bug-fix regression checks ---
+        {
+            var nonFiniteSvg = new HardwareSvgData(
+                FuelPct: 50, HullPct: 100, ShieldsUp: true,
+                PipsSys: double.NaN, PipsEng: double.PositiveInfinity, PipsWep: 9.5,
+                LandingGear: false, Hardpoints: false, CargoScoop: false, Lights: false,
+                NightVision: false, FlightAssistOff: false, SilentRunning: false, Supercruise: false,
+                Overheating: false, InDanger: false, BeingInterdicted: false, Docked: false, Landed: false,
+                LandingPad: 0, TargetName: "", TargetWanted: false, ExoSpecies: "", ExoSamples: 0,
+                ExoCanSample: false, LedColorHex: "#FF7100", LedReason: "test");
+            string pipsSvg = HardwareTelemetrySvgRenderer.BuildSvgIcon("pips", in nonFiniteSvg);
+            Assert(pipsSvg.Contains("0/0/4", StringComparison.Ordinal) &&
+                   !pipsSvg.Contains("NaN", StringComparison.Ordinal) &&
+                   !pipsSvg.Contains("Infinity", StringComparison.Ordinal) &&
+                   !pipsSvg.Contains("∞", StringComparison.Ordinal),
+                $"HardwareTelemetrySvgRenderer must clamp/sanitize non-finite pips (got: {pipsSvg}).");
+
+            string writableProbeDir = Path.Combine(Path.GetTempPath(), $"hudnopy-b1p3-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(writableProbeDir);
+            try
+            {
+                Assert(ConfigService.IsDirectoryWritable(writableProbeDir),
+                    "ConfigService.IsDirectoryWritable must return true for a fresh writable temp directory.");
+                Assert(Directory.GetFiles(writableProbeDir, ".hudnopy-write-*.tmp").Length == 0,
+                    "ConfigService.IsDirectoryWritable must delete its probe file.");
+            }
+            finally
+            {
+                try { Directory.Delete(writableProbeDir, recursive: true); } catch { }
+            }
+
+            string repoRootB1P3 = FindRepoRoot();
+            string appServicesSrc = ReadRepoPathCached(Path.Combine(repoRootB1P3, "HUDnopy.Core", "Services", "ApplicationServices.cs"));
+            Assert(appServicesSrc.Contains("private void NotifyRedactedPluginAlert(", StringComparison.Ordinal) &&
+                   appServicesSrc.Contains("private string GetInterfaceLanguage(", StringComparison.Ordinal) &&
+                   !appServicesSrc.Contains("() => Configuration.Current.InterfaceLanguage", StringComparison.Ordinal) &&
+                   appServicesSrc.Split("NotifyRedactedPluginAlert(").Length - 1 >= 9,
+                "ApplicationServices must redact plugin alert callbacks via NotifyRedactedPluginAlert and read InterfaceLanguage under lock.");
+
+            string bundleSrc = ReadRepoPathCached(Path.Combine(repoRootB1P3, "HUDnopy.Core", "Infrastructure", "ProfileBundleService.cs"));
+            Assert(!bundleSrc.Contains("FileAttributes.ReparsePoint", StringComparison.Ordinal),
+                "ProfileBundleService must not contain leaf-only FileAttributes.ReparsePoint checks.");
+
+            string archiverSrc = ReadRepoPathCached(Path.Combine(repoRootB1P3, "HUDnopy.Core", "Infrastructure", "JournalArchiverService.cs"));
+            Assert(!archiverSrc.Contains("FileAttributes.ReparsePoint", StringComparison.Ordinal),
+                "JournalArchiverService must not contain leaf-only FileAttributes.ReparsePoint checks.");
+
+            string bindsLauncherSrc = ReadRepoPathCached(Path.Combine(repoRootB1P3, "HUDnopy.Core", "Services", "HardwareAndInput", "BindsProfileLauncherService.cs"));
+            Assert(!bindsLauncherSrc.Contains("FileAttributes.ReparsePoint", StringComparison.Ordinal),
+                "BindsProfileLauncherService must not contain leaf-only FileAttributes.ReparsePoint checks.");
+
+            string configSrc = ReadRepoPathCached(Path.Combine(repoRootB1P3, "HUDnopy.Core", "Infrastructure", "ConfigService.cs"));
+            int probeStart = configSrc.IndexOf("internal static bool IsDirectoryWritable(", StringComparison.Ordinal);
+            Assert(probeStart >= 0, "ConfigService.IsDirectoryWritable must exist.");
+            string probeSlice = configSrc.Substring(probeStart, Math.Min(700, configSrc.Length - probeStart));
+            Assert(probeSlice.Contains("JournalEventHelpers.HasReparsePointInPath(directory)", StringComparison.Ordinal) &&
+                   probeSlice.Contains("FileMode.CreateNew", StringComparison.Ordinal),
+                "ConfigService.IsDirectoryWritable must guard directory with HasReparsePointInPath and create probe with FileMode.CreateNew.");
+
+            string packagerB1P3Src = ReadRepoPathCached(Path.Combine(repoRootB1P3, "HUDnopy.Core", "Services", "OpenDeck", "OpenDeckPluginPackager.cs"));
+            int iconFnStart = packagerB1P3Src.IndexOf("private static byte[] LoadPluginIconPngBytes(", StringComparison.Ordinal);
+            Assert(iconFnStart >= 0, "OpenDeckPluginPackager.LoadPluginIconPngBytes must exist.");
+            string iconFnSlice = packagerB1P3Src.Substring(iconFnStart, Math.Min(500, packagerB1P3Src.Length - iconFnStart));
+            Assert(iconFnSlice.Contains("!HasReparsePointInPath(webIcon)", StringComparison.Ordinal),
+                "OpenDeckPluginPackager.LoadPluginIconPngBytes must check full-ancestor HasReparsePointInPath(webIcon).");
+        }
+
+        // --- 29. v1.3.1 Block 2 pass-1 bug-fix regression checks ---
+        {
+            Assert(JournalEventHelpers.SaturatingMultiply(long.MaxValue / 2, 10) == long.MaxValue,
+                "SaturatingMultiply must saturate positive overflow to long.MaxValue.");
+            Assert(JournalEventHelpers.SaturatingMultiply(-5, 10) == 0,
+                "SaturatingMultiply must clamp negative inputs to 0.");
+            Assert(JournalEventHelpers.ClampDoubleToInt64(double.NaN) == 0 &&
+                   JournalEventHelpers.ClampDoubleToInt64(double.PositiveInfinity) == 0 &&
+                   JournalEventHelpers.ClampDoubleToInt64(1e30) == long.MaxValue &&
+                   JournalEventHelpers.ClampDoubleToInt64(-1e30) == long.MinValue,
+                "ClampDoubleToInt64 must return 0 for non-finite values and clamp extreme magnitudes.");
+
+            var overflowState = new ShipState
+            {
+                ActiveMissions =
+                [
+                    new MissionItem { DestinationSystem = "Sol", Reward = (long.MaxValue / 2) + 1000 },
+                    new MissionItem { DestinationSystem = "Sol", Reward = (long.MaxValue / 2) + 1000 }
+                ]
+            };
+            var (localFields, _) = UnifiedDataMerger.BuildRouteSystemLocalFields("Sol", overflowState, new AppConfig());
+            Assert(localFields.Any(f => f.Value.Contains(long.MaxValue.ToString("N0"), StringComparison.Ordinal) ||
+                                        f.Value.Contains("9,223,372,036,854,775,807", StringComparison.Ordinal) ||
+                                        f.Value.Contains("9.223.372.036.854.775.807", StringComparison.Ordinal)),
+                "UnifiedDataMerger.BuildRouteSystemLocalFields must saturate extreme mission reward sums without throwing OverflowException.");
+
+            var engine = new TelemetryStateEngine(new ConfigService());
+            using (var statusDoc = JsonDocument.Parse("{\"Flags\":16777216,\"Cargo\":1e15}"))
+                engine.ApplyStatusJson(statusDoc.RootElement);
+            Assert(engine.RawState.CargoUsed == int.MaxValue,
+                $"TelemetryStateEngine.ApplyStatusJson must clamp huge Cargo values to int.MaxValue (got {engine.RawState.CargoUsed}).");
+
+            string repoRootB2 = FindRepoRoot();
+            string helpersSrc = ReadRepoPathCached(Path.Combine(repoRootB2, "HUDnopy.Core", "Services", "Telemetry", "JournalEventHelpers.cs"));
+            Assert(helpersSrc.Contains("fs.Flush(flushToDisk: true);", StringComparison.Ordinal),
+                "JournalEventHelpers.AtomicWriteUtf8File must flush to disk before File.Move.");
+
+            string hudDbSrc = ReadRepoPathCached(Path.Combine(repoRootB2, "HUDnopy.Core", "Storage", "Sqlite", "HudnopyDatabase.cs"));
+            Assert(hudDbSrc.Contains("\"-journal\"", StringComparison.Ordinal) &&
+                   hudDbSrc.Contains("HasReparsePointInPath", StringComparison.Ordinal) &&
+                   !hudDbSrc.Contains("IsReparsePointPath", StringComparison.Ordinal) &&
+                   hudDbSrc.Contains("SqliteConnection.ClearPool(poolConn);", StringComparison.Ordinal),
+                "HudnopyDatabase must include -journal, use HasReparsePointInPath, and clear SQLite pool in constructor catch.");
+
+            string cmdrDbSrc = ReadRepoPathCached(Path.Combine(repoRootB2, "HUDnopy.Core", "Storage", "Repositories", "CommanderHistoryDatabase.cs"));
+            Assert(!cmdrDbSrc.Contains("IsReparsePointPath", StringComparison.Ordinal),
+                "CommanderHistoryDatabase must use HasReparsePointInPath instead of leaf-only IsReparsePointPath.");
+
+            string recorderSrc = ReadRepoPathCached(Path.Combine(repoRootB2, "HUDnopy.Core", "Services", "Telemetry", "FlightRecorderService.cs"));
+            Assert(!recorderSrc.Contains("IsReparsePointPath", StringComparison.Ordinal),
+                "FlightRecorderService must use HasReparsePointInPath instead of leaf-only IsReparsePointPath.");
+
+            string snapshotsSrc = ReadRepoPathCached(Path.Combine(repoRootB2, "HUDnopy.Core", "Services", "Telemetry", "EliteFileWatcherService.Snapshots.cs"));
+            int shouldReadStart = snapshotsSrc.IndexOf("private bool ShouldReadSnapshotFile(", StringComparison.Ordinal);
+            int shouldReadEnd = snapshotsSrc.IndexOf("private void MarkSnapshotFileRead(", StringComparison.Ordinal);
+            Assert(shouldReadStart >= 0 && shouldReadEnd > shouldReadStart, "ShouldReadSnapshotFile bounds must exist.");
+            string shouldReadSlice = snapshotsSrc.Substring(shouldReadStart, shouldReadEnd - shouldReadStart);
+            int ioCatchIdx = shouldReadSlice.IndexOf("catch (IOException)", StringComparison.Ordinal);
+            Assert(shouldReadSlice.Contains("HasReparsePointInPath(path)", StringComparison.Ordinal) &&
+                   ioCatchIdx >= 0 &&
+                   shouldReadSlice.Substring(ioCatchIdx, Math.Min(180, shouldReadSlice.Length - ioCatchIdx)).Contains("return false;", StringComparison.Ordinal),
+                "ShouldReadSnapshotFile must use HasReparsePointInPath and fail closed (return false) on IOException.");
+
+            string watcherSrc = ReadRepoPathCached(Path.Combine(repoRootB2, "HUDnopy.Core", "Services", "Telemetry", "EliteFileWatcherService.cs"));
+            Assert(!watcherSrc.Contains("FileAttributes.ReparsePoint", StringComparison.Ordinal) &&
+                   !watcherSrc.Contains("IsReparsePointPath", StringComparison.Ordinal) &&
+                   watcherSrc.Contains("_watchedJournalFolder = ReadConfig(static c => c.JournalFolderPath ?? \"\");", StringComparison.Ordinal),
+                "EliteFileWatcherService must use HasReparsePointInPath and lock JournalFolderPath initialization.");
+
+            string watcherJournalSrc = ReadRepoPathCached(Path.Combine(repoRootB2, "HUDnopy.Core", "Services", "Telemetry", "EliteFileWatcherService.Journal.cs"));
+            Assert(!watcherJournalSrc.Contains("FileAttributes.ReparsePoint", StringComparison.Ordinal) &&
+                   !watcherJournalSrc.Contains("IsReparsePointPath", StringComparison.Ordinal),
+                "EliteFileWatcherService.Journal must use HasReparsePointInPath.");
+
+            string engineJournalSrc = ReadRepoPathCached(Path.Combine(repoRootB2, "HUDnopy.Core", "Services", "Telemetry", "TelemetryStateEngine.Journal.cs"));
+            Assert(engineJournalSrc.Contains("JournalEventHelpers.SaturatingMultiply(bp, buyCount)", StringComparison.Ordinal) &&
+                   engineJournalSrc.Contains("JournalEventHelpers.SaturatingMultiply(sp, sellCount)", StringComparison.Ordinal) &&
+                   engineJournalSrc.Contains("JournalEventHelpers.SaturatingAdd(_state.CargoValueAtRiskCredits, totalCost, 0, 0)", StringComparison.Ordinal),
+                "TelemetryStateEngine.Journal MarketBuy/MarketSell must use saturating credit arithmetic.");
+        }
+
+        // --- 30. v1.3.1 Block 2 pass-3 bug-fix regression checks ---
+        {
+            CarrierJournal.Reset();
+            try
+            {
+                var p3Engine = new TelemetryStateEngine(new ConfigService());
+                p3Engine.ApplyJournalLine("{\"event\":\"LoadGame\",\"FID\":\"F1111111\",\"Commander\":\"LiveCmdr\",\"Ship\":\"Anaconda\",\"Credits\":1000000}");
+                p3Engine.ApplyJournalLine("{\"event\":\"CarrierStats\",\"CarrierID\":3700001111,\"Name\":\"LIVE CARRIER\",\"Callsign\":\"L1V-001\",\"FuelLevel\":500}");
+                Assert(CarrierJournal.GetMostRecent()?.Id == 3700001111,
+                    "Live CarrierJournal cache must be populated before replay test.");
+
+                p3Engine.ApplyJournalLine(
+                    "{\"event\":\"LoadGame\",\"FID\":\"F9999999\",\"Commander\":\"ReplayCmdr\",\"Ship\":\"Sidewinder\",\"Credits\":1000}",
+                    isReplay: true);
+                Assert(CarrierJournal.GetMostRecent()?.Id == 3700001111,
+                    "Replay LoadGame for another FID must not wipe the live commander's CarrierJournal cache.");
+
+                p3Engine.ApplyJournalLine("{\"event\":\"Loadout\",\"Ship\":\"Sidewinder\",\"Modules\":[{\"Slot\":\"FrameShiftDrive\",\"Item\":\"int_hyperdrive_size2_class1\",\"Health\":1.0},{\"Slot\":\"PowerPlant\",\"Item\":\"int_powerplant_size2_class1\",\"Health\":1.0}]}");
+                p3Engine.ApplyJournalLine("{\"event\":\"AfmuRepairs\",\"Module\":\"$_name;\",\"Health\":0.25}");
+                p3Engine.ApplyJournalLine("{\"event\":\"JetConeDamage\",\"Module\":\"$\"}");
+                Assert(p3Engine.RawState.ShipModules.Count == 2 &&
+                       p3Engine.RawState.ShipModules.All(m => m.HealthPercent == 100.0),
+                    "UpdateModuleHealthBySlotOrItem must ignore empty tokens after stripping '$' and '_name;'.");
+
+                p3Engine.ApplyJournalLine("{\"event\":\"Backpack\",\"Components\":[{\"Name\":\"graphene\",\"Count\":5}]}");
+                p3Engine.ApplyJournalLine("{\"event\":\"BackpackChange\",\"Removed\":[{\"Name\":\"graphene\",\"Type\":\"Component\",\"Count\":-10}]}");
+                var bpAfterNeg = p3Engine.RawState.BackpackInventory.FirstOrDefault(i => i.Name == "graphene");
+                Assert(bpAfterNeg is not null && bpAfterNeg.Count == 5,
+                    $"BackpackChange must ignore negative Count (got {bpAfterNeg?.Count}).");
+                p3Engine.ApplyJournalLine("{\"event\":\"BackpackChange\",\"Added\":[{\"Name\":\"graphene\",\"Type\":\"Component\",\"Count\":2147483647}]}");
+                var bpAfterHuge = p3Engine.RawState.BackpackInventory.FirstOrDefault(i => i.Name == "graphene");
+                Assert(bpAfterHuge is not null && bpAfterHuge.Count == int.MaxValue,
+                    $"BackpackChange must saturate overflow to int.MaxValue (got {bpAfterHuge?.Count}).");
+
+                p3Engine.ApplyJournalLine("{\"event\":\"ColonisationConstructionDepot\",\"MarketID\":123456,\"ConstructionComplete\":false,\"ResourcesRequired\":[{\"Name\":\"steel\",\"RequiredAmount\":9223372036854775807,\"ProvidedAmount\":9223372036854775000,\"Payment\":100}]}");
+                p3Engine.ApplyJournalLine("{\"event\":\"ColonisationContribution\",\"MarketID\":123456,\"Contributions\":[{\"Name\":\"steel\",\"Amount\":5000}]}");
+                var colRes = p3Engine.RawState.Colonisation.Resources.FirstOrDefault(r => r.Name == "steel");
+                Assert(colRes is not null && colRes.ProvidedAmount == long.MaxValue,
+                    $"ColonisationContribution must saturate ProvidedAmount to long.MaxValue (got {colRes?.ProvidedAmount}).");
+
+                using (var cargoDoc = JsonDocument.Parse("{\"Vessel\":\"Ship\",\"Inventory\":[{\"Name\":\"drones\",\"Count\":2000000000,\"Stolen\":0},{\"Name\":\"drones\",\"Count\":2000000000,\"Stolen\":0},{\"Name\":\"gold\",\"Count\":-5,\"Stolen\":-2}]}"))
+                    p3Engine.ApplyCargoJson(cargoDoc.RootElement);
+                var goldItem = p3Engine.RawState.CargoInventory.FirstOrDefault(i => i.Name == "gold");
+                Assert(p3Engine.RawState.LimpetCount == int.MaxValue &&
+                       goldItem is not null && goldItem.Count == 0 && goldItem.Stolen == 0,
+                    $"ApplyCargoJson must clamp negative Count/Stolen and saturate LimpetCount (got {p3Engine.RawState.LimpetCount}, gold={goldItem?.Count}/{goldItem?.Stolen}).");
+
+                p3Engine.ApplyJournalLine("{\"event\":\"MissionAccepted\",\"MissionID\":9001,\"Name\":\"Mission_Massacre\",\"Faction\":\"Alpha\",\"TargetFaction\":\"Beta\",\"KillCount\":2000000000}");
+                p3Engine.ApplyJournalLine("{\"event\":\"MissionAccepted\",\"MissionID\":9002,\"Name\":\"Mission_Massacre\",\"Faction\":\"Alpha\",\"TargetFaction\":\"Beta\",\"KillCount\":2000000000}");
+                p3Engine.FlushPendingJournalBatch();
+                var mStack = p3Engine.RawState.MassacreStacks.FirstOrDefault(s => s.IssuingFaction == "Alpha");
+                Assert(mStack is not null && mStack.RequiredKills == int.MaxValue,
+                    $"MassacreStacks.RequiredKills must saturate to int.MaxValue (got {mStack?.RequiredKills}).");
+
+                string idxTmpDir = Path.Combine(Path.GetTempPath(), $"hudnopy-b2p4-{Guid.NewGuid():N}");
+                Directory.CreateDirectory(idxTmpDir);
+                try
+                {
+                    using var idxStore = new HUDnopy.Storage.Indexing.JournalIndexStore(Path.Combine(idxTmpDir, "idx.db"));
+                    var emptyLookup = idxStore.TryGetEntries([null!, ""]);
+                    Assert(emptyLookup.Count == 0, "JournalIndexStore.TryGetEntries must handle null/empty keys without throwing.");
+                }
+                finally
+                {
+                    try { Directory.Delete(idxTmpDir, recursive: true); } catch { }
+                }
+            }
+            finally
+            {
+                CarrierJournal.Reset();
+            }
+
+            string repoRootB2P3 = FindRepoRoot();
+            string recP3Src = ReadRepoPathCached(Path.Combine(repoRootB2P3, "HUDnopy.Core", "Services", "Telemetry", "FlightRecorderService.cs"));
+            Assert(!recP3Src.Contains("else if (commit && !string.IsNullOrEmpty(finalPath) && File.Exists(finalPath))", StringComparison.Ordinal),
+                "FlightRecorderService.CleanupRecordingStreams must not report false-positive success from a pre-existing finalPath.");
+        }
+
+        // --- 31. v1.3.1 Block 3 pass-1 bug-fix regression checks ---
+        {
+            string repoRootB3P1 = FindRepoRoot();
+            string soundSrcB3 = ReadRepoPathCached(Path.Combine(repoRootB3P1, "HUDnopy.Core", "Audio", "AlertSoundService.cs"));
+            string helperSrcB3 = ReadRepoPathCached(Path.Combine(repoRootB3P1, "HUDnopy.Core", "Audio", "AudioPlaybackHelper.cs"));
+            string piperSrcB3 = ReadRepoPathCached(Path.Combine(repoRootB3P1, "HUDnopy.Core", "Audio", "PiperTtsService.cs"));
+            string whisperSrcB3 = ReadRepoPathCached(Path.Combine(repoRootB3P1, "HUDnopy.Core", "Audio", "WhisperSttService.cs"));
+            string radioSrcB3 = ReadRepoPathCached(Path.Combine(repoRootB3P1, "HUDnopy.Core", "Audio", "CockpitRadioService.cs"));
+            string alertRulesSrcB3 = ReadRepoPathCached(Path.Combine(repoRootB3P1, "HUDnopy.Core", "Services", "Alerts", "AlertService.JournalRules.cs"));
+
+            Assert(!soundSrcB3.Contains("IsReparsePointPath", StringComparison.Ordinal) &&
+                   !helperSrcB3.Contains("IsReparsePointPath", StringComparison.Ordinal) &&
+                   !piperSrcB3.Contains("IsReparsePointPath", StringComparison.Ordinal) &&
+                   !whisperSrcB3.Contains("IsReparsePointPath", StringComparison.Ordinal),
+                "Block 3 audio services must use full-ancestor HasReparsePointInPath with zero leaf-only IsReparsePointPath calls.");
+
+            Assert(piperSrcB3.Contains("HasReparsePointInPath(linkParent)", StringComparison.Ordinal) &&
+                   piperSrcB3.Contains("local.Flush(flushToDisk: true);", StringComparison.Ordinal) &&
+                   whisperSrcB3.Contains("dst.Flush(flushToDisk: true);", StringComparison.Ordinal),
+                "PiperTtsService and WhisperSttService must guard symlink parents and flush downloaded binaries to disk before atomic moves.");
+
+            Assert(alertRulesSrcB3.Contains("TryGetJournalInt64(gameEvent.Data, \"MissionID\"", StringComparison.Ordinal) &&
+                   alertRulesSrcB3.Contains("TryGetJournalInt32(gameEvent.Data, \"LandingPad\"", StringComparison.Ordinal) &&
+                   alertRulesSrcB3.Contains("TryGetJournalInt32(gameEvent.Data, \"Count\"", StringComparison.Ordinal) &&
+                   alertRulesSrcB3.Contains("Math.Max(0, c)", StringComparison.Ordinal) &&
+                   alertRulesSrcB3.Contains("TryGetJournalInt32(goal, \"CGID\"", StringComparison.Ordinal) &&
+                   alertRulesSrcB3.Contains("TryGetJournalInt64(goal, \"PlayerContribution\"", StringComparison.Ordinal) &&
+                   alertRulesSrcB3.Contains("TryGetJournalInt32(goal, \"PlayerPercentileBand\"", StringComparison.Ordinal),
+                "AlertService.JournalRules must parse exact integer Journal IDs/counts without lossy double conversion.");
+
+            Assert(radioSrcB3.Contains("if (!isAutoContext && !isReconnect)", StringComparison.Ordinal),
+                "CockpitRadioService.PlayCoreAsync must not overwrite RadioLastStationId during Auto-DJ switches or reconnects.");
+
+            // Behavioral regression: MissionRedirected with 64-bit MissionID > 2^53 must preserve precision and match PassengerManifest.
+            string b3Tmp = Path.Combine(Path.GetTempPath(), $"hudnopy-b3p1-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(b3Tmp);
+            try
+            {
+                var b3Cfg = CreateIsolatedConfig(b3Tmp, "b3p1-cfg.json");
+                var b3Hub = new GameEventHub();
+                var b3Bindings = new BindingsService(b3Cfg);
+                var b3Input = new InputSimulatorService(b3Bindings, b3Cfg);
+                using var b3Watcher = new EliteFileWatcherService(b3Cfg, b3Input, b3Hub);
+                using var b3Alerts = new AlertService(b3Cfg, b3Watcher, b3Hub);
+
+                var b3Raised = new List<AlertNotification>();
+                b3Alerts.AlertRaised += n => b3Raised.Add(n);
+
+                b3Watcher.ApplyCapiEnrichment(s =>
+                {
+                    s.PassengerManifest =
+                    [
+                        new PassengerItem
+                        {
+                            MissionId = "9007199254740995",
+                            Vip = true,
+                            Count = 1
+                        }
+                    ];
+                });
+
+                using var redirDoc = JsonDocument.Parse("{\"event\":\"MissionRedirected\",\"MissionID\":9007199254740995,\"NewDestinationStation\":\"Jameson Memorial\"}");
+                b3Hub.Publish(new GameJournalEvent("MissionRedirected", DateTimeOffset.UtcNow, redirDoc.RootElement.Clone(), IsHistorical: false));
+                Assert(b3Raised.Any(a => a.AlertId == "passenger-alert"),
+                    "MissionRedirected must match 64-bit MissionID > 2^53 against PassengerManifest and raise 'passenger-alert'.");
+            }
+            finally
+            {
+                try { Directory.Delete(b3Tmp, recursive: true); } catch { }
+            }
+        }
+
+        // --- 32. v1.3.1 Block 3 pass-2 bug-fix regression checks ---
+        {
+            string repoRootB3P2 = FindRepoRoot();
+            string helperSrcB3P2 = ReadRepoPathCached(Path.Combine(repoRootB3P2, "HUDnopy.Core", "Audio", "AudioPlaybackHelper.cs"));
+            string piperSrcB3P2 = ReadRepoPathCached(Path.Combine(repoRootB3P2, "HUDnopy.Core", "Audio", "PiperTtsService.cs"));
+            string speechSrcB3P2 = ReadRepoPathCached(Path.Combine(repoRootB3P2, "HUDnopy.Core", "Audio", "AlertSpeechService.cs"));
+            string alertFacSrcB3P2 = ReadRepoPathCached(Path.Combine(repoRootB3P2, "HUDnopy.Core", "Services", "Alerts", "AlertService.JournalFactories.cs"));
+            string alertRulesSrcB3P2 = ReadRepoPathCached(Path.Combine(repoRootB3P2, "HUDnopy.Core", "Services", "Alerts", "AlertService.JournalRules.cs"));
+
+            Assert(helperSrcB3P2.Contains("HasReparsePointInPath(zipPath)", StringComparison.Ordinal) &&
+                   helperSrcB3P2.Contains("HasReparsePointInPath(destPath)", StringComparison.Ordinal),
+                "AudioPlaybackHelper.ExtractZipSafely must guard zipPath and directory entry destPath against reparse points.");
+
+            Assert(piperSrcB3P2.Contains("HasReparsePointInPath(VoicesDirectory)", StringComparison.Ordinal) &&
+                   piperSrcB3P2.Contains("!JournalEventHelpers.IsFileInfoReparsePoint(onnxInfo)", StringComparison.Ordinal) &&
+                   piperSrcB3P2.Contains("!JournalEventHelpers.IsFileInfoReparsePoint(jsonInfo)", StringComparison.Ordinal) &&
+                   piperSrcB3P2.Contains("HasReparsePointInPath(targetPath)", StringComparison.Ordinal) &&
+                   piperSrcB3P2.Contains("HasReparsePointInPath(linkPath)", StringComparison.Ordinal),
+                "PiperTtsService must reject reparse points in IsVoiceInstalled and ExtractTarGzSafely directory/symlink paths.");
+
+            Assert(speechSrcB3P2.Contains("preSynthTask = request.PreSynthesizedWavTask;", StringComparison.Ordinal),
+                "AlertSpeechService.SpeakSingleAsync must read PreSynthesizedWavTask under _queueLock.");
+
+            Assert(alertFacSrcB3P2.Contains("TryGetJournalInt32(sig, \"Count\"", StringComparison.Ordinal) &&
+                   alertFacSrcB3P2.Contains("TryGetJournalInt32(data, \"BodyCount\"", StringComparison.Ordinal) &&
+                   alertFacSrcB3P2.Contains("TryGetJournalInt32(data, \"Body\"", StringComparison.Ordinal),
+                "AlertService.JournalFactories must parse integer signal/body counts and IDs via TryGetJournalInt32.");
+
+            Assert(alertRulesSrcB3P2.Contains("TryGetJournalInt32(data, rankField", StringComparison.Ordinal) &&
+                   alertRulesSrcB3P2.Contains("30.0 * 86400.0", StringComparison.Ordinal),
+                "AlertService.JournalRules must parse Promotion rank via TryGetJournalInt32 and bound TransferTime.");
+
+            // Behavioral regressions in isolated temp directory
+            string b3P2Tmp = Path.Combine(Path.GetTempPath(), $"hudnopy-b3p2-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(b3P2Tmp);
+            try
+            {
+                var p2Cfg = CreateIsolatedConfig(b3P2Tmp, "b3p2-cfg.json");
+                p2Cfg.Current.RadioLastStationId = "sidewinder";
+                using (var p2Radio = new CockpitRadioService(p2Cfg))
+                {
+                    p2Radio.SetPlayingForTests(true, "sidewinder", "locked");
+                    bool changed = p2Radio.SelectStation("lave");
+                    Assert(!changed &&
+                           p2Cfg.Current.RadioLastStationId == "sidewinder" &&
+                           p2Radio.GetStatus().StationId == "sidewinder",
+                        "CockpitRadioService.SelectStation must return false without mutating station or RadioLastStationId when playing.");
+                }
+
+                var p2Hub = new GameEventHub();
+                var p2Bindings = new BindingsService(p2Cfg);
+                var p2Input = new InputSimulatorService(p2Bindings, p2Cfg);
+                using var p2Watcher = new EliteFileWatcherService(p2Cfg, p2Input, p2Hub);
+                using var p2Alerts = new AlertService(p2Cfg, p2Watcher, p2Hub);
+
+                var p2Raised = new List<AlertNotification>();
+                p2Alerts.AlertRaised += n => p2Raised.Add(n);
+
+                using var transferDoc = JsonDocument.Parse("{\"event\":\"ShipyardTransfer\",\"ShipType\":\"Asp\",\"TransferTime\":1e20}");
+                p2Hub.Publish(new GameJournalEvent("ShipyardTransfer", DateTimeOffset.UtcNow, transferDoc.RootElement.Clone(), IsHistorical: false));
+
+                using var bioDoc = JsonDocument.Parse("{\"event\":\"FSSBodySignals\",\"BodyName\":\"Sol A 1\",\"Signals\":[{\"Type\":\"$SAA_SignalType_Biological;\",\"Count\":9999999999999}]}");
+                p2Hub.Publish(new GameJournalEvent("FSSBodySignals", DateTimeOffset.UtcNow, bioDoc.RootElement.Clone(), IsHistorical: false));
+
+                Assert(!p2Raised.Any(a => a.AlertId == "high-value-body"),
+                    "FSSBodySignals with overflowing Count > int.MaxValue must not emit a negative/wrapped high-value-body alert.");
+            }
+            finally
+            {
+                try { Directory.Delete(b3P2Tmp, recursive: true); } catch { }
+            }
+        }
+
+        // --- 33. v1.3.1 Block 4 pass-1 bug-fix regression checks ---
+        {
+            string repoRootB4P1 = FindRepoRoot();
+            string aiActionsSrc = ReadRepoPathCached(Path.Combine(repoRootB4P1, "HUDnopy.Core", "Services", "AiCopilot", "AiCopilotService.Actions.cs"));
+            string aiMainSrc = ReadRepoPathCached(Path.Combine(repoRootB4P1, "HUDnopy.Core", "Services", "AiCopilot", "AiCopilotService.cs"));
+            string visionSrc = ReadRepoPathCached(Path.Combine(repoRootB4P1, "HUDnopy.Core", "Services", "AiCopilot", "SpecializedVisionService.cs"));
+
+            Assert(aiActionsSrc.Contains("edsmCt = _timerCts.Token;", StringComparison.Ordinal) &&
+                   aiActionsSrc.Contains("SetEdsmSystemCommentAsync(sys, param, edsmCt)", StringComparison.Ordinal),
+                "AiCopilotService.Actions NOTE handler must use service-lifetime _timerCts.Token for fire-and-forget EDSM sync.");
+            Assert(aiMainSrc.Contains("lock (ConfigService.StateSyncRoot)\r\n                        eval = MiningProspectorEvaluator.Evaluate(data, cfg);", StringComparison.Ordinal) ||
+                   aiMainSrc.Contains("lock (ConfigService.StateSyncRoot)\n                        eval = MiningProspectorEvaluator.Evaluate(data, cfg);", StringComparison.Ordinal),
+                "AiCopilotService ProspectedAsteroid handler must lock ConfigService.StateSyncRoot around MiningProspectorEvaluator.Evaluate.");
+            Assert(visionSrc.Contains("rounded < 9223372036854775808.0", StringComparison.Ordinal) &&
+                   visionSrc.Contains("char.IsHighSurrogate(value[take - 1])", StringComparison.Ordinal),
+                "SpecializedVisionService must reject IEEE-754 >= 2^63 floating-point prices without wraparound and avoid splitting UTF-16 surrogate pairs.");
+
+            // Behavioral: SpecializedVisionService.ParsePioneerResponse (2^63 overflow rejection + surrogate-safe truncation)
+            var visState = new ShipState { CurrentSystem = "Sol", StationName = "Abraham Lincoln" };
+            string emojiName = new string('A', 119) + "🚀";
+            string pioneerJson = "{\"shopKind\":\"pioneer\",\"items\":[{\"itemName\":\"" + emojiName + "\",\"grade\":3,\"priceCredits\":9223372036854775808}]}";
+            var pioneerRes = SpecializedVisionService.ParsePioneerResponse(pioneerJson, visState);
+            Assert(pioneerRes.Items.Count == 1 &&
+                   pioneerRes.Items[0].PriceCredits == 0 &&
+                   !char.IsHighSurrogate(pioneerRes.Items[0].ItemName[^1]),
+                $"ParsePioneerResponse must reject 2^63 priceCredits as 0 and preserve UTF-16 surrogate pairs (got price={pioneerRes.Items.FirstOrDefault()?.PriceCredits}, len={pioneerRes.Items.FirstOrDefault()?.ItemName.Length}).");
+
+            // Behavioral: Overflow-proof reports and pre-canceled screen vision
+            string b4P1Tmp = Path.Combine(Path.GetTempPath(), $"hudnopy-b4p1-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(b4P1Tmp);
+            try
+            {
+                var p1Cfg = CreateIsolatedConfig(b4P1Tmp, "b4p1-cfg.json");
+                p1Cfg.Current.EnableAiCopilot = true;
+                var p1Hub = new GameEventHub();
+                var p1Bindings = new BindingsService(p1Cfg);
+                var p1Input = new InputSimulatorService(p1Bindings, p1Cfg);
+                using var p1Watcher = new EliteFileWatcherService(p1Cfg, p1Input, p1Hub);
+                using var p1Spansh = new SpanshSystemDataService(p1Cfg, p1Watcher);
+                using var p1Comm = new CommunitySyncService(p1Cfg, p1Watcher, p1Hub);
+                using var p1Galnet = new GalnetService();
+                using var p1Galaxy = new GalaxyStatusService(autoStart: false);
+                using var p1Alerts = new AlertService(p1Cfg, p1Watcher, p1Hub);
+                using var p1Piper = new PiperTtsService();
+                using var p1Speech = new AlertSpeechService(p1Alerts, p1Cfg, p1Piper);
+                using var p1Provider = new HUDnopy.Services.AiCopilot.HttpAiProviderClient();
+                using var p1Copilot = new AiCopilotService(p1Cfg, p1Watcher, p1Bindings, p1Input, p1Spansh, p1Comm, p1Galnet, p1Galaxy, p1Speech, p1Hub, alertService: p1Alerts);
+
+                var overflowState = new ShipState
+                {
+                    CurrentSystem = "Sol",
+                    StationName = "Jameson Memorial",
+                    CargoCapacity = 100,
+                    CargoUsed = 100,
+                    Market = new MarketSnapshot
+                    {
+                        StationName = "Jameson Memorial",
+                        Items = [new MarketCommodityItem { Name = "gold", DisplayName = "Gold", SellPrice = long.MaxValue / 2, MeanPrice = 1000 }]
+                    },
+                    CargoInventory = [new CargoItem { Name = "gold", DisplayName = "Gold", Count = 10 }],
+                    ActiveMissions =
+                    [
+                        new MissionItem { Id = "1", Name = "M1", Reward = long.MaxValue - 5 },
+                        new MissionItem { Id = "2", Name = "M2", Reward = 1000 }
+                    ],
+                    Colonisation = new ColonisationSnapshot
+                    {
+                        Resources =
+                        [
+                            new ColonisationResourceItem { Name = "steel", DisplayName = "Steel", RequiredAmount = long.MaxValue - 10, ProvidedAmount = 0 },
+                            new ColonisationResourceItem { Name = "titanium", DisplayName = "Titanium", RequiredAmount = long.MaxValue - 10, ProvidedAmount = 0 }
+                        ]
+                    },
+                    CarrierCargo =
+                    [
+                        new CarrierCargoItem { Commodity = "Tritium", Quantity = int.MaxValue },
+                        new CarrierCargoItem { Commodity = "Gold", Quantity = 100 }
+                    ]
+                };
+
+                var p1Exec = new HUDnopy.Services.AiCopilot.AiQueryExecutor(
+                    p1Cfg, p1Watcher, p1Spansh, p1Comm, p1Galaxy, p1Provider,
+                    null, null, null, null, null, p1Alerts, () => null, () => null, () => null, _ => { });
+                var p1Proposals = new HUDnopy.Services.AiCopilot.AiConfigProposalManager(
+                    p1Cfg, p1Watcher, p1Speech, null, null, () => null, () => { });
+                var p1PromptBuilder = new HUDnopy.Services.AiCopilot.AiPromptBuilder(
+                    p1Bindings, p1Galnet, p1Galaxy, p1Exec, p1Proposals, () => null);
+
+                string profitOut = p1Exec.QueryCargoProfitReport(overflowState);
+                string rewardsOut = p1Exec.QueryMissionsReport("rewards", overflowState);
+                string colOut = p1Exec.QueryOperationalReport("colonisation", overflowState);
+                string cargoOut = p1Exec.QueryFleetReport("cargo", overflowState);
+                string sysPromptOut = p1PromptBuilder.BuildSystemPrompt(p1Cfg.Current, overflowState, "colonizacion y estado");
+
+                Assert(!profitOut.Contains("+-", StringComparison.Ordinal) &&
+                       !rewardsOut.Contains(": -", StringComparison.Ordinal) &&
+                       !colOut.Contains(": -", StringComparison.Ordinal) &&
+                       !cargoOut.Contains("(-", StringComparison.Ordinal) &&
+                       sysPromptOut.Contains("colonisationRemTons", StringComparison.Ordinal),
+                    "Block 4 query/prompt builders must saturate extreme credit/quantity values without OverflowException or negative wraparound.");
+
+                var preCanceled = new System.Threading.CancellationToken(canceled: true);
+                var (visionOk, visionReply) = await p1Copilot.AskWithScreenVisionAsync("look", externalCt: preCanceled);
+                Assert(!visionOk && visionReply == "",
+                    "AskWithScreenVisionAsync must return (false, \"\") immediately when externalCt is already canceled.");
+
+                // Block 4 Pass-2: bounded O(1) BGS tick calculation & NaN-safe route distance sum
+                string aiExecSrc = ReadRepoPathCached(Path.Combine(repoRootB4P1, "HUDnopy.Core", "Services", "AiCopilot", "AiQueryExecutor.cs"));
+                Assert(!aiExecSrc.Contains("while (nextTick <= nowUtc)", StringComparison.Ordinal) &&
+                       aiExecSrc.Contains("double.IsFinite(w.StepDistanceLy)", StringComparison.Ordinal),
+                    "AiQueryExecutor must avoid unbounded BGS tick loops and filter non-finite StepDistanceLy values.");
+
+                var routeNanState = new ShipState
+                {
+                    NavRoute =
+                    [
+                        new RouteWaypoint { StarSystem = "Sol", StepDistanceLy = double.NaN },
+                        new RouteWaypoint { StarSystem = "Lave", StepDistanceLy = 12.5 }
+                    ]
+                };
+                string routeOut = p1Exec.QueryExplorationReport("route", routeNanState);
+                Assert(!routeOut.Contains("NaN", StringComparison.OrdinalIgnoreCase),
+                    $"QueryExplorationReport(\"route\") must ignore non-finite StepDistanceLy (got '{routeOut}').");
+            }
+            finally
+            {
+                try { Directory.Delete(b4P1Tmp, recursive: true); } catch { }
+            }
+        }
+
+        // --- 34. v1.3.1 Block 5 pass-1 bug-fix regression checks ---
+        {
+            string repoRootB5P1 = FindRepoRoot();
+            string fieldNotesSrc = ReadRepoPathCached(Path.Combine(repoRootB5P1, "HUDnopy.Core", "Services", "Exploration", "FieldNotesService.cs"));
+            string buckyballSrc = ReadRepoPathCached(Path.Combine(repoRootB5P1, "HUDnopy.Core", "Services", "Exploration", "BuckyballTimerService.cs"));
+            string shotMgrSrc = ReadRepoPathCached(Path.Combine(repoRootB5P1, "HUDnopy.Core", "Services", "Exploration", "ScreenshotManagerService.cs"));
+
+            Assert(fieldNotesSrc.Contains("else if (isInitialAdoption && newRepo is not null && _notes.Count > 0)", StringComparison.Ordinal) &&
+                   buckyballSrc.Contains("else if (isInitialAdoption && newRepo is not null && _personalBests.Count > 0)", StringComparison.Ordinal),
+                "FieldNotesService and BuckyballTimerService must require newRepo is not null during initial adoption so failed SQLite opens clear prior in-memory state.");
+            Assert(shotMgrSrc.Contains("!JournalEventHelpers.HasReparsePointInPath(sourcePath))", StringComparison.Ordinal),
+                "ScreenshotManagerService must recheck HasReparsePointInPath(sourcePath) before deleting the original BMP.");
+
+            string b5P1Tmp = Path.Combine(Path.GetTempPath(), $"hudnopy-b5p1-{Guid.NewGuid():N}");
+            string emptyShotsDir = Path.Combine(b5P1Tmp, "empty-shots");
+            string journalDir = Path.Combine(b5P1Tmp, "journals");
+            Directory.CreateDirectory(emptyShotsDir);
+            Directory.CreateDirectory(journalDir);
+            try
+            {
+                string logPath = Path.Combine(journalDir, "Journal.2026-12-29T000000.01.log");
+                File.WriteAllText(logPath,
+                    "{\"timestamp\":\"9999-12-31T23:59:59Z\",\"event\":\"Fileheader\",\"part\":1,\"language\":\"English/UK\"}\n" +
+                    "{\"timestamp\":\"9999-12-31T23:59:59Z\",\"event\":\"Location\",\"StarSystem\":\"Sol\"}\n");
+
+                var b5Cfg = CreateIsolatedConfig(b5P1Tmp, "b5p1-cfg.json");
+                b5Cfg.Current.JournalFolderPath = journalDir;
+                b5Cfg.Current.ScreenshotSourceFolder = emptyShotsDir;
+                b5Cfg.Current.ScreenshotOutputFolder = emptyShotsDir;
+                var b5Hub = new GameEventHub();
+                var b5Bindings = new BindingsService(b5Cfg);
+                var b5Input = new InputSimulatorService(b5Bindings, b5Cfg);
+                using var b5Watcher = new EliteFileWatcherService(b5Cfg, b5Input, b5Hub);
+                var countingRenderer = new CountingDiscoveryCardRenderer();
+                using var b5ShotMgr = new ScreenshotManagerService(b5Cfg, b5Watcher, b5Hub, discoveryCardRenderer: countingRenderer);
+
+                // 1) Missing source screenshot returns early without invoking renderer or creating DiscoveryCards
+                var cardRes = await b5ShotMgr.GenerateDiscoveryCardAsync(sourceImagePath: null);
+                Assert(!cardRes.Success &&
+                       cardRes.Message == "No source screenshot found yet." &&
+                       countingRenderer.Calls == 0 &&
+                       !Directory.Exists(Path.Combine(emptyShotsDir, "DiscoveryCards")),
+                    $"GenerateDiscoveryCardAsync must abort when no source image exists (ok={cardRes.Success}, msg='{cardRes.Message}', calls={countingRenderer.Calls}).");
+
+                // 2) ExpeditionAnalyticsService propagates OperationCanceledException during FID filtering
+                var preCanceled = new CancellationToken(canceled: true);
+                bool analyzeCanceled = false;
+                try { await ExpeditionAnalyticsService.AnalyzeFolderAsync(journalDir, 10, preCanceled, commanderFidFilter: "F123456"); }
+                catch (OperationCanceledException) { analyzeCanceled = true; }
+                bool queryCanceled = false;
+                try { await ExpeditionAnalyticsService.QueryLogbookAsync(journalDir, "Sol", 10, preCanceled, commanderFidFilter: "F123456"); }
+                catch (OperationCanceledException) { queryCanceled = true; }
+                bool trophyCanceled = false;
+                try { await ExpeditionAnalyticsService.AnalyzeTrophiesAndHeatmapAsync(journalDir, 10, preCanceled, commanderFidFilter: "F123456"); }
+                catch (OperationCanceledException) { trophyCanceled = true; }
+                Assert(analyzeCanceled && queryCanceled && trophyCanceled,
+                    $"ExpeditionAnalyticsService must propagate OperationCanceledException (analyze={analyzeCanceled}, query={queryCanceled}, trophy={trophyCanceled}).");
+
+                // 3) CommanderLogbookService handles extreme 9999-12-31T23:59:59Z timestamps without AddMinutes overflow
+                var logbookSvc = new CommanderLogbookService(b5Cfg, b5Watcher, aiCopilot: null, screenshotManager: b5ShotMgr, storageDirectoryOverride: Path.Combine(b5P1Tmp, "logbook"));
+                var logRes = await logbookSvc.GenerateEntryAsync(scope: "session", useAiNarrative: false);
+                Assert(logRes.Success && logRes.Entry is not null,
+                    $"CommanderLogbookService must handle DateTimeOffset.MaxValue-adjacent timestamps without throwing (ok={logRes.Success}, msg='{logRes.Message}').");
+
+                // 4) Block 5 Pass-2: CodexTrackerService chronological scan order (newest journal wins ties)
+                string codexSrc = ReadRepoPathCached(Path.Combine(repoRootB5P1, "HUDnopy.Core", "Services", "Exploration", "CodexTrackerService.cs"));
+                Assert(!codexSrc.Contains("refs.Reverse();", StringComparison.Ordinal),
+                    "CodexTrackerService must not call discarded Enumerable.Reverse(refs) on IReadOnlyList.");
+                Assert(shotMgrSrc.Contains("catch (ObjectDisposedException)", StringComparison.Ordinal) &&
+                       shotMgrSrc.Contains("lock (_historyLock)\r\n                    {\r\n                        if (uploadTask is not null)", StringComparison.Ordinal) ||
+                       (shotMgrSrc.Contains("catch (ObjectDisposedException)", StringComparison.Ordinal) &&
+                        shotMgrSrc.Contains("lock (_historyLock)\n                    {\n                        if (uploadTask is not null)", StringComparison.Ordinal)),
+                    "ScreenshotManagerService must catch ObjectDisposedException around CreateLinkedTokenSource and check uploadTask under _historyLock.");
+
+                string codexJournalDir = Path.Combine(b5P1Tmp, "codex-journals");
+                Directory.CreateDirectory(codexJournalDir);
+                string oldCodexLog = Path.Combine(codexJournalDir, "Journal.2026-12-28T000000.01.log");
+                string newCodexLog = Path.Combine(codexJournalDir, "Journal.2026-12-29T000000.01.log");
+                File.WriteAllText(oldCodexLog,
+                    "{\"event\":\"CodexEntry\",\"Region\":\"$Codex_RegionName_1;\",\"Name\":\"TestEntry\",\"System\":\"OldSys\"}\n");
+                File.WriteAllText(newCodexLog,
+                    "{\"event\":\"CodexEntry\",\"Region\":\"$Codex_RegionName_2;\",\"Name\":\"TestEntry\",\"System\":\"NewSys\"}\n");
+                File.SetLastWriteTimeUtc(oldCodexLog, new DateTime(2026, 12, 28, 0, 0, 0, DateTimeKind.Utc));
+                File.SetLastWriteTimeUtc(newCodexLog, new DateTime(2026, 12, 29, 0, 0, 0, DateTimeKind.Utc));
+
+                using var codexSvc = new CodexTrackerService(Path.Combine(b5P1Tmp, "codex"), b5Watcher, b5Hub);
+                var codexSnap = await codexSvc.ScanHistoricalCodexAsync(codexJournalDir, commanderFid: null);
+                string expectedRegion = GalacticCodexCatalog.All42Regions[1];
+                Assert(string.Equals(codexSnap.CurrentRegion, expectedRegion, StringComparison.OrdinalIgnoreCase),
+                    $"CodexTrackerService must iterate journals oldest-to-newest so newest journal wins ties (got '{codexSnap.CurrentRegion}', expected '{expectedRegion}').");
+
+                // 5) Block 5 Pass-2: BuckyballTimerService resets _lastRecordedTimestampUtc on auto-start FSDJump
+                using var buckySvc = new BuckyballTimerService(Path.Combine(b5P1Tmp, "bucky"), b5Watcher, b5Hub);
+                var buckyT0 = new DateTimeOffset(2026, 12, 29, 12, 0, 0, TimeSpan.Zero);
+                buckySvc.StartManualRun(nowOverride: buckyT0.AddMinutes(10));
+                buckySvc.ResetRun();
+                using var jumpDoc = JsonDocument.Parse("{\"event\":\"FSDJump\",\"StarSystem\":\"Lave\",\"StarClass\":\"K\"}");
+                b5Hub.Publish(new GameJournalEvent("FSDJump", buckyT0, jumpDoc.RootElement.Clone(), IsHistorical: false));
+                var buckySnap = buckySvc.GetSnapshot(nowOverride: buckyT0.AddSeconds(5));
+                Assert(buckySnap.ElapsedRunSeconds <= 6.0,
+                    $"BuckyballTimerService must reset _lastRecordedTimestampUtc when auto-starting on FSDJump (got {buckySnap.ElapsedRunSeconds}s).");
+            }
+            finally
+            {
+                try { Directory.Delete(b5P1Tmp, recursive: true); } catch { }
+            }
+        }
+
+        // --- 35. v1.3.1 Block 6 pass-1 bug-fix regression checks ---
+        {
+            string repoRootB6P1 = FindRepoRoot();
+            string capiSrc = ReadRepoPathCached(Path.Combine(repoRootB6P1, "HUDnopy.Core", "Services", "Integrations", "FrontierCapiService.cs"));
+            string ravenSrc = ReadRepoPathCached(Path.Combine(repoRootB6P1, "HUDnopy.Core", "Services", "Integrations", "RavenColonialService.cs"));
+            string spanshSysSrc = ReadRepoPathCached(Path.Combine(repoRootB6P1, "HUDnopy.Core", "Services", "Integrations", "SpanshSystemDataService.cs"));
+            string spanshFacSrc = ReadRepoPathCached(Path.Combine(repoRootB6P1, "HUDnopy.Core", "Services", "Integrations", "SpanshFactionsDumpService.cs"));
+
+            Assert(capiSrc.Contains("DateTimeOffset.UtcNow.AddMinutes(2) < currentTokens.ExpiresAtUtc", StringComparison.Ordinal) &&
+                   capiSrc.Contains("DateTimeOffset.UtcNow.AddMinutes(2) < lockedTokens.ExpiresAtUtc", StringComparison.Ordinal) &&
+                   !capiSrc.Contains(".ExpiresAtUtc.AddMinutes(-2)", StringComparison.Ordinal),
+                "FrontierCapiService must add 2m to UtcNow instead of subtracting from ExpiresAtUtc to avoid ArgumentOutOfRangeException.");
+            Assert(ravenSrc.Contains("JournalEventHelpers.SaturatingAdd", StringComparison.Ordinal) &&
+                   ravenSrc.Contains("!_lifetimeToken.IsCancellationRequested", StringComparison.Ordinal) &&
+                   !ravenSrc.Contains("cargo.Values.Sum()", StringComparison.Ordinal),
+                "RavenColonialService must saturate cargo sums and report timeouts distinctly from disposal.");
+            Assert(spanshSysSrc.Contains("!JournalEventHelpers.HasReparsePointInPath(_systemsCacheDir) && Directory.Exists(_systemsCacheDir)", StringComparison.Ordinal) &&
+                   spanshSysSrc.Contains("fileStream.Flush(flushToDisk: true);", StringComparison.Ordinal),
+                "SpanshSystemDataService must guard GetCacheStats with HasReparsePointInPath and flush fallback cache files to disk.");
+            Assert(spanshFacSrc.Contains("cooldownUntilTicks: Interlocked.Read(ref _cooldownUntilTicks)", StringComparison.Ordinal) &&
+                   spanshFacSrc.Contains("fs.Flush(flushToDisk: true);", StringComparison.Ordinal) &&
+                   spanshFacSrc.Contains("mfs.Flush(flushToDisk: true);", StringComparison.Ordinal),
+                "SpanshFactionsDumpService must expose Retry-After cooldown in GetDownloadCooldownSeconds and flush fallback index files to disk.");
+
+            // Behavioral 1: FrontierCapiService.SummarizeJournalLines ignores negative credits and saturates overflow
+            string capiLog =
+                "{\"event\":\"MissionCompleted\",\"Reward\":-5000}\n" +
+                "{\"event\":\"RedeemVoucher\",\"Amount\":9223372036854775800}\n" +
+                "{\"event\":\"SellExplorationData\",\"TotalEarnings\":5000}\n" +
+                "{\"event\":\"SellOrganicData\",\"TotalEarnings\":-999}\n";
+            var (capiLines, capiSummary) = FrontierCapiService.SummarizeJournalLines(capiLog, new DateTime(2026, 12, 29, 0, 0, 0, DateTimeKind.Utc));
+            Assert(capiLines == 4 && capiSummary.Contains($"{long.MaxValue:N0} CR", StringComparison.Ordinal),
+                $"SummarizeJournalLines must clamp negative credits and saturate overflow (got '{capiSummary}').");
+
+            // Behavioral 2: MobilePushNotificationService continues to Telegram when ntfy throws TaskCanceledException (HTTP timeout)
+            string b6Tmp = Path.Combine(Path.GetTempPath(), $"hudnopy-b6p1-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(b6Tmp);
+            var prevFactory = HttpClientHeaderDefaults.TestHttpHandlerFactory;
+            bool telegramCalled = false;
+            try
+            {
+                HttpClientHeaderDefaults.TestHttpHandlerFactory = () => new CallbackTestHttpHandler((req, _) =>
+                {
+                    string host = req.RequestUri?.Host ?? "";
+                    if (host.Equals("ntfy.sh", StringComparison.OrdinalIgnoreCase))
+                        throw new TaskCanceledException("Simulated HTTP timeout");
+                    if (host.Equals("api.telegram.org", StringComparison.OrdinalIgnoreCase))
+                    {
+                        telegramCalled = true;
+                        return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                        {
+                            Content = new StringContent("{\"ok\":true}", System.Text.Encoding.UTF8, "application/json")
+                        });
+                    }
+                    return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+                });
+
+                var b6Cfg = CreateIsolatedConfig(b6Tmp, "b6p1-cfg.json");
+                b6Cfg.Current.EnableMobilePush = true;
+                b6Cfg.Current.PushNtfyUrl = "https://ntfy.sh/hudnopy-test-timeout";
+                b6Cfg.Current.PushTelegramBotToken = "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ1234";
+                b6Cfg.Current.PushTelegramChatId = "123456";
+                var b6Hub = new GameEventHub();
+                var b6Bindings = new BindingsService(b6Cfg);
+                var b6Input = new InputSimulatorService(b6Bindings, b6Cfg);
+                using var b6Watcher = new EliteFileWatcherService(b6Cfg, b6Input, b6Hub);
+                using var b6Push = new HUDnopy.Services.Integrations.MobilePushNotificationService(b6Cfg, b6Watcher, b6Hub);
+
+                var (pushOk, pushMsg) = await b6Push.SendPushAsync("Test", "Timeout isolation");
+                Assert(!pushOk &&
+                       telegramCalled &&
+                       pushMsg.Contains("Telegram OK", StringComparison.Ordinal) &&
+                       !pushMsg.Contains("disposed", StringComparison.OrdinalIgnoreCase),
+                    $"ntfy timeout must not abort Telegram or falsely report disposed (ok={pushOk}, tg={telegramCalled}, msg='{pushMsg}').");
+
+                // Block 6 Pass-2: SyncCommanderAsync propagates caller cancellation & EdsmSyncClient guards finite distance
+                string edsmSrc = ReadRepoPathCached(Path.Combine(repoRootB6P1, "HUDnopy.Core", "Services", "CommunitySync", "EdsmSyncClient.cs"));
+                Assert(edsmSrc.Contains("if (double.IsFinite(ly))", StringComparison.Ordinal),
+                    "EdsmSyncClient.QuerySystemSummaryAsync must guard Math.Sqrt distance with double.IsFinite.");
+
+                using var b6Comm = new CommunitySyncService(b6Cfg, b6Watcher, b6Hub);
+                bool syncCanceled = false;
+                try { await b6Comm.SyncCommanderAsync(new CancellationToken(canceled: true)); }
+                catch (OperationCanceledException) { syncCanceled = true; }
+                Assert(syncCanceled,
+                    "CommunitySyncService.SyncCommanderAsync must propagate caller OperationCanceledException.");
+            }
+            finally
+            {
+                HttpClientHeaderDefaults.TestHttpHandlerFactory = prevFactory;
+                try { Directory.Delete(b6Tmp, recursive: true); } catch { }
+            }
+        }
+
+        // --- 36. v1.3.1 Block 7 pass-1 bug-fix regression checks ---
+        {
+            string repoRootB7P1 = FindRepoRoot();
+
+            // Contract checks for WingSync connect timeout, CanopyBreach generation guard, and SwitchCommanderDirectory adoption clearing
+            string wingSrc = ReadRepoPathCached(Path.Combine(repoRootB7P1, "HUDnopy.Core", "Services", "TacticalAndSurvival", "WingSyncService.cs"));
+            Assert(wingSrc.Contains("Relay connect timed out.", StringComparison.Ordinal) &&
+                   wingSrc.Contains("Connection timed out (retrying)", StringComparison.Ordinal) &&
+                   !wingSrc.Contains("catch (Exception ex) when (ex is not OperationCanceledException)", StringComparison.Ordinal),
+                "WingSyncService.RunClientSessionAsync must handle connect-timeout OperationCanceledException and return false to retry.");
+
+            string canopySrc = ReadRepoPathCached(Path.Combine(repoRootB7P1, "HUDnopy.Core", "Services", "TacticalAndSurvival", "CanopyBreachProtocolService.cs"));
+            Assert(canopySrc.Contains("private long _generation;", StringComparison.Ordinal) &&
+                   canopySrc.Contains("if (gen != _generation || Volatile.Read(ref _disposed) != 0)", StringComparison.Ordinal) &&
+                   canopySrc.Contains("Math.Clamp(Math.Ceiling(rawRemaining), 0.0, maxSec)", StringComparison.Ordinal),
+                "CanopyBreachProtocolService must guard RefreshNearestRepairStationAsync with _generation and clamp remaining seconds before casting to int.");
+
+            foreach (var relPath in new[]
+                     {
+                         Path.Combine("HUDnopy.Core", "Services", "Operations", "FleetAndEngineering", "ShipIntegrityService.cs"),
+                         Path.Combine("HUDnopy.Core", "Services", "Operations", "Trade", "SmugglingAndRareGoodsService.cs"),
+                         Path.Combine("HUDnopy.Core", "Services", "TacticalAndSurvival", "CqcTrackerService.cs"),
+                         Path.Combine("HUDnopy.Core", "Services", "TacticalAndSurvival", "NotorietyTrackerService.cs"),
+                         Path.Combine("HUDnopy.Core", "Services", "TacticalAndSurvival", "SlfCrewTrackerService.cs"),
+                         Path.Combine("HUDnopy.Core", "Services", "Operations", "Mining", "AsteroidRespawnService.cs")
+                     })
+            {
+                string src = ReadRepoPathCached(Path.Combine(repoRootB7P1, relPath));
+                Assert(src.Contains("else if (isInitialAdoption && !exists)", StringComparison.Ordinal),
+                    $"{Path.GetFileName(relPath)} must clear prior state on corrupt/reparse-point target during isInitialAdoption.");
+            }
+
+            foreach (var relPath in new[]
+                     {
+                         Path.Combine("HUDnopy.Core", "Services", "Operations", "SessionLedgerService.cs"),
+                         Path.Combine("HUDnopy.Core", "Services", "TacticalAndSurvival", "CombatPostMortemService.cs"),
+                         Path.Combine("HUDnopy.Core", "Services", "TacticalAndSurvival", "TacticalEncounterService.cs")
+                     })
+            {
+                string src = ReadRepoPathCached(Path.Combine(repoRootB7P1, relPath));
+                Assert(src.Contains("else if (isInitialAdoption && newRepo is not null)", StringComparison.Ordinal),
+                    $"{Path.GetFileName(relPath)} must require newRepo is not null during isInitialAdoption.");
+            }
+
+            // Behavioral 1: Powerplay and SAR calendar boundaries do not throw
+            var (ppMinStart, ppMinEnd) = PowerplayTacticalService.GetWeeklyCycleBoundsUtc(DateTimeOffset.MinValue);
+            Assert(ppMinStart == DateTimeOffset.MinValue && ppMinEnd > ppMinStart,
+                "PowerplayTacticalService.GetWeeklyCycleBoundsUtc must saturate at DateTimeOffset.MinValue.");
+            var (ppMaxStart, ppMaxEnd) = PowerplayTacticalService.GetWeeklyCycleBoundsUtc(DateTimeOffset.MaxValue);
+            Assert(ppMaxEnd == DateTimeOffset.MaxValue && ppMaxStart <= ppMaxEnd,
+                "PowerplayTacticalService.GetWeeklyCycleBoundsUtc must saturate at DateTimeOffset.MaxValue.");
+            var sarMax = SearchAndRescueService.GetNextThursdayMaintenanceUtc(DateTimeOffset.MaxValue);
+            Assert(sarMax == DateTimeOffset.MaxValue,
+                "SearchAndRescueService.GetNextThursdayMaintenanceUtc must saturate at DateTimeOffset.MaxValue.");
+
+            // Behavioral 2: CarrierOperationsAnalyticsService handles extreme upkeep, date, and mass/fuel without overflow
+            var extremeCarrier = new CarrierState
+            {
+                Balance = long.MaxValue,
+                Cargo = long.MaxValue,
+                Fuel = long.MaxValue,
+                CrewServices =
+                [
+                    new CarrierCrewServiceInfo("refuel", "Refuel", true, true, long.MaxValue, 0),
+                    new CarrierCrewServiceInfo("repair", "Repair", true, true, long.MaxValue, 0)
+                ]
+            };
+            var extremeUpkeep = CarrierOperationsAnalyticsService.ComputeUpkeepForecast(extremeCarrier, null, 4, DateTimeOffset.MaxValue);
+            Assert(extremeUpkeep.HasCarrier &&
+                   extremeUpkeep.ServicesWeeklyUpkeep == long.MaxValue &&
+                   extremeUpkeep.PotentialWeeklySavingsIfSuspended == long.MaxValue &&
+                   extremeUpkeep.TotalWeeklyUpkeep == long.MaxValue &&
+                   extremeUpkeep.TritiumPerMaxJumpTons >= 0 &&
+                   extremeUpkeep.TritiumCostPerMaxJumpCredits >= 0,
+                $"CarrierOperationsAnalyticsService.ComputeUpkeepForecast must saturate extreme values cleanly (total={extremeUpkeep.TotalWeeklyUpkeep}, trit={extremeUpkeep.TritiumPerMaxJumpTons}).");
+
+            string b7Tmp = Path.Combine(Path.GetTempPath(), $"hudnopy-b7p1-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(b7Tmp);
+            try
+            {
+                var b7Cfg = CreateIsolatedConfig(b7Tmp, "b7p1-cfg.json");
+                var b7Hub = new GameEventHub();
+                var b7Bindings = new BindingsService(b7Cfg);
+                var b7Input = new InputSimulatorService(b7Bindings, b7Cfg);
+                using var b7Watcher = new EliteFileWatcherService(b7Cfg, b7Input, b7Hub);
+
+                // Behavioral 3: AsteroidRespawnService saturates ReadyAtUtc on extreme MinedAtUtc & clears on corrupt adoption
+                string arDir = Path.Combine(b7Tmp, "ar-init");
+                string arCorruptDir = Path.Combine(b7Tmp, "ar-corrupt");
+                Directory.CreateDirectory(arDir);
+                Directory.CreateDirectory(arCorruptDir);
+                File.WriteAllText(Path.Combine(arDir, AsteroidRespawnService.FileName),
+                    "[{\"Id\":\"max1\",\"SystemName\":\"Sol\",\"RingOrBodyName\":\"Sol 1 A\",\"HotspotMineral\":\"Platinum\",\"Mode\":\"core\",\"MinedAtUtc\":\"9999-12-31T23:59:59+00:00\",\"ReadyAtUtc\":\"0001-01-01T00:00:00+00:00\",\"Notes\":\"\"}]");
+                using (var arSvc = new AsteroidRespawnService(arDir, () => new ShipState(), b7Hub))
+                {
+                    var arSnap = arSvc.GetSnapshot(new DateTimeOffset(2026, 12, 29, 0, 0, 0, TimeSpan.Zero));
+                    Assert(arSnap.Entries.Count == 1 && arSnap.Entries[0].ReadyAtUtc == DateTimeOffset.MaxValue,
+                        "AsteroidRespawnService must saturate default ReadyAtUtc when MinedAtUtc is DateTimeOffset.MaxValue.");
+                    File.WriteAllText(Path.Combine(arCorruptDir, AsteroidRespawnService.FileName), "{corrupt json");
+                    arSvc.SwitchCommanderDirectory(arCorruptDir, isInitialAdoption: true);
+                    Assert(arSvc.GetSnapshot().Entries.Count == 0,
+                        "AsteroidRespawnService must clear prior entries when adopting a directory with a corrupt file.");
+                }
+
+                // Behavioral 4: NotorietyTrackerService clamps int.MaxValue delta & clears on corrupt adoption
+                string notDir = Path.Combine(b7Tmp, "not-init");
+                string notCorruptDir = Path.Combine(b7Tmp, "not-corrupt");
+                Directory.CreateDirectory(notDir);
+                Directory.CreateDirectory(notCorruptDir);
+                using (var notSvc = new NotorietyTrackerService(notDir, b7Watcher, b7Hub))
+                {
+                    notSvc.SetNotoriety(1);
+                    var clampedNot = notSvc.AdjustNotoriety(int.MaxValue);
+                    Assert(clampedNot.NotorietyLevel == NotorietyTrackerService.MaxNotoriety,
+                        $"NotorietyTrackerService.AdjustNotoriety(int.MaxValue) must clamp to {NotorietyTrackerService.MaxNotoriety} (got {clampedNot.NotorietyLevel}).");
+                    File.WriteAllText(Path.Combine(notCorruptDir, NotorietyTrackerService.FileName), "{corrupt json");
+                    notSvc.SwitchCommanderDirectory(notCorruptDir, isInitialAdoption: true);
+                    Assert(notSvc.GetSnapshot().NotorietyLevel == 0,
+                        "NotorietyTrackerService must clear prior notoriety when adopting a directory with a corrupt file.");
+                }
+
+                // Behavioral 5: SessionLedgerService avoids IEEE-754 long.MinValue overflow in MarketSell & clamps negative SellOrganicData
+                string slPath = Path.Combine(b7Tmp, "sl-b7", SessionLedgerService.LegacyFileName);
+                using (var slSvc = new SessionLedgerService(b7Hub, slPath))
+                {
+                    var tBase = new DateTimeOffset(2026, 12, 29, 12, 0, 0, TimeSpan.Zero);
+                    using (var refineDoc = JsonDocument.Parse("{\"event\":\"MiningRefined\",\"Type\":\"Platinum\"}"))
+                        b7Hub.Publish(new GameJournalEvent("MiningRefined", tBase, refineDoc.RootElement.Clone(), IsHistorical: false));
+                    using (var sellDoc = JsonDocument.Parse($"{{\"event\":\"MarketSell\",\"Type\":\"Platinum\",\"Count\":1,\"TotalSale\":{long.MaxValue}}}"))
+                        b7Hub.Publish(new GameJournalEvent("MarketSell", tBase.AddSeconds(5), sellDoc.RootElement.Clone(), IsHistorical: false));
+                    using (var bioDoc = JsonDocument.Parse("{\"event\":\"SellOrganicData\",\"TotalEarnings\":0,\"BioData\":[{\"Value\":-100,\"Bonus\":-50},{\"Value\":250,\"Bonus\":50}]}"))
+                        b7Hub.Publish(new GameJournalEvent("SellOrganicData", tBase.AddSeconds(10), bioDoc.RootElement.Clone(), IsHistorical: false));
+                    var slSnap = slSvc.GetSnapshot();
+                    var miningRow = slSnap.Activities.First(static r => r.ActivityKey == "mining");
+                    var exoRow = slSnap.Activities.First(static r => r.ActivityKey == "exobiology");
+                    Assert(miningRow.NetCredits == long.MaxValue,
+                        $"SessionLedgerService MarketSell must record long.MaxValue mining credits without wrapping negative (got {miningRow.NetCredits}).");
+                    Assert(exoRow.NetCredits == 300,
+                        $"SessionLedgerService SellOrganicData must clamp negative Value/Bonus to 0 (got {exoRow.NetCredits}).");
+                }
+
+                // Behavioral 6: CanopyBreachProtocolService clamps future breach timestamp to MaxOxygenSeconds
+                var b7Autonomy = new ShipAutonomyService(b7Watcher);
+                using var b7Spansh = new SpanshSystemDataService(b7Cfg, b7Watcher);
+                using var b7Canopy = new CanopyBreachProtocolService(b7Cfg, b7Watcher, b7Hub, b7Spansh, b7Autonomy);
+                try
+                {
+                    using (var breachDoc = JsonDocument.Parse("{\"event\":\"CockpitBreached\"}"))
+                        b7Hub.Publish(new GameJournalEvent("CockpitBreached", DateTimeOffset.MaxValue, breachDoc.RootElement.Clone(), IsHistorical: false));
+                    b7Canopy.EvaluateNow(new DateTimeOffset(2026, 12, 29, 12, 0, 0, TimeSpan.Zero));
+                    var cSnap = b7Canopy.Current;
+                    Assert(cSnap.Active && cSnap.RemainingSeconds == cSnap.MaxOxygenSeconds,
+                        $"CanopyBreachProtocolService must clamp future breach RemainingSeconds to MaxOxygenSeconds (got {cSnap.RemainingSeconds}/{cSnap.MaxOxygenSeconds}).");
+                }
+                finally
+                {
+                    b7Autonomy.Dispose();
+                }
+
+                // Behavioral 7: PowerplayMerits, AntiXenoTacticalService & GroundConflictZoneService saturate instead of wrapping negative
+                using (var ppSvc = new PowerplayTacticalService(b7Hub, b7Watcher))
+                {
+                    var tPp = DateTimeOffset.UtcNow;
+                    using var ppDoc = JsonDocument.Parse($"{{\"event\":\"PowerplayMerits\",\"Power\":\"Aisling Duval\",\"MeritsGained\":{long.MaxValue}}}");
+                    b7Hub.Publish(new GameJournalEvent("PowerplayMerits", tPp, ppDoc.RootElement.Clone(), IsHistorical: false));
+                    b7Hub.Publish(new GameJournalEvent("PowerplayMerits", tPp.AddSeconds(1), ppDoc.RootElement.Clone(), IsHistorical: false));
+                    Assert(ppSvc.Current.TotalMerits == long.MaxValue &&
+                           ppSvc.Current.WeeklyCycleMerits == long.MaxValue &&
+                           ppSvc.Current.SessionMerits == long.MaxValue,
+                        "PowerplayTacticalService must saturate Total/Weekly/Session merits at long.MaxValue.");
+                }
+
+                using (var axSvc = new AntiXenoTacticalService(b7Watcher, b7Hub, b7Cfg))
+                {
+                    var tAx = DateTimeOffset.UtcNow;
+                    using var axDoc = JsonDocument.Parse($"{{\"event\":\"FactionKillBond\",\"VictimFaction\":\"$faction_Thargoid;\",\"AwardingFaction\":\"$faction_PilotsFederation;\",\"Reward\":{long.MaxValue}}}");
+                    b7Hub.Publish(new GameJournalEvent("FactionKillBond", tAx, axDoc.RootElement.Clone(), IsHistorical: false));
+                    b7Hub.Publish(new GameJournalEvent("FactionKillBond", tAx.AddSeconds(1), axDoc.RootElement.Clone(), IsHistorical: false));
+                    Assert(axSvc.CurrentSnapshot.TotalAxBonds == long.MaxValue,
+                        $"AntiXenoTacticalService must saturate TotalAxBonds at long.MaxValue (got {axSvc.CurrentSnapshot.TotalAxBonds}).");
+                }
+
+                using (var gczSvc = new GroundConflictZoneService(b7Watcher, b7Hub))
+                {
+                    var tGcz = DateTimeOffset.UtcNow;
+                    using (var deployDoc = JsonDocument.Parse("{\"event\":\"DropshipDeploy\",\"StarSystem\":\"Sol\",\"Body\":\"Mars\"}"))
+                        b7Hub.Publish(new GameJournalEvent("DropshipDeploy", tGcz, deployDoc.RootElement.Clone(), IsHistorical: false));
+                    using var bondDoc = JsonDocument.Parse($"{{\"event\":\"FactionKillBond\",\"Reward\":{long.MaxValue}}}");
+                    b7Hub.Publish(new GameJournalEvent("FactionKillBond", tGcz.AddSeconds(1), bondDoc.RootElement.Clone(), IsHistorical: false));
+                    b7Hub.Publish(new GameJournalEvent("FactionKillBond", tGcz.AddSeconds(2), bondDoc.RootElement.Clone(), IsHistorical: false));
+                    Assert(gczSvc.Current.RoundBondCredits == long.MaxValue && gczSvc.Current.SessionBondCredits == long.MaxValue,
+                        $"GroundConflictZoneService must saturate Round/Session bonds at long.MaxValue (round={gczSvc.Current.RoundBondCredits}, session={gczSvc.Current.SessionBondCredits}).");
+                }
+
+                // Behavioral 8: FlightChecklistService "limpets_ok" handles two int.MaxValue drone stacks without OverflowException
+                using (var chkSvc = new FlightChecklistService(b7Watcher, b7Hub, Path.Combine(b7Tmp, "chk-b7")))
+                {
+                    chkSvc.SelectProfile("mining");
+                    b7Watcher.ApplyCapiEnrichment(s =>
+                    {
+                        s.ShipModules.Add(new ShipModuleItem { Slot = "Slot01_Size3", Item = "int_dronecontrol_collector_size3_class5" });
+                        s.CargoInventory.Clear();
+                        s.CargoInventory.Add(new CargoItem { Name = "drones", DisplayName = "Limpet", Count = int.MaxValue });
+                        s.CargoInventory.Add(new CargoItem { Name = "drones", DisplayName = "Limpet", Count = int.MaxValue });
+                    });
+                    var limpetItem = chkSvc.Current.Items.FirstOrDefault(static i => i.Id == "limpets_ok");
+                    Assert(limpetItem is not null && limpetItem.AutoPassed,
+                        "FlightChecklistService 'limpets_ok' must accumulate counts in long without OverflowException.");
+                }
+
+                // Block 2 bonus fix: CarrierState.cs saturating upkeep and non-negative reserve subtraction
+                string carrierStateSrc = ReadRepoPathCached(Path.Combine(repoRootB7P1, "HUDnopy.Core", "Models", "Telemetry", "CarrierState.cs"));
+                Assert(!carrierStateSrc.Contains(".Sum(static s => s.CurrentWeeklyCost)", StringComparison.Ordinal),
+                    "CarrierState.cs must not use checked .Sum() for WeeklyUpkeep calculation.");
+
+                var b2CarrierState = new ShipState
+                {
+                    Carrier = new CarrierState
+                    {
+                        Id = 987654321,
+                        Callsign = "TST-001",
+                        CrewServices =
+                        [
+                            new CarrierCrewServiceInfo("refuel", "Refuel", true, true, long.MaxValue, 0),
+                            new CarrierCrewServiceInfo("repair", "Repair", true, true, long.MaxValue, 0)
+                        ]
+                    }
+                };
+                using (var crewDoc = JsonDocument.Parse("{\"event\":\"CarrierCrewServices\",\"CarrierID\":987654321,\"CarrierType\":\"FleetCarrier\",\"CrewRole\":\"rearm\",\"Operation\":\"activate\"}"))
+                    CarrierJournal.Apply(b2CarrierState, "CarrierCrewServices", crewDoc.RootElement, updateCache: false);
+                Assert(b2CarrierState.Carrier!.WeeklyUpkeep == long.MaxValue,
+                    $"CarrierJournal.Apply(CarrierCrewServices) must saturate WeeklyUpkeep at long.MaxValue (got {b2CarrierState.Carrier!.WeeklyUpkeep}).");
+
+                using (var finDoc = JsonDocument.Parse($"{{\"event\":\"CarrierFinance\",\"CarrierID\":987654321,\"CarrierType\":\"FleetCarrier\",\"CarrierBalance\":{long.MaxValue},\"ReserveBalance\":-100}}"))
+                    CarrierJournal.Apply(b2CarrierState, "CarrierFinance", finDoc.RootElement, updateCache: false);
+                Assert(b2CarrierState.Carrier!.Available == long.MaxValue,
+                    $"CarrierJournal.Apply(CarrierFinance) must clamp negative ReserveBalance to 0 (got {b2CarrierState.Carrier!.Available}).");
+
+                // Block 7 Pass-2 regression checks
+                string slMaxDir = Path.Combine(b7Tmp, "sl-maxavg");
+                Directory.CreateDirectory(slMaxDir);
+                string slMaxPath = Path.Combine(slMaxDir, SessionLedgerService.LegacyFileName);
+                File.WriteAllText(slMaxPath, $"[{{\"StartedAtUtc\":\"2026-12-29T00:00:00+00:00\",\"EndedAtUtc\":\"2026-12-29T01:00:00+00:00\",\"DurationMinutes\":60,\"TotalNetCredits\":{long.MaxValue},\"CreditsPerHour\":{long.MaxValue},\"RareMaterialsCollected\":0,\"TopActivity\":\"Mining\"}}]");
+                using (var slMaxSvc = new SessionLedgerService(b7Hub, slMaxPath))
+                {
+                    long histAvg = slMaxSvc.GetSnapshot().HistoricalAvgCreditsPerHour;
+                    Assert(histAvg == long.MaxValue,
+                        $"SessionLedgerService.GetSnapshot must clamp HistoricalAvgCreditsPerHour via ClampDoubleToInt64 (got {histAvg}).");
+
+                    using (var lossDoc = JsonDocument.Parse("{\"event\":\"MarketBuy\",\"TotalCost\":100000000}"))
+                        b7Hub.Publish(new GameJournalEvent("MarketBuy", DateTimeOffset.UtcNow, lossDoc.RootElement.Clone(), IsHistorical: false));
+                    var negSnap = slMaxSvc.GetSnapshot();
+                    Assert(negSnap.HistoricalAvgCreditsPerHour == long.MaxValue &&
+                           negSnap.TotalCreditsPerHour < 0 &&
+                           negSnap.DeltaVsAveragePercent.HasValue &&
+                           negSnap.DeltaVsAveragePercent.Value <= -100.0,
+                        $"SessionLedgerService.GetSnapshot must not underflow DeltaVsAveragePercent on loss sessions against long.MaxValue average (crPerHr={negSnap.TotalCreditsPerHour}, histAvg={negSnap.HistoricalAvgCreditsPerHour}, delta={negSnap.DeltaVsAveragePercent}).");
+                }
+
+                Assert(canopySrc.Contains("catch (OperationCanceledException) when (ct.IsCancellationRequested)", StringComparison.Ordinal),
+                    "CanopyBreachProtocolService.RefreshNearestRepairStationAsync must propagate caller cancellation.");
+                string carrierOpsSrc = ReadRepoPathCached(Path.Combine(repoRootB7P1, "HUDnopy.Core", "Services", "Operations", "Trade", "CarrierOperationsAnalyticsService.cs"));
+                Assert(carrierOpsSrc.Contains("catch (OperationCanceledException) when (!ct.IsCancellationRequested && _lifetimeToken.IsCancellationRequested)", StringComparison.Ordinal),
+                    "CarrierOperationsAnalyticsService.RefreshArbitrageAsync must return disposed tuple when lifetime token cancels.");
+
+                b7Cfg.Current.EnableSpanshSystemData = true;
+                b7Watcher.ApplyCapiEnrichment(s => s.CurrentSystem = "Sol");
+                var b7P2Autonomy = new ShipAutonomyService(b7Watcher);
+                using var b7P2Spansh = new SpanshSystemDataService(b7Cfg, b7Watcher, cacheDirectory: Path.Combine(b7Tmp, "spansh-p2"));
+                using var b7P2Canopy = new CanopyBreachProtocolService(b7Cfg, b7Watcher, b7Hub, b7P2Spansh, b7P2Autonomy);
+                try
+                {
+                    bool canopyCanceled = false;
+                    try { await b7P2Canopy.RefreshNearestRepairStationAsync(new CancellationToken(canceled: true)); }
+                    catch (OperationCanceledException) { canopyCanceled = true; }
+                    Assert(canopyCanceled,
+                        "CanopyBreachProtocolService.RefreshNearestRepairStationAsync must propagate pre-canceled caller token.");
+                }
+                finally
+                {
+                    b7P2Autonomy.Dispose();
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(b7Tmp, recursive: true); } catch { }
+            }
+        }
+
+        // 37. Block 8 Pass-1: WebServer spectrum overflow, MCP non-finite JSON guard, config locking, archive sanitization, manifest reparse guard, cache revision bump
+        {
+            Assert(WebServerService.QuantizeSpectrumBand(1e10f) == 100 &&
+                   WebServerService.QuantizeSpectrumBand(float.MaxValue) == 100 &&
+                   WebServerService.QuantizeSpectrumBand(float.PositiveInfinity) == 0 &&
+                   WebServerService.QuantizeSpectrumBand(float.NaN) == 0 &&
+                   WebServerService.QuantizeSpectrumBand(-1e10f) == 0 &&
+                   WebServerService.QuantizeSpectrumBand(0.456f) == 46,
+                "WebServerService.QuantizeSpectrumBand must clamp floats before scaling/casting to int.");
+
+            string b8Tmp = Path.Combine(Path.GetTempPath(), $"hudnopy-b8p1-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(b8Tmp);
+            try
+            {
+                var b8Cfg = CreateIsolatedConfig(b8Tmp, "b8p1-cfg.json");
+                var b8Hub = new GameEventHub();
+                var b8Bindings = new BindingsService(b8Cfg);
+                var b8Input = new InputSimulatorService(b8Bindings, b8Cfg);
+                using var b8Watcher = new EliteFileWatcherService(b8Cfg, b8Input, b8Hub);
+                using var b8Alerts = new AlertService(b8Cfg, b8Watcher, b8Hub);
+                b8Watcher.ApplyCapiEnrichment(s =>
+                {
+                    s.PipsSys = double.NaN;
+                    s.PipsEng = double.PositiveInfinity;
+                    s.PipsWep = double.NegativeInfinity;
+                    s.StarPos = [double.NaN, 10.0, 20.0];
+                });
+
+                using var b8Mcp = new HUDnopy.Services.Mcp.HudnopyMcpServerService(new HUDnopy.Services.Mcp.McpRuntimeContext
+                {
+                    Config = b8Cfg,
+                    FileWatcher = b8Watcher,
+                    Alerts = b8Alerts
+                });
+
+                var shipRes = b8Mcp.HandleJsonRpc("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"get_ship_status\",\"arguments\":{}}}");
+                Assert(shipRes.HttpStatusCode == 200 && shipRes.ResponseJson is not null,
+                    "MCP get_ship_status must return HTTP 200 even with non-finite pips.");
+                using (var outer = JsonDocument.Parse(shipRes.ResponseJson!))
+                {
+                    Assert(!outer.RootElement.TryGetProperty("error", out _),
+                        $"MCP get_ship_status must not fail on non-finite pips (got {shipRes.ResponseJson}).");
+                    string text = outer.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!;
+                    using var inner = JsonDocument.Parse(text);
+                    var pips = inner.RootElement.GetProperty("pips");
+                    Assert(pips.GetProperty("sys").GetDouble() == 0 &&
+                           pips.GetProperty("eng").GetDouble() == 0 &&
+                           pips.GetProperty("wep").GetDouble() == 0,
+                        "MCP get_ship_status must sanitize non-finite pips to 0.");
+                }
+
+                var navRes = b8Mcp.HandleJsonRpc("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"get_navigation_and_route\",\"arguments\":{}}}");
+                Assert(navRes.HttpStatusCode == 200 && navRes.ResponseJson is not null,
+                    "MCP get_navigation_and_route must return HTTP 200 even with non-finite StarPos.");
+                using (var outer = JsonDocument.Parse(navRes.ResponseJson!))
+                {
+                    Assert(!outer.RootElement.TryGetProperty("error", out _),
+                        $"MCP get_navigation_and_route must not fail on non-finite StarPos (got {navRes.ResponseJson}).");
+                    string text = outer.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!;
+                    using var inner = JsonDocument.Parse(text);
+                    Assert(inner.RootElement.GetProperty("starPos").ValueKind == JsonValueKind.Null,
+                        "MCP get_navigation_and_route must emit null starPos when any coordinate is non-finite.");
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(b8Tmp, recursive: true); } catch { }
+            }
+
+            string repoRootB8 = FindRepoRoot();
+            string wsDir = Path.Combine(repoRootB8, "HUDnopy.Core", "Services", "WebServer");
+            string endpointsSrc = ReadRepoPathCached(Path.Combine(wsDir, "WebServerService.Endpoints.cs"));
+            Assert(endpointsSrc.Contains("HasReparsePointInPath(path)", StringComparison.Ordinal),
+                "WebServerService.Endpoints.cs must guard /manifest.json with HasReparsePointInPath(path).");
+
+            string immersionSrc = ReadRepoPathCached(Path.Combine(wsDir, "WebServerService.Endpoints.Immersion.cs"));
+            Assert(Regex.Matches(immersionSrc, @"AppDiagnosticsLogger\.SanitizeText\(result\.Message\)").Count >= 2 &&
+                   Regex.Matches(immersionSrc, @"Interlocked\.Increment\(ref _deckConfigRevision\);").Count >= 3,
+                "WebServerService.Endpoints.Immersion.cs must sanitize archive result messages and bump _deckConfigRevision on all 3 voice-macro mutation paths.");
+
+            string snapshotSrc = ReadRepoPathCached(Path.Combine(wsDir, "WebServerService.Snapshot.cs"));
+            Assert(snapshotSrc.Contains("evalConfigSnapshot", StringComparison.Ordinal) &&
+                   snapshotSrc.Contains("QuantizeSpectrumBand(bands[i])", StringComparison.Ordinal) &&
+                   snapshotSrc.Contains("SanitizeFiniteNullable(", StringComparison.Ordinal),
+                "WebServerService.Snapshot.cs must use evalConfigSnapshot, QuantizeSpectrumBand, and SanitizeFiniteNullable.");
+
+            string navSrc = ReadRepoPathCached(Path.Combine(wsDir, "WebServerService.Endpoints.Navigation.cs"));
+            Assert(Regex.Matches(navSrc, @"Interlocked\.Increment\(ref _deckConfigRevision\);").Count >= 2,
+                "WebServerService.Endpoints.Navigation.cs must bump _deckConfigRevision on bookmark add and delete.");
+
+            string opsSrc = ReadRepoPathCached(Path.Combine(wsDir, "WebServerService.Endpoints.Operations.cs"));
+            Assert(opsSrc.Contains("Interlocked.Increment(ref _deckConfigRevision);", StringComparison.Ordinal),
+                "WebServerService.Endpoints.Operations.cs must bump _deckConfigRevision on wishlist update.");
+        }
+
+        // 38. Block 9 Pass-1: Web surface target lock & immediate sync, commodity matching & HideCredits gate, logbook privacy toast
+        {
+            string repoRootB9 = FindRepoRoot();
+            string webJsDir = Path.Combine(repoRootB9, "Web", "js");
+
+            string avionicsSrc = ReadRepoPathCached(Path.Combine(webJsDir, "avionics-maps.js"));
+            Assert(avionicsSrc.Contains("_surfaceTargetLocalLockUntil", StringComparison.Ordinal) &&
+                   avionicsSrc.Contains("Date.now() >= _surfaceTargetLocalLockUntil", StringComparison.Ordinal) &&
+                   Regex.Matches(avionicsSrc, @"syncWebSurfaceTargetNow\(").Count >= 3,
+                "Web/js/avionics-maps.js must guard renderWebPlanetaryNav with _surfaceTargetLocalLockUntil and call syncWebSurfaceTargetNow for bookmark/exo sample targeting.");
+
+            string renderCoreSrc = ReadRepoPathCached(Path.Combine(webJsDir, "render-core.js"));
+            Assert(renderCoreSrc.Contains("function normalizeCommodityKey(", StringComparison.Ordinal) &&
+                   Regex.Matches(renderCoreSrc, @"normalizeCommodityKey\(").Count >= 4 &&
+                   renderCoreSrc.Contains("marketByKey", StringComparison.Ordinal) &&
+                   renderCoreSrc.Contains("neededColKeys", StringComparison.Ordinal) &&
+                   renderCoreSrc.Contains("cargoCountByKey", StringComparison.Ordinal) &&
+                   renderCoreSrc.Contains("c.DisplayName || c.Name", StringComparison.Ordinal) &&
+                   renderCoreSrc.Contains("!hideCredits && cargoList.length > 0 && marketItems.length > 0", StringComparison.Ordinal),
+                "Web/js/render-core.js must match commodities via normalized keys across market, colonisation, and missions, and hide cargo credit valuation under HideCredits.");
+            Assert(Regex.IsMatch(renderCoreSrc, @"const crText = hideCredits\r?\n\s*\? '\[HIDDEN\]'"),
+                "Web/js/render-core.js webMissionsGrouped must mask grouped mission credits with '[HIDDEN]' when hideCredits is active.");
+            Assert(renderCoreSrc.Contains("const k = sysName.toLowerCase();", StringComparison.Ordinal),
+                "Web/js/render-core.js webMissionsGrouped must group DestinationSystem case-insensitively matching Desktop MainWindow.Operations.cs.");
+
+            string opsImmersionSrc = ReadRepoPathCached(Path.Combine(webJsDir, "ops-immersion.js"));
+            Assert(opsImmersionSrc.Contains("if (data?.success) {\n      showToast(`✓ ${data.entry?.title || data.message || 'Logbook'}`);", StringComparison.Ordinal) ||
+                   opsImmersionSrc.Contains("if (data?.success) {\r\n      showToast(`✓ ${data.entry?.title || data.message || 'Logbook'}`);", StringComparison.Ordinal),
+                "Web/js/ops-immersion.js generateWebLogbook must show a success toast even when data.entry is null under Streamer Privacy.");
+        }
+
+        // 39. Block 10 Pass-1: Locked header telemetry snapshot, Logbook HideCredits parity, Galpedia HideCarrier guard, and sanitized tritium calc
+        {
+            string repoRootB10 = FindRepoRoot();
+            string mainWinDir = Path.Combine(repoRootB10, "HUDnopy.Desktop", "UI", "MainWindow");
+
+            string settingsAlertsSrc = ReadRepoPathCached(Path.Combine(mainWinDir, "MainWindow.SettingsAndAlerts.cs"));
+            Assert(settingsAlertsSrc.Contains("private AppConfig BuildHeaderTelemetryConfigSnapshot()", StringComparison.Ordinal) &&
+                   settingsAlertsSrc.Contains("lock (ConfigService.StateSyncRoot)", StringComparison.Ordinal) &&
+                   settingsAlertsSrc.Contains("HeaderTelemetry.Present(state, BuildHeaderTelemetryConfigSnapshot(), _uiLanguage, radioNow, onlyEnabled: true);", StringComparison.Ordinal) &&
+                   settingsAlertsSrc.Contains("HeaderTelemetry.Present(GetDesktopSanitizedState(), BuildHeaderTelemetryConfigSnapshot(), _uiLanguage);", StringComparison.Ordinal),
+                "MainWindow.SettingsAndAlerts.cs must snapshot HeaderModules under ConfigService.StateSyncRoot and pass GetDesktopSanitizedState() in RefreshHeaderOptions.");
+
+            string aiCopilotSrc = ReadRepoPathCached(Path.Combine(mainWinDir, "MainWindow.AiCopilot.cs"));
+            Assert(aiCopilotSrc.Contains("private bool ShouldRedactDesktopLogbook()", StringComparison.Ordinal) &&
+                   aiCopilotSrc.Contains("return privacy.HideLocation || privacy.HideTargetsAndCmdr || privacy.HideCredits;", StringComparison.Ordinal) &&
+                   Regex.Matches(aiCopilotSrc, @"ShouldRedactDesktopLogbook\(\)").Count >= 6 &&
+                   aiCopilotSrc.Contains("UpdateCarrierTritiumCalc(GetDesktopSanitizedState());", StringComparison.Ordinal),
+                "MainWindow.AiCopilot.cs must include HideCredits in ShouldRedactDesktopLogbook(), guard Generate/Copy/Export/Preview, and sanitize HandleAiTritiumCalc.");
+
+            string spanshSrc = ReadRepoPathCached(Path.Combine(mainWinDir, "MainWindow.Spansh.cs"));
+            Assert(spanshSrc.Contains("private bool IsGalpediaTargetRedacted(string? stationName)", StringComparison.Ordinal) &&
+                   spanshSrc.Contains("privacy.HideCarrier && !string.IsNullOrWhiteSpace(stationName) && GalpediaService.IsFleetCarrierName(stationName)", StringComparison.Ordinal) &&
+                   Regex.Matches(spanshSrc, @"IsGalpediaTargetRedacted\(").Count >= 7,
+                "MainWindow.Spansh.cs must guard Galpedia UI, lookup, speech, wiki, and Inara handlers with IsGalpediaTargetRedacted including HideCarrier.");
+
+            string telemetrySrc = ReadRepoPathCached(Path.Combine(mainWinDir, "MainWindow.Telemetry.cs"));
+            Assert(telemetrySrc.Contains("UpdateCarrierTritiumCalc(GetDesktopSanitizedState());", StringComparison.Ordinal),
+                "MainWindow.Telemetry.cs TxtCarrierRouteLy_TextChanged must pass GetDesktopSanitizedState() to UpdateCarrierTritiumCalc.");
+        }
+
+        // 40. Block 11 Pass-1: RouteStarMapControl coordinate bounds & Infinity/NaN projection guards
+        {
+            string repoRootB11 = FindRepoRoot();
+            string mapSrc = ReadRepoPathCached(Path.Combine(repoRootB11, "HUDnopy.Desktop", "UI", "Controls", "RouteStarMapControl.cs"));
+            Assert(mapSrc.Contains("private const double MaxSafeCoordinateLy = 1_000_000_000.0;", StringComparison.Ordinal) &&
+                   mapSrc.Contains("private static bool IsSafeCoordinate(double value)", StringComparison.Ordinal) &&
+                   mapSrc.Contains("_cachedCx = minX * 0.5 + maxX * 0.5;", StringComparison.Ordinal) &&
+                   mapSrc.Contains("double.IsFinite(rawSpan)", StringComparison.Ordinal) &&
+                   Regex.Matches(mapSrc, @"if \(double\.IsFinite\(px\) && double\.IsFinite\(py\)\)").Count >= 3,
+                "RouteStarMapControl.cs must bound 3D coordinates with IsSafeCoordinate, avoid midpoint/span overflow, and guard projected points with double.IsFinite.");
+        }
+
+        // 41. Block 1 Optimizations: Privacy cache sharing, LED singletons, redaction pre-filters, zero-alloc fast paths
+        {
+            string b1OptTempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_b1_opt_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(b1OptTempDir);
+            try
+            {
+                var b1OptCfg = new ConfigService(Path.Combine(b1OptTempDir, "config.json"));
+                var b1OptPrivacy = new StreamerPrivacyService(b1OptCfg);
+                var settings = new StreamerPrivacySettings(true, "global", true, true, true, true, true);
+                var raw = new ShipState
+                {
+                    CurrentSystem = "Deciat",
+                    StationName = "Garay Terminal",
+                    CommanderName = "CMDR OptTest"
+                };
+
+                var desktopSnap = b1OptPrivacy.CreateSanitizedSnapshot(raw, settings, "desktop");
+                var webSnap = b1OptPrivacy.CreateSanitizedSnapshot(raw, settings, "web");
+                var obsSnap = b1OptPrivacy.CreateSanitizedSnapshot(raw, settings, "obs");
+                Assert(ReferenceEquals(desktopSnap, webSnap) && ReferenceEquals(desktopSnap, obsSnap),
+                    "StreamerPrivacyService must share cached sanitized snapshot across desktop/web/obs visual surfaces.");
+
+                string r1 = StreamerPrivacyService.RedactFreeText("Arrived at Deciat near Garay Terminal as CMDR OptTest", raw, settings, "web");
+                string r2 = StreamerPrivacyService.RedactFreeText("Departed Deciat from Garay Terminal", raw, settings, "web");
+                Assert(!r1.Contains("Deciat", StringComparison.OrdinalIgnoreCase) &&
+                       !r1.Contains("OptTest", StringComparison.OrdinalIgnoreCase) &&
+                       !r2.Contains("Garay Terminal", StringComparison.OrdinalIgnoreCase),
+                    "Cached StreamerPrivacyService redaction tokens must still redact repeated free-text inputs.");
+
+                var critical1 = HardwareTelemetrySnapshotBuilder.ResolveLedState(new ShipState { RawFlags = (uint)EliteStatusFlags.OverHeating });
+                var critical2 = HardwareTelemetrySnapshotBuilder.ResolveLedState(new ShipState { RawFlags = (uint)EliteStatusFlags.BeingInterdicted });
+                Assert(ReferenceEquals(critical1, critical2) && critical1.Reason == "alert_critical",
+                    "HardwareTelemetrySnapshotBuilder.ResolveLedState must reuse fixed singleton LedStatus instances.");
+                var customLed = HardwareTelemetrySnapshotBuilder.ResolveLedState(new ShipState(), "#00D4FF");
+                Assert(customLed.Hex == "#00D4FF" && customLed.R == 0 && customLed.G == 212 && customLed.B == 255,
+                    "ResolveLedState must still parse custom accent HEX colors accurately using spans.");
+                var defaultLed1 = HardwareTelemetrySnapshotBuilder.ResolveLedState(new ShipState(), "#ff7100");
+                var defaultLed2 = HardwareTelemetrySnapshotBuilder.ResolveLedState(new ShipState(), "invalid");
+                Assert(ReferenceEquals(defaultLed1, defaultLed2),
+                    "ResolveLedState must reuse LedDefaultNormal for #FF7100 and invalid hex inputs.");
+
+                string benign = "Frame shift drive charging cleanly.";
+                Assert(AppDiagnosticsLogger.SanitizeText(benign) == benign,
+                    "AppDiagnosticsLogger.SanitizeText must leave benign messages intact.");
+                Assert(AppDiagnosticsLogger.SanitizeText("Bearer secret_token_12345") == "Bearer [REMOVED]" &&
+                       AppDiagnosticsLogger.SanitizeText("https://discord.com/api/webhooks/123456/abcdef").Contains("[REMOVED]", StringComparison.Ordinal) &&
+                       AppDiagnosticsLogger.SanitizeText("sk-proj-abcdefghijklmnopqrstuvwxyz123456") == "[REMOVED]" &&
+                       AppDiagnosticsLogger.SanitizeText("C:\\Users\\Alice\\file.txt").Contains("[USER]", StringComparison.Ordinal),
+                    "AppDiagnosticsLogger.SanitizeText pre-filters must preserve redaction for all secret patterns.");
+
+                var b1OptBindings = new BindingsService(b1OptCfg);
+                using var b1OptInput = new InputSimulatorService(b1OptBindings, b1OptCfg);
+                var b1OptHub = new GameEventHub();
+                using var b1OptWatcher = new EliteFileWatcherService(b1OptCfg, b1OptInput, b1OptHub, autoStart: false);
+                using var b1OptPlugins = new DeclarativePluginService(b1OptCfg, b1OptWatcher, b1OptHub, Path.Combine(b1OptTempDir, "empty-plugins"));
+                Assert(b1OptPlugins.GetEnabledVoiceMacros().Count == 0 && b1OptPlugins.GetRenderedWidgets(raw).Count == 0,
+                    "DeclarativePluginService fast-path must return empty collections when no plugins are loaded.");
+
+                string repoRootOpt = FindRepoRoot();
+                string htSrc = ReadRepoPathCached(Path.Combine(repoRootOpt, "HUDnopy.Core", "Services", "HardwareAndInput", "HeadTrackingService.cs"));
+                Assert(htSrc.Contains("udp.Client.ReceiveAsync(buffer.AsMemory(), SocketFlags.None, ct)", StringComparison.Ordinal),
+                    "HeadTrackingService must reuse a buffer via Socket.ReceiveAsync.");
+
+                string ffSrc = ReadRepoPathCached(Path.Combine(repoRootOpt, "HUDnopy.Platform.Linux", "FfmpegPipeWaveStream.cs"));
+                Assert(ffSrc.Contains("readCts.CancelAfter(Timeout.InfiniteTimeSpan);", StringComparison.Ordinal),
+                    "FfmpegPipeWaveStream must reuse a single linked CancellationTokenSource across reads.");
+
+                string shSrc = ReadRepoPathCached(Path.Combine(repoRootOpt, "HUDnopy.Core", "Infrastructure", "SystemHealthMonitorService.cs"));
+                Assert(shSrc.Contains("Process.GetProcessById(cachedPid)", StringComparison.Ordinal),
+                    "SystemHealthMonitorService must probe cached PID before full process enumeration.");
+
+                string bclSrc = ReadRepoPathCached(Path.Combine(repoRootOpt, "HUDnopy.OpenDeckBridge", "BridgeConfigLoader.cs"));
+                Assert(bclSrc.Contains("DiscoveryCacheLock", StringComparison.Ordinal) &&
+                       bclSrc.Contains("LastWriteTimeUtc.Ticks", StringComparison.Ordinal) &&
+                       bclSrc.Contains("!HasReparsePointInPath(discPath)", StringComparison.Ordinal),
+                    "BridgeConfigLoader must cache discovery endpoint by mtime/length while keeping reparse-point checks.");
+
+                string odbSrc = ReadRepoPathCached(Path.Combine(repoRootOpt, "HUDnopy.OpenDeckBridge", "OpenDeckBridgeEngine.cs"));
+                Assert(odbSrc.Contains("HardwareSvgData? svgData = state is not null ? state.ToSvgData() : null;", StringComparison.Ordinal),
+                    "OpenDeckBridgeEngine.RenderAllContextsAsync must precompute HardwareSvgData once per frame.");
+
+                string cleanSvg = "<svg xmlns='http://www.w3.org/2000/svg'><text>OK</text></svg>";
+                string dirtySvg = "<svg xmlns=\"http://www.w3.org/2000/svg\">\r\n<text>OK</text></svg>";
+                Assert(HardwareTelemetrySvgRenderer.ToSvgDataUri(cleanSvg).StartsWith("data:image/svg+xml;charset=utf-8,", StringComparison.Ordinal) &&
+                       HardwareTelemetrySvgRenderer.ToSvgDataUri(dirtySvg) == HardwareTelemetrySvgRenderer.ToSvgDataUri(cleanSvg),
+                    "HardwareTelemetrySvgRenderer.ToSvgDataUri fast-path must match replacement path.");
+
+                string promSrc = ReadRepoPathCached(Path.Combine(repoRootOpt, "HUDnopy.Core", "Services", "HardwareAndInput", "PrometheusMetricsBuilder.cs"));
+                Assert(!promSrc.Contains(".ToString(CultureInfo.InvariantCulture)", StringComparison.Ordinal) &&
+                       promSrc.Contains(".Append(CultureInfo.InvariantCulture,", StringComparison.Ordinal),
+                    "PrometheusMetricsBuilder must use interpolated Append(CultureInfo.InvariantCulture, ...) without intermediate ToString allocations.");
+            }
+            finally
+            {
+                try { Directory.Delete(b1OptTempDir, recursive: true); } catch { }
+            }
+        }
+
+        // 42. Block 2 Optimizations: single-stat reparse checks, cached anomaly config, deferred Spansh LRU + payload_bytes, O(1) unsold totals, hoisted lang, zero-alloc HeaderTelemetry
+        {
+            string b2OptTempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_b2_opt_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(b2OptTempDir);
+            try
+            {
+                // Single-stat reparse-point helper behavioral checks
+                string normalFile = Path.Combine(b2OptTempDir, "normal.txt");
+                File.WriteAllText(normalFile, "ok");
+                string missingFile = Path.Combine(b2OptTempDir, "does-not-exist.txt");
+                Assert(!JournalEventHelpers.IsReparsePointPath(normalFile) &&
+                       !JournalEventHelpers.IsReparsePointPath(b2OptTempDir) &&
+                       !JournalEventHelpers.IsReparsePointPath(missingFile) &&
+                       !JournalEventHelpers.IsFileInfoReparsePoint(new FileInfo(normalFile)),
+                    "Single-stat reparse-point helpers must return false for normal files, directories, and missing paths.");
+
+                // SpanshSqliteCacheStore v2: payload_bytes covering stats + deferred LRU persistence across dispose/reopen
+                string spanshOptDir = Path.Combine(b2OptTempDir, "spansh-opt");
+                byte[] gzA = [0x1F, 0x8B, 0x08, 0x00, 0x01, 0x02];
+                byte[] gzB = [0x1F, 0x8B, 0x08, 0x00, 0x03, 0x04, 0x05, 0x06];
+                byte[] gzC = [0x1F, 0x8B, 0x08, 0x00, 0x07, 0x08, 0x09];
+                using (var cache = new HUDnopy.Storage.Caches.SpanshSqliteCacheStore(spanshOptDir))
+                {
+                    cache.UpsertSystem(101, "One", 3, DateTimeOffset.UtcNow, gzA, maxSystems: 2);
+                    await Task.Delay(15);
+                    cache.UpsertSystem(102, "Two", 3, DateTimeOffset.UtcNow, gzB, maxSystems: 2);
+                    var (cnt, bytes) = cache.GetSystemCacheStats();
+                    Assert(cnt == 2 && bytes == gzA.Length + gzB.Length,
+                        $"SpanshSqliteCacheStore v2 payload_bytes stats must match exact byte sum (got count={cnt}, bytes={bytes}).");
+
+                    await Task.Delay(15);
+                    Assert(cache.TryGetSystem(101, out var hitA) && hitA.Length == gzA.Length,
+                        "TryGetSystem must return cached payload while deferring LRU write.");
+                }
+                // Reopen after Dispose() must have flushed pending LRU touch for 101 so 102 is evicted next.
+                using (var reopened = new HUDnopy.Storage.Caches.SpanshSqliteCacheStore(spanshOptDir))
+                {
+                    await Task.Delay(15);
+                    reopened.UpsertSystem(103, "Three", 3, DateTimeOffset.UtcNow, gzC, maxSystems: 2);
+                    Assert(reopened.TryGetSystem(101, out _) && reopened.TryGetSystem(103, out _) && !reopened.TryGetSystem(102, out _),
+                        "Deferred Spansh LRU touch flushed on Dispose must retain 101 and evict 102.");
+                    var (cnt2, bytes2) = reopened.GetSystemCacheStats();
+                    Assert(cnt2 == 2 && bytes2 == gzA.Length + gzC.Length,
+                        $"GetSystemCacheStats after eviction must match exact bytes (got count={cnt2}, bytes={bytes2}).");
+                }
+
+                // TelemetryStateEngine O(1) incremental unsold cartography/exobiology credit totals
+                var b2OptCfg = new ConfigService(Path.Combine(b2OptTempDir, "config.json"));
+                var eng = new TelemetryStateEngine(b2OptCfg);
+                eng.ApplyJournalLine("""{"timestamp":"2026-12-29T10:00:00Z","event":"Location","StarSystem":"OptSys A","SystemAddress":9001}""");
+                eng.ApplyJournalLine("""{"timestamp":"2026-12-29T10:01:00Z","event":"Scan","ScanType":"Detailed","StarSystem":"OptSys A","SystemAddress":9001,"BodyName":"OptSys A 1","BodyID":1,"PlanetClass":"Earthlike body","MassEM":1.0,"Radius":6371000.0,"WasDiscovered":false,"WasMapped":false}""");
+                long afterScan = eng.RawState.UnsoldCartographyCredits;
+                Assert(afterScan > 0, "Incremental unsold cartography total must increase after Scan.");
+                eng.ApplyJournalLine("""{"timestamp":"2026-12-29T10:02:00Z","event":"SAAScanComplete","StarSystem":"OptSys A","SystemAddress":9001,"BodyName":"OptSys A 1","BodyID":1,"ProbesUsed":4,"EfficiencyTarget":6}""");
+                long afterMap = eng.RawState.UnsoldCartographyCredits;
+                Assert(afterMap > afterScan, $"Incremental unsold cartography total must reflect SAAScanComplete delta (before={afterScan}, after={afterMap}).");
+                eng.ApplyJournalLine("""{"timestamp":"2026-12-29T10:03:00Z","event":"ScanOrganic","ScanType":"Analyse","StarSystem":"OptSys A","SystemAddress":9001,"Body":1,"Species":"$Codex_Ent_Stratum_07_Name;","Species_Localised":"Stratum Tectonicas","Genus":"$Codex_Ent_Stratum_Genus_Name;","Genus_Localised":"Stratum"}""");
+                long afterExo = eng.RawState.UnsoldExobiologyCredits;
+                Assert(afterExo > 0, "Incremental unsold exobiology total must increase after ScanOrganic Analyse.");
+                eng.ApplyJournalLine("""{"timestamp":"2026-12-29T10:04:00Z","event":"SellOrganicData","BioData":[{"Genus":"$Codex_Ent_Stratum_Genus_Name;","Species":"$Codex_Ent_Stratum_07_Name;","Value":19010800,"Bonus":0}]}""");
+                Assert(eng.RawState.UnsoldExobiologyCredits == 0,
+                    $"Unsold exobiology credits must drop to 0 after selling species (got {eng.RawState.UnsoldExobiologyCredits}).");
+                eng.ApplyJournalLine("""{"timestamp":"2026-12-29T10:05:00Z","event":"MultiSellExplorationData","Discovered":[],"BaseValue":100,"Bonus":0,"TotalEarnings":100}""");
+                Assert(eng.RawState.UnsoldCartographyCredits == 0,
+                    $"Unsold cartography credits must clear to 0 on MultiSellExplorationData (got {eng.RawState.UnsoldCartographyCredits}).");
+
+                // HeaderTelemetry zero-alloc route/jumps lookup behavioral parity
+                var htCfg = new AppConfig { HeaderModules = ["route", "jumps"] };
+                var htState = new ShipState
+                {
+                    CurrentSystem = "Mid",
+                    NavRoute =
+                    [
+                        new RouteWaypoint { Index = 1, StarSystem = "Start", IsCurrentSystem = true },
+                        new RouteWaypoint { Index = 2, StarSystem = "Mid", IsCurrentSystem = false },
+                        new RouteWaypoint { Index = 3, StarSystem = "End", IsCurrentSystem = false }
+                    ]
+                };
+                var htMods = HeaderTelemetry.Present(htState, htCfg, "en-GB", onlyEnabled: true);
+                Assert(htMods.Count == 2 && htMods[0].Value == "End" && htMods[1].Value == "1",
+                    $"HeaderTelemetry.Present must prefer exact CurrentSystem match over IsCurrentSystem flag (route='{htMods[0].Value}', jumps='{htMods[1].Value}').");
+                htState.CurrentSystem = "Unknown";
+                var htFallback = HeaderTelemetry.Present(htState, htCfg, "en-GB", onlyEnabled: true);
+                Assert(htFallback[0].Value == "End" && htFallback[1].Value == "2",
+                    $"HeaderTelemetry.Present must fall back to IsCurrentSystem flag (route='{htFallback[0].Value}', jumps='{htFallback[1].Value}').");
+
+                // Static contract assertions for Block 2 optimizations
+                string repoRootB2Opt = FindRepoRoot();
+                string jhSrc = ReadRepoPathCached(Path.Combine(repoRootB2Opt, "HUDnopy.Core", "Services", "Telemetry", "JournalEventHelpers.cs"));
+                Assert(jhSrc.Contains("new FileInfo(path).Attributes", StringComparison.Ordinal) &&
+                       jhSrc.Contains("IsFileInfoReparsePoint(FileInfo info)", StringComparison.Ordinal),
+                    "JournalEventHelpers must use single-stat FileInfo.Attributes and expose IsFileInfoReparsePoint.");
+
+                string watcherSrc = ReadRepoPathCached(Path.Combine(repoRootB2Opt, "HUDnopy.Core", "Services", "Telemetry", "EliteFileWatcherService.cs"));
+                string watcherJrnSrc = ReadRepoPathCached(Path.Combine(repoRootB2Opt, "HUDnopy.Core", "Services", "Telemetry", "EliteFileWatcherService.Journal.cs"));
+                Assert(watcherSrc.Contains("bool folderSafe = !string.IsNullOrWhiteSpace(folder) && !JournalEventHelpers.HasReparsePointInPath(folder);", StringComparison.Ordinal) &&
+                       watcherSrc.Contains("JournalEventHelpers.IsFileInfoReparsePoint(info)", StringComparison.Ordinal) &&
+                       watcherJrnSrc.Contains("JournalEventHelpers.IsFileInfoReparsePoint(info)", StringComparison.Ordinal),
+                    "EliteFileWatcherService must validate folder reparse points once per tick and use IsFileInfoReparsePoint inside enumeration loops.");
+
+                string tseExpSrc = ReadRepoPathCached(Path.Combine(repoRootB2Opt, "HUDnopy.Core", "Services", "Telemetry", "TelemetryStateEngine.Exploration.cs"));
+                Assert(tseExpSrc.Contains("_cachedAnomalyConfig", StringComparison.Ordinal) &&
+                       !tseExpSrc.Contains("_unsoldExobiologyByKey.Values.Aggregate", StringComparison.Ordinal),
+                    "TelemetryStateEngine.Exploration must cache anomaly AppConfig and update unsold exobiology totals in O(1).");
+
+                string tseSnapSrc = ReadRepoPathCached(Path.Combine(repoRootB2Opt, "HUDnopy.Core", "Services", "Telemetry", "TelemetryStateEngine.Snapshots.cs"));
+                string tseJrnSrc = ReadRepoPathCached(Path.Combine(repoRootB2Opt, "HUDnopy.Core", "Services", "Telemetry", "TelemetryStateEngine.Journal.cs"));
+                Assert(tseSnapSrc.Contains("string interfaceLang = ReadInterfaceLanguage();", StringComparison.Ordinal) &&
+                       tseJrnSrc.Contains("string interfaceLang = ReadInterfaceLanguage();", StringComparison.Ordinal) &&
+                       tseJrnSrc.Contains("MassacreStackKeyComparer", StringComparison.Ordinal) &&
+                       (tseSnapSrc.Contains("if (colChanged)\n        {\n            var colCopy = _state.Colonisation.Snapshot();", StringComparison.Ordinal) ||
+                        tseSnapSrc.Contains("if (colChanged)\r\n        {\r\n            var colCopy = _state.Colonisation.Snapshot();", StringComparison.Ordinal)),
+                    "TelemetryStateEngine must hoist ReadInterfaceLanguage(), reuse MassacreStackKeyComparer, and clone Colonisation only when changed.");
+
+                string htSrcB2 = ReadRepoPathCached(Path.Combine(repoRootB2Opt, "HUDnopy.Core", "Models", "Telemetry", "HeaderTelemetry.cs"));
+                Assert(!htSrcB2.Contains("NavRoute.FindIndex", StringComparison.Ordinal),
+                    "HeaderTelemetry.Present must avoid delegate-allocating NavRoute.FindIndex calls.");
+
+                string udmSrc = ReadRepoPathCached(Path.Combine(repoRootB2Opt, "HUDnopy.Core", "Services", "Telemetry", "UnifiedDataMerger.cs"));
+                Assert(udmSrc.Contains("CarrierExtraOrderKeyComparer", StringComparison.Ordinal),
+                    "UnifiedDataMerger must reuse static CarrierExtraOrderKeyComparer.");
+
+                // Pass-2 optimizations: batched FlushPendingBodyInsights (no cross-boxel helium leak), deferred live flush + ParseShipTargeted missions sync, ApproachBody scoped fallback
+                lock (ConfigService.StateSyncRoot)
+                {
+                    b2OptCfg.Current.EnableAnomalyPredictor = true;
+                    b2OptCfg.Current.AnomalyEnableHeliumRichBoxel = true;
+                    b2OptCfg.Current.AnomalyHighGravityThresholdG = 1.5;
+                }
+                var engP2 = new TelemetryStateEngine(b2OptCfg);
+                engP2.ApplyJournalLine("""{"timestamp":"2026-12-29T11:00:00Z","event":"Location","StarSystem":"Drojaea AA-A h1","SystemAddress":111}""", isHistorical: true);
+                engP2.ApplyJournalLine("""{"timestamp":"2026-12-29T11:01:00Z","event":"Scan","StarSystem":"Drojaea AA-A h1","SystemAddress":111,"BodyName":"Drojaea AA-A h1 1","BodyID":1,"PlanetClass":"Gas giant with water based life","AtmosphereComposition":[{"Name":"Helium","Percent":32.5},{"Name":"Hydrogen","Percent":67.5}]}""", isHistorical: true);
+                engP2.ApplyJournalLine("""{"timestamp":"2026-12-29T11:02:00Z","event":"FSDJump","StarSystem":"Drojaea BB-C d2-5","SystemAddress":222}""", isHistorical: true);
+                engP2.ApplyJournalLine("""{"timestamp":"2026-12-29T11:03:00Z","event":"Scan","StarSystem":"Drojaea BB-C d2-5","SystemAddress":222,"BodyName":"Drojaea BB-C d2-5 1","BodyID":1,"PlanetClass":"High metal content body","Landable":true,"SurfaceGravity":29.41995}""", isHistorical: true);
+                engP2.FlushPendingJournalBatch();
+                Assert(!engP2.RawState.CurrentBoxelHeliumRich,
+                    "Batched FlushPendingBodyInsights must not leak CurrentBoxelHeliumRich from an earlier boxel into the current boxel.");
+                var hiGBody = engP2.RawState.ExplorationBodies.FirstOrDefault(b => b.BodyName == "Drojaea BB-C d2-5 1");
+                Assert(hiGBody is not null && hiGBody.Anomalies.Count > 0,
+                    "Batched FlushPendingBodyInsights must populate anomaly insights on current system bodies.");
+
+                engP2.ApplyJournalLine("""{"timestamp":"2026-12-29T11:04:00Z","event":"ApproachBody","StarSystem":"Drojaea BB-C d2-5","Body":"Drojaea BB-C d2-5 1"}""", deferLiveFlush: true);
+                engP2.FlushPendingJournalBatch();
+                Assert(engP2.RawState.ApproachBodyGravityG is double abg && Math.Abs(abg - 3.0) < 0.05,
+                    $"ApproachBody must resolve ApproachBodyGravityG from scoped system body index (got {engP2.RawState.ApproachBodyGravityG}).");
+
+                engP2.ApplyJournalLine("""{"timestamp":"2026-12-29T11:05:00Z","event":"MissionAccepted","MissionID":777,"Name":"Mission_Massacre","Faction":"Alpha Faction","TargetFaction":"Pirate Gang","KillCount":5,"Reward":1000000}""", deferLiveFlush: true);
+                engP2.ApplyJournalLine("""{"timestamp":"2026-12-29T11:05:01Z","event":"ShipTargeted","TargetLocked":true,"ScanStage":3,"Ship":"Viper","PilotName":"Bad Guy","Faction":"Pirate Gang","LegalStatus":"Wanted","Bounty":50000}""", deferLiveFlush: true);
+                Assert(engP2.RawState.CurrentTarget?.IsMassacreTarget == true,
+                    "ParseShipTargeted must flush pending _missionsChanged before checking MassacreStacks when deferLiveFlush is enabled.");
+
+                int unhandledCheckIdx = tseJrnSrc.IndexOf("!IsJournalEventHandled(evt, root)", StringComparison.Ordinal);
+                int captureCfgIdx = tseJrnSrc.IndexOf("c.CaptureUnhandledEvents", StringComparison.Ordinal);
+                Assert(unhandledCheckIdx >= 0 && captureCfgIdx > unhandledCheckIdx &&
+                       tseJrnSrc.Contains("string GetTs() => cachedTs ??=", StringComparison.Ordinal) &&
+                       tseJrnSrc.Contains("bool deferLiveFlush = false", StringComparison.Ordinal) &&
+                       !tseJrnSrc.Contains("_explorationBodies.Values.FirstOrDefault", StringComparison.Ordinal) &&
+                       !tseJrnSrc.Contains("route.FindIndex", StringComparison.Ordinal) &&
+                       !tseJrnSrc.Contains("FormatModuleDisplayName(", StringComparison.Ordinal) &&
+                       tseExpSrc.Contains("private bool FlushPendingBodyInsights()", StringComparison.Ordinal),
+                    "Block 2 Pass-2 contracts failed (short-circuit unhandled check, lazy GetTs, deferLiveFlush, scoped ApproachBody, zero-alloc route analysis, dead helper removal, batched insights).");
+            }
+            finally
+            {
+                try { Directory.Delete(b2OptTempDir, recursive: true); } catch { }
+            }
+        }
+
+        // 43. Block 3 Optimizations: branch-light DSP loops, AlertService reference caches, consolidated radio locks, single-stat audio reparse checks
+        {
+            string b3OptTempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_b3_opt_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(b3OptTempDir);
+            try
+            {
+                // DSP behavioral verification across all modes (stereo buffer > 512 mono samples triggers FFT)
+                var waveFmt = NAudio.Wave.WaveFormat.CreateIeeeFloatWaveFormat(48000, 2);
+                foreach (string mode in new[] { "hifi", "cockpit", "comms" })
+                {
+                    var radioDsp = new CockpitRadioService.RadioDspSampleProvider(new SineTestSampleProvider(waveFmt, 440f), mode, 0.8f, mode == "comms" ? 120 : 0);
+                    float[] buf = new float[2048];
+                    int read = radioDsp.Read(buf);
+                    Assert(read == buf.Length && buf.All(float.IsFinite) && buf.Any(static s => MathF.Abs(s) > 0.001f),
+                        $"RadioDspSampleProvider ({mode}) must emit finite non-zero samples.");
+                    Assert(radioDsp.GetSpectrumSnapshot().Length == 24,
+                        $"RadioDspSampleProvider ({mode}) must publish 24 FFT spectrum bands.");
+                }
+                foreach (string mode in new[] { "natural", "covas", "eva" })
+                {
+                    var voiceDsp = new AudioPlaybackHelper.VoiceDspSampleProvider(new SineTestSampleProvider(waveFmt, 520f), mode, 0.9f, rogerBeep: mode == "covas");
+                    float[] buf = new float[2048];
+                    int read = voiceDsp.Read(buf);
+                    Assert(read == buf.Length && buf.All(float.IsFinite) && buf.Any(static s => MathF.Abs(s) > 0.001f),
+                        $"VoiceDspSampleProvider ({mode}) must emit finite non-zero samples.");
+                    Assert(voiceDsp.GetSpectrumSnapshot().Length == 18,
+                        $"VoiceDspSampleProvider ({mode}) must publish 18 FFT spectrum bands.");
+                }
+
+                // CockpitRadioService.GetStatus favorite & ducking accuracy with single ConfigService lock
+                var b3OptCfg = CreateIsolatedConfig(b3OptTempDir, "b3opt-cfg.json");
+                lock (ConfigService.StateSyncRoot)
+                {
+                    b3OptCfg.Current.RadioAutoDuckEnabled = true;
+                    b3OptCfg.Current.RadioFavoriteIds = ["sidewinder"];
+                }
+                using (var radioOpt = new CockpitRadioService(b3OptCfg))
+                {
+                    radioOpt.SetDucked(true);
+                    var stFav = radioOpt.GetStatus();
+                    Assert(stFav.IsFavorite && stFav.IsDucked,
+                        $"CockpitRadioService.GetStatus must report IsFavorite and IsDucked accurately (fav={stFav.IsFavorite}, duck={stFav.IsDucked}).");
+                    radioOpt.ToggleFavorite("sidewinder");
+                    Assert(!radioOpt.GetStatus().IsFavorite,
+                        "CockpitRadioService.GetStatus must reflect removed favorite immediately.");
+                }
+
+                // PiperTtsService.IsVoiceInstalled & AlertSoundService.ReloadProfiles behavioral sanity
+                using (var piperOpt = new PiperTtsService())
+                {
+                    Assert(!piperOpt.IsVoiceInstalled("nonexistent_voice_b3opt"),
+                        "PiperTtsService.IsVoiceInstalled must return false cleanly for missing voice.");
+                }
+                string soundsDir = Path.Combine(b3OptTempDir, "custom-sounds");
+                Directory.CreateDirectory(soundsDir);
+                File.WriteAllBytes(Path.Combine(soundsDir, "b3opt_ping.wav"), [0x52, 0x49, 0x46, 0x46]);
+                File.WriteAllText(Path.Combine(soundsDir, "ignore_me.txt"), "nope");
+                lock (ConfigService.StateSyncRoot)
+                    b3OptCfg.Current.AlertSoundDirectories = [soundsDir];
+                var b3Hub = new GameEventHub();
+                var b3Bindings = new BindingsService(b3OptCfg);
+                using var b3Input = new InputSimulatorService(b3Bindings, b3OptCfg);
+                using var b3Watcher = new EliteFileWatcherService(b3OptCfg, b3Input, b3Hub, autoStart: false);
+                using var b3Alerts = new AlertService(b3OptCfg, b3Watcher, b3Hub);
+                using (var b3Sound = new AlertSoundService(b3Alerts, b3OptCfg))
+                {
+                    Assert(b3Sound.Profiles.Any(p => p.Id.Contains("b3opt_ping.wav", StringComparison.OrdinalIgnoreCase)) &&
+                           !b3Sound.Profiles.Any(p => p.Id.Contains("ignore_me.txt", StringComparison.OrdinalIgnoreCase)),
+                        "AlertSoundService.ReloadProfiles must include supported extensions and skip unsupported files.");
+                }
+
+                // Static contract assertions for Block 3 optimizations
+                string repoRootB3Opt = FindRepoRoot();
+                string radioSrc = ReadRepoPathCached(Path.Combine(repoRootB3Opt, "HUDnopy.Core", "Audio", "CockpitRadioService.cs"));
+                Assert(!radioSrc.Contains("i % _channels", StringComparison.Ordinal) &&
+                       !radioSrc.Contains("filters.Mode != \"hifi\"", StringComparison.Ordinal) &&
+                       !radioSrc.Contains("filters.Mode == \"comms\"", StringComparison.Ordinal),
+                    "RadioDspSampleProvider must avoid modulo division and string comparisons per sample.");
+                int getStatusStart = radioSrc.IndexOf("public RadioStatusSnapshot GetStatus()", StringComparison.Ordinal);
+                int getStatusEnd = radioSrc.IndexOf("public static bool IsValidStreamUrl", StringComparison.Ordinal);
+                Assert(getStatusStart >= 0 && getStatusEnd > getStatusStart, "Could not locate CockpitRadioService.GetStatus.");
+                string getStatusBody = radioSrc[getStatusStart..getStatusEnd];
+                Assert(getStatusBody.Split("ConfigService.StateSyncRoot").Length == 2 &&
+                       !getStatusBody.Contains("IsFavorite(", StringComparison.Ordinal),
+                    "CockpitRadioService.GetStatus must acquire ConfigService.StateSyncRoot only once.");
+
+                string audioHelperSrc = ReadRepoPathCached(Path.Combine(repoRootB3Opt, "HUDnopy.Core", "Audio", "AudioPlaybackHelper.cs"));
+                Assert(!audioHelperSrc.Contains("i % _channels", StringComparison.Ordinal) &&
+                       !audioHelperSrc.Contains("(_delayPos + 1) % _delayBuf.Length", StringComparison.Ordinal) &&
+                       !audioHelperSrc.Contains("_dspMode != \"natural\"", StringComparison.Ordinal),
+                    "VoiceDspSampleProvider must avoid modulo divisions and string comparisons per sample.");
+
+                string alertTelSrc = ReadRepoPathCached(Path.Combine(repoRootB3Opt, "HUDnopy.Core", "Services", "Alerts", "AlertService.TelemetryRules.cs"));
+                Assert(alertTelSrc.Contains("_lastEvaluatedShipModulesRef", StringComparison.Ordinal) &&
+                       alertTelSrc.Contains("_lastBulkTaxMarketRef", StringComparison.Ordinal) &&
+                       alertTelSrc.Contains("_lastIllicitLegalState", StringComparison.Ordinal),
+                    "AlertService.TelemetryRules must cache ShipModules, BulkSalesTax, and illicit/stealth checks.");
+
+                string alertFacSrc = ReadRepoPathCached(Path.Combine(repoRootB3Opt, "HUDnopy.Core", "Services", "Alerts", "AlertService.JournalFactories.cs"));
+                Assert(alertFacSrc.Contains("sysBodies = st.ExplorationBodies;", StringComparison.Ordinal),
+                    "EvaluateExplorationAnomalyAlert must reuse st.ExplorationBodies without LINQ filtering when already in current system.");
+
+                string alertSndSrc = ReadRepoPathCached(Path.Combine(repoRootB3Opt, "HUDnopy.Core", "Audio", "AlertSoundService.cs"));
+                Assert(alertSndSrc.Contains("JournalEventHelpers.IsFileInfoReparsePoint(info)", StringComparison.Ordinal),
+                    "AlertSoundService.ReloadProfiles must check IsFileInfoReparsePoint on enumerated FileInfo entries.");
+
+                // Pass-2: zero-LOH direct resampling in WhisperSttService + SetCombatDucked fast-path
+                const int srcRate = 48000;
+                const int frames = 480;
+                byte[] wav48kStereo = new byte[44 + frames * 4];
+                using (var wms = new MemoryStream(wav48kStereo, writable: true))
+                using (var bw = new BinaryWriter(wms))
+                {
+                    AudioPlaybackHelper.WritePcm16WavHeader(bw, srcRate, frames * 4, channels: 2);
+                    for (int i = 0; i < frames; i++)
+                    {
+                        short sample = (short)(Math.Sin(2.0 * Math.PI * 1000.0 * i / srcRate) * 16000.0);
+                        bw.Write(sample);
+                        bw.Write(sample);
+                    }
+                }
+                Assert(WhisperSttService.TryExtractPcm16MonoFloats(wav48kStereo, out float[] resampled16k) &&
+                       resampled16k.Length == 160 &&
+                       resampled16k.All(float.IsFinite) &&
+                       resampled16k.Any(static s => MathF.Abs(s) > 0.1f),
+                    "WhisperSttService.TryExtractPcm16MonoFloats must resample 48 kHz stereo directly to 160 finite 16 kHz floats.");
+
+                string whisperSrcB3Opt = ReadRepoPathCached(Path.Combine(repoRootB3Opt, "HUDnopy.Core", "Audio", "WhisperSttService.cs"));
+                Assert(whisperSrcB3Opt.Contains("ReadMonoSample(", StringComparison.Ordinal) &&
+                       radioSrc.Contains("if (_combatDucked == combatDucked)", StringComparison.Ordinal),
+                    "Block 3 Pass-2 optimization contracts failed (ReadMonoSample direct resampling / SetCombatDucked fast-path).");
+            }
+            finally
+            {
+                try { Directory.Delete(b3OptTempDir, recursive: true); } catch { }
+            }
+        }
+
+        // 44. Block 4 Optimizations: SentenceStreamSpeaker prose fast-path, ShipCovasProfileResolver role cache,
+        // normalized prompt helpers + cached macro aliases, telemetry/journal fast-paths, and non-streaming batch LLM calls
+        {
+            string b4OptTempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_b4_opt_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(b4OptTempDir);
+            try
+            {
+                var b4Cfg = new ConfigService(Path.Combine(b4OptTempDir, "config.json"));
+                var b4Bindings = new BindingsService(b4Cfg);
+                using var b4Input = new InputSimulatorService(b4Bindings, b4Cfg);
+                var b4Hub = new GameEventHub();
+                using var b4Watcher = new EliteFileWatcherService(b4Cfg, b4Input, b4Hub, autoStart: false);
+                using var b4Alerts = new AlertService(b4Cfg, b4Watcher, b4Hub);
+                using var b4Piper = new PiperTtsService();
+                using var b4Speech = new AlertSpeechService(b4Alerts, b4Cfg, b4Piper);
+
+                // SentenceStreamSpeaker prose fast-path edge cases: decimals, abbreviations, newline across chunks, pending period + space, tag transitions
+                var emittedB4 = new List<string>();
+                var b4Speaker = new SentenceStreamSpeaker(b4Speech, "en-GB", speakEnabled: false, onTextChunk: emittedB4.Add);
+                foreach (string tok in new[] { "Distance is ", "98.5 LY", " to Sol", " and Dr.", " Smith", " arrived", " safely.", " Ready", " for jump.\n", "Second", " line here [[ACTION:BIND|LandingGearToggle]]", "<think>hidden</think>", " Done." })
+                    b4Speaker.Append(tok);
+                b4Speaker.FlushRemaining();
+                string joinedB4 = string.Concat(emittedB4);
+                Assert(joinedB4.Contains("98.5 LY to Sol and Dr. Smith arrived safely.", StringComparison.Ordinal) &&
+                       joinedB4.Contains("Ready for jump.", StringComparison.Ordinal) &&
+                       joinedB4.Contains("Second line here", StringComparison.Ordinal) &&
+                       joinedB4.Contains("Done.", StringComparison.Ordinal) &&
+                       !joinedB4.Contains("ACTION", StringComparison.Ordinal) &&
+                       !joinedB4.Contains("hidden", StringComparison.Ordinal),
+                    $"SentenceStreamSpeaker prose fast-path failed edge cases: '{joinedB4}'.");
+
+                var boundaryOut = new List<string>();
+                var boundarySpeaker = new SentenceStreamSpeaker(b4Speech, "en-GB", speakEnabled: false, onTextChunk: boundaryOut.Add);
+                boundarySpeaker.Append("First line of text.\n");
+                boundarySpeaker.Append("Second");
+                Assert(boundaryOut.Count == 1 && boundaryOut[0] == "First line of text.",
+                    $"Expected newline split across chunk boundary to emit immediately, got [{string.Join(" | ", boundaryOut)}].");
+                boundarySpeaker.FlushRemaining();
+                Assert(string.Concat(boundaryOut) == "First line of text. Second",
+                    $"Expected remaining prose after newline split, got '{string.Concat(boundaryOut)}'.");
+
+                var dotSpaceOut = new List<string>();
+                var dotSpaceSpeaker = new SentenceStreamSpeaker(b4Speech, "en-GB", speakEnabled: false, onTextChunk: dotSpaceOut.Add);
+                dotSpaceSpeaker.Append("Hello commander.");
+                dotSpaceSpeaker.Append(" Ready.");
+                dotSpaceSpeaker.FlushRemaining();
+                Assert(dotSpaceOut.Count == 2 && dotSpaceOut[0] == "Hello commander." && dotSpaceOut[1] == " Ready.",
+                    $"Expected pending period + leading space chunk to split cleanly, got [{string.Join(" | ", dotSpaceOut)}].");
+
+                // ShipCovasProfileResolver.DetectRole cache stability and invalidation across ShipType, Modules, CargoCapacity (127->128), and Carrier
+                var roleState = new ShipState { ShipType = "sidewinder", CargoCapacity = 127 };
+                string rInit = ShipCovasProfileResolver.DetectRole(roleState);
+                Assert(ShipCovasProfileResolver.DetectRole(roleState) == rInit,
+                    "Cached DetectRole must return stable role on repeated calls.");
+                var cargoState = new ShipState { ShipType = "sidewinder", CargoCapacity = 128 };
+                Assert(ShipCovasProfileResolver.DetectRole(cargoState) == "trade",
+                    "DetectRole cache must invalidate when CargoCapacity crosses 128.");
+                var fdlState = new ShipState { ShipType = "ferdelance", CargoCapacity = 128 };
+                Assert(ShipCovasProfileResolver.DetectRole(fdlState) == "combat",
+                    "DetectRole cache must invalidate when ShipType changes.");
+                var miningState = new ShipState
+                {
+                    ShipType = "ferdelance",
+                    CargoCapacity = 128,
+                    ShipModules = [new ShipModuleItem { Item = "int_refinery_size4_class1" }]
+                };
+                Assert(ShipCovasProfileResolver.DetectRole(miningState) == "mining",
+                    "DetectRole cache must invalidate when ShipModules reference changes.");
+                var carrierState = new ShipState { ShipType = "---", Carrier = new CarrierState { Name = "Test Carrier" } };
+                Assert(ShipCovasProfileResolver.DetectRole(carrierState) == "carrier",
+                    "DetectRole cache must invalidate when Carrier presence changes.");
+
+                // AiTextUtilities *Normalized helpers parity & ClassifyPendingProposalVoiceCommand preNormalizedInput
+                string normRepeat = AiTextUtilities.NormalizeVoiceMatchText("COVAS please say again", "COVAS");
+                string normVision = AiTextUtilities.NormalizeVoiceMatchText("COVAS what's on my screen?", "COVAS");
+                string normMission = AiTextUtilities.NormalizeVoiceMatchText("COVAS scan mission board", "COVAS");
+                string normPioneer = AiTextUtilities.NormalizeVoiceMatchText("COVAS check bartender", "COVAS");
+                string normConfirm = AiTextUtilities.NormalizeVoiceMatchText("COVAS confirmar todo", "COVAS");
+                Assert(AiTextUtilities.IsRepeatVoiceCommandNormalized(normRepeat) &&
+                       AiTextUtilities.IsScreenVisionPromptNormalized(normVision) &&
+                       AiTextUtilities.IsMissionBoardVisionPromptNormalized(normMission) &&
+                       AiTextUtilities.IsPioneerVisionPromptNormalized(normPioneer) &&
+                       AiConfigProposalManager.ClassifyPendingProposalVoiceCommand("COVAS confirmar todo", "COVAS", allowShortYesNo: true, preNormalizedInput: normConfirm) == AiCopilotService.ProposalVoiceAction.ConfirmAll,
+                    "Normalized prompt helpers and ClassifyPendingProposalVoiceCommand preNormalizedInput must match raw helpers.");
+
+                // Source-contract assertions for Block 4 optimizations
+                string repoRootB4Opt = FindRepoRoot();
+                string speakerSrc = ReadRepoPathCached(Path.Combine(repoRootB4Opt, "HUDnopy.Core", "Services", "AiCopilot", "SentenceStreamSpeaker.cs"));
+                string resolverSrc = ReadRepoPathCached(Path.Combine(repoRootB4Opt, "HUDnopy.Core", "Services", "AiCopilot", "ShipCovasProfileResolver.cs"));
+                string actionsSrc = ReadRepoPathCached(Path.Combine(repoRootB4Opt, "HUDnopy.Core", "Services", "AiCopilot", "AiCopilotService.Actions.cs"));
+                string copilotSrc = ReadRepoPathCached(Path.Combine(repoRootB4Opt, "HUDnopy.Core", "Services", "AiCopilot", "AiCopilotService.cs"));
+
+                Assert(speakerSrc.Contains("SentenceSplitChars", StringComparison.Ordinal) &&
+                       speakerSrc.Contains("_proseScannedTo", StringComparison.Ordinal),
+                    "SentenceStreamSpeaker must use SentenceSplitChars and _proseScannedTo prose fast-path.");
+                Assert(resolverSrc.Contains("CachedShipRole", StringComparison.Ordinal),
+                    "ShipCovasProfileResolver must cache DetectRole via CachedShipRole.");
+                Assert(actionsSrc.Contains("VoiceMacroAliasCache", StringComparison.Ordinal),
+                    "AiCopilotService.Actions must cache normalized voice macro aliases via ConditionalWeakTable.");
+                Assert(copilotSrc.Contains("ShouldHandleZeroTokenTacticalEvent", StringComparison.Ordinal) &&
+                       copilotSrc.Contains("volatile bool _announcedFuelScoopFull", StringComparison.Ordinal) &&
+                       copilotSrc.Contains("streamSpeaker: null", StringComparison.Ordinal),
+                    "AiCopilotService must include Journal/telemetry fast-paths and pass streamSpeaker: null on silent batch LLM calls.");
+
+                // Pass-2: ExtractGeminiReplyText single-part fast-path + CadetTutorService lock-free completion fast-paths
+                using (var singleDoc = JsonDocument.Parse("""{"candidates":[{"content":{"parts":[{"text":"  hello  "}]}}]}"""))
+                {
+                    Assert(AiTextUtilities.ExtractGeminiReplyText(singleDoc.RootElement, preserveWhitespace: true) == "  hello  " &&
+                           AiTextUtilities.ExtractGeminiReplyText(singleDoc.RootElement, preserveWhitespace: false) == "hello",
+                        "ExtractGeminiReplyText single-part fast-path must honor preserveWhitespace.");
+                }
+                using (var multiDocB4 = JsonDocument.Parse("""{"candidates":[{"content":{"parts":[{"thought":true,"text":"secret"},{"text":"Hello "},{"text":"CMDR"}]}}]}"""))
+                {
+                    Assert(AiTextUtilities.ExtractGeminiReplyText(multiDocB4.RootElement, preserveWhitespace: true) == "Hello CMDR",
+                        "ExtractGeminiReplyText must skip thoughts and concatenate multiple visible parts.");
+                }
+
+                string cadetSrcB4Opt = ReadRepoPathCached(Path.Combine(repoRootB4Opt, "HUDnopy.Core", "Services", "AiCopilot", "CadetTutorService.cs"));
+                string aiTextSrcB4Opt = ReadRepoPathCached(Path.Combine(repoRootB4Opt, "HUDnopy.Core", "Services", "AiCopilot", "AiTextUtilities.cs"));
+                Assert(cadetSrcB4Opt.Contains("RefreshCompletedFlagsLocked", StringComparison.Ordinal) &&
+                       cadetSrcB4Opt.Contains("_allMilestonesCompleted", StringComparison.Ordinal) &&
+                       cadetSrcB4Opt.Contains("_highGCompleted", StringComparison.Ordinal) &&
+                       aiTextSrcB4Opt.Contains("StringBuilder? sb = null;", StringComparison.Ordinal),
+                    "Block 4 Pass-2 optimization contracts failed (CadetTutorService flags / ExtractGeminiReplyText fast-path).");
+            }
+            finally
+            {
+                try { Directory.Delete(b4OptTempDir, recursive: true); } catch { }
+            }
+        }
+
+        // 45. Block 5 Optimizations: LoreRadar snapshot/pos cache, Buckyball idle snapshot cache,
+        // PlanetaryNav lock-free fast-path, ExpeditionAnalytics RAM-first SQLite bypass, and BoxelSurvey session FID cache
+        {
+            string b5OptTempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_b5_opt_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(b5OptTempDir);
+            try
+            {
+                var b5Cfg = new ConfigService(Path.Combine(b5OptTempDir, "config.json"));
+                var b5Bindings = new BindingsService(b5Cfg);
+                using var b5Input = new InputSimulatorService(b5Bindings, b5Cfg);
+                var b5Hub = new GameEventHub();
+                using var b5Watcher = new EliteFileWatcherService(b5Cfg, b5Input, b5Hub, autoStart: false);
+
+                // LoreRadarService: snapshot cache hit & invalidation on StarPos, MarkVisited, privacy, and language
+                using var b5Lore = new LoreRadarService(Path.Combine(b5OptTempDir, "lore"), b5Watcher, b5Hub, () => "en-GB");
+                b5Watcher.ApplyCapiEnrichment(static s => s.StarPos = [0.0, 0.0, 0.0]);
+                var loreSnap1 = b5Lore.GetSnapshot(hideSensitiveLocation: false, language: "en-GB");
+                var loreSnap2 = b5Lore.GetSnapshot(hideSensitiveLocation: false, language: "en-GB");
+                Assert(ReferenceEquals(loreSnap1, loreSnap2),
+                    "LoreRadarService.GetSnapshot must return cached snapshot when StarPos/version/privacy/language match.");
+                Assert(!ReferenceEquals(loreSnap1, b5Lore.GetSnapshot(hideSensitiveLocation: true, language: "en-GB")) &&
+                       !ReferenceEquals(loreSnap1, b5Lore.GetSnapshot(hideSensitiveLocation: false, language: "es-ES")),
+                    "LoreRadarService.GetSnapshot cache must key on hideSensitiveLocation and language.");
+                b5Watcher.ApplyCapiEnrichment(static s => s.StarPos = [10.0, 0.0, 0.0]);
+                var loreSnapMoved = b5Lore.GetSnapshot(hideSensitiveLocation: false, language: "en-GB");
+                Assert(!ReferenceEquals(loreSnap1, loreSnapMoved),
+                    "LoreRadarService.GetSnapshot cache must invalidate when StarPos changes.");
+                b5Lore.MarkVisited(LoreRadarCatalog.Sites[0].Id, true);
+                var loreSnapVisited = b5Lore.GetSnapshot(hideSensitiveLocation: false, language: "en-GB");
+                Assert(!ReferenceEquals(loreSnapMoved, loreSnapVisited) && loreSnapVisited.TotalVisitedCount == 1,
+                    "LoreRadarService.GetSnapshot cache must invalidate when visited state mutates.");
+
+                // BuckyballTimerService: idle snapshot cache hit & invalidation on ShipType/StartManualRun/ResetRun
+                using var b5Bucky = new BuckyballTimerService(Path.Combine(b5OptTempDir, "bucky"), b5Watcher, b5Hub, () => "en-GB");
+                b5Watcher.ApplyCapiEnrichment(static s => s.ShipType = "asp");
+                var buckyIdle1 = b5Bucky.GetSnapshot();
+                var buckyIdle2 = b5Bucky.GetSnapshot();
+                Assert(ReferenceEquals(buckyIdle1, buckyIdle2),
+                    "BuckyballTimerService.GetSnapshot must return cached snapshot while idle.");
+                b5Watcher.ApplyCapiEnrichment(static s => s.ShipType = "mandalay");
+                var buckyShipChanged = b5Bucky.GetSnapshot();
+                Assert(!ReferenceEquals(buckyIdle1, buckyShipChanged) && buckyShipChanged.CurrentShipType == "mandalay",
+                    "BuckyballTimerService idle cache must invalidate when ShipType changes.");
+                b5Bucky.StartManualRun();
+                var buckyActive1 = b5Bucky.GetSnapshot();
+                var buckyActive2 = b5Bucky.GetSnapshot();
+                Assert(buckyActive1.IsRunActive && !ReferenceEquals(buckyActive1, buckyActive2),
+                    "BuckyballTimerService must not cache snapshots while a run is active.");
+                b5Bucky.ResetRun();
+                var buckyReset = b5Bucky.GetSnapshot();
+                Assert(!buckyReset.IsRunActive && !ReferenceEquals(buckyActive1, buckyReset),
+                    "BuckyballTimerService must invalidate cache on ResetRun.");
+
+                // PlanetaryNavigationAssistService: lock-free fast-path when !HasLatLong && !_hasTarget
+                using var b5PlanNav = new PlanetaryNavigationAssistService(b5Cfg, b5Watcher);
+                var offSurfaceState = new ShipState();
+                var navSnap1 = b5PlanNav.EvaluateState(offSurfaceState);
+                var navSnap2 = b5PlanNav.EvaluateState(offSurfaceState);
+                Assert(ReferenceEquals(navSnap1, navSnap2),
+                    "PlanetaryNavigationAssistService.EvaluateState fast-path must reuse snapshot when off-surface with no target.");
+                b5Cfg.Current.EnableSurfaceVoiceGuidance = !b5Cfg.Current.EnableSurfaceVoiceGuidance;
+                var navSnapVoiceChanged = b5PlanNav.EvaluateState(offSurfaceState);
+                Assert(!ReferenceEquals(navSnap1, navSnapVoiceChanged) &&
+                       navSnapVoiceChanged.VoiceGuidanceEnabled == b5Cfg.Current.EnableSurfaceVoiceGuidance,
+                    "PlanetaryNavigationAssistService fast-path must detect voice guidance config changes.");
+                var (setOk, _) = b5PlanNav.SetTarget(12.34, 56.78, "OptBase");
+                Assert(setOk && b5PlanNav.Current.HasTarget && b5PlanNav.EvaluateState(offSurfaceState).HasTarget,
+                    "PlanetaryNavigationAssistService fast-path must bypass when a target is set.");
+
+                // ExpeditionAnalyticsService: warm RAM cache preserves CacheHits and ReindexedFiles == 0
+                string expOptDir = Path.Combine(b5OptTempDir, "exp-journals");
+                Directory.CreateDirectory(expOptDir);
+                string jOptPath = Path.Combine(expOptDir, "Journal.2026-06-01T120000.01.log");
+                File.WriteAllText(jOptPath, string.Join("\n",
+                    """{"timestamp":"2026-06-01T12:00:00Z","event":"LoadGame","Commander":"OptCmdr","FID":"F9001"}""",
+                    """{"timestamp":"2026-06-01T12:01:00Z","event":"FSDJump","StarSystem":"Sol","StarPos":[0,0,0],"JumpDist":12.5}""",
+                    """{"timestamp":"2026-06-01T12:02:00Z","event":"Scan","BodyName":"Sol 3","PlanetClass":"Earthlike body"}"""));
+                using (var idxStore = new HUDnopy.Storage.Indexing.JournalIndexStore(Path.Combine(b5OptTempDir, "exp-index.db")))
+                {
+                    ExpeditionAnalyticsService.ClearInMemoryCachesForTests();
+                    var exp1 = await ExpeditionAnalyticsService.AnalyzeFolderAsync(expOptDir, maxFiles: 10, commanderFidFilter: "F9001", indexStore: idxStore);
+                    var exp2 = await ExpeditionAnalyticsService.AnalyzeFolderAsync(expOptDir, maxFiles: 10, commanderFidFilter: "F9001", indexStore: idxStore);
+                    Assert(exp1.TotalJumps == 1 && exp2.TotalJumps == 1 &&
+                           exp1.EarthLikeWorlds == 1 && exp2.EarthLikeWorlds == 1 &&
+                           ExpeditionAnalyticsService.LastIndexRunStats is { CacheHits: 1, ReindexedFiles: 0 },
+                        $"ExpeditionAnalyticsService RAM-first path must preserve totals and cache hits (stats={ExpeditionAnalyticsService.LastIndexRunStats}).");
+
+                    var tr1 = await ExpeditionAnalyticsService.AnalyzeTrophiesAndHeatmapAsync(expOptDir, maxFiles: 10, commanderFidFilter: "F9001", indexStore: idxStore);
+                    var tr2 = await ExpeditionAnalyticsService.AnalyzeTrophiesAndHeatmapAsync(expOptDir, maxFiles: 10, commanderFidFilter: "F9001", indexStore: idxStore);
+                    Assert(tr1.LongestJumpSystem == "Sol" && tr2.LongestJumpSystem == "Sol" &&
+                           ExpeditionAnalyticsService.LastIndexRunStats is { CacheHits: 1, ReindexedFiles: 0 },
+                        $"AnalyzeTrophiesAndHeatmapAsync RAM-first path must preserve trophies and cache hits (stats={ExpeditionAnalyticsService.LastIndexRunStats}).");
+                }
+
+                // BoxelSurveyService: multi-part session (.01 LoadGame FID + .02 boxel jump) via sessionFidCache
+                string boxelOptDir = Path.Combine(b5OptTempDir, "boxel-journals");
+                Directory.CreateDirectory(boxelOptDir);
+                File.WriteAllText(
+                    Path.Combine(boxelOptDir, "Journal.2026-06-02T100000.01.log"),
+                    """{"timestamp":"2026-06-02T10:00:00Z","event":"LoadGame","Commander":"BoxelCmdr","FID":"F5555"}""");
+                File.WriteAllText(
+                    Path.Combine(boxelOptDir, "Journal.2026-06-02T100000.02.log"),
+                    """{"timestamp":"2026-06-02T10:15:00Z","event":"FSDJump","StarSystem":"Dryau Ausms KG-Y e1-7"}""");
+                var boxelMatch = BoxelSurveyService.CollectVisitedSystemsInBoxel(
+                    boxelOptDir, "Dryau Ausms KG-Y e1-", new ShipState { CommanderFid = "F5555" });
+                var boxelMismatch = BoxelSurveyService.CollectVisitedSystemsInBoxel(
+                    boxelOptDir, "Dryau Ausms KG-Y e1-", new ShipState { CommanderFid = "F9999" });
+                Assert(boxelMatch.Contains("Dryau Ausms KG-Y e1-7") && !boxelMismatch.Contains("Dryau Ausms KG-Y e1-7"),
+                    "BoxelSurveyService session FID cache must include matching multi-part .02.log and exclude mismatched FID.");
+
+                // Source-contract assertions for Block 5 optimizations
+                string repoRootB5Opt = FindRepoRoot();
+                string expSrcDir = Path.Combine(repoRootB5Opt, "HUDnopy.Core", "Services", "Exploration");
+                Assert(ReadRepoPathCached(Path.Combine(expSrcDir, "LoreRadarService.cs")).Contains("LastPosKey", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(expSrcDir, "LoreRadarService.cs")).Contains("_cachedSnapshot", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(expSrcDir, "BuckyballTimerService.cs")).Contains("_cachedIdleSnapshot", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(expSrcDir, "PlanetaryNavigationAssistService.cs")).Contains("volatile bool _hasTarget", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(expSrcDir, "ExpeditionAnalyticsService.cs")).Contains("ramMissKeys", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(expSrcDir, "BoxelSurveyService.cs")).Contains("ResolveSessionCommanderFid", StringComparison.Ordinal),
+                    "Block 5 optimization contracts failed.");
+            }
+            finally
+            {
+                try { Directory.Delete(b5OptTempDir, recursive: true); } catch { }
+            }
+        }
+
+        // --- 46. v1.3.1 Block 6 optimization regression checks ---
+        {
+            string b6OptTempDir = Path.Combine(Path.GetTempPath(), $"hudnopy-b6opt-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(b6OptTempDir);
+            var prevFactoryB6Opt = HttpClientHeaderDefaults.TestHttpHandlerFactory;
+            int outboundCalls = 0;
+            try
+            {
+                HttpClientHeaderDefaults.TestHttpHandlerFactory = () => new CallbackTestHttpHandler((_, _) =>
+                {
+                    Interlocked.Increment(ref outboundCalls);
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("{}", System.Text.Encoding.UTF8, "application/json")
+                    });
+                });
+
+                var b6OptCfg = CreateIsolatedConfig(b6OptTempDir, "b6opt-cfg.json");
+                var b6OptHub = new GameEventHub();
+                var b6OptBindings = new BindingsService(b6OptCfg);
+                var b6OptInput = new InputSimulatorService(b6OptBindings, b6OptCfg);
+                using var b6OptWatcher = new EliteFileWatcherService(b6OptCfg, b6OptInput, b6OptHub);
+                using var b6OptSpansh = new SpanshSystemDataService(b6OptCfg, b6OptWatcher, cacheDirectory: Path.Combine(b6OptTempDir, "spansh"));
+                using var b6OptBgs = new HUDnopy.Services.Integrations.EliteBgsWatchlistService(b6OptCfg, b6OptWatcher);
+                using var b6OptDiscord = new HUDnopy.Services.Integrations.DiscordIntegrationService(b6OptCfg, b6OptWatcher, b6OptHub, b6OptBgs);
+                using var b6OptPush = new HUDnopy.Services.Integrations.MobilePushNotificationService(b6OptCfg, b6OptWatcher, b6OptHub, discord: b6OptDiscord);
+                using var b6OptCanonn = new HUDnopy.Services.Integrations.EdastroCanonnService(b6OptCfg, b6OptWatcher, b6OptHub);
+                using var b6OptComm = new CommunitySyncService(b6OptCfg, b6OptWatcher, b6OptHub);
+
+                // 1. Spansh disabled fast-path stays Disabled; toggling on & Save() bypasses fast-path; toggling off returns Disabled
+                Assert(b6OptSpansh.State.Status == SpanshSystemDataStatus.Disabled,
+                    "SpanshSystemDataService must start Disabled when opt-in is false.");
+                b6OptCfg.Current.EnableSpanshSystemData = true;
+                b6OptCfg.Save();
+                Assert(b6OptSpansh.State.Status == SpanshSystemDataStatus.WaitingForSystem,
+                    "Enabling SpanshSystemDataService must bypass disabled fast-path and move to WaitingForSystem.");
+                b6OptCfg.Current.EnableSpanshSystemData = false;
+                b6OptCfg.Save();
+                Assert(b6OptSpansh.State.Status == SpanshSystemDataStatus.Disabled,
+                    "Disabling SpanshSystemDataService must return state to Disabled.");
+
+                // 2. Non-matching live events + historical non-startup events trigger zero outbound calls
+                b6OptCfg.Current.EnableMobilePush = true;
+                b6OptCfg.Current.PushOnValuableDiscovery = true;
+                b6OptCfg.Current.PushNtfyUrl = "https://ntfy.sh/hudnopy-b6opt-none";
+                b6OptCfg.Current.EnableDiscord = true;
+                b6OptCfg.Current.DiscordWebhookOnElw = true;
+                b6OptCfg.Current.DiscordWebhookUrl = "https://discord.com/api/webhooks/123456/abcdef";
+                b6OptCfg.Current.EnableCanonnUpload = true;
+                b6OptCfg.Current.EnableInaraSync = true;
+                b6OptCfg.Current.InaraApiKey = "test-key-b6opt";
+                b6OptCfg.Save();
+
+                using var fuelDoc = JsonDocument.Parse("""{"event":"FuelScoop","Scooped":1.5}""");
+                using var icyDoc = JsonDocument.Parse("""{"event":"Scan","BodyName":"Sol A 1","PlanetClass":"Icy body"}""");
+                using var histMusicDoc = JsonDocument.Parse("""{"event":"Music","MusicTrack":"NoTrack"}""");
+                b6OptHub.Publish(new GameJournalEvent("FuelScoop", DateTimeOffset.UtcNow, fuelDoc.RootElement.Clone()));
+                b6OptHub.Publish(new GameJournalEvent("Scan", DateTimeOffset.UtcNow, icyDoc.RootElement.Clone()));
+                b6OptHub.Publish(new GameJournalEvent("Music", DateTimeOffset.UtcNow, histMusicDoc.RootElement.Clone(), IsHistorical: true));
+                await Task.Delay(100);
+                Assert(Volatile.Read(ref outboundCalls) == 0,
+                    $"Block 6 pre-filters must suppress outbound calls for non-matching/historical events (calls={outboundCalls}).");
+
+                // 3. Source-contract assertions for Block 6 optimizations
+                string repoRootB6Opt = FindRepoRoot();
+                string intDir = Path.Combine(repoRootB6Opt, "HUDnopy.Core", "Services", "Integrations");
+                string commDir = Path.Combine(repoRootB6Opt, "HUDnopy.Core", "Services", "CommunitySync");
+                string canonnSrc = ReadRepoPathCached(Path.Combine(intDir, "EdastroCanonnService.cs"));
+                int canonnHandlerIdx = canonnSrc.IndexOf("private void OnJournalEventReceived(", StringComparison.Ordinal);
+                Assert(canonnHandlerIdx >= 0, "EdastroCanonnService.OnJournalEventReceived must exist.");
+                string canonnHandlerBody = canonnSrc[canonnHandlerIdx..];
+                int canonnFilterIdx = canonnHandlerBody.IndexOf("CanonnSupportedEvents.Contains", StringComparison.Ordinal);
+                int canonnPrivacyIdx = canonnHandlerBody.IndexOf("IsCanonnUploadPausedByPrivacy()", StringComparison.Ordinal);
+                string commSvcSrc = ReadRepoPathCached(Path.Combine(commDir, "CommunitySyncService.cs"));
+                int snapIdx = commSvcSrc.IndexOf("private void OnSnapshotFileUpdated(", StringComparison.Ordinal);
+                Assert(snapIdx >= 0, "CommunitySyncService.OnSnapshotFileUpdated must exist.");
+                string snapBody = commSvcSrc[snapIdx..];
+                int snapFastExitIdx = snapBody.IndexOf("if (!_configService.Current.EnableEddnUpload)", StringComparison.Ordinal);
+                int snapLockIdx = snapBody.IndexOf("lock (ConfigService.StateSyncRoot)", StringComparison.Ordinal);
+                string galpediaSrc = ReadRepoPathCached(Path.Combine(intDir, "GalpediaService.cs"));
+                string eddnSrc = ReadRepoPathCached(Path.Combine(commDir, "EddnSyncClient.cs"));
+                string inaraSrc = ReadRepoPathCached(Path.Combine(commDir, "InaraSyncClient.cs"));
+                Assert(ReadRepoPathCached(Path.Combine(commDir, "CommunitySyncHelpers.cs")).Contains("CaptureGlobalPrivacyFlagsLocked", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(intDir, "SpanshSystemDataService.cs")).Contains("volatile EvaluateFastPath? _evaluateFastPath", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(intDir, "SpanshSystemDataService.cs")).Contains("volatile SpanshSystemDataState _state", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(intDir, "MobilePushNotificationService.cs")).Contains("volatile TritiumAlertState _tritiumAlertState", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(intDir, "MobilePushNotificationService.cs")).Contains("isCarrierJumpEvent", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(intDir, "DiscordIntegrationService.cs")).Contains("CaptureGlobalPrivacyFlagsLocked", StringComparison.Ordinal) &&
+                       commSvcSrc.Contains("gameEvent.EventType is not (\"FSDJump\" or \"Location\" or \"CarrierJump\" or \"LoadGame\")", StringComparison.Ordinal) &&
+                       canonnFilterIdx >= 0 && canonnPrivacyIdx > canonnFilterIdx &&
+                       inaraSrc.Contains("list ??= new List<Dictionary<string, object>>()", StringComparison.Ordinal) &&
+                       galpediaSrc.Contains("volatile GalpediaEntry? _currentEntry", StringComparison.Ordinal) &&
+                       galpediaSrc.Contains("volatile bool _isLoading", StringComparison.Ordinal) &&
+                       commSvcSrc.Contains("volatile string _lastSyncStatus", StringComparison.Ordinal) &&
+                       snapFastExitIdx >= 0 && snapLockIdx > snapFastExitIdx &&
+                       eddnSrc.Contains("Volatile.Read(ref _uploadedCount)", StringComparison.Ordinal) &&
+                       eddnSrc.Contains("volatile string _lastStatus", StringComparison.Ordinal) &&
+                       inaraSrc.Contains("Volatile.Read(ref _uploadedCount)", StringComparison.Ordinal),
+                    "Block 6 optimization contracts failed.");
+            }
+            finally
+            {
+                HttpClientHeaderDefaults.TestHttpHandlerFactory = prevFactoryB6Opt;
+                try { Directory.Delete(b6OptTempDir, recursive: true); } catch { }
+            }
+        }
+
+        // --- 47. v1.3.1 Block 7 optimization regression checks ---
+        {
+            string b7OptTempDir = Path.Combine(Path.GetTempPath(), $"hudnopy-b7opt-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(b7OptTempDir);
+            try
+            {
+                var b7OptCfg = CreateIsolatedConfig(b7OptTempDir, "b7opt-cfg.json");
+                var b7OptHub = new GameEventHub();
+                var b7OptBindings = new BindingsService(b7OptCfg);
+                var b7OptInput = new InputSimulatorService(b7OptBindings, b7OptCfg);
+                using var b7OptWatcher = new EliteFileWatcherService(b7OptCfg, b7OptInput, b7OptHub);
+
+                // 1. Versioned snapshot caches return identical references when unchanged and invalidate on mutation
+                using var afk = new AfkGuardianService(b7OptWatcher, b7OptHub);
+                var afk1 = afk.GetSnapshot("en-GB");
+                var afk2 = afk.GetSnapshot("en-GB");
+                Assert(ReferenceEquals(afk1, afk2), "AfkGuardianService.GetSnapshot must return cached snapshot when unchanged.");
+                var afk3 = afk.SetFuelThresholdPercent(25.0);
+                Assert(!ReferenceEquals(afk1, afk3) && Math.Abs(afk3.FuelThresholdPercent - 25.0) < 0.01,
+                    "AfkGuardianService.SetFuelThresholdPercent must invalidate snapshot cache.");
+
+                using var cqc = new CqcTrackerService(b7OptTempDir, b7OptWatcher, b7OptHub);
+                var cqc1 = cqc.GetSnapshot("en-GB", hideCredits: false);
+                var cqc2 = cqc.GetSnapshot("en-GB", hideCredits: false);
+                Assert(ReferenceEquals(cqc1, cqc2), "CqcTrackerService.GetSnapshot must return cached snapshot when unchanged.");
+                var cqc3 = cqc.AddManualMatch("Deathmatch", "Elevate", 5, 2, true);
+                Assert(!ReferenceEquals(cqc1, cqc3) && cqc3.RecentMatches.Count == 1,
+                    "CqcTrackerService.AddManualMatch must invalidate snapshot cache.");
+
+                using var slf = new SlfCrewTrackerService(b7OptTempDir, b7OptWatcher, b7OptHub);
+                var slf1 = slf.GetSnapshot("en-GB", hideCredits: false);
+                var slf2 = slf.GetSnapshot("en-GB", hideCredits: false);
+                Assert(ReferenceEquals(slf1, slf2), "SlfCrewTrackerService.GetSnapshot must return cached snapshot when unchanged.");
+
+                using var ledger = new SessionLedgerService(b7OptHub, Path.Combine(b7OptTempDir, "session-ledger.json"));
+                var led1 = ledger.GetSnapshot(hideCredits: false);
+                var led2 = ledger.GetSnapshot(hideCredits: false);
+                Assert(ReferenceEquals(led1, led2), "SessionLedgerService.GetSnapshot must return cached snapshot when unchanged.");
+                using var bountyDoc = JsonDocument.Parse("""{"event":"Bounty","TotalReward":250000}""");
+                ledger.RecordEvent("Bounty", bountyDoc.RootElement, DateTimeOffset.UtcNow);
+                var led3 = ledger.GetSnapshot(hideCredits: false);
+                var ledHidden = ledger.GetSnapshot(hideCredits: true);
+                Assert(!ReferenceEquals(led1, led3) && led3.TotalNetCredits == 250000 && ledHidden.TotalNetCredits == 0,
+                    "SessionLedgerService must invalidate cache on RecordEvent and isolate hideCredits.");
+
+                using var pm = new CombatPostMortemService(b7OptTempDir, b7OptWatcher, b7OptHub);
+                var pm1 = pm.GetSnapshot(false, "en-GB", false, false);
+                var pm2 = pm.GetSnapshot(false, "en-GB", false, false);
+                Assert(ReferenceEquals(pm1, pm2), "CombatPostMortemService.GetSnapshot must return cached snapshot when unchanged.");
+                using var uaDoc = JsonDocument.Parse("""{"event":"UnderAttack","Target":"You"}""");
+                b7OptHub.Publish(new GameJournalEvent("UnderAttack", DateTimeOffset.UtcNow, uaDoc.RootElement.Clone()));
+                var pm3 = pm.GetSnapshot(false, "en-GB", false, false);
+                Assert(!ReferenceEquals(pm1, pm3) && pm3.HasActiveIncident,
+                    "CombatPostMortemService must update active incident and invalidate cache on UnderAttack.");
+
+                // 2. NotorietyTrackerService caches idle snapshot, initializes decay anchor on 0 -> >0 transition and still decays
+                using var noto = new NotorietyTrackerService(b7OptTempDir, b7OptWatcher, b7OptHub);
+                var notoZero1 = noto.GetSnapshot("en-GB");
+                var notoZero2 = noto.GetSnapshot("en-GB");
+                Assert(ReferenceEquals(notoZero1, notoZero2), "NotorietyTrackerService.GetSnapshot must return cached snapshot at notoriety 0.");
+                noto.SetNotoriety(1);
+                var notoAfter = noto.AdvanceActiveGameSeconds(120, isGameActive: true);
+                Assert(!ReferenceEquals(notoZero1, notoAfter) &&
+                       notoAfter.NotorietyLevel == 1 &&
+                       notoAfter.RemainingCurrentPointSeconds < NotorietyTrackerService.SecondsPerPoint - 100,
+                    "NotorietyTrackerService must initialize decay state on 0 -> 1 transition and decay accurately.");
+
+                // 2b. TacticalEncounterService lock-free Count & GetRecent(20) cache + invalidation
+                using var enc = new TacticalEncounterService(b7OptHub, b7OptWatcher, Path.Combine(b7OptTempDir, "encounters.json"));
+                var encList1 = enc.GetRecent(20, false, false);
+                var encList2 = enc.GetRecent(20, false, false);
+                Assert(ReferenceEquals(encList1, encList2) && enc.Count == 0,
+                    "TacticalEncounterService.GetRecent(20) must return cached array when unchanged.");
+                using var tgtDoc = JsonDocument.Parse("""{"event":"ShipTargeted","TargetLocked":true,"ScanStage":3,"PilotName":"CMDR TestOpt","Ship":"anaconda"}""");
+                b7OptHub.Publish(new GameJournalEvent("ShipTargeted", DateTimeOffset.UtcNow, tgtDoc.RootElement.Clone()));
+                var encList3 = enc.GetRecent(20, false, false);
+                Assert(!ReferenceEquals(encList1, encList3) && enc.Count == 1 && encList3.Count == 1,
+                    "TacticalEncounterService must update lock-free Count and invalidate GetRecent(20) cache on ShipTargeted.");
+
+                // 3. AntiXeno, Powerplay, GroundCZ, CanopyBreach, FlightSafety remain functional
+                using var ax = new AntiXenoTacticalService(b7OptWatcher, b7OptHub, b7OptCfg);
+                using var pp = new PowerplayTacticalService(b7OptHub, b7OptWatcher);
+                using var gcz = new GroundConflictZoneService(b7OptWatcher, b7OptHub);
+                Assert(ReferenceEquals(gcz.Current, gcz.GetSnapshot(hideLocation: true, hideCredits: true)),
+                    "GroundConflictZoneService.GetSnapshot must return Current without cloning when idle under privacy.");
+                using var meritsDoc = JsonDocument.Parse("""{"event":"PowerplayMerits","Power":"Aisling Duval","MeritsGained":100,"TotalMerits":100}""");
+                b7OptHub.Publish(new GameJournalEvent("PowerplayMerits", DateTimeOffset.UtcNow, meritsDoc.RootElement.Clone()));
+                Assert(pp.Current.TotalMerits == 100, "PowerplayTacticalService must process tracked PowerplayMerits event.");
+                using var depDoc = JsonDocument.Parse("""{"event":"DropshipDeploy","StarSystem":"Sol","Body":"Mars"}""");
+                b7OptHub.Publish(new GameJournalEvent("DropshipDeploy", DateTimeOffset.UtcNow, depDoc.RootElement.Clone()));
+                Assert(gcz.Current.Active, "GroundConflictZoneService must activate on DropshipDeploy.");
+
+                var fsc = new FlightSafetyCopilotService();
+                var (scoIdle, _) = fsc.Evaluate(new ShipState(), DateTimeOffset.UtcNow);
+                Assert(!scoIdle.Active, "FlightSafetyCopilotService must return inactive SCO snapshot safely.");
+
+                // 4. Source-contract assertions for Block 7 optimizations
+                string repoRootB7Opt = FindRepoRoot();
+                string tacDir = Path.Combine(repoRootB7Opt, "HUDnopy.Core", "Services", "TacticalAndSurvival");
+                string opsDir = Path.Combine(repoRootB7Opt, "HUDnopy.Core", "Services", "Operations");
+                Assert(ReadRepoPathCached(Path.Combine(tacDir, "CombatPostMortemService.cs")).Contains("TrackedJournalEvents.Contains", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(tacDir, "CombatPostMortemService.cs")).Contains("CachedPostMortemSnapshot", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(tacDir, "AntiXenoTacticalService.cs")).Contains("volatile bool _causticActive", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(tacDir, "AntiXenoTacticalService.cs")).Contains("LiveHandledEvents", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(tacDir, "CanopyBreachProtocolService.cs")).Contains("volatile bool _active", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(tacDir, "GroundConflictZoneService.cs")).Contains("volatile bool _needsRelogCheck", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(tacDir, "FlightSafetyCopilotService.cs")).Contains("volatile bool _hasScoSamples", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(tacDir, "NotorietyTrackerService.cs")).Contains("Volatile.Read(ref _notorietyLevel) <= 0", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(tacDir, "PowerplayTacticalService.cs")).Contains("TrackedJournalEvents.Contains", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(tacDir, "SlfCrewTrackerService.cs")).Contains("CachedSlfSnapshot", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(tacDir, "AfkGuardianService.cs")).Contains("CachedAfkSnapshot", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(tacDir, "CqcTrackerService.cs")).Contains("CachedCqcSnapshot", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(opsDir, "SessionLedgerService.cs")).Contains("TrackedEventTypes.Contains", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(opsDir, "SessionLedgerService.cs")).Contains("ActivityLabels", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(opsDir, "CommsHubService.cs")).Contains("DefaultPresets", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(opsDir, "CommsHubService.cs")).Contains("CachedCommsSnapshot", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(tacDir, "NotorietyTrackerService.cs")).Contains("CachedNotorietySnapshot", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(tacDir, "TacticalEncounterService.cs")).Contains("Volatile.Read(ref _recordCount)", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(tacDir, "TacticalEncounterService.cs")).Contains("Volatile.Read(ref _cachedRecentTop20)", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(opsDir, "FlightChecklistService.cs")).Contains("Volatile.Read(ref _cachedChecklist)", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(tacDir, "CanopyBreachProtocolService.cs")).Contains("string.IsNullOrWhiteSpace(snap.NearestRepairSystem)", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(tacDir, "WingSyncService.cs")).Contains("snap.Members.Count == 0", StringComparison.Ordinal),
+                    "Block 7 optimization contracts failed.");
+            }
+            finally
+            {
+                try { Directory.Delete(b7OptTempDir, recursive: true); } catch { }
+            }
+        }
+
+        // --- 48. v1.3.1 Block 8 optimization regression checks ---
+        {
+            string b8OptTempDir = Path.Combine(Path.GetTempPath(), $"hudnopy-b8opt-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(b8OptTempDir);
+            try
+            {
+                // 1. WebServerService.BuildFullPayload caches pure evaluators & reflects direct scalar flag edits immediately
+                var b8OptCfg = CreateIsolatedConfig(b8OptTempDir, "b8opt-cfg.json");
+                await using (var b8Scope = await TestWebServerScope.StartAsync(b8OptCfg))
+                {
+                    var p1 = b8Scope.Server.BuildFullPayload();
+                    var p2 = b8Scope.Server.BuildFullPayload();
+                    Assert(ReferenceEquals(p1.BulkSalesTax, p2.BulkSalesTax) &&
+                           ReferenceEquals(p1.Astrophotography, p2.Astrophotography) &&
+                           ReferenceEquals(p1.StationQuickFlip, p2.StationQuickFlip) &&
+                           ReferenceEquals(p1.PadSizeGuard, p2.PadSizeGuard) &&
+                           ReferenceEquals(p1.DesktopDashboardLayout, p2.DesktopDashboardLayout),
+                        "WebServerService.BuildFullPayload must reuse cached pure snapshots and dashboard layout when unchanged.");
+
+                    b8OptCfg.Current.EnableDiscord = true;
+                    var p3 = b8Scope.Server.BuildFullPayload();
+                    var discordHealth = p3.ServiceHealth.FirstOrDefault(static h => h.Id == "discord");
+                    Assert(p3.EnabledIntegrations.Discord && discordHealth is { Enabled: true },
+                        "evalConfigSnapshot cache must immediately reflect direct EnableDiscord mutation without Save().");
+                }
+
+                // 2. HudnopyMcpServerService lock-free subscriber fast-path
+                var mcpCfg = CreateIsolatedConfig(b8OptTempDir, "b8opt-mcp-cfg.json");
+                mcpCfg.Current.EnableMcpServer = true;
+                var mcpHub = new GameEventHub();
+                var mcpBindings = new BindingsService(mcpCfg);
+                var mcpInput = new InputSimulatorService(mcpBindings, mcpCfg);
+                using var mcpWatcher = new EliteFileWatcherService(mcpCfg, mcpInput, mcpHub);
+                using var mcpAlerts = new AlertService(mcpCfg, mcpWatcher, mcpHub);
+                var mcpCtx = new HUDnopy.Services.Mcp.McpRuntimeContext
+                {
+                    Config = mcpCfg,
+                    FileWatcher = mcpWatcher,
+                    Alerts = mcpAlerts
+                };
+                using var mcp = new HUDnopy.Services.Mcp.HudnopyMcpServerService(mcpCtx) { BypassThrottleForTests = true };
+                var initRes = mcp.HandleJsonRpc("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}""");
+                Assert(initRes.SessionId is not null, "MCP initialize must allocate a session.");
+                Assert(mcp.TryOpenSseStream(initRes.SessionId!, out var sub) == HUDnopy.Services.Mcp.McpSseOpenStatus.Opened && sub is not null,
+                    "MCP SSE stream must open cleanly.");
+                mcp.NotifyResourceUpdated(HUDnopy.Services.Mcp.McpServerConstants.ResourceShipState);
+                Assert(!sub!.Reader.TryRead(out _),
+                    "Unsubscribed MCP SSE stream must receive zero resource notifications.");
+                string shipUri = HUDnopy.Services.Mcp.McpServerConstants.ResourceShipState;
+                var subRes = mcp.HandleJsonRpc(
+                    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/subscribe\",\"params\":{\"uri\":\"" + shipUri + "\"}}",
+                    initRes.SessionId);
+                Assert(subRes.HttpStatusCode == 200, "MCP resources/subscribe must succeed.");
+                mcp.NotifyResourceUpdated(shipUri);
+                Assert(sub.Reader.TryRead(out string? notifJson) && notifJson is not null && notifJson.Contains(shipUri, StringComparison.Ordinal),
+                    "Subscribed MCP SSE stream must receive ShipState notification.");
+                mcp.HandleJsonRpc(
+                    "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/unsubscribe\",\"params\":{\"uri\":\"" + shipUri + "\"}}",
+                    initRes.SessionId);
+                mcp.NotifyResourceUpdated(shipUri);
+                Assert(!sub.Reader.TryRead(out _),
+                    "Unsubscribing from ShipState must suppress subsequent resource notifications.");
+                mcp.ReleaseSseStream(sub);
+
+                // 3. Source-contract assertions for Block 8 optimizations
+                string repoRootB8Opt = FindRepoRoot();
+                string wsDir = Path.Combine(repoRootB8Opt, "HUDnopy.Core", "Services", "WebServer");
+                string mcpDir = Path.Combine(repoRootB8Opt, "HUDnopy.Core", "Services", "Mcp");
+                string wsCoreSrc = ReadRepoPathCached(Path.Combine(wsDir, "WebServerService.cs"));
+                string wsSnapSrc = ReadRepoPathCached(Path.Combine(wsDir, "WebServerService.Snapshot.cs"));
+                string mcpSrc = ReadRepoPathCached(Path.Combine(mcpDir, "HudnopyMcpServerService.cs"));
+                Assert(wsCoreSrc.Contains("_cachedEvalConfig", StringComparison.Ordinal) &&
+                       wsCoreSrc.Contains("_cachedScreenshots", StringComparison.Ordinal) &&
+                       wsCoreSrc.Contains("_cachedLogbook", StringComparison.Ordinal) &&
+                       wsCoreSrc.Contains("_cachedBulkSalesTax", StringComparison.Ordinal) &&
+                       wsCoreSrc.Contains("_cachedAstrophotography", StringComparison.Ordinal) &&
+                       wsCoreSrc.Contains("_cachedStationQuickFlip", StringComparison.Ordinal) &&
+                       wsCoreSrc.Contains("_cachedPadSizeGuard", StringComparison.Ordinal) &&
+                       wsCoreSrc.Contains("_cachedExobiologyGuide", StringComparison.Ordinal) &&
+                       wsCoreSrc.Contains("_lastRadioSpectrumBytes", StringComparison.Ordinal) &&
+                       wsSnapSrc.Contains("TrySerializeChangedSpectrumFrame", StringComparison.Ordinal) &&
+                       wsSnapSrc.Contains("GetCachedLogbookEntries", StringComparison.Ordinal) &&
+                       wsSnapSrc.Contains("GetCachedRecentScreenshots", StringComparison.Ordinal) &&
+                       wsSnapSrc.Contains("ReadHardwareConfigAndPrivacy", StringComparison.Ordinal) &&
+                       ReadRepoPathCached(Path.Combine(wsDir, "WebServerService.Endpoints.Hardware.cs")).Contains("ReadHardwareConfigAndPrivacy", StringComparison.Ordinal) &&
+                       mcpSrc.Contains("_totalResourceSubCount", StringComparison.Ordinal) &&
+                       mcpSrc.Contains("_shipStateTrailingUntilTick", StringComparison.Ordinal),
+                    "Block 8 optimization contracts failed.");
+            }
+            finally
+            {
+                try { Directory.Delete(b8OptTempDir, recursive: true); } catch { }
+            }
+        }
+
+        // 49. Block 9 Optimizations: rAF WS coalescing, hidden-tab pause, cached Intl formatters, memoized cargo/missions/locker/panels, spectrum cache, no per-tick getComputedStyle/offsetParent
+        {
+            string repoRootB9Opt = FindRepoRoot();
+            string webJsDir = Path.Combine(repoRootB9Opt, "Web", "js");
+            string wsJs = ReadRepoPathCached(Path.Combine(webJsDir, "ws.js"));
+            string utilsJs = ReadRepoPathCached(Path.Combine(webJsDir, "utils.js"));
+            string helpersJs = ReadRepoPathCached(Path.Combine(webJsDir, "render-helpers.js"));
+            string opsJs = ReadRepoPathCached(Path.Combine(webJsDir, "operations.js"));
+            string coreJs = ReadRepoPathCached(Path.Combine(webJsDir, "render-core.js"));
+            string panelsJs = ReadRepoPathCached(Path.Combine(webJsDir, "render-panels.js"));
+            string audioJs = ReadRepoPathCached(Path.Combine(webJsDir, "audio-radio.js"));
+            string avionicsJs = ReadRepoPathCached(Path.Combine(webJsDir, "avionics-maps.js"));
+
+            Assert(wsJs.Contains("function scheduleStateRender(", StringComparison.Ordinal) &&
+                   wsJs.Contains("function flushPendingStateRender(", StringComparison.Ordinal) &&
+                   wsJs.Contains("pendingWsStatePayload", StringComparison.Ordinal) &&
+                   wsJs.Contains("requestAnimationFrame", StringComparison.Ordinal) &&
+                   wsJs.Contains("document.hidden", StringComparison.Ordinal),
+                "Web/js/ws.js must coalesce WebSocket state renders with requestAnimationFrame and pause when document.hidden.");
+
+            Assert(utilsJs.Contains("export function formatDecimal(", StringComparison.Ordinal) &&
+                   utilsJs.Contains("export function formatLocalHm(", StringComparison.Ordinal) &&
+                   utilsJs.Contains("'filterCat:' + id", StringComparison.Ordinal),
+                "Web/js/utils.js must expose cached formatDecimal/formatLocalHm helpers and memoize updateFilterCategories.");
+
+            Assert(helpersJs.Contains("state.lastNavMenuPos", StringComparison.Ordinal) &&
+                   helpersJs.Contains("state.renderSigs.get('activeAlertBanner')", StringComparison.Ordinal) &&
+                   !ExtractJsFunctionBody(helpersJs, "export function renderHeaderModules(").Contains("JSON.stringify", StringComparison.Ordinal),
+                "Web/js/render-helpers.js must guard applyNavigationMenuPosition/activeAlertBanner and avoid JSON.stringify in renderHeaderModules.");
+
+            Assert(opsJs.Contains("state.renderSigs.get('backpackTableBody')", StringComparison.Ordinal) &&
+                   !opsJs.Contains("render-helpers.js", StringComparison.Ordinal),
+                "Web/js/operations.js must memoize backpackTableBody via state.renderSigs without importing render-helpers.js.");
+
+            Assert(coreJs.Contains("renderMemoized('webCargoTradeProfit'", StringComparison.Ordinal) &&
+                   coreJs.Contains("renderMemoized('webMissionsSummary'", StringComparison.Ordinal) &&
+                   coreJs.Contains("renderMemoized('webGalaxyStatus'", StringComparison.Ordinal) &&
+                   coreJs.Contains("renderMemoized('webMarketColonisationSummary'", StringComparison.Ordinal) &&
+                   coreJs.Contains("formatDecimal(", StringComparison.Ordinal) &&
+                   coreJs.Contains("formatLocalHm(", StringComparison.Ordinal) &&
+                   coreJs.Contains("state.lastDocTitle", StringComparison.Ordinal) &&
+                   coreJs.Contains("state.lastThemeColorMeta", StringComparison.Ordinal),
+                "Web/js/render-core.js must memoize cargo/missions/galaxy/colonisation summaries, use cached Intl helpers, and guard title/theme-color writes.");
+
+            Assert(!ExtractJsFunctionBody(panelsJs, "export function renderSpansh(").Contains("JSON.stringify", StringComparison.Ordinal) &&
+                   !ExtractJsFunctionBody(panelsJs, "export function renderCarrier(").Contains("JSON.stringify", StringComparison.Ordinal) &&
+                   !ExtractJsFunctionBody(panelsJs, "export function renderCustomDeckTabs(").Contains("JSON.stringify", StringComparison.Ordinal) &&
+                   panelsJs.Contains("state.lastDeckStateSig", StringComparison.Ordinal),
+                "Web/js/render-panels.js must avoid JSON.stringify in renderSpansh/renderCarrier/renderCustomDeckTabs and track lastDeckStateSig.");
+
+            Assert(audioJs.Contains("const _spectrumCache = new Map()", StringComparison.Ordinal) &&
+                   audioJs.Contains("lastScales", StringComparison.Ordinal),
+                "Web/js/audio-radio.js must cache spectrum DOM nodes and skip redundant style.transform writes.");
+
+            string exoRadarBody = ExtractJsFunctionBody(avionicsJs, "export function renderWebExoRadar(");
+            string routeStarMapBody = ExtractJsFunctionBody(avionicsJs, "export function renderWebRouteStarMap(");
+            string explJs = ReadRepoPathCached(Path.Combine(webJsDir, "render-exploration.js"));
+            Assert(avionicsJs.Contains("function isElementInActiveView(", StringComparison.Ordinal) &&
+                   routeStarMapBody.Contains("isElementInActiveView(canvas)", StringComparison.Ordinal) &&
+                   exoRadarBody.Contains("isElementInActiveView(canvas)", StringComparison.Ordinal) &&
+                   exoRadarBody.Contains("_exoRadarAccentKey !== accentKey", StringComparison.Ordinal) &&
+                   avionicsJs.Contains("state.renderSigs.get('webSurfaceGuidance')", StringComparison.Ordinal) &&
+                   avionicsJs.Contains("segIn:bgs", StringComparison.Ordinal) &&
+                   avionicsJs.Contains("segIn:mining", StringComparison.Ordinal) &&
+                   avionicsJs.Contains("segIn:col", StringComparison.Ordinal) &&
+                   avionicsJs.Contains("segIn:cargo", StringComparison.Ordinal),
+                "Web/js/avionics-maps.js must gate canvas repaints with isElementInActiveView, cache --hud-accent in renderWebExoRadar, memoize webSurfaceGuidance, and pre-memoize segmented bars.");
+
+            string renderOpsJs = ReadRepoPathCached(Path.Combine(webJsDir, "render-operations.js"));
+            Assert(panelsJs.Contains("state.renderSigs.get('webCarrierTritium')", StringComparison.Ordinal) &&
+                   panelsJs.Contains("webMacroDeckRev", StringComparison.Ordinal) &&
+                   panelsJs.Contains("marketCatIn", StringComparison.Ordinal) &&
+                   panelsJs.Contains("profileCatIn", StringComparison.Ordinal) &&
+                   !ExtractJsFunctionBody(panelsJs, "export function renderWebTimedMacros(").Contains("JSON.stringify", StringComparison.Ordinal) &&
+                   renderOpsJs.Contains("renderMemoized('webStoredModulesTableBody'", StringComparison.Ordinal) &&
+                   !renderOpsJs.Contains("sourceRows.filter(", StringComparison.Ordinal) &&
+                   audioJs.Contains("state.renderSigs.get('webRadioStatus')", StringComparison.Ordinal) &&
+                   explJs.Contains("state.renderSigs.get('webJumpSandbox')", StringComparison.Ordinal) &&
+                   coreJs.Contains("const EXPLORATION_EVENT_TYPES = new Set(", StringComparison.Ordinal),
+                "Block 9 Pass-2/Pass-3 contracts failed: tritium/jump/macro/market/profile/stored/radio memoization and hoisted EXPLORATION_EVENT_TYPES.");
+
+            static string ExtractJsFunctionBody(string source, string marker)
+            {
+                int start = source.IndexOf(marker, StringComparison.Ordinal);
+                if (start < 0) return "";
+                int nextExport = source.IndexOf("\nexport ", start + marker.Length, StringComparison.Ordinal);
+                return nextExport < 0 ? source[start..] : source[start..nextExport];
+            }
+        }
+
+        // 50. Block 10 Optimizations: per-tick privacy cache, evaluator pre-checks, ReferenceEquals snapshot fast-paths, cached header/health/telemetry UI
+        {
+            string repoRootB10Opt = FindRepoRoot();
+            string deskDir = Path.Combine(repoRootB10Opt, "HUDnopy.Desktop");
+            string mwDir = Path.Combine(deskDir, "UI", "MainWindow");
+            string mwXamlCs = ReadRepoPathCached(Path.Combine(deskDir, "MainWindow.xaml.cs"));
+            string mwOps = ReadRepoPathCached(Path.Combine(mwDir, "MainWindow.Operations.cs"));
+            string mwExp = ReadRepoPathCached(Path.Combine(mwDir, "MainWindow.ExplorationAndLore.cs"));
+            string mwTac = ReadRepoPathCached(Path.Combine(mwDir, "MainWindow.TacticalAndUtilities.cs"));
+            string mwSet = ReadRepoPathCached(Path.Combine(mwDir, "MainWindow.SettingsAndAlerts.cs"));
+            string mwInt = ReadRepoPathCached(Path.Combine(mwDir, "MainWindow.Integrations.cs"));
+            string mwLoc = ReadRepoPathCached(Path.Combine(mwDir, "MainWindow.Localization.cs"));
+            string mwTel = ReadRepoPathCached(Path.Combine(mwDir, "MainWindow.Telemetry.cs"));
+
+            Assert(mwXamlCs.Contains("_activeTickPrivacy", StringComparison.Ordinal) &&
+                   mwXamlCs.Contains("_activeTickPrivacy = null;", StringComparison.Ordinal),
+                "MainWindow.xaml.cs must scope _activeTickPrivacy inside UpdateShipUi.");
+
+            Assert(mwOps.Contains("_lastBartenderWishlistIds", StringComparison.Ordinal) &&
+                   mwOps.Contains("_lastAsteroidRespawnsSnap", StringComparison.Ordinal) &&
+                   mwOps.Contains("_lastCommsSnap", StringComparison.Ordinal) &&
+                   mwOps.Contains("_lastTargetUiRef", StringComparison.Ordinal) &&
+                   mwOps.Contains("_lastCombatSessionKey", StringComparison.Ordinal) &&
+                   mwOps.Contains("_lastBulkTaxInputKey", StringComparison.Ordinal) &&
+                   mwOps.Contains("_lastPaxAdvisorInputKey", StringComparison.Ordinal) &&
+                   mwOps.Contains("_lastCopilotTacticalKey", StringComparison.Ordinal),
+                "MainWindow.Operations.cs must cache wishlist IDs, snapshot refs, target/combat, bulk tax, passenger advisor, and copilot tactical UI.");
+
+            Assert(mwExp.Contains("_lastAstroInputKey", StringComparison.Ordinal) &&
+                   mwExp.Contains("_lastCodexSnap", StringComparison.Ordinal) &&
+                   mwExp.Contains("_lastLoreSnap", StringComparison.Ordinal) &&
+                   mwExp.Contains("_lastBuckyballSnap", StringComparison.Ordinal) &&
+                   mwExp.Contains("_lastPadGuardInputKey", StringComparison.Ordinal) &&
+                   mwExp.Contains("_lastSurfaceCoordsKey", StringComparison.Ordinal) &&
+                   mwExp.Contains("_lastPlanetaryNavUiKey", StringComparison.Ordinal),
+                "MainWindow.ExplorationAndLore.cs must add pre-eval and ReferenceEquals fast-paths plus surface/planetary UI caches.");
+
+            Assert(mwTac.Contains("_lastNotorietySnap", StringComparison.Ordinal) &&
+                   mwTac.Contains("_lastSlfCrewSnap", StringComparison.Ordinal) &&
+                   mwTac.Contains("_lastPostMortemSnap", StringComparison.Ordinal) &&
+                   mwTac.Contains("_lastAfkGuardianSnap", StringComparison.Ordinal) &&
+                   mwTac.Contains("_lastCadetTutorSnap", StringComparison.Ordinal) &&
+                   mwTac.Contains("_lastCqcTrackerSnap", StringComparison.Ordinal),
+                "MainWindow.TacticalAndUtilities.cs must add ReferenceEquals fast-paths for all 6 snapshot renderers.");
+
+            Assert(mwSet.Contains("_cachedHeaderTelemetryConfig", StringComparison.Ordinal) &&
+                   mwSet.Contains("widgets.Count == 0 && _lastPluginWidgetsSig.Length == 0 && !_hasActivePluginWidgets", StringComparison.Ordinal) &&
+                   mwInt.Contains("sanitizedStateOverride", StringComparison.Ordinal) &&
+                   mwInt.Contains("_lastServiceHealthRawSig", StringComparison.Ordinal) &&
+                   mwLoc.Contains("_lastSarCargoSource", StringComparison.Ordinal) &&
+                   mwLoc.Contains("_lastMaterialsStatusKey", StringComparison.Ordinal) &&
+                   mwTel.Contains("FindCurrentWaypointIndex(", StringComparison.Ordinal) &&
+                   mwTel.Contains("_lastOnFootUiKey", StringComparison.Ordinal) &&
+                   mwTel.Contains("_lastNavSurfaceKey", StringComparison.Ordinal) &&
+                   mwTel.Contains("_lastRouteSummaryKey", StringComparison.Ordinal) &&
+                   mwTel.Contains("_lastDashActivitySource", StringComparison.Ordinal) &&
+                   mwTel.Contains("_lastCarrierMaterialsSource", StringComparison.Ordinal) &&
+                   mwTel.Contains("_lastBgsDeltaItemsRef", StringComparison.Ordinal) &&
+                   mwTel.Contains("_lastLandingPadUiKey", StringComparison.Ordinal),
+                "MainWindow Settings/Integrations/Localization/Telemetry Block 10 optimization contracts failed.");
+
+            string mwAudio = ReadRepoPathCached(Path.Combine(mwDir, "MainWindow.AudioAndRadio.cs"));
+            string mwSpansh = ReadRepoPathCached(Path.Combine(mwDir, "MainWindow.Spansh.cs"));
+            string mwAi = ReadRepoPathCached(Path.Combine(mwDir, "MainWindow.AiCopilot.cs"));
+            string mwDeck = ReadRepoPathCached(Path.Combine(mwDir, "MainWindow.DeckEditor.cs"));
+            Assert(mwAudio.Contains("_lastAvionicsVitalsKey", StringComparison.Ordinal) &&
+                   mwAudio.Contains("_lastAvionicsAnnKey", StringComparison.Ordinal) &&
+                   mwAudio.Contains("_lastAvionicsRouteRef", StringComparison.Ordinal) &&
+                   mwSpansh.Contains("_lastRouteStarMapKey", StringComparison.Ordinal) &&
+                   mwInt.Contains("_lastCarrierServicesSource", StringComparison.Ordinal) &&
+                   mwInt.Contains("_lastInaraProfileSource", StringComparison.Ordinal) &&
+                   mwAi.Contains("_lastActiveCovasProfileKey", StringComparison.Ordinal),
+                "Block 10 Pass-2 contracts failed: avionics/route-map/cAPI/COVAS-profile caches.");
+            Assert(mwDeck.Contains("_lastDesktopDeckRefreshKey", StringComparison.Ordinal) &&
+                   mwLoc.Contains("_lastExoTrackerActive", StringComparison.Ordinal) &&
+                   mwLoc.Contains("_lastExoGuideKey", StringComparison.Ordinal),
+                "Block 10 Pass-3 contracts failed: deck refresh key and exobiology tracker/guide caches.");
+        }
+
+        // 51. Block 11 Optimizations: coalesced theme hooks, GPU-scaled spectrum, value-type keys, cached market prices, zero-alloc map badges & frozen DSSA diamond
+        {
+            string repoRootB11Opt = FindRepoRoot();
+            string uiDirB11 = Path.Combine(repoRootB11Opt, "HUDnopy.Desktop", "UI");
+            string avionicsSrc = ReadRepoPathCached(Path.Combine(uiDirB11, "Controls", "AvionicsVisualControls.cs"));
+            string overlaySrc = ReadRepoPathCached(Path.Combine(uiDirB11, "Windows", "HudOverlayWindow.cs"));
+            string sysMapSrc = ReadRepoPathCached(Path.Combine(uiDirB11, "Controls", "SystemMap2DControl.cs"));
+            string routeMapSrc = ReadRepoPathCached(Path.Combine(uiDirB11, "Controls", "RouteStarMapControl.cs"));
+            string exoRadarSrc = ReadRepoPathCached(Path.Combine(uiDirB11, "Controls", "ExobiologyRadarControl.cs"));
+
+            Assert(avionicsSrc.Contains("ThemeRefreshPendingProperty", StringComparison.Ordinal) &&
+                   avionicsSrc.Contains("DispatcherPriority.Render", StringComparison.Ordinal) &&
+                   avionicsSrc.Contains("VitalsRenderKey", StringComparison.Ordinal) &&
+                   avionicsSrc.Contains("MiniGaugeRenderKey", StringComparison.Ordinal) &&
+                   avionicsSrc.Contains("HsiRenderKey", StringComparison.Ordinal) &&
+                   avionicsSrc.Contains("SegmentedBarThemeKey", StringComparison.Ordinal) &&
+                   avionicsSrc.Contains("_lastRenderedSegments", StringComparison.Ordinal) &&
+                   avionicsSrc.Contains("_barTransforms", StringComparison.Ordinal) &&
+                   avionicsSrc.Contains("ScaleTransform", StringComparison.Ordinal),
+                "AvionicsVisualControls.cs Block 11 optimization contracts failed.");
+
+            Assert(exoRadarSrc.Contains("RadarRenderKey", StringComparison.Ordinal) &&
+                   !exoRadarSrc.Contains("new System.Text.StringBuilder", StringComparison.Ordinal),
+                "ExobiologyRadarControl.cs Block 11 Pass-2 optimization contracts failed.");
+
+            Assert(overlaySrc.Contains("OverlayTelemetryKey", StringComparison.Ordinal) &&
+                   overlaySrc.Contains("_cachedMarketSellPrices", StringComparison.Ordinal) &&
+                   !overlaySrc.Contains("SystemFactions.FirstOrDefault", StringComparison.Ordinal),
+                "HudOverlayWindow.cs Block 11 optimization contracts failed.");
+
+            Assert(sysMapSrc.Contains("_lastRenderedBodies", StringComparison.Ordinal) &&
+                   sysMapSrc.Contains("AsteroidBeltRocks", StringComparison.Ordinal) &&
+                   !sysMapSrc.Contains("new List<(string Text, string ColorHex)>", StringComparison.Ordinal),
+                "SystemMap2DControl.cs Block 11 optimization contracts failed.");
+
+            Assert(routeMapSrc.Contains("DssaDiamondPoints", StringComparison.Ordinal) &&
+                   routeMapSrc.Contains("_lastSummaryWarnState", StringComparison.Ordinal),
+                "RouteStarMapControl.cs Block 11 optimization contracts failed.");
+
+            Exception? staOptEx = null;
+            int vitalsChildCount1 = 0, vitalsChildCount2 = 0;
+            int hsiChildCount1 = 0, hsiChildCount2 = 0;
+            int segChildCount1 = 0, segChildCount2 = 0;
+            var staOptThread = new Thread(() =>
+            {
+                try
+                {
+                    var vitals = new HUDnopy.UI.Controls.ShipVitalsGaugeControl();
+                    vitals.Update(82.5, true, 64.0, 25.0, "SHIP", "20/32 t", "16/64 t");
+                    vitalsChildCount1 = vitals.Children.Count;
+                    vitals.Update(82.5, true, 64.0, 25.0, "SHIP", "20/32 t", "16/64 t");
+                    vitalsChildCount2 = vitals.Children.Count;
+
+                    var hsi = new HUDnopy.UI.Controls.SurfaceHsiCompassControl();
+                    hsi.Update(120.4, 210.0, "1.2 km");
+                    hsiChildCount1 = hsi.Children.Count;
+                    hsi.Update(120.4, 210.0, "1.2 km");
+                    hsiChildCount2 = hsi.Children.Count;
+
+                    var seg = new HUDnopy.UI.Controls.SegmentedBarControl();
+                    var segItems = new (string Label, double Value, System.Windows.Media.Color? CustomColor)[]
+                    {
+                        ("Faction A", 55.0, null),
+                        ("Faction B", 45.0, null)
+                    };
+                    seg.Update(segItems, 100.0);
+                    segChildCount1 = seg.Children.Count;
+                    seg.Update(segItems, 100.0);
+                    segChildCount2 = seg.Children.Count;
+
+                    var exoRadar = new HUDnopy.UI.Controls.ExobiologyRadarControl();
+                    var exoSample = new ExobiologyTrackerState
+                    {
+                        Species = "Stratum Tectonicas",
+                        SamplesCollected = 1,
+                        RequiredDistanceMeters = 500,
+                        PlayerHeadingDegrees = 90,
+                        SamplePoints = [new ExoSamplePoint(1, 0, 0, 0, 0, 0)]
+                    };
+                    exoRadar.UpdateRadar(exoSample);
+                    exoRadar.UpdateRadar(exoSample);
+                    exoRadar.UpdateRadar(null);
+
+                    var spec = new HUDnopy.UI.Controls.AudioSpectrumVisualizerControl();
+                    spec.SetState(isActive: true, isDucked: false, "● ON AIR", "Sidewinder Radio", 0.8);
+                    spec.SetState(isActive: true, isDucked: false, "● ON AIR", "Sidewinder Radio", 0.8);
+                    spec.SetState(isActive: false, isDucked: false, "● STANDBY", "No active stream", 0.8);
+                }
+                catch (Exception ex)
+                {
+                    staOptEx = ex;
+                }
+                finally
+                {
+                    System.Windows.Threading.Dispatcher.FromThread(Thread.CurrentThread)?.InvokeShutdown();
+                }
+            });
+            staOptThread.SetApartmentState(ApartmentState.STA);
+            staOptThread.Start();
+            staOptThread.Join();
+            Assert(staOptEx is null && vitalsChildCount1 > 0 && vitalsChildCount1 == vitalsChildCount2 &&
+                   hsiChildCount1 > 0 && hsiChildCount1 == hsiChildCount2 &&
+                   segChildCount1 > 0 && segChildCount1 == segChildCount2,
+                $"Block 11 STA smoke test failed: ex={staOptEx}, vitals={vitalsChildCount1}/{vitalsChildCount2}, hsi={hsiChildCount1}/{hsiChildCount2}, seg={segChildCount1}/{segChildCount2}.");
+        }
+
+        // 52. Block 12 & Localization Optimizations: batched docs starfield, CI --no-dependencies/tools cache, zero-alloc LanguageCatalog.TryNormalize & ReadRepoPathCached
+        {
+            Assert(HUDnopy.Localization.LanguageCatalog.TryNormalize("en-GB", out string nEn) && nEn == "en-GB" &&
+                   HUDnopy.Localization.LanguageCatalog.TryNormalize("es-ES", out string nEs) && nEs == "es-ES" &&
+                   HUDnopy.Localization.LanguageCatalog.TryNormalize("pt-BR", out string nPt) && nPt == "pt-BR" &&
+                   HUDnopy.Localization.LanguageCatalog.TryNormalize("FR-fr", out string nFr) && nFr == "fr-FR" &&
+                   HUDnopy.Localization.LanguageCatalog.TryNormalize("en", out string nEn2) && nEn2 == "en-GB" &&
+                   HUDnopy.Localization.LanguageCatalog.TryNormalize("de", out string nDe) && nDe == "de-DE" &&
+                   HUDnopy.Localization.LanguageCatalog.TryNormalize("ru", out string nRu) && nRu == "ru-RU" &&
+                   HUDnopy.Localization.LanguageCatalog.TryNormalize(" es_MX ", out string nEsMx) && nEsMx == "es-ES" &&
+                   HUDnopy.Localization.LanguageCatalog.TryNormalize("pt_PT", out string nPtPt) && nPtPt == "pt-BR" &&
+                   HUDnopy.Localization.LanguageCatalog.TryNormalize("en-US", out string nEnUs) && nEnUs == "en-GB" &&
+                   !HUDnopy.Localization.LanguageCatalog.TryNormalize(null, out _) &&
+                   !HUDnopy.Localization.LanguageCatalog.TryNormalize("", out _) &&
+                   !HUDnopy.Localization.LanguageCatalog.TryNormalize("   ", out _) &&
+                   !HUDnopy.Localization.LanguageCatalog.TryNormalize("en2", out _) &&
+                   !HUDnopy.Localization.LanguageCatalog.TryNormalize("ja-JP", out _),
+                "LanguageCatalog.TryNormalize O(1) fast-map failed behavioral checks.");
+
+            string langSrc = ReadRepoTextCached("HUDnopy.Core", "Localization", "LanguageCatalog.cs");
+            string docsAppJs = ReadRepoTextCached("docs", "app.js");
+            string ciYmlB12 = ReadRepoTextCached(".github", "workflows", "ci.yml");
+            string relYmlB12 = ReadRepoTextCached(".github", "workflows", "release.yml");
+            string locTestsSrc = ReadRepoTextCached("HUDnopy.Tests", "Suites", "LocalizationAndContractsTests.cs");
+
+            Assert(langSrc.Contains("FastNormalizedMap", StringComparison.Ordinal) &&
+                   !langSrc.Contains("Languages.FirstOrDefault", StringComparison.Ordinal),
+                "LanguageCatalog.cs must use FastNormalizedMap instead of closure-allocating FirstOrDefault.");
+
+            Assert(docsAppJs.Contains("BUCKET_STYLES", StringComparison.Ordinal) &&
+                   docsAppJs.Contains("starBuckets", StringComparison.Ordinal) &&
+                   docsAppJs.Contains("cachedMfdScreens", StringComparison.Ordinal) &&
+                   docsAppJs.Contains("ctx.moveTo(st.x + st.r, st.y)", StringComparison.Ordinal),
+                "docs/app.js must batch starfield rendering into opacity buckets and cache MFD NodeLists.");
+
+            Assert(ciYmlB12.Contains("dotnet-tools-coverage-18", StringComparison.Ordinal) &&
+                   ciYmlB12.Contains("--no-dependencies", StringComparison.Ordinal) &&
+                   ciYmlB12.Contains("-r linux-x64 -p:PublishAot=true", StringComparison.Ordinal) &&
+                   relYmlB12.Contains("--no-dependencies", StringComparison.Ordinal) &&
+                   relYmlB12.Contains("-r linux-x64 -p:PublishAot=true", StringComparison.Ordinal) &&
+                   locTestsSrc.Contains("ReadRepoPathCached", StringComparison.Ordinal),
+                "CI/Release workflows and test runner cache contracts failed for Block 12 optimizations.");
+        }
+
+        // 53. Final Bug Audit — Block 1: SystemHealthMonitorService PID handle disposal & StreamerPrivacyService CreateSanitizedSnapshot ShouldRedact
+        {
+            string b1FinalTempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_b1_final_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(b1FinalTempDir);
+            try
+            {
+                var b1FinalCfg = new ConfigService(Path.Combine(b1FinalTempDir, "config.json"));
+                var privacySvc = new StreamerPrivacyService(b1FinalCfg);
+                var raw = new ShipState { CurrentSystem = "Sol", CommanderName = "CMDR Test" };
+
+                var settingsNoTts = new StreamerPrivacySettings(
+                    Enabled: true, Scope: "global",
+                    HideLocation: true, HideCarrier: true, HideTargetsAndCmdr: true, HideCredits: true,
+                    RedactAlertsAndTts: false);
+                Assert(ReferenceEquals(privacySvc.CreateSanitizedSnapshot(raw, settingsNoTts, "tts"), raw) &&
+                       ReferenceEquals(privacySvc.CreateSanitizedSnapshot(raw, settingsNoTts, "alert"), raw) &&
+                       privacySvc.CreateSanitizedSnapshot(raw, settingsNoTts, "desktop").CurrentSystem == StreamerPrivacyService.RedactedTag,
+                    "CreateSanitizedSnapshot must honor RedactAlertsAndTts=false for tts/alert surfaces while still masking desktop.");
+
+                var settingsWithTts = settingsNoTts with { RedactAlertsAndTts = true };
+                Assert(privacySvc.CreateSanitizedSnapshot(raw, settingsWithTts, "tts").CurrentSystem == StreamerPrivacyService.RedactedTag,
+                    "CreateSanitizedSnapshot must mask tts surface when RedactAlertsAndTts=true.");
+
+                string healthSrc = ReadRepoTextCached("HUDnopy.Core", "Infrastructure", "SystemHealthMonitorService.cs");
+                string privacySrc = ReadRepoTextCached("HUDnopy.Core", "Infrastructure", "StreamerPrivacyService.cs");
+                Assert(healthSrc.Contains("Process? existing = null;", StringComparison.Ordinal) &&
+                       healthSrc.Contains("existing?.Dispose();", StringComparison.Ordinal) &&
+                       privacySrc.Contains("if (!ShouldRedact(settings, surface))", StringComparison.Ordinal),
+                    "Block 1 final bug-audit contracts failed (Process handle finally-dispose / ShouldRedact check).");
+            }
+            finally
+            {
+                try { Directory.Delete(b1FinalTempDir, recursive: true); } catch { }
+            }
+        }
+
+        // 54. Final Bug Audit — Block 2: ReadLatestJournal guaranteed finally flush for deferred live mutations
+        {
+            string journalWatcherSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Telemetry", "EliteFileWatcherService.Journal.cs");
+            int rljStart = journalWatcherSrc.IndexOf("private void ReadLatestJournal(", StringComparison.Ordinal);
+            int rljEnd = journalWatcherSrc.IndexOf("private void RestoreCarrierHistoryFromRecentJournals(", StringComparison.Ordinal);
+            Assert(rljStart >= 0 && rljEnd > rljStart, "Could not locate ReadLatestJournal boundaries.");
+            string rljBody = journalWatcherSrc[rljStart..rljEnd];
+            Assert(rljBody.Contains("bool appliedAnyLines = false;", StringComparison.Ordinal) &&
+                   rljBody.Contains("appliedAnyLines = true;", StringComparison.Ordinal) &&
+                   rljBody.Contains("finally", StringComparison.Ordinal) &&
+                   rljBody.Contains("if (appliedAnyLines)", StringComparison.Ordinal) &&
+                   rljBody.Contains("_engine.FlushPendingJournalBatch();", StringComparison.Ordinal),
+                "ReadLatestJournal must flush pending journal mutations in a finally block whenever lines were applied.");
+        }
+
+        // 55. Final Bug Audit — Block 6: Atomic fast-path records in SpanshSystemDataService & MobilePushNotificationService
+        {
+            string spanshFinalSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "SpanshSystemDataService.cs");
+            Assert(spanshFinalSrc.Contains("private sealed record EvaluateFastPath(string Address, long ValidUntilUtcTicks);", StringComparison.Ordinal) &&
+                   spanshFinalSrc.Contains("private volatile EvaluateFastPath? _evaluateFastPath;", StringComparison.Ordinal) &&
+                   !spanshFinalSrc.Contains("_fastPathStableAddress", StringComparison.Ordinal) &&
+                   !spanshFinalSrc.Contains("_fastPathValidUntilUtcTicks", StringComparison.Ordinal),
+                "SpanshSystemDataService must use a single atomic EvaluateFastPath record without separate address/TTL fields.");
+
+            string pushFinalSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "MobilePushNotificationService.cs");
+            Assert(pushFinalSrc.Contains("private sealed record TritiumAlertState(long CarrierId, bool Armed);", StringComparison.Ordinal) &&
+                   pushFinalSrc.Contains("private volatile TritiumAlertState _tritiumAlertState", StringComparison.Ordinal) &&
+                   !pushFinalSrc.Contains("_tritiumLowAlertArmed", StringComparison.Ordinal) &&
+                   !pushFinalSrc.Contains("_lastTritiumCarrierId", StringComparison.Ordinal),
+                "MobilePushNotificationService must use a single atomic TritiumAlertState record without separate carrier/armed fields.");
+        }
+
+        // 56. Final Bug Audit — Block 7: SessionLedger clock flag, AfkGuardian reasonChanged, Notoriety ceiling key, CombatPostMortem atomic LastSeenTelemetry
+        {
+            string b7FinalTempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_b7_final_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(b7FinalTempDir);
+            try
+            {
+                var b7Cfg = CreateIsolatedConfig(b7FinalTempDir, "b7-final-cfg.json");
+                var b7Bindings = new BindingsService(b7Cfg);
+                using var b7Input = new InputSimulatorService(b7Bindings, b7Cfg);
+                var b7Hub = new GameEventHub();
+                using var b7Watcher = new EliteFileWatcherService(b7Cfg, b7Input, b7Hub, autoStart: false);
+
+                // NotorietyTrackerService: 10.04s -> 10.00s shares CurTenths=100 but differs in Math.Ceiling ("00:00:11" -> "00:00:10")
+                using (var notoFinal = new NotorietyTrackerService(b7FinalTempDir, b7Watcher, b7Hub, () => "en-GB"))
+                {
+                    notoFinal.SetNotoriety(1);
+                    var n1 = notoFinal.AdvanceActiveGameSeconds(NotorietyTrackerService.SecondsPerPoint - 10.04, isGameActive: true);
+                    var n2 = notoFinal.AdvanceActiveGameSeconds(0.04, isGameActive: true);
+                    Assert(n1.CurrentPointCountdownDisplay == "00:00:11" && n2.CurrentPointCountdownDisplay == "00:00:10",
+                        $"NotorietyTrackerService cache must distinguish ceiling-second transitions (got '{n1.CurrentPointCountdownDisplay}' -> '{n2.CurrentPointCountdownDisplay}').");
+                }
+
+                // SessionLedgerService: MaterialCollected G5 sets _startedAtUtc while _totalEvents remains 0
+                using (var ledgerFinal = new SessionLedgerService(b7Hub, Path.Combine(b7FinalTempDir, "session-ledger.json")))
+                {
+                    _ = ledgerFinal.GetSnapshot(false);
+                    using var matDoc = JsonDocument.Parse("""{"Category":"Encoded","Name":"modifiedembeddedfirmware","Name_Localised":"Modified Embedded Firmware","Count":1,"Grade":5}""");
+                    ledgerFinal.RecordEvent("MaterialCollected", matDoc.RootElement, DateTimeOffset.UtcNow.AddMinutes(-5));
+                    var matSnap = ledgerFinal.GetSnapshot(false);
+                    Assert(matSnap.RareMaterialsCollected == 1 && matSnap.ElapsedMinutes >= 4.9,
+                        $"SessionLedgerService must advance ElapsedMinutes even when only rare materials were logged (got {matSnap.ElapsedMinutes}).");
+                }
+
+                string ledgerSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Operations", "SessionLedgerService.cs");
+                Assert(ledgerSrc.Contains("volatile bool _sessionClockRunning", StringComparison.Ordinal) &&
+                       ledgerSrc.Contains("if (!_sessionClockRunning)", StringComparison.Ordinal) &&
+                       ledgerSrc.Contains("long elapsedTenths = _startedAtUtc.HasValue", StringComparison.Ordinal),
+                    "SessionLedgerService must gate its idle snapshot fast-path and elapsedTenths on _sessionClockRunning / _startedAtUtc.");
+
+                string afkSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "TacticalAndSurvival", "AfkGuardianService.cs");
+                Assert(afkSrc.Contains("bool reasonChanged = !string.Equals(_activeReason, reason, StringComparison.Ordinal);", StringComparison.Ordinal) &&
+                       afkSrc.Contains("if (wasInactive || newlyAdded || reasonChanged)", StringComparison.Ordinal),
+                    "AfkGuardianService must increment _stateVersion when _activeReason changes even for a previously triggered reason.");
+
+                string pmSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "TacticalAndSurvival", "CombatPostMortemService.cs");
+                Assert(pmSrc.Contains("private sealed record LastSeenTelemetry", StringComparison.Ordinal) &&
+                       pmSrc.Contains("private volatile LastSeenTelemetry? _lastSeenTelemetry;", StringComparison.Ordinal) &&
+                       !pmSrc.Contains("_lastSeenRebuy", StringComparison.Ordinal) &&
+                       !pmSrc.Contains("_lastSeenRawSystem", StringComparison.Ordinal),
+                    "CombatPostMortemService must store fast-path last-seen telemetry in a single atomic LastSeenTelemetry record.");
+            }
+            finally
+            {
+                try { Directory.Delete(b7FinalTempDir, recursive: true); } catch { }
+            }
+        }
+
+        // 57. Final Bug Audit — Block 8: ScreenshotManagerService.HistoryVersion invalidates WebServerService screenshot cache on commander switch
+        {
+            string b8FinalTempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_b8_final_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(b8FinalTempDir);
+            try
+            {
+                var b8Cfg = CreateIsolatedConfig(b8FinalTempDir, "b8-final-cfg.json");
+                var b8Bindings = new BindingsService(b8Cfg);
+                using var b8Input = new InputSimulatorService(b8Bindings, b8Cfg);
+                var b8Hub = new GameEventHub();
+                using var b8Watcher = new EliteFileWatcherService(b8Cfg, b8Input, b8Hub, autoStart: false);
+                using var shotSvc = new ScreenshotManagerService(b8Cfg, b8Watcher, b8Hub);
+                long v0 = shotSvc.HistoryVersion;
+                shotSvc.ResetForCommanderSwitch();
+                Assert(shotSvc.HistoryVersion > v0,
+                    $"ScreenshotManagerService.ResetForCommanderSwitch must increment HistoryVersion ({v0} -> {shotSvc.HistoryVersion}).");
+
+                string shotSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Exploration", "ScreenshotManagerService.cs");
+                string wsSnapFinalSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "WebServer", "WebServerService.Snapshot.cs");
+                Assert(shotSrc.Contains("public long HistoryVersion => Volatile.Read(ref _historyVersion);", StringComparison.Ordinal) &&
+                       wsSnapFinalSrc.Contains("long ver = mgr.HistoryVersion;", StringComparison.Ordinal),
+                    "WebServerService.GetCachedRecentScreenshots must key on ScreenshotManagerService.HistoryVersion.");
+            }
+            finally
+            {
+                try { Directory.Delete(b8FinalTempDir, recursive: true); } catch { }
+            }
+        }
+
+        // 58. Final Bug Audit — Block 9: audio-radio.js station-select resync & 4-bit focusMask; ws.js cancelAnimationFrame on visibilitychange
+        {
+            string audioRadioFinalSrc = ReadRepoTextCached("Web", "js", "audio-radio.js");
+            Assert(audioRadioFinalSrc.Contains("state.renderSigs.delete('webRadioStatus');", StringComparison.Ordinal) &&
+                   audioRadioFinalSrc.Contains("const focusMask =", StringComparison.Ordinal) &&
+                   !audioRadioFinalSrc.Contains("anyFocused", StringComparison.Ordinal),
+                "Web/js/audio-radio.js must invalidate webRadioStatus on station rebuild and use a 4-bit focusMask.");
+
+            string wsFinalSrc = ReadRepoTextCached("Web", "js", "ws.js");
+            int visIdx = wsFinalSrc.IndexOf("document.addEventListener('visibilitychange'", StringComparison.Ordinal);
+            Assert(visIdx >= 0 &&
+                   wsFinalSrc[visIdx..].Contains("cancelAnimationFrame(state.wsRenderRafId);", StringComparison.Ordinal),
+                "Web/js/ws.js must cancel any pending wsRenderRafId before flushing on visibilitychange.");
+        }
+
+        // 59. Final Bug Audit — Block 10: Desktop MainWindow cache key completeness
+        {
+            string mwTelFinal = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Telemetry.cs");
+            Assert(mwTelFinal.Contains("var onFootKey = (s.RawFlags2,", StringComparison.Ordinal),
+                "MainWindow.Telemetry.cs must key _lastOnFootUiKey on s.RawFlags2.");
+
+            string mwExpFinal = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.ExplorationAndLore.cs");
+            Assert(mwExpFinal.Contains("astroBucket30s", StringComparison.Ordinal) &&
+                   mwExpFinal.Contains("AssignedLandingStationType", StringComparison.Ordinal) &&
+                   mwExpFinal.Contains("ShipTypeInternal", StringComparison.Ordinal) &&
+                   mwExpFinal.Contains("DestinationSystem", StringComparison.Ordinal) &&
+                   mwExpFinal.Contains("CurrentSystem", StringComparison.Ordinal),
+                "MainWindow.ExplorationAndLore.cs must include astroBucket30s and full PadSizeGuardEvaluator inputs in cache keys.");
+
+            string mwOpsFinal = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Operations.cs");
+            int refTacIdx = mwOpsFinal.IndexOf("private void RefreshTacticalEncountersUi()", StringComparison.Ordinal);
+            int saveWlIdx = mwOpsFinal.IndexOf("private void BtnSaveWatchlistTag_Click(", StringComparison.Ordinal);
+            Assert(mwOpsFinal.Contains("DockedStationType: rawState.DockedStationType", StringComparison.Ordinal) &&
+                   mwOpsFinal.Contains("ReferenceEquals(prev.Market, inputKey.Market)", StringComparison.Ordinal) &&
+                   mwOpsFinal.Contains("ReferenceEquals(prev.StarPos, inputKey.Item3)", StringComparison.Ordinal) &&
+                   mwOpsFinal.Contains("ReferenceEquals(prev.NavRoute, inputKey.Item4)", StringComparison.Ordinal) &&
+                   mwOpsFinal.Contains("s.HasStatusTelemetry, s.RawFlags", StringComparison.Ordinal) &&
+                   refTacIdx >= 0 && mwOpsFinal[refTacIdx..].Contains("_lastTargetUiRef = null;", StringComparison.Ordinal) &&
+                   saveWlIdx >= 0 && mwOpsFinal[saveWlIdx..].Contains("UpdateTargetAndCombatUi(GetDesktopSanitizedState());", StringComparison.Ordinal),
+                "MainWindow.Operations.cs must complete BulkSalesTax/PassengerAdvisor/CopilotTactical keys and refresh target badge after watchlist changes.");
+        }
+
+        // 60. Final Bug Audit — Block 12: release.yml Linux Headless restore includes SelfContained + PublishReadyToRun for --no-restore publish
+        {
+            string relYmlFinal = ReadRepoTextCached(".github", "workflows", "release.yml");
+            Assert(relYmlFinal.Contains("dotnet restore HUDnopy.Headless/HUDnopy.Headless.csproj -r linux-x64 -p:SelfContained=true -p:PublishReadyToRun=true", StringComparison.Ordinal),
+                "release.yml must restore HUDnopy.Headless with -p:SelfContained=true -p:PublishReadyToRun=true so subsequent --no-restore R2R publish includes Crossgen2.");
+        }
+    }
+
+    private sealed class SineTestSampleProvider(NAudio.Wave.WaveFormat format, float freqHz) : NAudio.Wave.ISampleProvider
+    {
+        private int _sample;
+        public NAudio.Wave.WaveFormat WaveFormat => format;
+
+        public int Read(Span<float> buffer)
+        {
+            int ch = Math.Max(1, format.Channels);
+            float inc = 2f * MathF.PI * freqHz / format.SampleRate;
+            for (int i = 0; i < buffer.Length; i += ch)
+            {
+                float v = MathF.Sin(_sample++ * inc) * 0.4f;
+                for (int c = 0; c < ch && i + c < buffer.Length; c++)
+                    buffer[i + c] = v;
+            }
+            return buffer.Length;
+        }
+    }
+
+    private sealed class CallbackTestHttpHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            handler(request, cancellationToken);
+    }
+
+    private sealed class CountingDiscoveryCardRenderer : IDiscoveryCardRenderer
+    {
+        public int Calls { get; private set; }
+        public bool RenderDiscoveryCard(
+            string sourceImagePath,
+            string outputPngPath,
+            DiscoveryCardOverlayData overlay,
+            out string errorMessage)
+        {
+            Calls++;
+            errorMessage = "Should not be invoked";
+            return false;
         }
     }
 

@@ -77,29 +77,40 @@ public sealed record HardwareTelemetrySnapshot(
 /// </summary>
 public static class HardwareTelemetrySnapshotBuilder
 {
+    private static readonly LedStatus LedCritical = FromHex("#FF1A1A", "blink_fast", "alert_critical");
+    private static readonly LedStatus LedShieldsDown = FromHex("#FF0055", "pulse", "shields_down");
+    private static readonly LedStatus LedLanding = FromHex("#FFB300", "solid", "landing");
+    private static readonly LedStatus LedSupercruise = FromHex("#2299FF", "sweep", "supercruise");
+    private static readonly LedStatus LedHardpoints = FromHex("#FF5500", "solid", "hardpoints");
+    private static readonly LedStatus LedDefaultNormal = FromHex("#FF7100", "solid", "normal");
+
     public static LedStatus ResolveLedState(ShipState s, string? accentHex = null)
     {
         ArgumentNullException.ThrowIfNull(s);
 
         if (s.OverHeating || s.BeingInterdicted || s.IsInDanger)
-            return FromHex("#FF1A1A", "blink_fast", "alert_critical");
+            return LedCritical;
 
         if (!s.ShieldsUp && s.InMainShip && !s.Docked && s.HasShieldTelemetry)
-            return FromHex("#FF0055", "pulse", "shields_down");
+            return LedShieldsDown;
 
         if (s.LandingGearDown || s.Docked || s.Landed)
-            return FromHex("#FFB300", "solid", "landing");
+            return LedLanding;
 
         if (s.FsdJump || s.Supercruise)
-            return FromHex("#2299FF", "sweep", "supercruise");
+            return LedSupercruise;
 
         if (s.HardpointsDeployed)
-            return FromHex("#FF5500", "solid", "hardpoints");
+            return LedHardpoints;
 
-        string fallbackHex = ConfigService.IsValidHexColor(accentHex, allowAlpha: false)
-            ? accentHex!.Trim().ToUpperInvariant()
-            : "#FF7100";
-        return FromHex(fallbackHex, "solid", "normal");
+        if (ConfigService.IsValidHexColor(accentHex, allowAlpha: false))
+        {
+            string trimmed = accentHex!.Trim();
+            if (trimmed.Equals("#FF7100", StringComparison.OrdinalIgnoreCase))
+                return LedDefaultNormal;
+            return FromHex(trimmed.ToUpperInvariant(), "solid", "normal");
+        }
+        return LedDefaultNormal;
     }
 
     public static string ResolveShipContext(ShipState s)
@@ -152,9 +163,9 @@ public static class HardwareTelemetrySnapshotBuilder
             FuelPct: fuelPct,
             HullPct: hullPct,
             ShieldsUp: s.ShieldsUp,
-            PipsSys: s.PipsSys,
-            PipsEng: s.PipsEng,
-            PipsWep: s.PipsWep,
+            PipsSys: double.IsFinite(s.PipsSys) ? Math.Clamp(s.PipsSys, 0, 4) : 0,
+            PipsEng: double.IsFinite(s.PipsEng) ? Math.Clamp(s.PipsEng, 0, 4) : 0,
+            PipsWep: double.IsFinite(s.PipsWep) ? Math.Clamp(s.PipsWep, 0, 4) : 0,
             LandingGear: s.LandingGearDown,
             Hardpoints: s.HardpointsDeployed,
             CargoScoop: s.CargoScoopDeployed,
@@ -232,10 +243,11 @@ public static class HardwareTelemetrySnapshotBuilder
 
     private static LedStatus FromHex(string hex, string pattern, string reason)
     {
-        string h = hex.StartsWith('#') ? hex[1..] : hex;
-        byte r = byte.Parse(h[0..2], NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-        byte g = byte.Parse(h[2..4], NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-        byte b = byte.Parse(h[4..6], NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-        return new LedStatus("#" + h.ToUpperInvariant(), r, g, b, pattern, reason);
+        ReadOnlySpan<char> h = hex.StartsWith('#') ? hex.AsSpan(1) : hex.AsSpan();
+        byte r = byte.Parse(h.Slice(0, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        byte g = byte.Parse(h.Slice(2, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        byte b = byte.Parse(h.Slice(4, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        string normalized = hex.StartsWith('#') ? hex : "#" + hex;
+        return new LedStatus(normalized, r, g, b, pattern, reason);
     }
 }

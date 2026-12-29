@@ -32,7 +32,7 @@ public sealed class HudnopyDatabase : IDisposable
         PRAGMA foreign_keys = ON;
         """;
 
-    private static readonly string[] DbFileSuffixes = ["", "-wal", "-shm"];
+    private static readonly string[] DbFileSuffixes = ["", "-wal", "-shm", "-journal"];
 
     private sealed class PathLockEntry
     {
@@ -93,21 +93,19 @@ public sealed class HudnopyDatabase : IDisposable
 
         DbPath = Path.GetFullPath(dbPath);
         _readOnly = readOnly;
-        if (!readOnly)
+        string? dir = Path.GetDirectoryName(DbPath);
+        if (!string.IsNullOrWhiteSpace(dir))
         {
-            string? dir = Path.GetDirectoryName(DbPath);
-            if (!string.IsNullOrWhiteSpace(dir))
-            {
-                if (JournalEventHelpers.IsReparsePointPath(dir))
-                    throw new IOException($"Refusing to use reparse-point database directory '{dir}'.");
+            if (JournalEventHelpers.HasReparsePointInPath(dir))
+                throw new IOException($"Refusing to use reparse-point database directory '{dir}'.");
+            if (!readOnly)
                 Directory.CreateDirectory(dir);
-            }
         }
 
         foreach (string suffix in DbFileSuffixes)
         {
             string candidate = DbPath + suffix;
-            if (JournalEventHelpers.IsReparsePointPath(candidate))
+            if (JournalEventHelpers.HasReparsePointInPath(candidate))
                 throw new IOException($"Refusing to open reparse-point SQLite file '{candidate}'.");
         }
 
@@ -143,6 +141,15 @@ public sealed class HudnopyDatabase : IDisposable
         }
         catch
         {
+            try
+            {
+                using var poolConn = new SqliteConnection(_connectionString);
+                SqliteConnection.ClearPool(poolConn);
+            }
+            catch
+            {
+                // Best-effort pool cleanup on failed initialization.
+            }
             ReleasePathLock(DbPath);
             throw;
         }

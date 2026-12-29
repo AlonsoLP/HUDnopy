@@ -71,7 +71,7 @@ public partial class MainWindow
     private string _lastShipLockerQuery = "";
     private string _lastOnFootFilter = "all";
     private string _lastBartenderFilter = "all";
-    private string _lastBartenderWishlistKey = "\u0000";
+    private string[] _lastBartenderWishlistIds = [];
     private string _lastShipLockerLang = "";
 
     private void UpdateShipLockerUi(ShipState s)
@@ -83,26 +83,38 @@ public partial class MainWindow
         string locFilter = (ViewInventory.CmbOnFootLocationFilter?.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag as string ?? "all";
         string bartFilter = (ViewInventory.CmbOnFootBartenderFilter?.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag as string ?? "all";
 
+        bool inputsMatch = ReferenceEquals(_lastBackpackSource, s.BackpackInventory) &&
+                           ReferenceEquals(_lastShipLockerSource, s.ShipLockerInventory) &&
+                           string.Equals(_lastShipLockerQuery, query, StringComparison.Ordinal) &&
+                           string.Equals(_lastOnFootFilter, locFilter, StringComparison.Ordinal) &&
+                           string.Equals(_lastBartenderFilter, bartFilter, StringComparison.Ordinal) &&
+                           string.Equals(_lastShipLockerLang, _uiLanguage, StringComparison.Ordinal);
+
         List<string> wishlistCopy;
-        string wishlistIdsKey;
         lock (ConfigService.StateSyncRoot)
         {
-            wishlistCopy = _configService.Current.EngineeringWishlistBlueprints?.ToList() ?? [];
-            wishlistIdsKey = wishlistCopy.Count > 0 ? string.Join(",", wishlistCopy) : "";
+            var wl = _configService.Current.EngineeringWishlistBlueprints;
+            int wlCount = wl?.Count ?? 0;
+            bool wlMatches = wlCount == _lastBartenderWishlistIds.Length;
+            if (wlMatches && wl is not null)
+            {
+                for (int i = 0; i < wlCount; i++)
+                {
+                    if (!string.Equals(wl[i], _lastBartenderWishlistIds[i], StringComparison.Ordinal))
+                    {
+                        wlMatches = false;
+                        break;
+                    }
+                }
+            }
+            if (inputsMatch && wlMatches)
+                return;
+
+            wishlistCopy = wlCount > 0 && wl is not null ? wl.ToList() : [];
+            if (!wlMatches)
+                _lastBartenderWishlistIds = wishlistCopy.Count > 0 ? wishlistCopy.ToArray() : [];
         }
 
-        if (ReferenceEquals(_lastBackpackSource, s.BackpackInventory) &&
-            ReferenceEquals(_lastShipLockerSource, s.ShipLockerInventory) &&
-            string.Equals(_lastShipLockerQuery, query, StringComparison.Ordinal) &&
-            string.Equals(_lastOnFootFilter, locFilter, StringComparison.Ordinal) &&
-            string.Equals(_lastBartenderFilter, bartFilter, StringComparison.Ordinal) &&
-            string.Equals(_lastBartenderWishlistKey, wishlistIdsKey, StringComparison.Ordinal) &&
-            string.Equals(_lastShipLockerLang, _uiLanguage, StringComparison.Ordinal))
-        {
-            return;
-        }
-
-        _lastBartenderWishlistKey = wishlistIdsKey;
         var missingWishlist = EngineeringWishlistService
             .Evaluate(wishlistCopy, s)
             .Where(static r => r.Missing > 0)
@@ -262,6 +274,9 @@ public partial class MainWindow
         _fileWatcher.ResetMiningSession();
     }
 
+    private AsteroidRespawnSnapshot? _lastAsteroidRespawnsSnap;
+    private string _lastAsteroidRespawnsLang = "";
+    private bool _lastAsteroidRespawnsHideLoc;
     private string _lastAsteroidRespawnsUiSig = "";
 
     private void UpdateAsteroidRespawnsUi()
@@ -271,6 +286,13 @@ public partial class MainWindow
 
         bool privacyHide = GetDesktopPrivacyFlags().HideLocation;
         var snap = _asteroidRespawns.GetSnapshot(language: _uiLanguage, hideSensitiveLocation: privacyHide);
+        if (ReferenceEquals(snap, _lastAsteroidRespawnsSnap) &&
+            string.Equals(_uiLanguage, _lastAsteroidRespawnsLang, StringComparison.Ordinal) &&
+            privacyHide == _lastAsteroidRespawnsHideLoc)
+            return;
+        _lastAsteroidRespawnsSnap = snap;
+        _lastAsteroidRespawnsLang = _uiLanguage;
+        _lastAsteroidRespawnsHideLoc = privacyHide;
         string sig = $"{_uiLanguage}|{(privacyHide ? 1 : 0)}|{snap.Summary}|" +
             string.Join('|', snap.Entries.Select(static e => $"{e.Id}:{e.StatusBadge}:{e.RemainingDisplay}:{e.SystemName}"));
         if (string.Equals(sig, _lastAsteroidRespawnsUiSig, StringComparison.Ordinal))
@@ -314,6 +336,10 @@ public partial class MainWindow
         _asteroidRespawns.ClearReady();
     }
 
+    private CommsHubSnapshot? _lastCommsSnap;
+    private string _lastCommsLang = "";
+    private bool _lastCommsMaskSender;
+    private bool _lastCommsMaskBody;
     private string _lastCommsMessagesSig = "";
     private string _lastCommsPresetsSig = "";
 
@@ -326,6 +352,15 @@ public partial class MainWindow
         bool maskSender = privacy.HideTargetsAndCmdr;
         bool maskBody = privacy.Active && (privacy.HideLocation || privacy.HideCarrier || privacy.HideTargetsAndCmdr);
         var snap = _commsHub.GetSnapshot(maskSender, _fileWatcher.State, maskBody);
+        if (ReferenceEquals(snap, _lastCommsSnap) &&
+            string.Equals(_uiLanguage, _lastCommsLang, StringComparison.Ordinal) &&
+            maskSender == _lastCommsMaskSender &&
+            maskBody == _lastCommsMaskBody)
+            return;
+        _lastCommsSnap = snap;
+        _lastCommsLang = _uiLanguage;
+        _lastCommsMaskSender = maskSender;
+        _lastCommsMaskBody = maskBody;
 
         if (ViewActivity.ChkCommsTranslator is not null && ViewActivity.ChkCommsTranslator.IsChecked != snap.TranslatorEnabled)
             ViewActivity.ChkCommsTranslator.IsChecked = snap.TranslatorEnabled;
@@ -537,6 +572,10 @@ public partial class MainWindow
             await SearchArdentMarketAsync(item.RecommendedMinDemand);
         });
 
+    private TargetShipState? _lastTargetUiRef;
+    private int _lastTargetEncountersCount = -1;
+    private string _lastTargetUiLang = "";
+    private (int Kills, long Pending, double Cph, IReadOnlyList<CombatFactionItem> Factions, bool HideCredits, string Lang)? _lastCombatSessionKey;
     private IReadOnlyList<MassacreStackItem>? _lastMassacreStacksSource;
     private string? _lastMassacreLang;
     private bool _lastMassacreHideCredits;
@@ -551,58 +590,67 @@ public partial class MainWindow
 
         if (TargetShipCard is not null && TxtTargetHeader is not null && TxtTargetStatus is not null && TxtTargetVitals is not null)
         {
-            if (s.CurrentTarget is { } t && !string.IsNullOrWhiteSpace(t.Ship))
+            int encCount = _tacticalEncounters.Count;
+            if (!ReferenceEquals(s.CurrentTarget, _lastTargetUiRef) ||
+                encCount != _lastTargetEncountersCount ||
+                !string.Equals(_uiLanguage, _lastTargetUiLang, StringComparison.Ordinal))
             {
-                TargetShipCard.Visibility = Visibility.Visible;
-                string rankPart = string.IsNullOrWhiteSpace(t.PilotRank) ? "" : $" [{t.PilotRank}]";
-                string pilotPart = string.IsNullOrWhiteSpace(t.PilotName) ? "" : $" · {t.PilotName}{rankPart}";
-                TxtTargetHeader.Text = $"{t.Ship}{pilotPart}";
-
-                string legalBadge = t.IsWanted
-                    ? flight["targetWanted"]
-                    : string.IsNullOrWhiteSpace(t.LegalStatus) ? flight["targetClean"] : t.LegalStatus;
-                string bountyPart = t.Bounty > 0
-                    ? $" · {string.Format(culture, flight["targetBounty"], t.Bounty)}"
-                    : "";
-                string factionPart = string.IsNullOrWhiteSpace(t.Faction) ? "" : $" · {t.Faction}";
-                TxtTargetStatus.Text = $"{legalBadge}{bountyPart}{factionPart}";
-                TxtTargetStatus.SetResourceReference(
-                    TextBlock.ForegroundProperty,
-                    t.IsWanted ? "HudDangerBrush" : "HudTextBrush");
-
-                string shText = t.ShieldHealth.HasValue ? $"{t.ShieldHealth.Value.ToString("0.0", culture)}%" : "—";
-                string huText = t.HullHealth.HasValue ? $"{t.HullHealth.Value.ToString("0.0", culture)}%" : "—";
-                string vitals = string.Format(culture, flight["targetShieldHull"], shText, huText);
-                if (!string.IsNullOrWhiteSpace(t.Subsystem))
+                _lastTargetUiRef = s.CurrentTarget;
+                _lastTargetEncountersCount = encCount;
+                _lastTargetUiLang = _uiLanguage;
+                if (s.CurrentTarget is { } t && !string.IsNullOrWhiteSpace(t.Ship))
                 {
-                    string subHealth = t.SubsystemHealth.HasValue ? $"{t.SubsystemHealth.Value.ToString("0.0", culture)}%" : "—";
-                    vitals += $" · {string.Format(culture, flight["targetSubsystem"], t.Subsystem, subHealth)}";
-                }
-                TxtTargetVitals.Text = vitals;
+                    TargetShipCard.Visibility = Visibility.Visible;
+                    string rankPart = string.IsNullOrWhiteSpace(t.PilotRank) ? "" : $" [{t.PilotRank}]";
+                    string pilotPart = string.IsNullOrWhiteSpace(t.PilotName) ? "" : $" · {t.PilotName}{rankPart}";
+                    TxtTargetHeader.Text = $"{t.Ship}{pilotPart}";
 
-                if (TxtTargetTacticalBadge is not null)
-                {
-                    var badges = new List<string>();
-                    if (t.IsMassacreTarget)
-                        badges.Add("🎯 MASSACRE TARGET");
-                    if (!string.IsNullOrWhiteSpace(t.PilotName) && _tacticalEncounters.Lookup(t.PilotName) is { } rec)
+                    string legalBadge = t.IsWanted
+                        ? flight["targetWanted"]
+                        : string.IsNullOrWhiteSpace(t.LegalStatus) ? flight["targetClean"] : t.LegalStatus;
+                    string bountyPart = t.Bounty > 0
+                        ? $" · {string.Format(culture, flight["targetBounty"], t.Bounty)}"
+                        : "";
+                    string factionPart = string.IsNullOrWhiteSpace(t.Faction) ? "" : $" · {t.Faction}";
+                    TxtTargetStatus.Text = $"{legalBadge}{bountyPart}{factionPart}";
+                    TxtTargetStatus.SetResourceReference(
+                        TextBlock.ForegroundProperty,
+                        t.IsWanted ? "HudDangerBrush" : "HudTextBrush");
+
+                    string shText = t.ShieldHealth.HasValue ? $"{t.ShieldHealth.Value.ToString("0.0", culture)}%" : "—";
+                    string huText = t.HullHealth.HasValue ? $"{t.HullHealth.Value.ToString("0.0", culture)}%" : "—";
+                    string vitals = string.Format(culture, flight["targetShieldHull"], shText, huText);
+                    if (!string.IsNullOrWhiteSpace(t.Subsystem))
                     {
-                        if (!string.IsNullOrWhiteSpace(rec.WatchlistTag))
-                            badges.Add($"🏷 {rec.WatchlistTag.ToUpper(culture)}");
-                        if (rec.InterdictionsByPilot > 0)
-                            badges.Add($"⚠ INTERDICTOR ×{rec.InterdictionsByPilot}");
-                        if (rec.TimesSeen > 1)
-                            badges.Add($"👁 ×{rec.TimesSeen}");
+                        string subHealth = t.SubsystemHealth.HasValue ? $"{t.SubsystemHealth.Value.ToString("0.0", culture)}%" : "—";
+                        vitals += $" · {string.Format(culture, flight["targetSubsystem"], t.Subsystem, subHealth)}";
                     }
-                    TxtTargetTacticalBadge.Text = string.Join("  ·  ", badges);
-                    TxtTargetTacticalBadge.Visibility = badges.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                    TxtTargetVitals.Text = vitals;
+
+                    if (TxtTargetTacticalBadge is not null)
+                    {
+                        var badges = new List<string>();
+                        if (t.IsMassacreTarget)
+                            badges.Add("🎯 MASSACRE TARGET");
+                        if (!string.IsNullOrWhiteSpace(t.PilotName) && _tacticalEncounters.Lookup(t.PilotName) is { } rec)
+                        {
+                            if (!string.IsNullOrWhiteSpace(rec.WatchlistTag))
+                                badges.Add($"🏷 {rec.WatchlistTag.ToUpper(culture)}");
+                            if (rec.InterdictionsByPilot > 0)
+                                badges.Add($"⚠ INTERDICTOR ×{rec.InterdictionsByPilot}");
+                            if (rec.TimesSeen > 1)
+                                badges.Add($"👁 ×{rec.TimesSeen}");
+                        }
+                        TxtTargetTacticalBadge.Text = string.Join("  ·  ", badges);
+                        TxtTargetTacticalBadge.Visibility = badges.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                    }
                 }
-            }
-            else
-            {
-                TargetShipCard.Visibility = Visibility.Collapsed;
-                if (TxtTargetTacticalBadge is not null)
-                    TxtTargetTacticalBadge.Visibility = Visibility.Collapsed;
+                else
+                {
+                    TargetShipCard.Visibility = Visibility.Collapsed;
+                    if (TxtTargetTacticalBadge is not null)
+                        TxtTargetTacticalBadge.Visibility = Visibility.Collapsed;
+                }
             }
         }
 
@@ -610,32 +658,43 @@ public partial class MainWindow
         if (TxtCombatSessionStats is not null && GridCombatFactions is not null)
         {
             var combat = s.CombatSession;
-            TxtCombatSessionStats.Text = hideCredits
-                ? $"{combat.TotalKills} kills · {StreamerPrivacyService.RedactedTag}"
-                : string.Format(
-                    culture,
-                    ops["combatSessionSummary"],
-                    combat.TotalKills,
-                    combat.PendingCredits,
-                    combat.CreditsPerHour);
-            if (hideCredits)
+            var combatKey = (combat.TotalKills, combat.PendingCredits, combat.CreditsPerHour, combat.ByFaction, hideCredits, _uiLanguage);
+            if (_lastCombatSessionKey is not { } prevCombat ||
+                prevCombat.Kills != combatKey.Item1 ||
+                prevCombat.Pending != combatKey.Item2 ||
+                !prevCombat.Cph.Equals(combatKey.Item3) ||
+                !ReferenceEquals(prevCombat.Factions, combatKey.Item4) ||
+                prevCombat.HideCredits != combatKey.Item5 ||
+                !string.Equals(prevCombat.Lang, combatKey.Item6, StringComparison.Ordinal))
             {
-                string maskedSig = $"{combat.TotalKills}|{combat.ByFaction.Count}|" +
-                    string.Join("|", combat.ByFaction.Select(static f => $"{f.Faction}:{f.Kills}"));
-                if (!_lastCombatHideCredits || !string.Equals(maskedSig, _lastCombatFactionsMaskedSig, StringComparison.Ordinal))
+                _lastCombatSessionKey = combatKey;
+                TxtCombatSessionStats.Text = hideCredits
+                    ? $"{combat.TotalKills} kills · {StreamerPrivacyService.RedactedTag}"
+                    : string.Format(
+                        culture,
+                        ops["combatSessionSummary"],
+                        combat.TotalKills,
+                        combat.PendingCredits,
+                        combat.CreditsPerHour);
+                if (hideCredits)
                 {
-                    _lastCombatFactionsMaskedSig = maskedSig;
-                    GridCombatFactions.ItemsSource = combat.ByFaction
-                        .Select(static f => new CombatFactionItem { Faction = f.Faction, Kills = f.Kills, PendingCredits = 0 })
-                        .ToList();
+                    string maskedSig = $"{combat.TotalKills}|{combat.ByFaction.Count}|" +
+                        string.Join("|", combat.ByFaction.Select(static f => $"{f.Faction}:{f.Kills}"));
+                    if (!_lastCombatHideCredits || !string.Equals(maskedSig, _lastCombatFactionsMaskedSig, StringComparison.Ordinal))
+                    {
+                        _lastCombatFactionsMaskedSig = maskedSig;
+                        GridCombatFactions.ItemsSource = combat.ByFaction
+                            .Select(static f => new CombatFactionItem { Faction = f.Faction, Kills = f.Kills, PendingCredits = 0 })
+                            .ToList();
+                    }
                 }
+                else if (_lastCombatHideCredits || !ReferenceEquals(GridCombatFactions.ItemsSource, combat.ByFaction))
+                {
+                    _lastCombatFactionsMaskedSig = "";
+                    GridCombatFactions.ItemsSource = combat.ByFaction;
+                }
+                _lastCombatHideCredits = hideCredits;
             }
-            else if (_lastCombatHideCredits || !ReferenceEquals(GridCombatFactions.ItemsSource, combat.ByFaction))
-            {
-                _lastCombatFactionsMaskedSig = "";
-                GridCombatFactions.ItemsSource = combat.ByFaction;
-            }
-            _lastCombatHideCredits = hideCredits;
         }
 
         if (TxtMassacreSummary is not null && GridMassacreStacks is not null &&
@@ -725,6 +784,8 @@ public partial class MainWindow
 
     private void RefreshTacticalEncountersUi()
     {
+        _lastTargetUiRef = null;
+        _lastTargetEncountersCount = -1;
         if (GridTacticalEncounters is null)
             return;
         var p = GetDesktopPrivacyFlags();
@@ -762,6 +823,7 @@ public partial class MainWindow
         if (_tacticalEncounters.SetWatchlistTag(pilot, tag, notes))
         {
             RefreshTacticalEncountersUi();
+            UpdateTargetAndCombatUi(GetDesktopSanitizedState());
             string shownPilot = GetDesktopPrivacyFlags().HideTargetsAndCmdr ? StreamerPrivacyService.RedactedTag : pilot;
             SetStatusBarMessage($"🏷 Watchlist updated: {shownPilot} [{(string.IsNullOrEmpty(tag) ? "cleared" : tag)}]");
         }
@@ -996,6 +1058,7 @@ public partial class MainWindow
     }
 
     private BulkSalesTaxItem? _topBulkTaxItem;
+    private (bool Docked, string DockedStationType, IReadOnlyList<CargoItem> Cargo, MarketSnapshot? Market, string Station, bool HideLoc, bool ArdentOn, string Lang)? _lastBulkTaxInputKey;
     private string _lastBulkTaxUiSig = "";
 
     private void UpdateBulkSalesTaxUi(ShipState rawState)
@@ -1004,8 +1067,31 @@ public partial class MainWindow
             return;
 
         bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
-        var snap = BulkSalesTaxEvaluator.Evaluate(rawState, hideSensitiveLocation: hideLocation);
         bool ardentOn = _configService.Current.EnableArdentMarketApi;
+        var inputKey = (
+            Docked: rawState.Docked,
+            DockedStationType: rawState.DockedStationType ?? "",
+            Cargo: rawState.CargoInventory,
+            Market: rawState.Market,
+            Station: rawState.StationName ?? "",
+            HideLoc: hideLocation,
+            ArdentOn: ardentOn,
+            Lang: _uiLanguage);
+        if (_lastBulkTaxInputKey is { } prev &&
+            prev.Docked == inputKey.Docked &&
+            string.Equals(prev.DockedStationType, inputKey.DockedStationType, StringComparison.Ordinal) &&
+            ReferenceEquals(prev.Cargo, inputKey.Cargo) &&
+            ReferenceEquals(prev.Market, inputKey.Market) &&
+            string.Equals(prev.Station, inputKey.Station, StringComparison.Ordinal) &&
+            prev.HideLoc == inputKey.HideLoc &&
+            prev.ArdentOn == inputKey.ArdentOn &&
+            string.Equals(prev.Lang, inputKey.Lang, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _lastBulkTaxInputKey = inputKey;
+
+        var snap = BulkSalesTaxEvaluator.Evaluate(rawState, hideSensitiveLocation: hideLocation);
         string sig = snap.HasWarnings && snap.Items.Count > 0
             ? $"{_uiLanguage}|{hideLocation}|{ardentOn}|{snap.StationName}|{snap.AffectedCount}|" +
               string.Join('|', snap.Items.Select(static i => $"{i.CommodityKey}:{i.CargoCount}:{i.StationDemand}:{i.DemandPercent:0.0}"))
@@ -1102,12 +1188,29 @@ public partial class MainWindow
         ViewInventory.GridStoredModules.ItemsSource = analysis.FilteredRows;
     }
 
+    private (IReadOnlyList<PassengerItem> Pax, IReadOnlyList<ShipModuleItem> Mods, double[]? StarPos, IReadOnlyList<RouteWaypoint> NavRoute, int MinuteBucket, bool HideLoc, string Lang)? _lastPaxAdvisorInputKey;
+
     private void UpdatePassengerAdvisorUi(ShipState s)
     {
         if (ViewOperations.PassengerAdvisorCard is null || ViewOperations.GridPassengerStops is null)
             return;
 
         bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
+        int minuteBucket = s.PassengerManifest.Count > 0 ? (int)(DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60) : 0;
+        var inputKey = (s.PassengerManifest, s.ShipModules, s.StarPos, s.NavRoute, minuteBucket, hideLocation, _uiLanguage);
+        if (_lastPaxAdvisorInputKey is { } prev &&
+            ReferenceEquals(prev.Pax, inputKey.Item1) &&
+            ReferenceEquals(prev.Mods, inputKey.Item2) &&
+            ReferenceEquals(prev.StarPos, inputKey.Item3) &&
+            ReferenceEquals(prev.NavRoute, inputKey.Item4) &&
+            prev.MinuteBucket == inputKey.Item5 &&
+            prev.HideLoc == inputKey.Item6 &&
+            string.Equals(prev.Lang, inputKey.Item7, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _lastPaxAdvisorInputKey = inputKey;
+
         var snap = PassengerAdvisorService.Evaluate(s, hideSensitiveLocation: hideLocation);
         bool visible = snap.CabinCount > 0 || snap.ActivePassengerMissions > 0;
         string stopsSig = visible
@@ -1353,11 +1456,20 @@ public partial class MainWindow
         routeBtn?.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
     }
 
+    private (string JumpTarget, string StarClass, bool Hazard, bool Scoop, double? ApproachG, bool HasLimpet, int Limpets, double? FsdHealth, bool Supercharged, bool Sco, bool HasStatusTelemetry, long RawFlags, string Lang)? _lastCopilotTacticalKey;
+
     private void UpdateCopilotTacticalUi(
         ShipState s,
         IReadOnlyDictionary<string, string> flight,
         System.Globalization.CultureInfo culture)
     {
+        var key = (s.JumpTargetSystem ?? "", s.JumpTargetStarClass ?? "", s.JumpTargetIsHazardous, s.JumpTargetIsScoopable,
+            s.ApproachBodyGravityG, s.HasLimpetController, s.LimpetCount, s.FsdHealthPercent, s.IsFsdSupercharged,
+            s.SupercruiseOverdriveActive, s.HasStatusTelemetry, s.RawFlags, _uiLanguage);
+        if (_lastCopilotTacticalKey == key)
+            return;
+        _lastCopilotTacticalKey = key;
+
         var items = new List<string>();
         if (!string.IsNullOrWhiteSpace(s.JumpTargetSystem))
         {
@@ -1703,6 +1815,7 @@ public partial class MainWindow
 
     private void BuildBindingCategoryNavigation()
     {
+        _lastDesktopDeckRefreshKey = null;
         SectionNavigationItems.Children.Clear();
         TxtActiveSectionTitle.Visibility = Visibility.Collapsed;
 

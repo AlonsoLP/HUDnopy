@@ -270,41 +270,50 @@ public sealed partial class AlertService
     private void EvaluateTacticalCopilotAlerts(ShipState state, AlertThresholdSnapshot thresholds)
     {
         _inCombatNow = state.IsInDanger || state.BeingInterdicted;
-        bool hasIllicit = string.Equals(state.LegalState, "IllegalCargo", StringComparison.OrdinalIgnoreCase) ||
-                          string.Equals(state.LegalState, "PassengerWanted", StringComparison.OrdinalIgnoreCase);
-        bool hasStealth = hasIllicit ||
-                          string.Equals(state.LegalState, "Wanted", StringComparison.OrdinalIgnoreCase) ||
-                          string.Equals(state.LegalState, "Warrant", StringComparison.OrdinalIgnoreCase) ||
-                          string.Equals(state.LegalState, "Hostile", StringComparison.OrdinalIgnoreCase);
-        if (!hasIllicit)
+        if (!string.Equals(_lastIllicitLegalState, state.LegalState, StringComparison.Ordinal) ||
+            !ReferenceEquals(_lastIllicitCargoRef, state.CargoInventory) ||
+            !ReferenceEquals(_lastIllicitPassengersRef, state.PassengerManifest))
         {
-            for (int i = 0; i < state.CargoInventory.Count; i++)
+            _lastIllicitLegalState = state.LegalState;
+            _lastIllicitCargoRef = state.CargoInventory;
+            _lastIllicitPassengersRef = state.PassengerManifest;
+
+            bool hasIllicit = string.Equals(state.LegalState, "IllegalCargo", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(state.LegalState, "PassengerWanted", StringComparison.OrdinalIgnoreCase);
+            bool hasStealth = hasIllicit ||
+                              string.Equals(state.LegalState, "Wanted", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(state.LegalState, "Warrant", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(state.LegalState, "Hostile", StringComparison.OrdinalIgnoreCase);
+            if (!hasIllicit)
             {
-                if (state.CargoInventory[i].Stolen > 0)
+                for (int i = 0; i < state.CargoInventory.Count; i++)
                 {
-                    hasIllicit = true;
-                    hasStealth = true;
-                    break;
+                    if (state.CargoInventory[i].Stolen > 0)
+                    {
+                        hasIllicit = true;
+                        hasStealth = true;
+                        break;
+                    }
                 }
             }
-        }
-        if (!hasIllicit || !hasStealth)
-        {
-            for (int i = 0; i < state.PassengerManifest.Count; i++)
+            if (!hasIllicit || !hasStealth)
             {
-                var p = state.PassengerManifest[i];
-                if (p.Wanted)
+                for (int i = 0; i < state.PassengerManifest.Count; i++)
                 {
-                    hasIllicit = true;
-                    hasStealth = true;
-                    break;
+                    var p = state.PassengerManifest[i];
+                    if (p.Wanted)
+                    {
+                        hasIllicit = true;
+                        hasStealth = true;
+                        break;
+                    }
+                    if (p.IsSecretive)
+                        hasStealth = true;
                 }
-                if (p.IsSecretive)
-                    hasStealth = true;
             }
+            _hasIllicitCargoOrPassengers = hasIllicit;
+            _hasStealthReason = hasStealth;
         }
-        _hasIllicitCargoOrPassengers = hasIllicit;
-        _hasStealthReason = hasStealth;
 
         if (state.Supercruise || state.Docked || state.Landed || !state.InMainShip)
             _nearStationNormalSpace = false;
@@ -740,6 +749,29 @@ public sealed partial class AlertService
 
     private void EvaluateBulkSalesTaxAlert(ShipState state)
     {
+        if (!state.Docked)
+        {
+            _lastBulkTaxDocked = false;
+            _lastBulkTaxStation = "";
+            _lastBulkTaxMarketRef = null;
+            _lastBulkTaxCargoRef = null;
+            _lastBulkTaxSignature = "";
+            return;
+        }
+
+        if (_lastBulkTaxDocked &&
+            ReferenceEquals(_lastBulkTaxMarketRef, state.Market) &&
+            ReferenceEquals(_lastBulkTaxCargoRef, state.CargoInventory) &&
+            string.Equals(_lastBulkTaxStation, state.StationName, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _lastBulkTaxDocked = true;
+        _lastBulkTaxStation = state.StationName;
+        _lastBulkTaxMarketRef = state.Market;
+        _lastBulkTaxCargoRef = state.CargoInventory;
+
         var snap = BulkSalesTaxEvaluator.Evaluate(state);
         if (!snap.HasWarnings || snap.Items.Count == 0)
         {
@@ -813,39 +845,43 @@ public sealed partial class AlertService
         }
         _wasFsdWearActive = fsdWear;
 
-        foreach (var module in state.ShipModules)
+        if (!ReferenceEquals(_lastEvaluatedShipModulesRef, state.ShipModules))
         {
-            if (!module.IsVital ||
-                module.Slot.Equals("FrameShiftDrive", StringComparison.OrdinalIgnoreCase) ||
-                !double.IsFinite(module.HealthPercent))
-                continue;
-            int level = module.HealthPercent < 50 ? 2 : (module.HealthPercent < 80 ? 1 : 0);
-            if (level > 0)
+            _lastEvaluatedShipModulesRef = state.ShipModules;
+            foreach (var module in state.ShipModules)
             {
-                _warnedDamagedModuleLevel.TryGetValue(module.Slot, out int prevLevel);
-                if (level > prevLevel)
+                if (!module.IsVital ||
+                    module.Slot.Equals("FrameShiftDrive", StringComparison.OrdinalIgnoreCase) ||
+                    !double.IsFinite(module.HealthPercent))
+                    continue;
+                int level = module.HealthPercent < 50 ? 2 : (module.HealthPercent < 80 ? 1 : 0);
+                if (level > 0)
                 {
-                    _warnedDamagedModuleLevel[module.Slot] = level;
-                    bool critical = level >= 2;
-                    NotifyActivity(
-                        "module-damage",
-                        "Módulo crítico dañado",
-                        $"{module.DisplayName} al {module.HealthPercent:0}%.",
-                        critical ? AlertSeverity.Critical : AlertSeverity.Warning,
-                        DateTimeOffset.Now,
-                        "moduleDamageTitle",
-                        "moduleDamage",
-                        module.DisplayName,
-                        Math.Round(module.HealthPercent));
+                    _warnedDamagedModuleLevel.TryGetValue(module.Slot, out int prevLevel);
+                    if (level > prevLevel)
+                    {
+                        _warnedDamagedModuleLevel[module.Slot] = level;
+                        bool critical = level >= 2;
+                        NotifyActivity(
+                            "module-damage",
+                            "Módulo crítico dañado",
+                            $"{module.DisplayName} al {module.HealthPercent:0}%.",
+                            critical ? AlertSeverity.Critical : AlertSeverity.Warning,
+                            DateTimeOffset.Now,
+                            "moduleDamageTitle",
+                            "moduleDamage",
+                            module.DisplayName,
+                            Math.Round(module.HealthPercent));
+                    }
+                    else if (level < prevLevel)
+                    {
+                        _warnedDamagedModuleLevel[module.Slot] = level;
+                    }
                 }
-                else if (level < prevLevel)
+                else
                 {
-                    _warnedDamagedModuleLevel[module.Slot] = level;
+                    _warnedDamagedModuleLevel.Remove(module.Slot);
                 }
-            }
-            else
-            {
-                _warnedDamagedModuleLevel.Remove(module.Slot);
             }
         }
 

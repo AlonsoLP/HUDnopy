@@ -969,8 +969,11 @@ public sealed class AlertSpeechService : IDisposable
             if (usePiper)
             {
                 string effectiveVoiceId = ResolveEffectivePiperVoiceId(request.PiperVoiceIdOverride);
-                byte[]? piperWav = request.PreSynthesizedWavTask is not null
-                    ? await request.PreSynthesizedWavTask.ConfigureAwait(false)
+                Task<byte[]?>? preSynthTask;
+                lock (_queueLock)
+                    preSynthTask = request.PreSynthesizedWavTask;
+                byte[]? piperWav = preSynthTask is not null
+                    ? await preSynthTask.ConfigureAwait(false)
                     : await _piperTts.TrySynthesizeWavAsync(
                         request.Text,
                         effectiveVoiceId,

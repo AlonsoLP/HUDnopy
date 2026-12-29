@@ -5,7 +5,7 @@
 # HUDnopy
 
 [![CI Build & Tests](https://github.com/AlonsoLP/HUDnopy/actions/workflows/ci.yml/badge.svg)](https://github.com/AlonsoLP/HUDnopy/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/Version-1.3.0-blue.svg)](https://github.com/AlonsoLP/HUDnopy/releases/latest)
+[![Version](https://img.shields.io/badge/Version-1.3.1-blue.svg)](https://github.com/AlonsoLP/HUDnopy/releases/latest)
 [![Website](https://img.shields.io/badge/Website-alonsolp.github.io%2FHUDnopy-FF7100.svg)](https://alonsolp.github.io/HUDnopy/)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0%20(Win%20%2B%20Linux)-512BD4)](https://dotnet.microsoft.com/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20WPF%20%C2%B7%20Linux%20Headless%20%C2%B7%20Web%20MFD-0078D6)](#download--quick-start)
@@ -43,7 +43,7 @@ Built natively on a pure cross-platform **`.NET 10`** core (zero WinForms), HUDn
 - **MCP Streamable HTTP Notifications (`GET /mcp` SSE & `DELETE /mcp`):** Adds CSPRNG `Mcp-Session-Id` sessions, `resources/subscribe`/`unsubscribe`, URI-only `notifications/resources/updated`, `notifications/tools/list_changed`, keep-alive pings, trailing-edge throttled broadcasts, and extended loopback/CSRF guards.
 - **Flight Safety Copilot, `.binds` Trainer, Prometheus `/metrics` & Universal CSV:** Adds real-time Supercruise Overdrive (SCO) burn/reserve/heat monitoring, the **82nd native alert (`srv-copilot`)** for SRV auto-dismiss/fuel/cargo reminders, Critical escalation for accidental Silent Running, an interactive 6-context `.binds` Controls Trainer (Desktop & Web), opt-in OpenMetrics `GET/HEAD /metrics`, and CWE-1236-safe Universal CSV export (`jumps`, `exobiology`, `carrier`, `mining`, `cargo`) with strict Streamer Privacy redaction.
 - **SAR Assistant, Megaship Guard, Contextual Auto-DJ & 8-Cue Soundboard:** Adds live Search & Rescue cargo breakdown (incl. Thargoid salvage) with Spansh lookup, Thursday `07:00 UTC` Megaship maintenance warnings, opt-in state-driven Radio Auto-DJ (`12 s` hysteresis, `20 s` cooldown), and 3 new discrete Soundboard cues (`high_g_creak`, `neutron_crackle`, `thermal_pulse` — 8 cues total).
-- **12-Block Security, Concurrency, Privacy & Hygiene Audit (`87` CI Suites, `7` Projects):** Enforces full-ancestor `HasReparsePointInPath` & `FileMode.CreateNew` atomic writes, `SaturatingAdd` overflow protection, `HideCarrier` & Discovery Card privacy parity, SRV fuel tank fixes, ref-counted SQLite locks, Linux NativeAOT CI checks, and wiki/i18n parity — building on v1.2's `Whisper.net`, Linux PulseAudio/PipeWire & `ffmpeg` radio, Velopack delta updates, SQLite WAL/FTS5, and ECDSA P-256 TLS.
+- **12-Block Stability, Multi-CMDR, Privacy & Performance Audit (`v1.3.1`, `87` CI Suites, `7` Projects):** Completes full bug, optimization, and regression sweeps across Blocks 1–12 — adding `SpanshSqliteCacheStore` schema v2, GPU `ScaleTransform` spectrum rendering, RAF-coalesced Web HUD updates, atomic `volatile` lock-free fast-paths, full-ancestor `HasReparsePointInPath` & `FileMode.CreateNew` atomic writes, strict `SwitchCommanderDirectory` Multi-CMDR isolation (`ScreenshotManagerService.HistoryVersion`), saturating credit arithmetic, `RedactAlertsAndTts=false` parity, Linux Headless ReadyToRun restore parity, and **35 new regression sections** in Suite #86 (Sections 26–60).
 
 ---
 
@@ -93,8 +93,8 @@ No .NET SDK required — official release packages are self-contained for **Wind
 
 1. Visit the **[Latest GitHub Release](https://github.com/AlonsoLP/HUDnopy/releases/latest)** and download:
    - **`HUDnopyApp-win-Setup.exe`** — Per-user Windows Velopack installer (no admin UAC prompt; installs to `%LocalAppData%\HUDnopyApp\current\` with automatic binary delta updates via `releases.win.json`, keeping user config, SQLite databases, and tablet TLS certificates safely isolated in `%LocalAppData%\HUDnopy\`).
-   - **`HUDnopy-v1.3.0-win-x64-portable.zip`** — Self-contained Windows archive; extract anywhere and run `HUDnopy.exe`.
-   - **`HUDnopy-v1.3.0-linux-x64-headless.tar.gz`** — Self-contained Linux x64 / SteamOS Proton headless server; extract and run `./HUDnopy.Headless --help` (supports `--port`, `--journals`, `--binds`, `--config`, `--lan`, `--mcp`, `--install-opendeck-plugin`, `--export-opendeck-plugin <zip>`).
+   - **`HUDnopy-v1.3.1-win-x64-portable.zip`** — Self-contained Windows archive; extract anywhere and run `HUDnopy.exe`.
+   - **`HUDnopy-v1.3.1-linux-x64-headless.tar.gz`** — Self-contained Linux x64 / SteamOS Proton headless server; extract and run `./HUDnopy.Headless --help` (supports `--port`, `--journals`, `--binds`, `--config`, `--lan`, `--mcp`, `--install-opendeck-plugin`, `--export-opendeck-plugin <zip>`).
 2. *(Optional)* Verify your download against **`SHA256SUMS.txt`**.
 3. Launch **Elite Dangerous** and start **HUDnopy**. Enable the HTTPS Web MFD in Settings (or pass `--lan` on Linux) if you want to pair a phone or tablet via QR code.
 

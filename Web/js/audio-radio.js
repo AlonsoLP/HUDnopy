@@ -30,6 +30,7 @@ export function renderWebCockpitRadio(status, stations, presets, opts, fl) {
     const sig = stations.map(x => `${x.Id}:${x.Name}`).join('|');
     if (sig !== state.lastWebRadioStationsSig) {
       state.lastWebRadioStationsSig = sig;
+      state.renderSigs.delete('webRadioStatus');
       sel.replaceChildren();
       stations.forEach((x, i) => {
         const opt = document.createElement('option');
@@ -70,11 +71,19 @@ export function renderWebCockpitRadio(status, stations, presets, opts, fl) {
 
   if (status) {
     state.webRadioIsPlaying = !!status.IsPlaying;
+    const sleepSel = document.getElementById('webRadioSleepTimer');
+    const mixerVolUnset = (!state.webAudioMixerState || state.webAudioMixerState.radioVolume === undefined) ? 1 : 0;
+    const volUnlocked = ((state.webAudioLocalLockUntil.get('radioVolume') || 0) <= Date.now()) ? 1 : 0;
+    const activeEl = document.activeElement;
+    const focusMask = (activeEl === sel ? 1 : 0) | (activeEl === vol ? 2 : 0) | (activeEl === dspSel ? 4 : 0) | (activeEl === sleepSel ? 8 : 0);
+    const radioStatusSig = `${state.sectionLanguage || ''}|${status.IsPlaying ? 1 : 0}|${status.StationId || ''}|${status.StationName || ''}|${status.IsFavorite ? 1 : 0}|${status.VolumePercent ?? 45}|${status.DspMode || ''}|${status.FrequencyMhz || ''}|${status.SignalState || 'standby'}|${status.NowPlaying || ''}|${status.SleepTimerRemainingMinutes || 0}|${status.IsDucked ? 1 : 0}|${status.StatusMessage || ''}|${mixerVolUnset}|${volUnlocked}|${focusMask}`;
+    if (state.renderSigs.get('webRadioStatus') === radioStatusSig) return;
+    state.renderSigs.set('webRadioStatus', radioStatusSig);
+
     if (sel && status.StationId && document.activeElement !== sel) sel.value = status.StationId;
     if (btn) btn.textContent = state.webRadioIsPlaying ? '■ Stop' : '▶ Play';
     if (favBtn) favBtn.textContent = status.IsFavorite ? '★' : '☆';
-    if ((!state.webAudioMixerState || state.webAudioMixerState.radioVolume === undefined) &&
-        (state.webAudioLocalLockUntil.get('radioVolume') || 0) <= Date.now()) {
+    if (mixerVolUnset && volUnlocked) {
       if (vol && document.activeElement !== vol) vol.value = String(status.VolumePercent ?? 45);
       const volVal = document.getElementById('webRadioVolumeVal');
       if (volVal) volVal.textContent = `${status.VolumePercent ?? 45} %`;
@@ -100,7 +109,6 @@ export function renderWebCockpitRadio(status, stations, presets, opts, fl) {
         ? `♪ ${status.NowPlaying}`
         : (status.IsPlaying ? `♪ ${status.StationName} · ${t('radioNowPlayingNone', 'Awaiting ICY transmission metadata...')}` : `♪ ${t('radioNowPlayingNone', 'Awaiting ICY transmission metadata...')}`);
     }
-    const sleepSel = document.getElementById('webRadioSleepTimer');
     if (sleepSel && document.activeElement !== sleepSel) {
       const mins = Number(status.SleepTimerRemainingMinutes || 0);
       if (mins <= 0) sleepSel.value = '0';
@@ -114,32 +122,63 @@ export function renderWebCockpitRadio(status, stations, presets, opts, fl) {
   }
 }
 
+const _spectrumCache = new Map();
+
 export function applyWebLiveSpectrum(boxId, barsId, bands) {
-  const box = document.getElementById(boxId);
-  const barsHost = document.getElementById(barsId);
-  if (!box || !barsHost || document.hidden || box.offsetParent === null) return;
+  if (document.hidden) return;
   const bandCount = Math.min(Array.isArray(bands) ? bands.length : 0, 48);
   if (bandCount <= 0) return;
-  if (barsHost.children.length !== bandCount)
+
+  let entry = _spectrumCache.get(boxId);
+  if (!entry || !entry.box.isConnected || !entry.barsHost.isConnected) {
+    const box = document.getElementById(boxId);
+    const barsHost = document.getElementById(barsId);
+    if (!box || !barsHost) return;
+    entry = {
+      box,
+      barsHost,
+      tabView: box.closest('.tab-view'),
+      modSec: box.closest('.module-section'),
+      barEls: Array.from(barsHost.children),
+      lastScales: new Array(barsHost.children.length).fill('')
+    };
+    _spectrumCache.set(boxId, entry);
+  }
+  if (entry.tabView && !entry.tabView.classList.contains('active')) return;
+  if (entry.modSec && !entry.modSec.classList.contains('active')) return;
+  if (!entry.tabView && !entry.modSec && entry.box.offsetParent === null) return;
+
+  if (entry.barsHost.children.length !== bandCount) {
     ensureWebVizBars(barsId, bandCount);
-  box.classList.add('live-fft');
-  const count = Math.min(barsHost.children.length, bandCount);
+    entry.barEls = Array.from(entry.barsHost.children);
+    entry.lastScales = new Array(entry.barEls.length).fill('');
+  }
+  if (!entry.box.classList.contains('live-fft')) {
+    entry.box.classList.add('live-fft');
+    entry.lastScales.fill('');
+  }
+  const count = Math.min(entry.barEls.length, bandCount);
   for (let i = 0; i < count; i++) {
     const pct = Math.max(0, Math.min(100, Number(bands[i]) || 0));
     const scale = (0.14 + 0.86 * (pct / 100)).toFixed(3);
-    barsHost.children[i].style.transform = `scaleY(${scale})`;
+    if (entry.lastScales[i] !== scale) {
+      entry.lastScales[i] = scale;
+      entry.barEls[i].style.transform = `scaleY(${scale})`;
+    }
   }
   if (boxId === 'webAiVisualizer') {
     clearTimeout(state.webAiVizIdleTimer);
     state.webAiVizIdleTimer = setTimeout(() => {
       state.webAiVizIdleTimer = null;
-      const aiBox = document.getElementById('webAiVisualizer');
-      const aiBars = document.getElementById('webAiVizBars');
+      const aiEntry = _spectrumCache.get('webAiVisualizer');
+      const aiBox = aiEntry?.box?.isConnected ? aiEntry.box : document.getElementById('webAiVisualizer');
+      const aiBars = aiEntry?.barsHost?.isConnected ? aiEntry.barsHost : document.getElementById('webAiVizBars');
       if (aiBox) aiBox.classList.remove('live-fft');
       if (aiBars) {
         for (let i = 0; i < aiBars.children.length; i++)
           aiBars.children[i].style.transform = '';
       }
+      if (aiEntry) aiEntry.lastScales.fill('');
     }, 450);
   }
 }

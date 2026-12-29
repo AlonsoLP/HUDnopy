@@ -25,6 +25,13 @@ namespace HUDnopy.Services;
 /// </summary>
 public static class UnifiedDataMerger
 {
+    private static readonly IEqualityComparer<(string NormKey, string OrderType)> CarrierExtraOrderKeyComparer =
+        EqualityComparer<(string NormKey, string OrderType)>.Create(
+            static (a, b) => string.Equals(a.NormKey, b.NormKey, StringComparison.OrdinalIgnoreCase) &&
+                             string.Equals(a.OrderType, b.OrderType, StringComparison.OrdinalIgnoreCase),
+            static x => HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(x.NormKey),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(x.OrderType)));
     /// <summary>
     /// Merges current-system factions (Journal / EDSM) with EliteBGS watchlist presence entries.
     /// Priority: Journal > EliteBGS > EDSM for influence/state; Journal exclusively supplies commander reputation;
@@ -355,13 +362,7 @@ public static class UnifiedDataMerger
         }
 
         var extraOrderRows = new List<UnifiedCarrierItem>();
-        var extraOrderByKey = new Dictionary<(string NormKey, string OrderType), UnifiedCarrierItem>(
-            EqualityComparer<(string NormKey, string OrderType)>.Create(
-                static (a, b) => string.Equals(a.NormKey, b.NormKey, StringComparison.OrdinalIgnoreCase) &&
-                                 string.Equals(a.OrderType, b.OrderType, StringComparison.OrdinalIgnoreCase),
-                static x => HashCode.Combine(
-                    StringComparer.OrdinalIgnoreCase.GetHashCode(x.NormKey),
-                    StringComparer.OrdinalIgnoreCase.GetHashCode(x.OrderType))));
+        var extraOrderByKey = new Dictionary<(string NormKey, string OrderType), UnifiedCarrierItem>(CarrierExtraOrderKeyComparer);
         if (orders is not null)
         {
             foreach (var o in orders)
@@ -441,7 +442,7 @@ public static class UnifiedDataMerger
             .ToList();
         if (missions.Count > 0)
         {
-            long totalReward = missions.Sum(static m => m.Reward ?? 0L);
+            long totalReward = missions.Aggregate(0L, static (acc, m) => JournalEventHelpers.SaturatingAdd(acc, m.Reward ?? 0L, 0, 0));
             string summary = totalReward > 0
                 ? $"{missions.Count} ({totalReward:N0} CR)"
                 : missions.Count.ToString(CultureInfo.InvariantCulture);

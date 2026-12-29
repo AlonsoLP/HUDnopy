@@ -631,6 +631,11 @@ export function renderWebShipLockerFilter() {
   if (q) {
     filtered = filtered.filter(i => `${i.DisplayName || ''} ${i.Type || ''} ${i.BartenderReason || ''}`.toLowerCase().includes(q));
   }
+  const emptyText = (state.operationsTranslations && state.operationsTranslations.backpackEmpty) || '';
+  const sig = `${state.sectionLanguage || ''}|${q}|${loc}|${bart}|${emptyText}|` +
+    filtered.map(i => `${i.DisplayName || i.Name || ''}:${i.BackpackDisplay || ''}:${i.ShipLockerDisplay || ''}:${i.BartenderBadge || i.bartenderBadge || ''}:${i.BartenderReason || i.bartenderReason || ''}:${i.Type || ''}:${i.TotalDisplay || ''}:${i.LocationSummary || ''}:${i.DataSource || ''}`).join('|');
+  if (state.renderSigs.get('backpackTableBody') === sig) return;
+  state.renderSigs.set('backpackTableBody', sig);
   renderTableRows('backpackTableBody', filtered, [
     i => i.DisplayName || i.Name,
     i => i.BackpackDisplay || '—',
@@ -641,7 +646,7 @@ export function renderWebShipLockerFilter() {
     i => i.TotalDisplay || '0',
     i => i.LocationSummary || '—',
     i => i.DataSource || '—'
-  ], (state.operationsTranslations && state.operationsTranslations.backpackEmpty) || '');
+  ], emptyText);
 }
 
 export async function searchWebArdentMarket(minDemandOverride = 0) {

@@ -16,6 +16,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading.Tasks;
 using HUDnopy.Abstractions;
+using HUDnopy.Services;
 
 namespace HUDnopy.Platform.Linux;
 
@@ -53,7 +54,8 @@ public sealed class LinuxCertificateTrustStore : ICertificateTrustStore
     /// <inheritdoc />
     public bool IsRootTrusted(string thumbprint)
     {
-        if (!IsSupported || string.IsNullOrWhiteSpace(thumbprint) || !Directory.Exists(_nssDbPath))
+        if (!IsSupported || string.IsNullOrWhiteSpace(thumbprint) || !Directory.Exists(_nssDbPath) ||
+            JournalEventHelpers.HasReparsePointInPath(_nssDbPath))
             return false;
 
         string cert9Path = Path.Combine(_nssDbPath, "cert9.db");
@@ -75,6 +77,12 @@ public sealed class LinuxCertificateTrustStore : ICertificateTrustStore
         if (!IsSupported)
         {
             message = "Install 'libnss3-tools' (certutil) to auto-trust the HUDnopy HTTPS certificate in Linux browsers.";
+            return false;
+        }
+
+        if (JournalEventHelpers.HasReparsePointInPath(_nssDbPath))
+        {
+            message = "Refused to modify NSS database through a symbolic link or reparse point.";
             return false;
         }
 
@@ -134,6 +142,11 @@ public sealed class LinuxCertificateTrustStore : ICertificateTrustStore
         if (!IsSupported || !Directory.Exists(_nssDbPath))
         {
             message = "certutil or ~/.pki/nssdb is not available on this system.";
+            return false;
+        }
+        if (JournalEventHelpers.HasReparsePointInPath(_nssDbPath))
+        {
+            message = "Refused to modify NSS database through a symbolic link or reparse point.";
             return false;
         }
 

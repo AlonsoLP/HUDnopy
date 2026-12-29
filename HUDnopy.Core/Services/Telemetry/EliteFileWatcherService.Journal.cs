@@ -23,26 +23,40 @@ namespace HUDnopy.Services;
 /// </summary>
 public partial class EliteFileWatcherService
 {
-    private void ReadLatestJournal(string folder, bool allowDirectoryRescan = true)
+    private void ReadLatestJournal(string folder, bool allowDirectoryRescan = true, bool folderAlreadyVerified = false)
     {
+        bool appliedAnyLines = false;
         try
         {
+            if (string.IsNullOrWhiteSpace(folder) || (!folderAlreadyVerified && JournalEventHelpers.HasReparsePointInPath(folder)))
+                return;
+
             FileInfo? latestInfo;
             if (!allowDirectoryRescan &&
                 _hasCompletedInitialJournalLoad &&
-                !string.IsNullOrEmpty(_currentJournalFile) &&
-                File.Exists(_currentJournalFile))
+                !string.IsNullOrEmpty(_currentJournalFile))
             {
                 latestInfo = new FileInfo(_currentJournalFile);
-                if ((latestInfo.Attributes & FileAttributes.ReparsePoint) != 0)
-                    return;
+                if (!latestInfo.Exists)
+                {
+                    latestInfo = FindLatestJournalFileInfo(folder, folderAlreadyVerified: true);
+                    _lastJournalDirScanTick = Environment.TickCount64;
+                }
+                else
+                {
+                    bool isReparse = folderAlreadyVerified
+                        ? JournalEventHelpers.IsFileInfoReparsePoint(latestInfo)
+                        : JournalEventHelpers.HasReparsePointInPath(_currentJournalFile);
+                    if (isReparse)
+                        return;
+                }
             }
             else
             {
-                latestInfo = FindLatestJournalFileInfo(folder);
+                latestInfo = FindLatestJournalFileInfo(folder, folderAlreadyVerified: true);
                 _lastJournalDirScanTick = Environment.TickCount64;
             }
-            if (latestInfo == null || (latestInfo.Attributes & FileAttributes.ReparsePoint) != 0) return;
+            if (latestInfo == null) return;
             string latest = latestInfo.FullName;
 
             if (_hasCompletedInitialJournalLoad &&
@@ -66,7 +80,7 @@ public partial class EliteFileWatcherService
                 {
                     if (!string.IsNullOrEmpty(_currentJournalFile) &&
                         File.Exists(_currentJournalFile) &&
-                        !JournalEventHelpers.IsReparsePointPath(_currentJournalFile))
+                        !JournalEventHelpers.HasReparsePointInPath(_currentJournalFile))
                     {
                         try
                         {
@@ -77,7 +91,8 @@ public partial class EliteFileWatcherService
                                 string prevName = Path.GetFileName(_currentJournalFile);
                                 foreach (var (line, endPosition) in ReadCompleteJournalLines(prevFs))
                                 {
-                                    _engine.ApplyJournalLine(line, $"Journal:{prevName}:{endPosition}", isHistorical: false);
+                                    _engine.ApplyJournalLine(line, $"Journal:{prevName}:{endPosition}", isHistorical: false, deferLiveFlush: _activeBatch is not null);
+                                    appliedAnyLines = true;
                                     _lastJournalPosition = endPosition;
                                 }
                             }
@@ -85,7 +100,9 @@ public partial class EliteFileWatcherService
                         }
                         catch (IOException) when (_tailDrainRetryCount < 3)
                         {
-                            // Retry draining rotated file on next tick instead of silently dropping tail lines.
+                            // Flush any drained lines before retrying rotated file on next tick.
+                            _engine.FlushPendingJournalBatch();
+                            appliedAnyLines = false;
                             _tailDrainRetryCount++;
                             return;
                         }
@@ -118,13 +135,16 @@ public partial class EliteFileWatcherService
                     TryParseJournalContinuationPart(latest, out string sessionPrefix, out int latestPart) &&
                     latestPart > 1)
                 {
-                    var priorParts = FindPriorContinuationParts(folder, sessionPrefix, latestPart);
+                    var priorParts = FindPriorContinuationParts(folder, sessionPrefix, latestPart, folderAlreadyVerified: true);
                     foreach (var partInfo in priorParts)
                     {
                         using var partFs = new FileStream(partInfo.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                         string partName = partInfo.Name;
                         foreach (var (partLine, partEnd) in ReadCompleteJournalLines(partFs))
+                        {
                             _engine.ApplyJournalLine(partLine, $"Journal:{partName}:{partEnd}", isHistorical: true);
+                            appliedAnyLines = true;
+                        }
                     }
                 }
             }
@@ -136,7 +156,8 @@ public partial class EliteFileWatcherService
             string journalFileName = Path.GetFileName(latest);
             foreach (var (line, endPosition) in ReadCompleteJournalLines(fs))
             {
-                _engine.ApplyJournalLine(line, $"Journal:{journalFileName}:{endPosition}", isInitialReplay);
+                _engine.ApplyJournalLine(line, $"Journal:{journalFileName}:{endPosition}", isInitialReplay, deferLiveFlush: _activeBatch is not null);
+                appliedAnyLines = true;
                 _lastJournalPosition = endPosition;
             }
             _hasCompletedInitialJournalLoad = true;
@@ -144,6 +165,7 @@ public partial class EliteFileWatcherService
                 _sessionStartUtc = DateTime.UtcNow;
 
             _engine.FlushPendingJournalBatch();
+            appliedAnyLines = false;
             _engine.SyncDeferredMaterialsIfNeeded();
             if (isInitialReplay)
             {
@@ -167,6 +189,11 @@ public partial class EliteFileWatcherService
         catch
         {
             // Ignore concurrent file access errors
+        }
+        finally
+        {
+            if (appliedAnyLines)
+                _engine.FlushPendingJournalBatch();
         }
     }
 
@@ -331,15 +358,15 @@ public partial class EliteFileWatcherService
         }
     }
 
-    private static FileInfo? FindLatestJournalFileInfo(string folder)
+    private static FileInfo? FindLatestJournalFileInfo(string folder, bool folderAlreadyVerified = false)
     {
-        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
+        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder) || (!folderAlreadyVerified && JournalEventHelpers.HasReparsePointInPath(folder)))
             return null;
 
         FileInfo? best = null;
         foreach (var info in new DirectoryInfo(folder).EnumerateFiles("Journal.*.log"))
         {
-            if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+            if (JournalEventHelpers.IsFileInfoReparsePoint(info))
                 continue;
             if (best is null ||
                 info.LastWriteTimeUtc > best.LastWriteTimeUtc ||
@@ -440,12 +467,14 @@ public partial class EliteFileWatcherService
         return string.Compare(Path.GetFileName(pathA), Path.GetFileName(pathB), StringComparison.OrdinalIgnoreCase);
     }
 
-    private static List<FileInfo> FindPriorContinuationParts(string folder, string sessionPrefix, int maxPartExclusive)
+    private static List<FileInfo> FindPriorContinuationParts(string folder, string sessionPrefix, int maxPartExclusive, bool folderAlreadyVerified = false)
     {
         var list = new List<(int Part, FileInfo Info)>();
+        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder) || (!folderAlreadyVerified && JournalEventHelpers.HasReparsePointInPath(folder)))
+            return new List<FileInfo>();
         foreach (var info in new DirectoryInfo(folder).EnumerateFiles("Journal.*.log"))
         {
-            if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+            if (JournalEventHelpers.IsFileInfoReparsePoint(info))
                 continue;
             if (TryParseJournalContinuationPart(info.FullName, out string prefix, out int part) &&
                 part < maxPartExclusive &&

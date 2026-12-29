@@ -28,6 +28,7 @@ public partial class MainWindow
     private readonly Dictionary<string, DateTimeOffset> _deckConfirmPendingUtc = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _executingDeckButtons = new(StringComparer.OrdinalIgnoreCase);
     private string _lastDesktopDeckLiveSig = "";
+    private (int DeckFlags, string Query, string? SelectedTab, string Language, bool AutoContext, bool HideUnassigned, bool UseCustomDeck, IReadOnlyList<GameBinding> BindingsRef)? _lastDesktopDeckRefreshKey;
     private bool _suppressDeckEditorEvents;
     private bool _deckExportImportBusy;
     private string? _lastDeckComboSelectedActionId;
@@ -60,6 +61,7 @@ public partial class MainWindow
         ResolvedDeckTab? activeTab = preResolvedTab;
         if (activeTab is null)
         {
+            _lastDesktopDeckRefreshKey = null;
             string query = TxtSearchBinds?.Text?.Trim() ?? "";
             bool hideUnassigned = _configService.Current.HideUnassignedBindings;
             var tabs = DeckLayoutService.BuildResolvedTabs(
@@ -315,11 +317,64 @@ public partial class MainWindow
         if (ViewControls?.Visibility != Visibility.Visible || DeckButtonsWrapPanel is null)
             return;
 
-        string query = TxtSearchBinds?.Text?.Trim() ?? "";
-        var allTabs = DeckLayoutService.BuildResolvedTabs(
-            _configService.Current, _bindingsService, s, _uiLanguage, _configService.Current.HideUnassignedBindings, query);
+        int deckFlags =
+            (s.LandingGearDown ? 1 << 0 : 0) |
+            (s.CargoScoopDeployed ? 1 << 1 : 0) |
+            (s.LightsOn ? 1 << 2 : 0) |
+            (s.NightVision ? 1 << 3 : 0) |
+            (s.HardpointsDeployed ? 1 << 4 : 0) |
+            (s.SilentRunning ? 1 << 5 : 0) |
+            (s.FlightAssistOff ? 1 << 6 : 0) |
+            (s.SrvHandbrake ? 1 << 7 : 0) |
+            (s.SrvHighBeam ? 1 << 8 : 0) |
+            (s.SrvUsingTurretView ? 1 << 9 : 0) |
+            (s.AnalysisMode ? 1 << 10 : 0) |
+            (s.OnFoot ? 1 << 11 : 0) |
+            (s.InSRV ? 1 << 12 : 0) |
+            (s.Docked ? 1 << 13 : 0) |
+            (s.Landed ? 1 << 14 : 0) |
+            (s.IsInDanger ? 1 << 15 : 0) |
+            (s.Supercruise ? 1 << 16 : 0);
 
-        if (_configService.Current.AutoContextDeck && string.IsNullOrEmpty(query))
+        bool autoContext;
+        bool hideUnassigned;
+        bool useCustomDeck;
+        lock (ConfigService.StateSyncRoot)
+        {
+            autoContext = _configService.Current.AutoContextDeck;
+            hideUnassigned = _configService.Current.HideUnassignedBindings;
+            useCustomDeck = _configService.Current.UseCustomDeckLayout;
+        }
+
+        string query = TxtSearchBinds?.Text?.Trim() ?? "";
+        IReadOnlyList<GameBinding> bindingsRef = _bindingsService.Bindings;
+        var refreshKey = (
+            DeckFlags: deckFlags,
+            Query: query,
+            SelectedTab: _selectedBindingCategory,
+            Language: _uiLanguage,
+            AutoContext: autoContext,
+            HideUnassigned: hideUnassigned,
+            UseCustomDeck: useCustomDeck,
+            BindingsRef: bindingsRef);
+
+        if (_lastDesktopDeckRefreshKey is { } prevKey &&
+            prevKey.DeckFlags == refreshKey.DeckFlags &&
+            prevKey.AutoContext == refreshKey.AutoContext &&
+            prevKey.HideUnassigned == refreshKey.HideUnassigned &&
+            prevKey.UseCustomDeck == refreshKey.UseCustomDeck &&
+            ReferenceEquals(prevKey.BindingsRef, refreshKey.BindingsRef) &&
+            string.Equals(prevKey.Query, refreshKey.Query, StringComparison.Ordinal) &&
+            string.Equals(prevKey.SelectedTab, refreshKey.SelectedTab, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(prevKey.Language, refreshKey.Language, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var allTabs = DeckLayoutService.BuildResolvedTabs(
+            _configService.Current, _bindingsService, s, _uiLanguage, hideUnassigned, query);
+
+        if (autoContext && string.IsNullOrEmpty(query))
         {
             string? autoTabId = DeckLayoutService.ResolveAutoContextTabId(allTabs, s);
             if (!string.IsNullOrEmpty(autoTabId) &&
@@ -334,11 +389,15 @@ public partial class MainWindow
         var activeTab = allTabs.FirstOrDefault(t => string.Equals(t.Id, _selectedBindingCategory, StringComparison.OrdinalIgnoreCase))
                         ?? allTabs.FirstOrDefault();
         if (activeTab is null)
+        {
+            _lastDesktopDeckRefreshKey = refreshKey;
             return;
+        }
 
         string sig = BuildDeckLiveSignature(activeTab);
         if (!string.Equals(sig, _lastDesktopDeckLiveSig, StringComparison.Ordinal))
             RenderResolvedDesktopDeck(activeTab);
+        _lastDesktopDeckRefreshKey = refreshKey;
     }
 
     private static string BuildDeckLiveSignature(ResolvedDeckTab tab) =>
@@ -640,6 +699,7 @@ public partial class MainWindow
             }
             _configService.Current.UseCustomDeckLayout = true;
         }
+        _lastDesktopDeckRefreshKey = null;
         TrySaveConfig("Control Deck Layout");
         SetStatusBarMessage($"✓ {statusMessage}");
         if (NavControls.IsChecked == true)
@@ -1335,6 +1395,7 @@ public partial class MainWindow
                 _configService.Current.DeckTabs = DeckLayoutService.CreateDefaultTabs(_bindingsService, _uiLanguage);
                 _configService.Current.UseCustomDeckLayout = false;
             }
+            _lastDesktopDeckRefreshKey = null;
             TrySaveConfig("Deck Reset Defaults");
             RefreshDeckEditorTabsList(selectIndex: 0);
             SetStatusBarMessage($"✓ {Localization.SettingsTranslations.ForLanguage(_uiLanguage)["deckResetStatus"]}");

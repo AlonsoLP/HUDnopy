@@ -1696,7 +1696,7 @@ internal static partial class Program
             // 3. Static PWA, CSS & Web HUD JS hardening contract checks
             string repoRoot = FindRepoRoot();
 
-            string swJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "sw.js"));
+            string swJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "sw.js"));
             Assert(swJs.Contains("url.origin !== self.location.origin", StringComparison.Ordinal),
                 "Web/sw.js must reject cross-origin caching.");
             Assert(swJs.Contains("!resp.redirected", StringComparison.Ordinal) &&
@@ -1704,20 +1704,20 @@ internal static partial class Program
                    swJs.Contains("status: 503", StringComparison.Ordinal),
                 "Web/sw.js must skip redirected/no-store responses and return 503 Response on offline miss.");
 
-            string manifestJson = File.ReadAllText(Path.Combine(repoRoot, "Web", "manifest.json"));
+            string manifestJson = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "manifest.json"));
             Assert(!manifestJson.Contains("any maskable", StringComparison.Ordinal) &&
                    manifestJson.Contains("\"purpose\": \"any\"", StringComparison.Ordinal),
                 "Web/manifest.json must declare purpose=\"any\" rather than combined \"any maskable\".");
 
-            string stylesCss = File.ReadAllText(Path.Combine(repoRoot, "Web", "styles.css"));
+            string stylesCss = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "styles.css"));
             Assert(!stylesCss.Contains("#33ffffff", StringComparison.OrdinalIgnoreCase),
                 "Web/styles.css must not use invalid 8-digit hex #33ffffff.");
             Assert(stylesCss.Contains(".connection-badge.reconnectable", StringComparison.Ordinal) &&
                    stylesCss.Contains("min-height: 38px", StringComparison.Ordinal),
                 "Web/styles.css must style .connection-badge.reconnectable with min-height: 38px.");
 
-            string allWebJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "app.js")) + "\n" +
-                string.Join("\n", WebServerService.JsModuleFiles.Select(f => File.ReadAllText(Path.Combine(repoRoot, "Web", "js", f))));
+            string allWebJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "app.js")) + "\n" +
+                string.Join("\n", WebServerService.JsModuleFiles.Select(f => ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", f))));
             Assert(allWebJs.Contains("function safeStorageGet(", StringComparison.Ordinal) &&
                    allWebJs.Contains("function safeStorageSet(", StringComparison.Ordinal) &&
                    allWebJs.Contains("function markWebWsBlocked(", StringComparison.Ordinal) &&
@@ -1725,12 +1725,12 @@ internal static partial class Program
                    allWebJs.Contains("function safeCsvCell(", StringComparison.Ordinal),
                 "Web HUD JS modules must define hardened safeStorage*, markWebWsBlocked, safeHttpsUrl, and safeCsvCell helpers.");
 
-            string renderCoreJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "render-core.js"));
+            string renderCoreJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", "render-core.js"));
             Assert(!renderCoreJs.Contains("(t.IsMassacreTarget", StringComparison.Ordinal) &&
                    renderCoreJs.Contains("if (target.IsMassacreTarget)", StringComparison.Ordinal),
                 "Web/js/render-core.js must read target.IsMassacreTarget instead of undefined t.IsMassacreTarget.");
 
-            string opsImmersionJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "ops-immersion.js"));
+            string opsImmersionJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", "ops-immersion.js"));
             int genIdx = opsImmersionJs.IndexOf("export async function generateWebLogbook", StringComparison.Ordinal);
             Assert(genIdx >= 0, "Could not locate generateWebLogbook in Web/js/ops-immersion.js.");
             int genEnd = opsImmersionJs.IndexOf("\nexport ", genIdx + 1, StringComparison.Ordinal);
@@ -1739,11 +1739,11 @@ internal static partial class Program
                    !genBody.Contains("safeReadJson(", StringComparison.Ordinal),
                 "Web/js/ops-immersion.js generateWebLogbook must not double-parse postWebJson output via safeReadJson.");
 
-            string appJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "app.js"));
+            string appJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "app.js"));
             Assert(appJs.Contains("IsPaused", StringComparison.Ordinal),
                 "Web/app.js must check flightRecorder.IsPaused in replay-pause-toggle.");
 
-            string avionicsMapsJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "avionics-maps.js"));
+            string avionicsMapsJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", "avionics-maps.js"));
             Assert(avionicsMapsJs.Contains("wp.X ?? wp.x", StringComparison.Ordinal),
                 "Web/js/avionics-maps.js must accept PascalCase and camelCase Spansh route coordinates.");
         }
@@ -2267,7 +2267,7 @@ internal static partial class Program
 
         // 6. SettingsView.xaml Block 8 zoom tick & Deck preview width contracts
         string repoRoot = FindRepoRoot();
-        string settingsXaml = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Views", "SettingsView.xaml"));
+        string settingsXaml = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Views", "SettingsView.xaml"));
         Assert(settingsXaml.Contains("x:Name=\"SldDesktopFontScale\"", StringComparison.Ordinal) &&
                settingsXaml.Contains("TickFrequency=\"5\"", StringComparison.Ordinal),
             "SettingsView.xaml SldDesktopFontScale must use TickFrequency=\"5\" to match Ctrl+Wheel zoom.");
@@ -2351,7 +2351,7 @@ internal static partial class Program
         }
 
         // 9. Block 8 source & security contracts: DeckEditor lock order, no _hotkeyHwndSource disposal, TrySetClipboardText, catOperations alerts
-        string deckEditorCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.DeckEditor.cs"));
+        string deckEditorCs = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.DeckEditor.cs"));
         var deckLines = deckEditorCs.Split(["\r\n", "\n"], StringSplitOptions.None);
         for (int i = 0; i < deckLines.Length; i++)
         {
@@ -2362,7 +2362,7 @@ internal static partial class Program
             }
         }
 
-        string mainWindowCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "MainWindow.xaml.cs"));
+        string mainWindowCs = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "MainWindow.xaml.cs"));
         Assert(!mainWindowCs.Contains("_hotkeyHwndSource?.Dispose()", StringComparison.Ordinal),
             "MainWindow.xaml.cs must not dispose _hotkeyHwndSource directly because MainWindow owns the window HwndSource.");
 
@@ -2374,7 +2374,7 @@ internal static partial class Program
                 $"UI file {Path.GetFileName(csFile)} must use TrySetClipboardText instead of raw Clipboard.SetText.");
         }
 
-        string settingsAlertsCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.SettingsAndAlerts.cs"));
+        string settingsAlertsCs = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.SettingsAndAlerts.cs"));
         Assert(settingsAlertsCs.Contains("\"bgs-watchlist-change\"", StringComparison.Ordinal) &&
                settingsAlertsCs.Contains("\"outfitting-match\"", StringComparison.Ordinal) &&
                settingsAlertsCs.Contains("\"rebuy-risk\"", StringComparison.Ordinal),
@@ -2382,80 +2382,80 @@ internal static partial class Program
 
         // 10. Block 9 Web HUD regression & contract assertions
         string webRootDir = Path.Combine(repoRoot, "Web");
-        string webIndexHtml = File.ReadAllText(Path.Combine(webRootDir, "index.html"));
+        string webIndexHtml = ReadRepoPathCached(Path.Combine(webRootDir, "index.html"));
         Assert(!webIndexHtml.Contains("#22FFFFFF", StringComparison.OrdinalIgnoreCase) &&
                !webIndexHtml.Contains("--hud-warn", StringComparison.Ordinal),
             "Web/index.html must not contain WPF hex #22FFFFFF or undefined --hud-warn CSS variable.");
 
-        string webStylesCss = File.ReadAllText(Path.Combine(webRootDir, "styles.css"));
+        string webStylesCss = ReadRepoPathCached(Path.Combine(webRootDir, "styles.css"));
         Assert(webStylesCss.Contains("--hud-accent-dim:", StringComparison.Ordinal) &&
                !webStylesCss.Contains(".dashboard-summary", StringComparison.Ordinal),
             "Web/styles.css must define --hud-accent-dim and remove dead .dashboard-summary rules.");
 
-        string webUtilsJs = File.ReadAllText(Path.Combine(webRootDir, "js", "utils.js"));
+        string webUtilsJs = ReadRepoPathCached(Path.Combine(webRootDir, "js", "utils.js"));
         Assert(webUtilsJs.Contains("createDocumentFragment", StringComparison.Ordinal) &&
                webUtilsJs.Contains("AbortController", StringComparison.Ordinal) &&
                webUtilsJs.Contains("navigateToTabSection", StringComparison.Ordinal) &&
                webUtilsJs.Contains("\\s*[=+\\-@]", StringComparison.Ordinal),
             "Web/js/utils.js must batch table rows with DocumentFragment, add AbortController timeout to postWebJson, expose navigateToTabSection, and guard leading whitespace/newlines in safeCsvCell.");
 
-        string webWsJs = File.ReadAllText(Path.Combine(webRootDir, "js", "ws.js"));
+        string webWsJs = ReadRepoPathCached(Path.Combine(webRootDir, "js", "ws.js"));
         Assert(!webWsJs.Contains("unregisterLegacyServiceWorkers", StringComparison.Ordinal) &&
                webWsJs.Contains("lastWsMessageAt", StringComparison.Ordinal),
             "Web/js/ws.js must remove dead unregisterLegacyServiceWorkers and track lastWsMessageAt for stale socket recovery.");
 
-        string webRenderCoreJs = File.ReadAllText(Path.Combine(webRootDir, "js", "render-core.js"));
+        string webRenderCoreJs = ReadRepoPathCached(Path.Combine(webRootDir, "js", "render-core.js"));
         Assert(webRenderCoreJs.Contains("ShipCargoAmount", StringComparison.Ordinal) &&
                webRenderCoreJs.Contains("CarrierCargoAmount", StringComparison.Ordinal) &&
                !System.Text.RegularExpressions.Regex.IsMatch(webRenderCoreJs, @"\bm\.MissionId\b") &&
                !webRenderCoreJs.Contains("IsColonisationResource", StringComparison.Ordinal),
             "Web/js/render-core.js must compute Colonisation stock/net-to-buy from ShipCargoAmount/CarrierCargoAmount and avoid nonexistent m.MissionId / IsColonisationResource.");
 
-        string webRenderExpJs = File.ReadAllText(Path.Combine(webRootDir, "js", "render-exploration.js"));
+        string webRenderExpJs = ReadRepoPathCached(Path.Combine(webRootDir, "js", "render-exploration.js"));
         Assert(webRenderExpJs.Contains("5.0", StringComparison.Ordinal) &&
                webRenderExpJs.Contains("Number.isFinite", StringComparison.Ordinal),
             "Web/js/render-exploration.js must align Jump Range Sandbox maxPerJump 5.0 fallback and finite guards with ShipAutonomyService.");
 
-        string webAvionicsJs = File.ReadAllText(Path.Combine(webRootDir, "js", "avionics-maps.js"));
+        string webAvionicsJs = ReadRepoPathCached(Path.Combine(webRootDir, "js", "avionics-maps.js"));
         Assert(!webAvionicsJs.Contains("rect.width || canvas.width", StringComparison.Ordinal) &&
                !webAvionicsJs.Contains("rect.height || canvas.height", StringComparison.Ordinal),
             "Web/js/avionics-maps.js must not fall back to canvas.width/canvas.height when sizing HiDPI canvases.");
 
-        string webDetailPopupJs = File.ReadAllText(Path.Combine(webRootDir, "js", "detail-popup.js"));
+        string webDetailPopupJs = ReadRepoPathCached(Path.Combine(webRootDir, "js", "detail-popup.js"));
         Assert(webDetailPopupJs.Contains("isRedactedValue", StringComparison.Ordinal) &&
                webDetailPopupJs.Contains("timeoutMs: 90000", StringComparison.Ordinal),
             "Web/js/detail-popup.js must suppress copy/Inara/intel for redacted values and use 90s timeout for COVAS follow-ups.");
 
-        string webCovasJs = File.ReadAllText(Path.Combine(webRootDir, "js", "covas.js"));
+        string webCovasJs = ReadRepoPathCached(Path.Combine(webRootDir, "js", "covas.js"));
         Assert(webCovasJs.Contains("timeoutMs: 90000", StringComparison.Ordinal),
             "Web/js/covas.js must use a 90s timeout for COVAS AI requests.");
 
-        string webOpsJs = File.ReadAllText(Path.Combine(webRootDir, "js", "operations.js"));
+        string webOpsJs = ReadRepoPathCached(Path.Combine(webRootDir, "js", "operations.js"));
         Assert(webOpsJs.Contains("1.4 * 1024 * 1024", StringComparison.Ordinal) &&
                webOpsJs.Contains("traderCategory", StringComparison.Ordinal),
             "Web/js/operations.js must cap raw CSV feeder uploads at 1.4 MB and map traderCategory for wishlist rows.");
 
         // 11. Block 10 Desktop MainWindow & StreamerPrivacy regression contracts
-        string privacyCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Core", "Infrastructure", "StreamerPrivacyService.cs"));
+        string privacyCs = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Core", "Infrastructure", "StreamerPrivacyService.cs"));
         Assert(privacyCs.Contains("bCopy.SystemName = RedactedTag", StringComparison.Ordinal) &&
                privacyCs.Contains("bCopy.Rings[rIdx].Name", StringComparison.Ordinal),
             "StreamerPrivacyService.CreateSanitizedSnapshot must redact ExplorationBodyItem.SystemName and Ring names under HideLocation.");
 
-        string locPartialCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Localization.cs"));
+        string locPartialCs = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Localization.cs"));
         Assert(!locPartialCs.Contains("_overlayWindow.UpdateTelemetry(_fileWatcher.State", StringComparison.Ordinal),
             "MainWindow.Localization.cs must not pass raw _fileWatcher.State to _overlayWindow.UpdateTelemetry.");
 
-        string overlayPartialCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Overlay.cs"));
+        string overlayPartialCs = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Overlay.cs"));
         Assert(!overlayPartialCs.Contains("_overlayWindow.UpdateTelemetry(_fileWatcher.State", StringComparison.Ordinal),
             "MainWindow.Overlay.cs must not pass raw _fileWatcher.State to _overlayWindow.UpdateTelemetry.");
 
-        string detailInspectorCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.DetailInspector.cs"));
+        string detailInspectorCs = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.DetailInspector.cs"));
         Assert(detailInspectorCs.Contains("GetDesktopSanitizedState()", StringComparison.Ordinal) &&
                detailInspectorCs.Contains("StoredModuleRow", StringComparison.Ordinal) &&
                detailInspectorCs.Contains("_lastDetailCovasPrompt = prompt;", StringComparison.Ordinal),
             "MainWindow.DetailInspector.cs must use GetDesktopSanitizedState(), handle StoredModuleRow, and persist _lastDetailCovasPrompt.");
 
-        string dashLayoutCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.DashboardLayout.cs"));
+        string dashLayoutCs = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.DashboardLayout.cs"));
         Assert(dashLayoutCs.Contains("DashboardLayoutPreset = \"custom\"", StringComparison.Ordinal),
             "MainWindow.DashboardLayout.cs must switch DashboardLayoutPreset to \"custom\" on manual layout edits.");
 
@@ -2464,55 +2464,55 @@ internal static partial class Program
                settingsAlertsCs.Contains("bulk-sales-tax", StringComparison.Ordinal),
             "MainWindow.SettingsAndAlerts.cs must guard RefreshPluginWidgetsUi relayout and classify ship-integrity-wear/bulk-sales-tax alerts.");
 
-        string opsPartialCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Operations.cs"));
+        string opsPartialCs = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Operations.cs"));
         Assert(opsPartialCs.Contains("maskBody", StringComparison.Ordinal) &&
                opsPartialCs.Contains("UpdateCommsHubUi", StringComparison.Ordinal),
             "MainWindow.Operations.cs UpdateCommsHubUi must pass maskBody under privacy settings.");
 
-        string expLoreCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.ExplorationAndLore.cs"));
+        string expLoreCs = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.ExplorationAndLore.cs"));
         Assert(expLoreCs.Contains("Math.Round(ViewNavigation.SldJumpSandboxFuel.Value, 2)", StringComparison.Ordinal) &&
                !expLoreCs.Contains("\" AL\"", StringComparison.Ordinal) &&
                !expLoreCs.Contains("flight[\"lightYears\"]", StringComparison.Ordinal),
             "MainWindow.ExplorationAndLore.cs must round Jump Sandbox fuel to 2 decimals, avoid hardcoded \" AL\" units, and read \"lightYears\" from DashboardTranslations.");
 
-        string spanshPartialCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Spansh.cs"));
+        string spanshPartialCs = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Spansh.cs"));
         Assert(!spanshPartialCs.Contains("fl[\"lightYears\"]", StringComparison.Ordinal) &&
                spanshPartialCs.Contains("DashboardTranslations.ForLanguage(lang)[\"lightYears\"]", StringComparison.Ordinal),
             "MainWindow.Spansh.cs must read \"lightYears\" from DashboardTranslations instead of FlightTranslations.");
 
-        string diagAboutCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.DiagnosticsAndAbout.cs"));
+        string diagAboutCs = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.DiagnosticsAndAbout.cs"));
         Assert(diagAboutCs.Contains("dl.Sha256.Length > 16", StringComparison.Ordinal) &&
                diagAboutCs.Contains("_journalArchiverBusy", StringComparison.Ordinal),
             "MainWindow.DiagnosticsAndAbout.cs must guard dl.Sha256 slicing length and serialize journal archiver actions.");
 
         // 12. Block 11 Desktop UI Views, Windows, Controls, Platform & Theme Parity contracts
-        string inputConstraintCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Controls", "InputConstraint.cs"));
+        string inputConstraintCs = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Controls", "InputConstraint.cs"));
         Assert(inputConstraintCs.Contains("(!double.IsFinite(min) || iv >=", StringComparison.Ordinal) &&
                inputConstraintCs.Contains("(!double.IsFinite(max) || iv <=", StringComparison.Ordinal),
             "InputConstraint.cs Int validation must guard non-finite min/max bounds instead of casting NaN to long.");
 
-        string discoveryRendererCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Platform", "WpfDiscoveryCardRenderer.cs"));
+        string discoveryRendererCs = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Platform", "WpfDiscoveryCardRenderer.cs"));
         Assert(!discoveryRendererCs.Contains("appDispatcher.Invoke", StringComparison.Ordinal) &&
                !discoveryRendererCs.Contains("mutedBrush", StringComparison.Ordinal) &&
                discoveryRendererCs.Contains("Math.Min(3840.0 / srcW, 2160.0 / srcH)", StringComparison.Ordinal),
             "WpfDiscoveryCardRenderer.cs must render off-UI via STA thread, remove unused mutedBrush, and preserve aspect ratio when scaling.");
 
-        string wizardCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Windows", "FirstRunWizardWindow.cs"));
+        string wizardCs = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Windows", "FirstRunWizardWindow.cs"));
         Assert(wizardCs.Contains("using var cert = WebHttpsCertificate.LoadOrCreate", StringComparison.Ordinal) &&
                wizardCs.Contains("lock (ConfigService.StateSyncRoot)", StringComparison.Ordinal),
             "FirstRunWizardWindow.cs must dispose LoadOrCreate cert and lock ConfigService.StateSyncRoot in SaveAndClose.");
 
-        string screenCapCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Platform", "WindowsScreenCaptureProvider.cs"));
+        string screenCapCs = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Platform", "WindowsScreenCaptureProvider.cs"));
         Assert(screenCapCs.Contains("using var qualityParam = new System.Drawing.Imaging.EncoderParameter", StringComparison.Ordinal),
             "WindowsScreenCaptureProvider.cs must dispose EncoderParameter explicitly.");
 
-        string overlayWindowCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Windows", "HudOverlayWindow.cs"));
+        string overlayWindowCs = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Windows", "HudOverlayWindow.cs"));
         Assert(overlayWindowCs.Contains("bool hideCredits = false", StringComparison.Ordinal) &&
                overlayWindowCs.Contains("double.IsFinite(s.FuelMain)", StringComparison.Ordinal) &&
                overlayWindowCs.Contains("lock (ConfigService.StateSyncRoot)", StringComparison.Ordinal),
             "HudOverlayWindow.cs must support hideCredits masking, guard FuelMain finiteness, and lock StateSyncRoot.");
 
-        string routeMapCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Controls", "RouteStarMapControl.cs"));
+        string routeMapCs = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Controls", "RouteStarMapControl.cs"));
         Assert(!routeMapCs.Contains(" AL", StringComparison.Ordinal) &&
                !routeMapCs.Contains("_cachedDssaCount", StringComparison.Ordinal) &&
                !routeMapCs.Contains("ReferenceEquals(_navRoute, nextNav)", StringComparison.Ordinal),
@@ -2521,22 +2521,22 @@ internal static partial class Program
         Assert(spanshPartialCs.Contains("hideLocation ? Array.Empty<SpanshRouteWaypoint>() : _spanshRouteWaypoints", StringComparison.Ordinal),
             "MainWindow.Spansh.cs must suppress Spansh route waypoints on RouteStarMapControl when HideLocation is active.");
 
-        string avionicsCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Controls", "AvionicsVisualControls.cs"));
+        string avionicsCs = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Controls", "AvionicsVisualControls.cs"));
         Assert(!avionicsCs.Contains("route.Take(14)", StringComparison.Ordinal) &&
                avionicsCs.Contains("Math.Clamp(currentIdx - 2, 0, route.Count - 14)", StringComparison.Ordinal),
             "AvionicsVisualControls.cs RouteFlightStripControl must slide its 14-jump window around IsCurrentSystem.");
 
-        string navViewXaml = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Views", "NavigationView.xaml"));
+        string navViewXaml = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Views", "NavigationView.xaml"));
         Assert(navViewXaml.Contains("PanningMode=\"HorizontalOnly\"", StringComparison.Ordinal),
             "NavigationView.xaml must set PanningMode=\"HorizontalOnly\" on the RouteFlightStrip ScrollViewer.");
 
-        string settingsViewXaml = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Views", "SettingsView.xaml"));
+        string settingsViewXaml = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Views", "SettingsView.xaml"));
         Assert(settingsViewXaml.Contains("x:Name=\"TxtHeadTrackingPort\" Width=\"80\" MinHeight=\"38\" MaxLength=\"5\" local:InputConstraint.Mode=\"Int\"", StringComparison.Ordinal) &&
                settingsViewXaml.Contains("x:Name=\"TxtHeadTrackingYaw\" Width=\"62\" MinHeight=\"38\" MaxLength=\"2\" local:InputConstraint.Mode=\"Int\"", StringComparison.Ordinal) &&
                settingsViewXaml.Contains("x:Name=\"TxtHeadTrackingPitch\" Width=\"62\" MinHeight=\"38\" MaxLength=\"2\" local:InputConstraint.Mode=\"Int\"", StringComparison.Ordinal),
             "SettingsView.xaml must apply dark HUD theme styling and Int InputConstraint to TxtHeadTrackingPort/Yaw/Pitch.");
 
-        string appXaml = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "App.xaml"));
+        string appXaml = ReadRepoPathCached(Path.Combine(repoRoot, "HUDnopy.Desktop", "App.xaml"));
         Assert(appXaml.Contains("<Setter Property=\"CaretBrush\" Value=\"{DynamicResource HudAccentBrush}\" />", StringComparison.Ordinal),
             "App.xaml implicit TextBox style must set CaretBrush to HudAccentBrush.");
 
@@ -2552,22 +2552,22 @@ internal static partial class Program
         }
 
         // 13. Block 9 second-pass Web HUD contracts (B9-P2.1 .. B9-P2.8)
-        string avionicsMapsJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "avionics-maps.js"));
+        string avionicsMapsJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", "avionics-maps.js"));
         Assert(avionicsMapsJs.Contains("planets.some(({ node: p }) => Number(p.semiMajorAxisMeters) > 0)", StringComparison.Ordinal) &&
                avionicsMapsJs.Contains("getComputedStyle(document.body).getPropertyValue('--hud-accent')", StringComparison.Ordinal) &&
                avionicsMapsJs.Contains("requestAnimationFrame(", StringComparison.Ordinal),
             "B9-P2.1: avionics-maps.js must destructure Orrery planets for semiMajorAxisMeters, read --hud-accent from body, and throttle heatmap resize.");
 
-        string covasJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "covas.js"));
+        string covasJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", "covas.js"));
         Assert(covasJs.Contains("scheduleWebAiHandsFreeRestart(600)", StringComparison.Ordinal) &&
                covasJs.Contains("scheduleWebAiHandsFreeRestart(250)", StringComparison.Ordinal),
             "B9-P2.2: covas.js must reschedule hands-free polling when busy and resume after replies finish.");
 
-        string layoutEditorJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "layout-editor.js"));
+        string layoutEditorJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", "layout-editor.js"));
         Assert(layoutEditorJs.Contains("if (chipsAdded === 0)", StringComparison.Ordinal),
             "B9-P2.3: layout-editor.js must keep #webLayoutHiddenTray hidden when no visible user-hidden chips are rendered.");
 
-        string utilsJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "utils.js"));
+        string utilsJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", "utils.js"));
         Assert(utilsJs.Contains("export function isRedactedValue(", StringComparison.Ordinal) &&
                utilsJs.Contains("if (isRedactedValue(sys)) return;", StringComparison.Ordinal) &&
                utilsJs.Contains("if (data.success === false || data.ok === false)", StringComparison.Ordinal),
@@ -2582,26 +2582,26 @@ internal static partial class Program
                 $"B9-P2.4: {Path.GetFileName(jsPath)} must delegate clipboard writes to copyWebQuickText in utils.js.");
         }
 
-        string detailPopupJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "detail-popup.js"));
+        string detailPopupJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", "detail-popup.js"));
         Assert(detailPopupJs.Contains("function getVisibleDashboardCardIds()", StringComparison.Ordinal) &&
                detailPopupJs.Contains("isRedactedValue(body.BodyName)", StringComparison.Ordinal) &&
                detailPopupJs.Contains("isRedactedValue(dest)", StringComparison.Ordinal),
             "B9-P2.5: detail-popup.js must step over visible DOM dashboard cards and guard contextual copy actions with isRedactedValue.");
 
-        string renderOpsJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "render-operations.js"));
+        string renderOpsJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", "render-operations.js"));
         Assert(renderOpsJs.Contains("playWebAfkSirenBeep", StringComparison.Ordinal) &&
                renderOpsJs.Contains("triggerWebHaptic('warn')", StringComparison.Ordinal) &&
                !renderOpsJs.Contains("new AudioCtx()", StringComparison.Ordinal),
             "B9-P2.6: render-operations.js must reuse shared AFK siren and haptic helpers from audio-radio.js.");
 
-        string renderCoreJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "render-core.js"));
+        string renderCoreJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", "render-core.js"));
         Assert(renderCoreJs.Contains("rootStyle.removeProperty(v)", StringComparison.Ordinal) &&
                renderCoreJs.Contains("nightOn ? '#D93636'", StringComparison.Ordinal) &&
                !renderCoreJs.Contains("const noteCard = document.getElementById('webSystemNoteCard')", StringComparison.Ordinal) &&
                renderCoreJs.Contains("const prioPower = [0, 0, 0, 0, 0, 0];", StringComparison.Ordinal),
             "B9-P2.7: render-core.js must clear optional theme vars on reset, sync pwaThemeColor with Night Red Shift, drop dead noteCard toggle, and memoize shipModules power summary.");
 
-        string indexHtml = File.ReadAllText(Path.Combine(repoRoot, "Web", "index.html"));
+        string indexHtml = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "index.html"));
         Assert(indexHtml.Contains("<button type=\"button\" class=\"pip-col\" data-action=\"send-cmd\" data-arg=\"IncreaseSystemsPower\">", StringComparison.Ordinal) &&
                indexHtml.Contains("<button type=\"button\" class=\"pip-col\" data-action=\"send-cmd\" data-arg=\"ResetPowerDistribution\">", StringComparison.Ordinal),
             "B9-P2.8: Web/index.html must use native <button type=\"button\" class=\"pip-col\"> elements for keyboard-accessible Pips controls.");
@@ -2611,13 +2611,13 @@ internal static partial class Program
                !indexHtml.Contains("<th>Share</th>", StringComparison.Ordinal),
             "B9-P3.1: Web/index.html Pioneer Finds action header must use data-translation-key=\"actionCol\".");
 
-        string b9OpsJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "operations.js"));
+        string b9OpsJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", "operations.js"));
         Assert(b9OpsJs.Contains("isRedactedValue(targetStation)", StringComparison.Ordinal) &&
                b9OpsJs.Contains("fetchWithTimeout(", StringComparison.Ordinal) &&
                b9OpsJs.Contains("if (resp.status === 401)", StringComparison.Ordinal),
             "B9-P3.2: Web/js/operations.js must guard Galpedia Inara URL with isRedactedValue(targetStation) and use fetchWithTimeout with 401 redirects.");
 
-        string b9ImmersionJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "ops-immersion.js"));
+        string b9ImmersionJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", "ops-immersion.js"));
         Assert(b9ImmersionJs.Contains("const res = await postWebJson('/api/vision/pioneer-clear', {});", StringComparison.Ordinal) &&
                b9ImmersionJs.Contains("if (res?.ok)", StringComparison.Ordinal) &&
                b9ImmersionJs.Contains("if (_cheatsheetAbort === ac) _cheatsheetAbort = null;", StringComparison.Ordinal) &&
@@ -2629,14 +2629,14 @@ internal static partial class Program
                detailPopupJs.Contains("if (r.status === 401)", StringComparison.Ordinal),
             "B9-P3.4: Web/js/detail-popup.js must abort stale _routeIntelAbort requests on navigation, close, and pagehide with 401 handling.");
 
-        string b9RenderPanelsJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "render-panels.js"));
+        string b9RenderPanelsJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", "render-panels.js"));
         Assert(!renderCoreJs.Contains("Faltan las traducciones", StringComparison.Ordinal) &&
                !b9RenderPanelsJs.Contains("Falta la presentación", StringComparison.Ordinal),
             "B9-P3.5: Web/js/render-core.js and render-panels.js console.error messages must be in English.");
 
         // Block 9 pass-3 Web HUD audit fixes (B9-P4.1 .. B9-P4.6)
-        string b9StateJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "state.js"));
-        string b9OpsTacticalJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "ops-tactical.js"));
+        string b9StateJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", "state.js"));
+        string b9OpsTacticalJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", "ops-tactical.js"));
         Assert(b9StateJs.Contains("lastNearbyRareTriggerSig: ''", StringComparison.Ordinal) &&
                b9StateJs.Contains("nearbyRareRetryAfterMs: 0", StringComparison.Ordinal) &&
                !b9OpsTacticalJs.Contains("_lastNearbyRareTriggerSig", StringComparison.Ordinal) &&
@@ -2644,10 +2644,11 @@ internal static partial class Program
                b9OpsTacticalJs.Contains("state.nearbyRareRetryAfterMs = Date.now() + 15000;", StringComparison.Ordinal) &&
                b9OpsTacticalJs.Contains("if (!sys || isRedactedValue(sys)) return;", StringComparison.Ordinal) &&
                renderCoreJs.Contains("Date.now() >= (state.nearbyRareRetryAfterMs || 0)", StringComparison.Ordinal) &&
-               renderCoreJs.Contains("Number(value || 0).toLocaleString(state.sectionLanguage", StringComparison.Ordinal),
+               renderCoreJs.Contains("formatDecimal(value || 0, digits, digits, false)", StringComparison.Ordinal) &&
+               utilsJs.Contains("formatter.format(Number(value ?? 0))", StringComparison.Ordinal),
             "B9-P4.1: Nearby Rare Goods must declare state keys, back off on errors, guard redacted repair copy, and coerce surfaceNumber.");
 
-        string b9OpsExplorationJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "ops-exploration.js"));
+        string b9OpsExplorationJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", "ops-exploration.js"));
         Assert(b9OpsJs.Contains("if (firstSys && !isRedactedValue(firstSys)) copyWebQuickText(firstSys, null, true);", StringComparison.Ordinal) &&
                b9OpsJs.Contains("if (action === 'copy' && sys && !isRedactedValue(sys))", StringComparison.Ordinal) &&
                b9OpsJs.Contains("const jBody = document.getElementById('journalTableBody');", StringComparison.Ordinal) &&
@@ -2663,16 +2664,16 @@ internal static partial class Program
                detailPopupJs.Contains("isWebCreditsHidden() ? '[HIDDEN]'", StringComparison.Ordinal),
             "B9-P4.4: detail-popup.js must mask credits as [HIDDEN] when Streamer Privacy HideCredits is active.");
 
-        string b9UtilsJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "utils.js"));
+        string b9UtilsJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", "utils.js"));
         Assert(b9ImmersionJs.Contains("let _trophiesBusy = false;", StringComparison.Ordinal) &&
                b9ImmersionJs.Contains("fetchWithTimeout('/api/career/trophies', {}, 60000)", StringComparison.Ordinal) &&
                !b9UtilsJs.Contains("tbody.innerHTML = items.map(rowBuilder).join('');", StringComparison.Ordinal),
             "B9-P4.5: analyzeWebTrophies must use timeout + reentrancy guard, and runWebTableQuery must drop dead tbody.innerHTML sink.");
 
-        string b9AppJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "app.js"));
-        string b9LayoutEditorJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "layout-editor.js"));
-        string b9AvionicsJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "avionics-maps.js"));
-        string b9StylesCss = File.ReadAllText(Path.Combine(repoRoot, "Web", "styles.css"));
+        string b9AppJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "app.js"));
+        string b9LayoutEditorJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", "layout-editor.js"));
+        string b9AvionicsJs = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "js", "avionics-maps.js"));
+        string b9StylesCss = ReadRepoPathCached(Path.Combine(repoRoot, "Web", "styles.css"));
         int telemetryPillRuleCount = System.Text.RegularExpressions.Regex.Matches(b9StylesCss, @"(?m)^  \.telemetry-pill\s*\{").Count;
         Assert(!b9AppJs.Contains("  refreshWebNearbyRareGoods();\r\n", StringComparison.Ordinal) &&
                !b9AppJs.Contains("  refreshWebNearbyRareGoods();\n", StringComparison.Ordinal) &&
@@ -2683,7 +2684,7 @@ internal static partial class Program
 
         // 14. Block 10 second-pass Desktop MainWindow contracts (B10-P2.1 .. B10-P2.10)
         string b10DesktopRoot = Path.Combine(repoRoot, "HUDnopy.Desktop");
-        string b10MainWindowCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "MainWindow.xaml.cs"));
+        string b10MainWindowCs = ReadRepoPathCached(Path.Combine(b10DesktopRoot, "MainWindow.xaml.cs"));
         Assert(b10MainWindowCs.Contains("_groundCz.GetSnapshot(p.HideLocation, p.HideCredits)", StringComparison.Ordinal) &&
                b10MainWindowCs.Contains("_groundCz.GetSnapshot(privacy.HideLocation, privacy.HideCredits)", StringComparison.Ordinal) &&
                b10MainWindowCs.Contains("ApplyAntiXenoToUi();", StringComparison.Ordinal) &&
@@ -2692,26 +2693,26 @@ internal static partial class Program
                 b10MainWindowCs.Contains("lock (ConfigService.StateSyncRoot)\n            _configService.Current.DesktopFontScalePercent = percent;", StringComparison.Ordinal)),
             "B10-P2.1: MainWindow.xaml.cs must pass HideCredits to Ground CZ, refresh Anti-Xeno and close RowDetailOverlay on privacy changes, and lock DesktopFontScalePercent.");
 
-        string b10MainWindowXaml = File.ReadAllText(Path.Combine(b10DesktopRoot, "MainWindow.xaml"));
+        string b10MainWindowXaml = ReadRepoPathCached(Path.Combine(b10DesktopRoot, "MainWindow.xaml"));
         foreach (string bannedHex in new[] { "#090C10", "#0E131A", "#131922", "#0A0D12", "#0A0E14", "#0D080A", "#05070A" })
         {
             Assert(!b10MainWindowXaml.Contains(bannedHex, StringComparison.OrdinalIgnoreCase),
                 $"B10-P2.2: MainWindow.xaml must not contain hardcoded dark surface hex {bannedHex}; use dynamic HUD theme brushes.");
         }
 
-        string b10SettingsAlertsCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.SettingsAndAlerts.cs"));
+        string b10SettingsAlertsCs = ReadRepoPathCached(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.SettingsAndAlerts.cs"));
         Assert(b10SettingsAlertsCs.Contains("string displayTitle = shouldRedact ? _streamerPrivacy.RedactFreeText(alert.Title, rawState, \"desktop\") : alert.Title;", StringComparison.Ordinal) &&
                b10SettingsAlertsCs.Contains("_trayIcon?.ShowBalloonTip(displayTitle, displayMessage, TrayBalloonIcon.Warning);", StringComparison.Ordinal) &&
                b10SettingsAlertsCs.Contains("ApplyDesktopDashboardLayout();", StringComparison.Ordinal),
             "B10-P2.3: MainWindow.SettingsAndAlerts.cs must redact alert toasts and tray balloons under Streamer Privacy and reapply dashboard layout after profile import.");
 
-        string b10DetailInspectorCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.DetailInspector.cs"));
+        string b10DetailInspectorCs = ReadRepoPathCached(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.DetailInspector.cs"));
         Assert(b10DetailInspectorCs.Contains("if (!IsRedactedText(mission.DestinationSystem))", StringComparison.Ordinal) &&
                b10DetailInspectorCs.Contains("GetInspectableDashboardCardIds()", StringComparison.Ordinal) &&
                b10DetailInspectorCs.Contains("_streamerPrivacy.RedactFreeText(al.Message, rawAlertState, \"desktop\")", StringComparison.Ordinal),
             "B10-P2.4: MainWindow.DetailInspector.cs must guard MissionItem copy, redact ActiveAlerts details, and step over visible dashboard cards dynamically.");
 
-        string b10TacticalCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.TacticalAndUtilities.cs"));
+        string b10TacticalCs = ReadRepoPathCached(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.TacticalAndUtilities.cs"));
         Assert(b10TacticalCs.Contains("_slfCrewTracker.GetSnapshot(_uiLanguage, hideCredits: hideCredits)", StringComparison.Ordinal) &&
                b10TacticalCs.Contains("hideCredits: hideCredits);", StringComparison.Ordinal) &&
                b10TacticalCs.Contains("_cqcTracker.GetSnapshot(_uiLanguage, hideCredits: hideCredits)", StringComparison.Ordinal) &&
@@ -2719,7 +2720,7 @@ internal static partial class Program
                 b10TacticalCs.Contains("if (hideCarrier)\n            {\n                ViewNavigation.GridCarrierMarketOrders.ItemsSource = Array.Empty<CarrierOrderMonitorItem>();", StringComparison.Ordinal)),
             "B10-P2.5: MainWindow.TacticalAndUtilities.cs must pass hideCredits to SLF/PostMortem/CQC snapshots and hide carrier market orders under hideCarrier.");
 
-        string b10OpsCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.Operations.cs"));
+        string b10OpsCs = ReadRepoPathCached(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.Operations.cs"));
         Assert(b10OpsCs.Contains("_asteroidRespawns.GetSnapshot(language: _uiLanguage, hideSensitiveLocation: privacyHide)", StringComparison.Ordinal) &&
                (b10OpsCs.Contains("internal async void BtnQuickFlipFindArdent_Click(object sender, RoutedEventArgs e) =>\r\n        await RunUiAsync(", StringComparison.Ordinal) ||
                 b10OpsCs.Contains("internal async void BtnQuickFlipFindArdent_Click(object sender, RoutedEventArgs e) =>\n        await RunUiAsync(", StringComparison.Ordinal)) &&
@@ -2727,17 +2728,19 @@ internal static partial class Program
                 b10OpsCs.Contains("internal async void BtnBulkTaxFindArdent_Click(object sender, RoutedEventArgs e) =>\n        await RunUiAsync(", StringComparison.Ordinal)),
             "B10-P2.6: MainWindow.Operations.cs must pass hideSensitiveLocation to AsteroidRespawns and wrap QuickFlip/BulkTax Ardent clicks in RunUiAsync.");
 
-        string b10SpanshCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.Spansh.cs"));
-        Assert(b10SpanshCs.Contains("internal void BtnSpeakGalpedia_Click(object sender, RoutedEventArgs e)\r\n    {\r\n        if (GetDesktopPrivacyFlags().HideLocation)", StringComparison.Ordinal) ||
-               b10SpanshCs.Contains("internal void BtnSpeakGalpedia_Click(object sender, RoutedEventArgs e)\n    {\n        if (GetDesktopPrivacyFlags().HideLocation)", StringComparison.Ordinal),
-            "B10-P2.7: MainWindow.Spansh.cs must guard BtnSpeakGalpedia_Click with HideLocation.");
+        string b10SpanshCs = ReadRepoPathCached(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.Spansh.cs"));
+        Assert(b10SpanshCs.Contains("private bool IsGalpediaTargetRedacted(string? stationName)", StringComparison.Ordinal) &&
+               b10SpanshCs.Contains("if (privacy.HideLocation)", StringComparison.Ordinal) &&
+               (b10SpanshCs.Contains("internal void BtnSpeakGalpedia_Click(object sender, RoutedEventArgs e)\r\n    {\r\n        var entry = _galpedia.CurrentEntry;\r\n        if (entry is null || !entry.Found || string.IsNullOrWhiteSpace(entry.Summary) || IsGalpediaTargetRedacted(entry.StationName))", StringComparison.Ordinal) ||
+                b10SpanshCs.Contains("internal void BtnSpeakGalpedia_Click(object sender, RoutedEventArgs e)\n    {\n        var entry = _galpedia.CurrentEntry;\n        if (entry is null || !entry.Found || string.IsNullOrWhiteSpace(entry.Summary) || IsGalpediaTargetRedacted(entry.StationName))", StringComparison.Ordinal)),
+            "B10-P2.7: MainWindow.Spansh.cs must guard BtnSpeakGalpedia_Click with IsGalpediaTargetRedacted (HideLocation + HideCarrier).");
 
-        string b10DeckEditorCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.DeckEditor.cs"));
+        string b10DeckEditorCs = ReadRepoPathCached(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.DeckEditor.cs"));
         Assert(b10DeckEditorCs.Contains("{b.FormattedBind}:{b.Label}:{b.AccentHex}", StringComparison.Ordinal) &&
                !b10DeckEditorCs.Contains("DeckBindBadgeBgBrush", StringComparison.Ordinal),
             "B10-P2.8: MainWindow.DeckEditor.cs must include FormattedBind/Label/AccentHex in BuildDeckLiveSignature and use dynamic theme brushes for keybind badges.");
 
-        string b10DashLayoutCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.DashboardLayout.cs"));
+        string b10DashLayoutCs = ReadRepoPathCached(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.DashboardLayout.cs"));
         Assert(!b10DashLayoutCs.Contains("FallbackLabel", StringComparison.Ordinal) &&
                b10DashLayoutCs.Contains("configured = _configService.Current.DashboardCardOrder?.ToList() ?? [];", StringComparison.Ordinal),
             "B10-P2.9: MainWindow.DashboardLayout.cs must remove dead FallbackLabel and lock ConfigService.StateSyncRoot when reading dashboard layout lists.");
@@ -2750,7 +2753,7 @@ internal static partial class Program
         }
 
         // Block 10 pass-2 Desktop contracts (B10-P3.1 .. B10-P3.7)
-        string b10IntegrationsCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.Integrations.cs"));
+        string b10IntegrationsCs = ReadRepoPathCached(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.Integrations.cs"));
         Assert(!b10IntegrationsCs.Contains("generated[..6]", StringComparison.Ordinal) &&
                b10IntegrationsCs.Contains("RandomNumberGenerator.GetBytes(4)", StringComparison.Ordinal) &&
                b10IntegrationsCs.Contains("ApplyEdsmDiscoveryIntel(EdsmSystemDiscoveryIntel intel, bool allowSpeech = true)", StringComparison.Ordinal) &&
@@ -2758,23 +2761,23 @@ internal static partial class Program
                b10IntegrationsCs.Contains("if (GetDesktopPrivacyFlags().HideTargetsAndCmdr)", StringComparison.Ordinal),
             "B10-P3.1: MainWindow.Integrations.cs must generate independent Room ID bytes, gate EDSM discovery TTS with allowSpeech, and guard Ardent/Inara privacy.");
 
-        string b10ExplorationCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.ExplorationAndLore.cs"));
+        string b10ExplorationCs = ReadRepoPathCached(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.ExplorationAndLore.cs"));
         Assert(b10ExplorationCs.Contains("if (!_syncingSurfaceTargetUi && !GetDesktopPrivacyFlags().HideLocation)", StringComparison.Ordinal) &&
                b10ExplorationCs.Contains("Label = StreamerPrivacyService.RedactedTag,", StringComparison.Ordinal),
             "B10-P3.2: MainWindow.ExplorationAndLore.cs must not wipe planetary nav targets under HideLocation and must redact bookmark labels.");
 
-        string b10DiscoveryRendererCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "Platform", "WpfDiscoveryCardRenderer.cs"));
+        string b10DiscoveryRendererCs = ReadRepoPathCached(Path.Combine(b10DesktopRoot, "UI", "Platform", "WpfDiscoveryCardRenderer.cs"));
         Assert(b10DiscoveryRendererCs.Contains("Dispatcher.FromThread(Thread.CurrentThread)?.InvokeShutdown();", StringComparison.Ordinal),
             "B10-P3.3: WpfDiscoveryCardRenderer.cs must shut down throwaway STA Dispatcher in finally.");
 
-        string b10SecretBoxCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "Controls", "SecretInputBox.cs"));
+        string b10SecretBoxCs = ReadRepoPathCached(Path.Combine(b10DesktopRoot, "UI", "Controls", "SecretInputBox.cs"));
         Assert(b10SecretBoxCs.Contains("IsVisibleChanged +=", StringComparison.Ordinal) &&
                b10SecretBoxCs.Contains("Unloaded +=", StringComparison.Ordinal) &&
                b10SecretBoxCs.Contains("string coerced = _textBox.Text ?? \"\";", StringComparison.Ordinal),
             "B10-P3.4: SecretInputBox.cs must reset IsRevealed on hide/unload and re-sync coerced text.");
 
-        string b10NavViewXaml = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "Views", "NavigationView.xaml"));
-        string b10SettingsViewXaml = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "Views", "SettingsView.xaml"));
+        string b10NavViewXaml = ReadRepoPathCached(Path.Combine(b10DesktopRoot, "UI", "Views", "NavigationView.xaml"));
+        string b10SettingsViewXaml = ReadRepoPathCached(Path.Combine(b10DesktopRoot, "UI", "Views", "SettingsView.xaml"));
         Assert(!b10NavViewXaml.Contains("#18FFFFFF", StringComparison.OrdinalIgnoreCase) &&
                !b10NavViewXaml.Contains("#18FF7100", StringComparison.OrdinalIgnoreCase) &&
                b10SettingsViewXaml.Contains("local:UiText.Key=\"obsWidgetShip\"", StringComparison.Ordinal) &&
@@ -2818,7 +2821,7 @@ internal static partial class Program
                !maskedRec.StatusText.Contains("Sol", StringComparison.OrdinalIgnoreCase),
             "B10-P4.1c: StreamerPrivacyService.MaskFlightRecorder must redact active filename and system references.");
 
-        string b10TelemetryCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.Telemetry.cs"));
+        string b10TelemetryCs = ReadRepoPathCached(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.Telemetry.cs"));
         Assert(b10TelemetryCs.Contains("_lastShipIntegrityHidden", StringComparison.Ordinal) &&
                b10TelemetryCs.Contains("StreamerPrivacyService.MaskShipIntegrity(", StringComparison.Ordinal) &&
                b10TelemetryCs.Contains("_lastChecklistHiddenCredits", StringComparison.Ordinal) &&
@@ -2826,7 +2829,7 @@ internal static partial class Program
                b10TelemetryCs.Contains("bool maskCred = hideCredits &&", StringComparison.Ordinal),
             "B10-P4.2: MainWindow.Telemetry.cs must mask ShipIntegrity, FlightChecklist, and CareerTrophies under Streamer Privacy.");
 
-        string b10AiCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.AiCopilot.cs"));
+        string b10AiCs = ReadRepoPathCached(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.AiCopilot.cs"));
         Assert(b10AiCs.Contains("bool hideVision = hideLocation || hideCredits;", StringComparison.Ordinal) &&
                b10AiCs.Contains("PriceCredits = hideCredits ? 0 : f.PriceCredits", StringComparison.Ordinal) &&
                b10AiCs.Contains("_streamerPrivacy.RedactFreeText(msg, _fileWatcher.State, \"desktop\")", StringComparison.Ordinal) &&
@@ -2838,7 +2841,7 @@ internal static partial class Program
                b10DetailInspectorCs.Contains("privacy.HideCredits ? StreamerPrivacyService.RedactedTag", StringComparison.Ordinal),
             "B10-P4.4: MainWindow.DetailInspector.cs must mask unsold, commander, and session credits as [HIDDEN].");
 
-        string b10OverlayCs = File.ReadAllText(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.Overlay.cs"));
+        string b10OverlayCs = ReadRepoPathCached(Path.Combine(b10DesktopRoot, "UI", "MainWindow", "MainWindow.Overlay.cs"));
         Assert(b10DeckEditorCs.Contains("JournalEventHelpers.HasReparsePointInPath(dlg.FileName)", StringComparison.Ordinal) &&
                b10MainWindowCs.Contains("if (privacyNow.HideCredits && ViewActivity.GridCareerTrophies is not null)", StringComparison.Ordinal) &&
                b10MainWindowCs.Contains("RefreshFlightRecorderUi();", StringComparison.Ordinal) &&
@@ -2849,7 +2852,7 @@ internal static partial class Program
 
         // 15. Block 11 second-pass Desktop UI views, windows, controls & platform contracts (B11-P2.1 .. B11-P2.6)
         string b11UiRoot = Path.Combine(b10DesktopRoot, "UI");
-        string b11RouteMapCs = File.ReadAllText(Path.Combine(b11UiRoot, "Controls", "RouteStarMapControl.cs"));
+        string b11RouteMapCs = ReadRepoPathCached(Path.Combine(b11UiRoot, "Controls", "RouteStarMapControl.cs"));
         Assert(b11RouteMapCs.Contains("int nextHash = ComputeDataHash(_navRoute, _spanshRoute, _recentVisited, _dssa, _currentSystem, _useSpansh);", StringComparison.Ordinal) &&
                b11RouteMapCs.Contains("_projectedScratch.Sort(", StringComparison.Ordinal) &&
                b11RouteMapCs.Contains("_summaryText.SetResourceReference(TextBlock.ForegroundProperty, _cachedWarn ? \"HudDangerBrush\" : \"HudTextBrush\");", StringComparison.Ordinal) &&
@@ -2857,7 +2860,7 @@ internal static partial class Program
                !b11RouteMapCs.Contains("WarnBrush", StringComparison.Ordinal),
             "B11-P2.1: RouteStarMapControl.cs must recompute data hash in SetSourceMode, sort in-place using _projectedScratch, and use dynamic theme brushes.");
 
-        string b11SurfaceSiteCs = File.ReadAllText(Path.Combine(b11UiRoot, "Controls", "SurfaceSiteSchematicControl.cs"));
+        string b11SurfaceSiteCs = ReadRepoPathCached(Path.Combine(b11UiRoot, "Controls", "SurfaceSiteSchematicControl.cs"));
         Assert(b11SurfaceSiteCs.Contains("nodeLabel.SetResourceReference(TextBlock.ForegroundProperty, \"HudTextBrush\");", StringComparison.Ordinal) &&
                !b11SurfaceSiteCs.Contains("SolidColorBrush TextBrush", StringComparison.Ordinal),
             "B11-P2.2: SurfaceSiteSchematicControl.cs must use dynamic HudTextBrush for node labels instead of a hardcoded TextBrush.");
@@ -2869,7 +2872,7 @@ internal static partial class Program
             ("OperationsView.xaml", new[] { "#0A0E14", "#FFB020" })
         })
         {
-            string viewText = File.ReadAllText(Path.Combine(b11UiRoot, "Views", viewFile));
+            string viewText = ReadRepoPathCached(Path.Combine(b11UiRoot, "Views", viewFile));
             foreach (string bannedHex in bannedHexes)
             {
                 Assert(!viewText.Contains(bannedHex, StringComparison.OrdinalIgnoreCase),
@@ -2877,14 +2880,14 @@ internal static partial class Program
             }
         }
 
-        string b11DiscoveryCs = File.ReadAllText(Path.Combine(b11UiRoot, "Platform", "WpfDiscoveryCardRenderer.cs"));
-        string b11ScreenshotCs = File.ReadAllText(Path.Combine(b11UiRoot, "Platform", "WpfScreenshotImageConverter.cs"));
+        string b11DiscoveryCs = ReadRepoPathCached(Path.Combine(b11UiRoot, "Platform", "WpfDiscoveryCardRenderer.cs"));
+        string b11ScreenshotCs = ReadRepoPathCached(Path.Combine(b11UiRoot, "Platform", "WpfScreenshotImageConverter.cs"));
         Assert(b11DiscoveryCs.Contains("overlay.GravityG is double gravVal && double.IsFinite(gravVal)", StringComparison.Ordinal) &&
                b11DiscoveryCs.Contains("overlay.DistanceToSolLy is double solVal && double.IsFinite(solVal)", StringComparison.Ordinal) &&
                b11ScreenshotCs.Contains("m.Latitude is double lat && double.IsFinite(lat) && m.Longitude is double lon && double.IsFinite(lon)", StringComparison.Ordinal),
             "B11-P2.4: WpfDiscoveryCardRenderer and WpfScreenshotImageConverter must guard floating-point metadata with double.IsFinite.");
 
-        string b11OverlayCs = File.ReadAllText(Path.Combine(b11UiRoot, "Windows", "HudOverlayWindow.cs"));
+        string b11OverlayCs = ReadRepoPathCached(Path.Combine(b11UiRoot, "Windows", "HudOverlayWindow.cs"));
         Assert(b11OverlayCs.Contains("lock (ConfigService.StateSyncRoot)", StringComparison.Ordinal) &&
                b11OverlayCs.Contains("rawOpacity = _configService.Current.OverlayOpacity;", StringComparison.Ordinal) &&
                b11OverlayCs.Contains("fontScalePercent = cfg.OverlayFontScalePercent;", StringComparison.Ordinal),
@@ -2917,7 +2920,7 @@ internal static partial class Program
             "B11-P3.1: WpfDiscoveryCardRenderer and WpfScreenshotImageConverter must validate empty paths, reject reparse points across the full ancestor chain, write temp files with FileMode.CreateNew, and cache frozen static card resources.");
 
         string b11OverlayCtor = b11OverlayCs[b11OverlayCs.IndexOf("public HudOverlayWindow(", StringComparison.Ordinal)..b11OverlayCs.IndexOf("_txtHeader = new TextBlock", StringComparison.Ordinal)];
-        string b11WizardCs = File.ReadAllText(Path.Combine(b11UiRoot, "Windows", "FirstRunWizardWindow.cs"));
+        string b11WizardCs = ReadRepoPathCached(Path.Combine(b11UiRoot, "Windows", "FirstRunWizardWindow.cs"));
         string b11WizardCtor = b11WizardCs[b11WizardCs.IndexOf("public FirstRunWizardWindow(", StringComparison.Ordinal)..b11WizardCs.IndexOf("private void ShowStep(", StringComparison.Ordinal)];
         Assert(b11OverlayCtor.Contains("lock (ConfigService.StateSyncRoot)", StringComparison.Ordinal) &&
                b11OverlayCtor.Split("configService.Current").Length == 2 &&
@@ -2925,7 +2928,7 @@ internal static partial class Program
                b11WizardCtor.Split("_configService.Current").Length == 2,
             "B11-P3.2: HudOverlayWindow and FirstRunWizardWindow constructors must snapshot configService.Current once inside lock (ConfigService.StateSyncRoot).");
 
-        string b11AvionicsCs = File.ReadAllText(Path.Combine(b11UiRoot, "Controls", "AvionicsVisualControls.cs"));
+        string b11AvionicsCs = ReadRepoPathCached(Path.Combine(b11UiRoot, "Controls", "AvionicsVisualControls.cs"));
         int registerHookCalls = b11AvionicsCs.Split("AvionicsBrushHelper.RegisterThemeHooks(this,").Length - 1;
         Assert(b11AvionicsCs.Contains("public static void RegisterThemeHooks(FrameworkElement element, Action onThemeChanged)", StringComparison.Ordinal) &&
                b11AvionicsCs.Contains("\"HudAccentBrush\"", StringComparison.Ordinal) &&
@@ -2939,7 +2942,7 @@ internal static partial class Program
                !b11AvionicsCs.Contains("AccentBrushHookProperty", StringComparison.Ordinal),
             $"B11-P3.3: AvionicsVisualControls.cs must centralize all 7 theme brush hooks via AvionicsBrushHelper.RegisterThemeHooks and wire all 7 controls (found {registerHookCalls}).");
 
-        string b11ConvertersCs = File.ReadAllText(Path.Combine(b11UiRoot, "Converters", "LocalizationConverters.cs"));
+        string b11ConvertersCs = ReadRepoPathCached(Path.Combine(b11UiRoot, "Converters", "LocalizationConverters.cs"));
         Assert(b11ConvertersCs.Contains("LanguageCatalog.GetCulture(language)", StringComparison.Ordinal) &&
                !b11ConvertersCs.Contains("CultureInfo.GetCultureInfo(", StringComparison.Ordinal),
             "B11-P3.4: LocalizationConverters.cs must reuse LanguageCatalog.GetCulture(language) instead of CultureInfo.GetCultureInfo.");

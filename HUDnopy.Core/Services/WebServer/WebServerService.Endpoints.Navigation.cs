@@ -71,7 +71,7 @@ public partial class WebServerService
 
             app.MapGet("/api/spansh/factions", async (HttpContext context) =>
             {
-                if (SpanshFactionsDump is null || !_configService.Current.EnableSpanshFactionsDump)
+                if (SpanshFactionsDump is null || !ReadConfigLocked(static c => c.EnableSpanshFactionsDump))
                 {
                     await WriteJsonAsync(context, new
                     {
@@ -254,7 +254,7 @@ public partial class WebServerService
 
             app.MapGet("/api/edsm/intel", async (HttpContext context) =>
             {
-                if (_communitySync is null || !_configService.Current.EnableEdsmSync)
+                if (_communitySync is null || !ReadConfigLocked(static c => c.EnableEdsmSync))
                 {
                     await WriteJsonAsync(context, new { success = false, message = "EDSM integration is disabled." });
                     return;
@@ -484,7 +484,10 @@ public partial class WebServerService
                         bookmarksSnapshot = _configService.Current.SurfaceBookmarks.ToList();
                     }
                     if (removedCount > 0)
+                    {
+                        Interlocked.Increment(ref _deckConfigRevision);
                         _configService.Save();
+                    }
                     var (_, _, hideLocDel, _, _, _, _) = GetWebPrivacyFlags();
                     await WriteJsonAsync(context, new { success = true, bookmarks = hideLocDel ? new List<SurfaceBookmarkItem>() : bookmarksSnapshot }, camelCase: true);
                     return;
@@ -512,6 +515,7 @@ public partial class WebServerService
                     });
                     bookmarksSnapshot = _configService.Current.SurfaceBookmarks.ToList();
                 }
+                Interlocked.Increment(ref _deckConfigRevision);
                 _configService.Save();
                 var (_, _, hideLocAdd, _, _, _, _) = GetWebPrivacyFlags();
                 await WriteJsonAsync(context, new { success = true, bookmarks = hideLocAdd ? new List<SurfaceBookmarkItem>() : bookmarksSnapshot }, camelCase: true);
@@ -557,7 +561,7 @@ public partial class WebServerService
                 }
                 try
                 {
-                    string journalFolder = _configService.Current.JournalFolderPath;
+                    string journalFolder = GetConfigJournalFolderPath();
                     var visited = await Task.Run(
                         () => BoxelSurveyService.CollectVisitedSystemsInBoxel(journalFolder, info.BoxelPrefix, st),
                         context.RequestAborted).ConfigureAwait(false);
@@ -809,7 +813,7 @@ public partial class WebServerService
                     _ = BuckyballTimer.StartManualRun();
 
                 var (_, _, hideLocation, _, _, _, _) = GetWebPrivacyFlags();
-                var snap = BuckyballTimer.GetSnapshot(hideSensitiveLocation: hideLocation, language: _configService.Current.InterfaceLanguage);
+                var snap = BuckyballTimer.GetSnapshot(hideSensitiveLocation: hideLocation, language: GetConfigInterfaceLanguage());
 
                 await WriteJsonAsync(context, new { success = true, ok = true, buckyballTimer = snap }, camelCase: true);
             });
@@ -848,13 +852,13 @@ public partial class WebServerService
                 }
                 try
                 {
-                    string lang = _configService.Current.InterfaceLanguage;
+                    string lang = GetConfigInterfaceLanguage();
                     var (_, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
                     string? activeFid = !string.IsNullOrWhiteSpace(CommanderProfiles?.ActiveFid)
                         ? CommanderProfiles.ActiveFid
                         : _fileWatcher.State.CommanderFid;
                     await CodexTracker.ScanHistoricalCodexAsync(
-                        _configService.Current.JournalFolderPath,
+                        GetConfigJournalFolderPath(),
                         activeFid,
                         context.RequestAborted).ConfigureAwait(false);
                     var snap = CodexTracker.GetSnapshot(hideLoc, lang);
@@ -897,7 +901,7 @@ public partial class WebServerService
                     return;
                 }
 
-                string lang = _configService.Current.InterfaceLanguage;
+                string lang = GetConfigInterfaceLanguage();
                 var (_, _, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
                 if (visitedOpt is bool explicitVisited)
                     LoreRadar.MarkVisited(id, explicitVisited);

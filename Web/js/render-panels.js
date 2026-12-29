@@ -16,7 +16,11 @@ export function renderCarrierTritium(s) {
   const routeLyEl = document.getElementById('webCarrierRouteLy');
   const tritEl = document.getElementById('webCarrierTritiumResult');
   if (!tritEl || !state.flightTranslations) return;
-  const routeLy = parseFloat(routeLyEl?.value);
+  const rawRouteLy = routeLyEl?.value || '';
+  const tritSig = `${state.sectionLanguage || ''}|${rawRouteLy}|${s?.Carrier?.Capacity || 0}|${s?.Carrier?.FreeSpace || 0}|${s?.Carrier?.Cargo || 0}|${s?.Carrier?.Fuel || 0}`;
+  if (state.renderSigs.get('webCarrierTritium') === tritSig) return;
+  state.renderSigs.set('webCarrierTritium', tritSig);
+  const routeLy = parseFloat(rawRouteLy);
   if (Number.isFinite(routeLy) && routeLy > 0) {
     const clampedRouteLy = Math.min(routeLy, 100000);
     const cap = s?.Carrier?.Capacity || 0, free = s?.Carrier?.FreeSpace || 0;
@@ -53,7 +57,21 @@ export function renderSpansh(view) {
     return;
   }
   const unifiedStations = Array.isArray(state.lastPayload && state.lastPayload.unifiedStations) ? state.lastPayload.unifiedStations : null;
-  const renderKey = JSON.stringify([state.sectionLanguage, view, unifiedStations]);
+  let renderKey = `${state.sectionLanguage || ''}|${view.Title || ''}|${view.Status || ''}|${view.Summary || ''}|${view.Updated || ''}|${view.SourceNote || ''}|${view.StationsTitle || ''}|${view.EmptyStations || ''}|`;
+  if (unifiedStations) {
+    renderKey += `U:${unifiedStations.length}|`;
+    for (let i = 0; i < unifiedStations.length; i++) {
+      const r = unifiedStations[i];
+      renderKey += `${r.DisplayName || ''}:${r.Type || ''}:${r.BodyName || ''}:${r.ArrivalDistance || ''}:${r.ControllingFaction || ''}:${r.Economy || ''}:${r.Services || ''}:${r.DataSource || ''};`;
+    }
+  } else {
+    const sts = Array.isArray(view.Stations) ? view.Stations : [];
+    renderKey += `S:${sts.length}|`;
+    for (let i = 0; i < sts.length; i++) {
+      const r = sts[i];
+      renderKey += `${r.Name || ''}:${r.Type || ''}:${r.BodyName || ''}:${r.ArrivalDistance || ''}:${r.ControllingFaction || ''};`;
+    }
+  }
   if (renderKey === state.lastSpanshRenderKey) return;
   state.lastSpanshRenderKey = renderKey;
 
@@ -107,7 +125,13 @@ export function renderCarrier(view) {
     console.error('Missing carrier presentation received from server.');
     return;
   }
-  const renderKey = JSON.stringify([state.sectionLanguage, view]);
+  const metricSig = m => m ? `${m.Title || ''}:${m.Left?.Value || ''}:${m.Right?.Value || ''}:${m.Percent ?? ''}` : '';
+  const jumpList = Array.isArray(view.Jump) ? view.Jump : [];
+  const rowList = Array.isArray(view.Rows) ? view.Rows : [];
+  let renderKey = `${state.sectionLanguage || ''}|${view.Title || ''}|${view.Status || ''}|${view.HasCarrier ? 1 : 0}|${view.HasJump ? 1 : 0}|${view.JumpTitle || ''}|${view.FieldHeader || ''}|${view.ValueHeader || ''}|${metricSig(view.Space)}|${metricSig(view.Finance)}|${metricSig(view.Fuel)}|`;
+  for (let i = 0; i < jumpList.length; i++) renderKey += `${jumpList[i].Label || ''}:${jumpList[i].Value || ''};`;
+  renderKey += '|';
+  for (let i = 0; i < rowList.length; i++) renderKey += `${rowList[i].Label || ''}:${rowList[i].Value || ''};`;
   if (renderKey === state.lastCarrierRenderKey) return;
   state.lastCarrierRenderKey = renderKey;
   document.getElementById('carrierTitle').textContent = view.Title;
@@ -189,16 +213,22 @@ export function renderWebTimedMacros(payload) {
   const actionSel = document.getElementById('webMacroActionSelect');
   if (actionSel) {
     let rawBindings = Array.isArray(payload.bindings) ? payload.bindings : [];
+    let deckActionsKey = '';
     if (rawBindings.length === 0 && Array.isArray(payload.deckTabs)) {
-      const byId = new Map();
-      for (const tab of payload.deckTabs) {
-        for (const btn of (tab.Buttons || [])) {
-          if (btn.ActionId && !byId.has(btn.ActionId)) {
-            byId.set(btn.ActionId, { ActionId: btn.ActionId, DisplayName: btn.Label || btn.ActionId });
+      deckActionsKey = `${state.sectionLanguage || ''}|${payload.deckConfigRevision ?? ''}|${state.lastDeckRenderKey || ''}`;
+      if (payload.deckConfigRevision !== undefined && state.renderSigs.get('webMacroDeckRev') === deckActionsKey && actionSel.options.length > 0) {
+        rawBindings = [];
+      } else {
+        const byId = new Map();
+        for (const tab of payload.deckTabs) {
+          for (const btn of (tab.Buttons || [])) {
+            if (btn.ActionId && !byId.has(btn.ActionId)) {
+              byId.set(btn.ActionId, { ActionId: btn.ActionId, DisplayName: btn.Label || btn.ActionId });
+            }
           }
         }
+        rawBindings = [...byId.values()];
       }
-      rawBindings = [...byId.values()];
     }
     if (rawBindings.length > 0) {
       const bSig = `${state.sectionLanguage}|` + rawBindings.map(b => `${b.ActionId || ''}:${b.DisplayName || ''}`).join('|');
@@ -209,13 +239,18 @@ export function renderWebTimedMacros(payload) {
         actionSel.innerHTML = sorted.map(b => `<option value="${escapeHtml(b.ActionId || '')}">${escapeHtml(b.DisplayName || b.ActionId || '')}</option>`).join('');
         if (prev && sorted.some(b => (b.ActionId || '') === prev)) actionSel.value = prev;
       }
+      if (deckActionsKey) state.renderSigs.set('webMacroDeckRev', deckActionsKey);
     }
   }
 
   const listEl = document.getElementById('webTimedMacrosList');
   if (!listEl) return;
   const macros = Array.isArray(payload.voiceMacros) ? payload.voiceMacros : [];
-  const sig = JSON.stringify(macros.map(m => [m.triggerPhrase || m.TriggerPhrase, m.steps || m.Steps]));
+  let sig = `${macros.length}`;
+  for (let i = 0; i < macros.length; i++) {
+    const m = macros[i];
+    sig += `|${m.triggerPhrase || m.TriggerPhrase || ''}:${m.steps || m.Steps || ''}`;
+  }
   renderMemoized('webTimedMacrosList', sig, () => {
     listEl.innerHTML = macros.map((m, idx) => {
       const trig = String(m.triggerPhrase ?? m.TriggerPhrase ?? '').split(',')[0].trim() || `#${idx + 1}`;
@@ -283,22 +318,52 @@ export function renderWebLogbookAndScreenshots(payload) {
 
 export function renderMarket(payload) {
   const items = payload.state.Market?.Items || [];
-  document.getElementById('marketStatus').textContent = payload.operationsView.marketStatus;
-  updateFilterCategories('marketCategoryFilter', items.map(item =>
-    [marketCategoryKey(item), item.DisplayCategory]));
-  const search = document.getElementById('marketSearch').value.trim().toLocaleLowerCase(state.sectionLanguage);
+  const marketStatusEl = document.getElementById('marketStatus');
+  if (marketStatusEl && marketStatusEl.textContent !== payload.operationsView.marketStatus) {
+    marketStatusEl.textContent = payload.operationsView.marketStatus;
+  }
+  let mktCatSig = `${state.sectionLanguage || ''}|${items.length}`;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    mktCatSig += `\u0002${marketCategoryKey(it)}:${it.DisplayCategory || ''}`;
+  }
+  if (state.renderSigs.get('marketCatIn') !== mktCatSig) {
+    state.renderSigs.set('marketCatIn', mktCatSig);
+    updateFilterCategories('marketCategoryFilter', items.map(item =>
+      [marketCategoryKey(item), item.DisplayCategory]));
+  }
+  const rawSearch = document.getElementById('marketSearch').value.trim();
+  const search = rawSearch ? rawSearch.toLocaleLowerCase(state.sectionLanguage) : '';
   const category = document.getElementById('marketCategoryFilter').value;
   const colonisationOnly = !!document.getElementById('marketColonisationOnly')?.checked;
-  const filtered = items.map((item, index) => ({ item, index })).filter(({ item }) =>
-    (!search || [item.Name, item.DisplayName].some(value => (value || '').toLocaleLowerCase(state.sectionLanguage).includes(search))) &&
-    (!category || marketCategoryKey(item) === category) &&
-    (!colonisationOnly || (item.ColonisationNeeded || 0) > 0));
-  document.getElementById('marketFilterStatus').textContent =
-    formatText(state.operationsTranslations.filterCount, filtered.length, items.length);
+  const marketFlags = payload.operationsView.marketFlags || [];
   const marketEmptyText = items.length ? state.operationsTranslations.filterNoMatches : state.operationsTranslations.marketEmpty;
-  const marketSig = `${state.sectionLanguage}|${search}|${category}|${colonisationOnly ? 1 : 0}|${marketEmptyText}|` +
-    filtered.map(({ item, index }) => `${item.Name}:${item.DisplayName || ''}:${item.BuyPrice}:${item.SellPrice}:${item.MeanPrice || 0}:${item.Stock}:${item.StockBracket || 0}:${item.Demand || 0}:${item.DemandBracket || 0}:${item.ColonisationNeeded}:${payload.operationsView.marketFlags?.[index] || ''}`).join('|');
+  let marketSig = `${state.sectionLanguage}|${search}|${category}|${colonisationOnly ? 1 : 0}|${marketEmptyText}|`;
+  let matchedCount = 0;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (search && !((item.Name || '').toLocaleLowerCase(state.sectionLanguage).includes(search) ||
+        (item.DisplayName || '').toLocaleLowerCase(state.sectionLanguage).includes(search))) continue;
+    if (category && marketCategoryKey(item) !== category) continue;
+    if (colonisationOnly && (item.ColonisationNeeded || 0) <= 0) continue;
+    matchedCount++;
+    marketSig += `${item.Name}:${item.DisplayName || ''}:${item.BuyPrice}:${item.SellPrice}:${item.MeanPrice || 0}:${item.Stock}:${item.StockBracket || 0}:${item.Demand || 0}:${item.DemandBracket || 0}:${item.ColonisationNeeded}:${marketFlags[i] || ''}|`;
+  }
+  const filterStatusText = formatText(state.operationsTranslations.filterCount, matchedCount, items.length);
+  const filterStatusEl = document.getElementById('marketFilterStatus');
+  if (filterStatusEl && filterStatusEl.textContent !== filterStatusText) {
+    filterStatusEl.textContent = filterStatusText;
+  }
   renderMemoized('marketTableBody', marketSig, () => {
+    const filtered = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (search && !((item.Name || '').toLocaleLowerCase(state.sectionLanguage).includes(search) ||
+          (item.DisplayName || '').toLocaleLowerCase(state.sectionLanguage).includes(search))) continue;
+      if (category && marketCategoryKey(item) !== category) continue;
+      if (colonisationOnly && (item.ColonisationNeeded || 0) <= 0) continue;
+      filtered.push({ item, index: i });
+    }
     renderTableRows('marketTableBody', filtered, [
       row => row.item.DisplayName,
       row => row.item.DisplayCategory,
@@ -310,7 +375,7 @@ export function renderMarket(payload) {
       row => formatCount(row.item.Demand),
       row => row.item.DemandBracket > 0 ? row.item.DemandBracket : '—',
       row => row.item.ColonisationNeeded > 0 ? `🏗 ${formatCount(row.item.ColonisationNeeded)} t` : '—',
-      row => payload.operationsView.marketFlags[row.index]
+      row => marketFlags[row.index]
     ], marketEmptyText);
   });
 }
@@ -338,21 +403,53 @@ export function renderProfile(payload) {
     }
   }
   const rows = payload.operationsView.profile;
-  document.getElementById('profileStatus').textContent = rows.length
+  const profileStatusText = rows.length
     ? formatText(state.operationsTranslations.profileCount, rows.length) : state.operationsTranslations.profileWaiting;
-  updateFilterCategories('profileCategoryFilter', rows.map(row => [filterCategoryKey(row.CategoryId), row.Category]));
-  const search = document.getElementById('profileSearch').value.trim().toLocaleLowerCase(state.sectionLanguage);
+  const profileStatusEl = document.getElementById('profileStatus');
+  if (profileStatusEl && profileStatusEl.textContent !== profileStatusText) {
+    profileStatusEl.textContent = profileStatusText;
+  }
+  let profCatSig = `${state.sectionLanguage || ''}|${rows.length}`;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    profCatSig += `\u0002${filterCategoryKey(r.CategoryId)}:${r.Category || ''}`;
+  }
+  if (state.renderSigs.get('profileCatIn') !== profCatSig) {
+    state.renderSigs.set('profileCatIn', profCatSig);
+    updateFilterCategories('profileCategoryFilter', rows.map(row => [filterCategoryKey(row.CategoryId), row.Category]));
+  }
+  const rawSearch = document.getElementById('profileSearch').value.trim();
+  const search = rawSearch ? rawSearch.toLocaleLowerCase(state.sectionLanguage) : '';
   const category = document.getElementById('profileCategoryFilter').value;
-  const filtered = rows.filter(row =>
-    (!search || [row.Category, row.Name, row.Value, row.SearchName]
-      .some(value => (value || '').toLocaleLowerCase(state.sectionLanguage).includes(search))) &&
-    (!category || filterCategoryKey(row.CategoryId) === category));
-  document.getElementById('profileFilterStatus').textContent =
-    formatText(state.operationsTranslations.filterCount, filtered.length, rows.length);
   const profEmptyText = rows.length ? state.operationsTranslations.filterNoMatches : state.operationsTranslations.profileEmpty;
-  const profSig = `${state.sectionLanguage}|${search}|${category}|${profEmptyText}|` +
-    filtered.map(r => `${r.Category}:${r.Name}:${r.Value}`).join('|');
+  let profSig = `${state.sectionLanguage}|${search}|${category}|${profEmptyText}|`;
+  let matchedCount = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (search && !((row.Category || '').toLocaleLowerCase(state.sectionLanguage).includes(search) ||
+        (row.Name || '').toLocaleLowerCase(state.sectionLanguage).includes(search) ||
+        (row.Value || '').toLocaleLowerCase(state.sectionLanguage).includes(search) ||
+        (row.SearchName || '').toLocaleLowerCase(state.sectionLanguage).includes(search))) continue;
+    if (category && filterCategoryKey(row.CategoryId) !== category) continue;
+    matchedCount++;
+    profSig += `${row.Category}:${row.Name}:${row.Value}|`;
+  }
+  const profFilterStatusText = formatText(state.operationsTranslations.filterCount, matchedCount, rows.length);
+  const profFilterStatusEl = document.getElementById('profileFilterStatus');
+  if (profFilterStatusEl && profFilterStatusEl.textContent !== profFilterStatusText) {
+    profFilterStatusEl.textContent = profFilterStatusText;
+  }
   renderMemoized('commanderProfileTableBody', profSig, () => {
+    const filtered = [];
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (search && !((row.Category || '').toLocaleLowerCase(state.sectionLanguage).includes(search) ||
+          (row.Name || '').toLocaleLowerCase(state.sectionLanguage).includes(search) ||
+          (row.Value || '').toLocaleLowerCase(state.sectionLanguage).includes(search) ||
+          (row.SearchName || '').toLocaleLowerCase(state.sectionLanguage).includes(search))) continue;
+      if (category && filterCategoryKey(row.CategoryId) !== category) continue;
+      filtered.push(row);
+    }
     renderTableRows('commanderProfileTableBody', filtered, [
       item => item.Category, item => item.Name, item => item.Value
     ], profEmptyText);
@@ -422,36 +519,57 @@ export function renderMaterials(telemetryState) {
   const materials = telemetryState.MaterialsInventory || [];
 
   const text = state.materialTranslations;
-  document.getElementById('materialsStatus').textContent = !telemetryState.HasMaterialsTelemetry
+  const matsStatusText = !telemetryState.HasMaterialsTelemetry
     ? text.waiting
     : materials.length === 0
       ? text.empty
       : formatText(text.inventory, materials.length);
+  const matsStatusEl = document.getElementById('materialsStatus');
+  if (matsStatusEl && matsStatusEl.textContent !== matsStatusText) {
+    matsStatusEl.textContent = matsStatusText;
+  }
 
-  const search = document.getElementById('materialSearch').value.trim().toLocaleLowerCase();
+  const rawSearch = document.getElementById('materialSearch').value.trim();
+  const search = rawSearch ? rawSearch.toLocaleLowerCase() : '';
   const category = document.getElementById('materialCategoryFilter').value;
   const rarity = document.getElementById('materialRarityFilter').value;
-  const filtered = materials.filter(material => {
-    const name = `${material.DisplayName || ''} ${material.Name || ''}`.toLocaleLowerCase();
-    if (search && !name.includes(search))
-      return false;
-    if (category && material.Category !== category)
-      return false;
-    if (rarity === 'unknown' && material.Grade != null)
-      return false;
-    if (rarity && rarity !== 'unknown' && Number(material.Grade) !== Number(rarity))
-      return false;
-    return true;
-  });
+  const rarityNum = rarity && rarity !== 'unknown' ? Number(rarity) : NaN;
+  let matsSigBase = `${state.sectionLanguage}|${!!telemetryState.HasMaterialsTelemetry}|${search}|${category}|${rarity}|`;
+  let matchedCount = 0;
+  for (let i = 0; i < materials.length; i++) {
+    const material = materials[i];
+    if (search) {
+      const name = `${material.DisplayName || ''} ${material.Name || ''}`.toLocaleLowerCase();
+      if (!name.includes(search)) continue;
+    }
+    if (category && material.Category !== category) continue;
+    if (rarity === 'unknown' && material.Grade != null) continue;
+    if (rarity && rarity !== 'unknown' && Number(material.Grade) !== rarityNum) continue;
+    matchedCount++;
+    matsSigBase += `${material.Id}:${material.CountWithCapacityDisplay || material.Count}:${material.WishlistDisplay || ''}|`;
+  }
 
-  document.getElementById('materialsFilterStatus').textContent =
-    formatText(text.filtered, filtered.length, materials.length);
+  const matsFilterStatusText = formatText(text.filtered, matchedCount, materials.length);
+  const matsFilterStatusEl = document.getElementById('materialsFilterStatus');
+  if (matsFilterStatusEl && matsFilterStatusEl.textContent !== matsFilterStatusText) {
+    matsFilterStatusEl.textContent = matsFilterStatusText;
+  }
 
-  const matsSigBase = `${state.sectionLanguage}|${!!telemetryState.HasMaterialsTelemetry}|${search}|${category}|${rarity}|` +
-    filtered.map(m => `${m.Id}:${m.CountWithCapacityDisplay || m.Count}:${m.WishlistDisplay || ''}`).join('|');
   const matsSig = `${matsSigBase}|sel:${state.webSelectedMaterialId || ''}`;
   renderMemoized('materialsTableBody', matsSig, () => {
     body.replaceChildren();
+    const filtered = [];
+    for (let i = 0; i < materials.length; i++) {
+      const material = materials[i];
+      if (search) {
+        const name = `${material.DisplayName || ''} ${material.Name || ''}`.toLocaleLowerCase();
+        if (!name.includes(search)) continue;
+      }
+      if (category && material.Category !== category) continue;
+      if (rarity === 'unknown' && material.Grade != null) continue;
+      if (rarity && rarity !== 'unknown' && Number(material.Grade) !== rarityNum) continue;
+      filtered.push(material);
+    }
     if (!telemetryState.HasMaterialsTelemetry || materials.length === 0 || filtered.length === 0) {
       const row = document.createElement('tr');
       const cell = document.createElement('td');
@@ -498,6 +616,7 @@ export function renderMaterials(telemetryState) {
 }
 
 function syncDeckButtonsById(btnId, fallbackBtn) {
+  state.lastDeckStateSig = '';
   document.querySelectorAll('button[data-deck-btn-id]').forEach(el => {
     if (el.dataset.deckBtnId === btnId) patchDeckButtonVisuals(el, el._deckBtn || fallbackBtn);
   });
@@ -542,19 +661,25 @@ function patchDeckButtonVisuals(button, b) {
 
 export function renderCustomDeckTabs(tabs) {
   const search = document.getElementById('deckSearch').value.trim().toLocaleLowerCase();
-  const layoutKey = JSON.stringify([
-    state.sectionLanguage,
-    'customTabs',
-    search,
-    (tabs || []).map(t => [
-      t.Id, t.Name, t.Icon, !!t.IsFavoritesTab,
-      (t.Buttons || []).map(b => [b.Id, b.Label, b.Icon, b.ActionId, b.FormattedBind, b.AccentHex, !!b.IsFavorite, !!b.RequireConfirmation, b.SizeScale])
-    ])
-  ]);
+  const safeTabs = tabs || [];
+  let layoutKey = `${state.sectionLanguage || ''}|customTabs|${search}|${safeTabs.length}`;
+  let stateSig = `${state.webDeckConfirmPending.size}|`;
+  for (let i = 0; i < safeTabs.length; i++) {
+    const t = safeTabs[i];
+    const btns = t.Buttons || [];
+    layoutKey += `\u0001${t.Id || ''}:${t.Name || ''}:${t.Icon || ''}:${t.IsFavoritesTab ? 1 : 0}:${btns.length}`;
+    for (let j = 0; j < btns.length; j++) {
+      const b = btns[j];
+      layoutKey += `\u0002${b.Id || ''}:${b.Label || ''}:${b.Icon || ''}:${b.ActionId || ''}:${b.FormattedBind || ''}:${b.AccentHex || ''}:${b.IsFavorite ? 1 : 0}:${b.RequireConfirmation ? 1 : 0}:${b.SizeScale ?? 1}`;
+      stateSig += b.IsActive ? '1' : '0';
+    }
+  }
   const container = document.getElementById('deckContainer');
   if (layoutKey === state.lastDeckRenderKey) {
+    if (state.webDeckConfirmPending.size === 0 && stateSig === state.lastDeckStateSig) return;
+    state.lastDeckStateSig = stateSig;
     const activeById = new Map();
-    for (const tab of (tabs || [])) {
+    for (const tab of safeTabs) {
       for (const b of (tab.Buttons || [])) activeById.set(b.Id, b);
     }
     container.querySelectorAll('button[data-deck-btn-id]').forEach(button => {
@@ -564,6 +689,7 @@ export function renderCustomDeckTabs(tabs) {
     return;
   }
   state.lastDeckRenderKey = layoutKey;
+  state.lastDeckStateSig = stateSig;
 
   container.replaceChildren();
   const visibleConfirmIds = new Set();

@@ -34,12 +34,37 @@ public partial class MainWindow
     private string _lastBuckyballUiSig = "";
     private string _lastPadGuardUiSig = "";
 
+    private (IReadOnlyList<ExplorationBodyItem> Bodies, long Bucket30s, bool HideLoc, string Lang)? _lastAstroInputKey;
+    private CodexTrackerSnapshot? _lastCodexSnap;
+    private string _lastCodexLang = "";
+    private bool _lastCodexHideLoc;
+    private LoreRadarSnapshot? _lastLoreSnap;
+    private string _lastLoreLang = "";
+    private bool _lastLoreHideLoc;
+    private BuckyballTimerSnapshot? _lastBuckyballSnap;
+    private string _lastBuckyballLang = "";
+    private bool _lastBuckyballHideLoc;
+    private (string ShipType, string ShipTypeInternal, string DestName, string DestSys, string AssignedStation, string AssignedStationType, string CurSys, IReadOnlyList<MissionItem> Missions, SpanshSystemSnapshot? SpanshSnap, bool HideLoc, string Lang)? _lastPadGuardInputKey;
+    private (bool HasLatLong, string Body, string Sys, double Lat, double Lon, double Alt, double Hdg, string Lang)? _lastSurfaceCoordsKey;
+    private (PlanetaryNavigationSnapshot Snap, bool HasLatLong, double Heading, bool HideLoc, bool TargetFocused, string Lang)? _lastPlanetaryNavUiKey;
+
     private void UpdateAstrophotographyUi(ShipState state)
     {
         if (ViewNavigation.AstrophotographyCard is null || ViewNavigation.GridAstrophotography is null || ViewNavigation.TxtAstrophotographySummary is null)
             return;
 
-        bool privacyHide = _streamerPrivacy.IsActiveForSurface("desktop") && _streamerPrivacy.GetSettings().HideLocation;
+        bool privacyHide = GetDesktopPrivacyFlags().HideLocation;
+        long astroBucket30s = state.ExplorationBodies.Count > 0 ? DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 30 : 0;
+        if (_lastAstroInputKey is { } prevAstro &&
+            ReferenceEquals(prevAstro.Bodies, state.ExplorationBodies) &&
+            prevAstro.Bucket30s == astroBucket30s &&
+            prevAstro.HideLoc == privacyHide &&
+            string.Equals(prevAstro.Lang, _uiLanguage, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _lastAstroInputKey = (state.ExplorationBodies, astroBucket30s, privacyHide, _uiLanguage);
+
         var snap = AstrophotographyService.Evaluate(state, language: _uiLanguage, hideLocation: privacyHide);
         bool visible = snap.OpportunityCount > 0;
         ViewNavigation.AstrophotographyCard.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
@@ -67,6 +92,13 @@ public partial class MainWindow
             return;
         bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
         var snap = _codexTracker.GetSnapshot(hideSensitiveLocation: hideLocation, language: _uiLanguage);
+        if (ReferenceEquals(snap, _lastCodexSnap) &&
+            string.Equals(_uiLanguage, _lastCodexLang, StringComparison.Ordinal) &&
+            hideLocation == _lastCodexHideLoc)
+            return;
+        _lastCodexSnap = snap;
+        _lastCodexLang = _uiLanguage;
+        _lastCodexHideLoc = hideLocation;
         string sig = $"{_uiLanguage}|{(hideLocation ? 1 : 0)}|{snap.Summary}|" +
             string.Join('|', snap.Regions.Select(static r => $"{r.RegionName}:{r.DiscoveredCount}:{r.TargetChecklistCount}:{r.MissingHighlights}"));
         if (string.Equals(sig, _lastCodexUiSig, StringComparison.Ordinal))
@@ -82,6 +114,13 @@ public partial class MainWindow
             return;
         bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
         var snap = _loreRadar.GetSnapshot(hideSensitiveLocation: hideLocation, language: _uiLanguage);
+        if (ReferenceEquals(snap, _lastLoreSnap) &&
+            string.Equals(_uiLanguage, _lastLoreLang, StringComparison.Ordinal) &&
+            hideLocation == _lastLoreHideLoc)
+            return;
+        _lastLoreSnap = snap;
+        _lastLoreLang = _uiLanguage;
+        _lastLoreHideLoc = hideLocation;
         string sig = $"{_uiLanguage}|{(hideLocation ? 1 : 0)}|{snap.Summary}|{snap.AlertBanner}|" +
             string.Join('|', snap.NearestLandmarks.Select(static l => $"{l.Id}:{l.IsVisited}:{l.DistanceDisplay}:{l.SystemName}"));
         if (string.Equals(sig, _lastLoreUiSig, StringComparison.Ordinal))
@@ -113,6 +152,7 @@ public partial class MainWindow
             {
                 return;
             }
+            _lastCodexSnap = null;
             _lastCodexUiSig = "";
             UpdateCodexTrackerUi();
             SetStatusBarMessage(FlightTranslations.ForLanguage(_uiLanguage)["codexScanDoneToast"]);
@@ -154,6 +194,13 @@ public partial class MainWindow
 
         bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
         var snap = _buckyballTimer.GetSnapshot(hideSensitiveLocation: hideLocation, language: _uiLanguage);
+        if (ReferenceEquals(snap, _lastBuckyballSnap) &&
+            string.Equals(_uiLanguage, _lastBuckyballLang, StringComparison.Ordinal) &&
+            hideLocation == _lastBuckyballHideLoc)
+            return;
+        _lastBuckyballSnap = snap;
+        _lastBuckyballLang = _uiLanguage;
+        _lastBuckyballHideLoc = hideLocation;
         string sig = $"{_uiLanguage}|{(hideLocation ? 1 : 0)}|{snap.RunStatusBadge}|{snap.Summary}|{snap.CurrentShipType}|{snap.ActiveStationTarget}|{snap.CurrentDockingDisplay}|{snap.CurrentSplits.Count}|{snap.PersonalBests.Count}";
         if (string.Equals(sig, _lastBuckyballUiSig, StringComparison.Ordinal))
             return;
@@ -173,6 +220,7 @@ public partial class MainWindow
     internal void BtnBuckyballStart_Click(object sender, RoutedEventArgs e)
     {
         _buckyballTimer.StartManualRun();
+        _lastBuckyballSnap = null;
         _lastBuckyballUiSig = "";
         UpdateBuckyballTimerUi();
     }
@@ -180,6 +228,7 @@ public partial class MainWindow
     internal void BtnBuckyballReset_Click(object sender, RoutedEventArgs e)
     {
         _buckyballTimer.ResetRun();
+        _lastBuckyballSnap = null;
         _lastBuckyballUiSig = "";
         UpdateBuckyballTimerUi();
     }
@@ -335,7 +384,36 @@ public partial class MainWindow
         if (ViewNavigation.TxtPadGuardSummary is null || ViewNavigation.TxtPadGuardBadge is null)
             return;
         bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
-        var snap = PadSizeGuardEvaluator.Evaluate(state, _uiLanguage, _spanshSystemDataService.State.Snapshot, hideLocation);
+        var spanshSnap = _spanshSystemDataService.State.Snapshot;
+        var inputKey = (
+            ShipType: state.ShipType ?? "",
+            ShipTypeInternal: state.ShipTypeInternal ?? "",
+            DestName: state.DestinationName ?? "",
+            DestSys: state.DestinationSystem ?? "",
+            AssignedStation: state.AssignedLandingStation ?? "",
+            AssignedStationType: state.AssignedLandingStationType ?? "",
+            CurSys: state.CurrentSystem ?? "",
+            Missions: state.ActiveMissions,
+            SpanshSnap: spanshSnap,
+            HideLoc: hideLocation,
+            Lang: _uiLanguage);
+        if (_lastPadGuardInputKey is { } prev &&
+            string.Equals(prev.ShipType, inputKey.ShipType, StringComparison.Ordinal) &&
+            string.Equals(prev.ShipTypeInternal, inputKey.ShipTypeInternal, StringComparison.Ordinal) &&
+            string.Equals(prev.DestName, inputKey.DestName, StringComparison.Ordinal) &&
+            string.Equals(prev.DestSys, inputKey.DestSys, StringComparison.Ordinal) &&
+            string.Equals(prev.AssignedStation, inputKey.AssignedStation, StringComparison.Ordinal) &&
+            string.Equals(prev.AssignedStationType, inputKey.AssignedStationType, StringComparison.Ordinal) &&
+            string.Equals(prev.CurSys, inputKey.CurSys, StringComparison.Ordinal) &&
+            ReferenceEquals(prev.Missions, inputKey.Missions) &&
+            ReferenceEquals(prev.SpanshSnap, inputKey.SpanshSnap) &&
+            prev.HideLoc == inputKey.HideLoc &&
+            string.Equals(prev.Lang, inputKey.Lang, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _lastPadGuardInputKey = inputKey;
+        var snap = PadSizeGuardEvaluator.Evaluate(state, _uiLanguage, spanshSnap, hideLocation);
         string sig = $"{_uiLanguage}|{(hideLocation ? 1 : 0)}|{snap.StatusBadge}|{snap.Summary}|{snap.HasConflicts}|{snap.Conflicts.Count}";
         if (string.Equals(sig, _lastPadGuardUiSig, StringComparison.Ordinal))
             return;
@@ -424,11 +502,24 @@ public partial class MainWindow
         if (ViewNavigation.TxtSurfaceLiveCoords is null || ViewNavigation.TxtSurfaceGuidance is null || ViewNavigation.GridSurfaceEvents is null)
             return;
 
-        var flight = FlightTranslations.ForLanguage(_uiLanguage);
-        var culture = UiCulture;
-        ViewNavigation.TxtSurfaceLiveCoords.Text = s.HasLatLong
-            ? $"{(string.IsNullOrWhiteSpace(s.BodyName) ? s.CurrentSystem : s.BodyName)} · LAT: {s.Latitude.ToString("0.0000", culture)}° · LON: {s.Longitude.ToString("0.0000", culture)}° · ALT: {s.Altitude.ToString("0.0", culture)} m · {flight["heading"]}: {s.Heading.ToString("0", culture)}°"
-            : flight["noSurface"];
+        var coordsKey = (s.HasLatLong, s.BodyName ?? "", s.CurrentSystem ?? "", s.Latitude, s.Longitude, s.Altitude, s.Heading, _uiLanguage);
+        if (_lastSurfaceCoordsKey is not { } prevCoords ||
+            prevCoords.HasLatLong != coordsKey.Item1 ||
+            !string.Equals(prevCoords.Body, coordsKey.Item2, StringComparison.Ordinal) ||
+            !string.Equals(prevCoords.Sys, coordsKey.Item3, StringComparison.Ordinal) ||
+            !prevCoords.Lat.Equals(coordsKey.Item4) ||
+            !prevCoords.Lon.Equals(coordsKey.Item5) ||
+            !prevCoords.Alt.Equals(coordsKey.Item6) ||
+            !prevCoords.Hdg.Equals(coordsKey.Item7) ||
+            !string.Equals(prevCoords.Lang, coordsKey.Item8, StringComparison.Ordinal))
+        {
+            _lastSurfaceCoordsKey = coordsKey;
+            var flight = FlightTranslations.ForLanguage(_uiLanguage);
+            var culture = UiCulture;
+            ViewNavigation.TxtSurfaceLiveCoords.Text = s.HasLatLong
+                ? $"{(string.IsNullOrWhiteSpace(s.BodyName) ? s.CurrentSystem : s.BodyName)} · LAT: {s.Latitude.ToString("0.0000", culture)}° · LON: {s.Longitude.ToString("0.0000", culture)}° · ALT: {s.Altitude.ToString("0.0", culture)} m · {flight["heading"]}: {s.Heading.ToString("0", culture)}°"
+                : flight["noSurface"];
+        }
 
         if (GetDesktopPrivacyFlags().HideLocation)
         {
@@ -481,6 +572,19 @@ public partial class MainWindow
 
         var s = stateOverride ?? GetDesktopSanitizedState();
         bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
+        bool targetFocused = ViewNavigation.TxtTargetLat.IsKeyboardFocusWithin || ViewNavigation.TxtTargetLon.IsKeyboardFocusWithin;
+        var navUiKey = (snap, s.HasLatLong, s.Heading, hideLocation, targetFocused, _uiLanguage);
+        if (_lastPlanetaryNavUiKey is { } prevNavUi &&
+            ReferenceEquals(prevNavUi.Snap, navUiKey.Item1) &&
+            prevNavUi.HasLatLong == navUiKey.Item2 &&
+            prevNavUi.Heading.Equals(navUiKey.Item3) &&
+            prevNavUi.HideLoc == navUiKey.Item4 &&
+            prevNavUi.TargetFocused == navUiKey.Item5 &&
+            string.Equals(prevNavUi.Lang, navUiKey.Item6, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _lastPlanetaryNavUiKey = navUiKey;
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
         var culture = UiCulture;
 

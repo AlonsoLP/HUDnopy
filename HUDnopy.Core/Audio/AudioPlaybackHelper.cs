@@ -356,6 +356,8 @@ public static class AudioPlaybackHelper
     /// </summary>
     internal static void ExtractZipSafely(string zipPath, string destinationDir, int maxEntries, long maxTotalBytes)
     {
+        if (JournalEventHelpers.HasReparsePointInPath(zipPath))
+            throw new IOException($"Refusing to extract symbolic link ZIP archive '{zipPath}'.");
         string rootFull = Path.GetFullPath(destinationDir);
         if (JournalEventHelpers.HasReparsePointInPath(rootFull))
             throw new IOException($"Refusing to extract archive into reparse-point path '{destinationDir}'.");
@@ -382,6 +384,8 @@ public static class AudioPlaybackHelper
 
             if (string.IsNullOrEmpty(entry.Name) || entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
             {
+                if (JournalEventHelpers.HasReparsePointInPath(destPath))
+                    throw new IOException($"Refusing to extract into reparse-point directory '{destPath}'.");
                 Directory.CreateDirectory(destPath);
                 continue;
             }
@@ -392,11 +396,11 @@ public static class AudioPlaybackHelper
             string? parentDir = Path.GetDirectoryName(destPath);
             if (!string.IsNullOrEmpty(parentDir))
             {
-                if (JournalEventHelpers.IsReparsePointPath(parentDir))
+                if (JournalEventHelpers.HasReparsePointInPath(parentDir))
                     throw new IOException($"Refusing to extract into reparse-point directory '{parentDir}'.");
                 Directory.CreateDirectory(parentDir);
             }
-            if (JournalEventHelpers.IsReparsePointPath(destPath))
+            if (JournalEventHelpers.HasReparsePointInPath(destPath))
                 throw new IOException($"Refusing to overwrite reparse-point file '{destPath}'.");
 
             using var entryStream = entry.Open();
@@ -417,7 +421,7 @@ public static class AudioPlaybackHelper
     /// </summary>
     internal static void MergeDirectoryContents(string sourceDir, string destDir)
     {
-        if (JournalEventHelpers.IsReparsePointPath(destDir))
+        if (JournalEventHelpers.HasReparsePointInPath(destDir))
             throw new IOException($"Refusing to merge into reparse-point directory '{destDir}'.");
         Directory.CreateDirectory(destDir);
         foreach (string subDir in Directory.EnumerateDirectories(sourceDir))
@@ -428,7 +432,7 @@ public static class AudioPlaybackHelper
         foreach (string file in Directory.EnumerateFiles(sourceDir))
         {
             string destFile = Path.Combine(destDir, Path.GetFileName(file));
-            if (JournalEventHelpers.IsReparsePointPath(destFile))
+            if (JournalEventHelpers.HasReparsePointInPath(destFile))
                 throw new IOException($"Refusing to overwrite reparse-point file '{destFile}'.");
             File.Move(file, destFile, overwrite: true);
         }
@@ -592,6 +596,8 @@ public static class AudioPlaybackHelper
     /// </summary>
     public sealed class VoiceDspSampleProvider : ISampleProvider
     {
+        private enum VoiceDspKind : byte { Natural, Covas, Eva }
+
         private const int FftSize = SharedFftSize;
         private const int FftM = 9;
         private const int BandCount = 18;
@@ -601,6 +607,7 @@ public static class AudioPlaybackHelper
         private readonly int _sampleRate;
         private readonly float _maxCutoff;
         private readonly string _dspMode;
+        private readonly VoiceDspKind _dspKind;
         private readonly float _gain;
         private readonly BiQuadFilter[] _hp;
         private readonly BiQuadFilter[] _lp;
@@ -629,9 +636,15 @@ public static class AudioPlaybackHelper
             _sampleRate = Math.Max(8000, source.WaveFormat.SampleRate);
             _maxCutoff = _sampleRate * 0.45f;
             _dspMode = NormalizeVoiceDspMode(dspMode);
+            _dspKind = _dspMode switch
+            {
+                "covas" => VoiceDspKind.Covas,
+                "eva" => VoiceDspKind.Eva,
+                _ => VoiceDspKind.Natural
+            };
             _gain = Math.Clamp(gain, 0f, 1.5f);
 
-            if (_dspMode != "natural")
+            if (_dspKind != VoiceDspKind.Natural)
             {
                 _hp = new BiQuadFilter[_channels];
                 _lp = new BiQuadFilter[_channels];
@@ -728,38 +741,54 @@ public static class AudioPlaybackHelper
             if (read <= 0)
                 return read;
 
+            int channels = _channels;
+            var dspKind = _dspKind;
+            bool applyDsp = dspKind != VoiceDspKind.Natural;
+            bool isCovas = dspKind == VoiceDspKind.Covas;
+            bool isEva = dspKind == VoiceDspKind.Eva;
+            float gain = _gain;
+            float[] hann = HannWindow512;
+            var hp = _hp;
+            var lp = _lp;
+            var peak = _peak;
+            var delayBuf = _delayBuf;
+            int delayLen = delayBuf.Length;
+            double rogerPhaseScale = 2.0 * Math.PI / (_sampleRate * channels);
+            double invRogerTotal = _rogerTotalSamples > 0 ? 1.0 / _rogerTotalSamples : 0.0;
+            int ch = 0;
+
             for (int i = 0; i < read; i++)
             {
-                int ch = i % _channels;
                 float s = buffer[i];
                 s = float.IsFinite(s) ? Math.Clamp(s, -16f, 16f) : 0f;
 
-                if (_dspMode != "natural")
+                if (applyDsp)
                 {
                     if (MathF.Abs(s) < 1e-20f)
                         s = 0f;
-                    s = _hp[ch].Transform(s);
-                    s = _lp[ch].Transform(s);
-                    s = _peak[ch].Transform(s);
+                    s = hp[ch].Transform(s);
+                    s = lp[ch].Transform(s);
+                    s = peak[ch].Transform(s);
                     if (!float.IsFinite(s))
                     {
                         s = 0f;
                         InitFiltersForChannel(ch);
-                        if (_delayBuf.Length > 0)
-                            Array.Clear(_delayBuf, 0, _delayBuf.Length);
+                        if (delayLen > 0)
+                            Array.Clear(delayBuf, 0, delayLen);
                     }
                     else if (MathF.Abs(s) < 1e-20f)
                     {
                         s = 0f;
                     }
-                    if (_dspMode == "covas")
+                    if (isCovas)
                     {
-                        float delayed = _delayBuf[_delayPos];
-                        _delayBuf[_delayPos] = s;
-                        _delayPos = (_delayPos + 1) % _delayBuf.Length;
+                        float delayed = delayBuf[_delayPos];
+                        delayBuf[_delayPos] = s;
+                        if (++_delayPos >= delayLen)
+                            _delayPos = 0;
                         s = MathF.Tanh((s + delayed * 0.14f) * 1.15f) * 0.92f;
                     }
-                    else if (_dspMode == "eva")
+                    else if (isEva)
                     {
                         s = MathF.Tanh(s * 1.45f) * 0.85f;
                     }
@@ -767,9 +796,9 @@ public static class AudioPlaybackHelper
 
                 if (_rogerSamplesRemaining > 0)
                 {
-                    double prog = 1.0 - (_rogerSamplesRemaining / (double)_rogerTotalSamples);
+                    double prog = 1.0 - (_rogerSamplesRemaining * invRogerTotal);
                     double freq = prog < 0.5 ? 1320.0 : 1760.0;
-                    _rogerPhase += 2.0 * Math.PI * freq / (_sampleRate * _channels);
+                    _rogerPhase += rogerPhaseScale * freq;
                     double env = Math.Sin(prog * Math.PI);
                     s += (float)(Math.Sin(_rogerPhase) * 0.14 * env);
                     _rogerSamplesRemaining--;
@@ -778,11 +807,11 @@ public static class AudioPlaybackHelper
                 if (!float.IsFinite(s))
                     s = 0f;
                 float preFader = s;
-                buffer[i] = s * _gain;
+                buffer[i] = s * gain;
 
                 if (ch == 0)
                 {
-                    _fftBuf[_fftPos].X = preFader * HannWindow512[_fftPos];
+                    _fftBuf[_fftPos].X = preFader * hann[_fftPos];
                     _fftBuf[_fftPos].Y = 0;
                     _fftPos++;
                     if (_fftPos >= FftSize)
@@ -791,6 +820,9 @@ public static class AudioPlaybackHelper
                         ComputeBandsIntoScratchAndPublish();
                     }
                 }
+
+                if (++ch == channels)
+                    ch = 0;
             }
             return read;
         }

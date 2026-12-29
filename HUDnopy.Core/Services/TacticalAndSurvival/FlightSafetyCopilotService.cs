@@ -66,6 +66,7 @@ public sealed class FlightSafetyCopilotService
 
     private readonly Lock _lock = new();
     private readonly List<(DateTimeOffset TimestampUtc, double FuelTons)> _scoSamples = new(16);
+    private volatile bool _hasScoSamples;
     private ScoMonitorSnapshot _currentSco = ScoMonitorSnapshot.Inactive;
     private SrvCopilotSnapshot _currentSrv = SrvCopilotSnapshot.Inactive;
 
@@ -90,8 +91,14 @@ public sealed class FlightSafetyCopilotService
     /// <summary>Clears rolling SCO samples and resets both snapshots to inactive.</summary>
     public void Reset()
     {
-        lock (_lock)
-            _scoSamples.Clear();
+        if (_hasScoSamples)
+        {
+            lock (_lock)
+            {
+                _scoSamples.Clear();
+                _hasScoSamples = false;
+            }
+        }
         Volatile.Write(ref _currentSco, ScoMonitorSnapshot.Inactive);
         Volatile.Write(ref _currentSrv, SrvCopilotSnapshot.Inactive);
     }
@@ -100,8 +107,14 @@ public sealed class FlightSafetyCopilotService
     {
         if (!state.IsGameDetected || !state.HasStatusTelemetry || !state.InMainShip || !state.SupercruiseOverdriveActive)
         {
-            lock (_lock)
-                _scoSamples.Clear();
+            if (_hasScoSamples)
+            {
+                lock (_lock)
+                {
+                    _scoSamples.Clear();
+                    _hasScoSamples = false;
+                }
+            }
             return ScoMonitorSnapshot.Inactive;
         }
 
@@ -128,7 +141,10 @@ public sealed class FlightSafetyCopilotService
                 }
 
                 if (_scoSamples.Count == 0 || (nowUtc - _scoSamples[^1].TimestampUtc).TotalMilliseconds >= 100 || fuelMain < _scoSamples[^1].FuelTons)
+                {
                     _scoSamples.Add((nowUtc, fuelMain));
+                    _hasScoSamples = true;
+                }
 
                 // Trim samples older than the rolling window so stalled Status.json gaps never dilute burn rate.
                 while (_scoSamples.Count > 1 && (nowUtc - _scoSamples[0].TimestampUtc).TotalSeconds > ScoWindowMaxSeconds)
@@ -147,10 +163,13 @@ public sealed class FlightSafetyCopilotService
                 }
             }
         }
-        else
+        else if (_hasScoSamples)
         {
             lock (_lock)
+            {
                 _scoSamples.Clear();
+                _hasScoSamples = false;
+            }
         }
 
         double? secToEmpty = burnRate > 0 && fuelMain >= 0 ? Math.Round(fuelMain / burnRate, 1) : null;

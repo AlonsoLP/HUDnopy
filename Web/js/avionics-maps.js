@@ -11,14 +11,31 @@ import { state } from './state.js';
 import { ensureWebVizBars, escapeHtml, fetchWithTimeout, formatText, postWebJson, showToast } from './utils.js';
 import { openWebRowDetailFromTr } from './detail-popup.js';
 
+function isElementInActiveView(el) {
+  if (!el || document.hidden) return false;
+  if (el.closest('[hidden]')) return false;
+  const tabView = el.closest('.tab-view');
+  if (tabView && !tabView.classList.contains('active')) return false;
+  const modSec = el.closest('.module-section');
+  if (modSec && !modSec.classList.contains('active')) return false;
+  if (!tabView && !modSec && el.offsetParent === null) return false;
+  return true;
+}
+
 export function updateWebSurfaceGuidance(stateArg) {
   const s = stateArg || (state.lastPayload && state.lastPayload.state);
   const guideEl = document.getElementById('webSurfaceGuidance');
   const tapeEl = document.getElementById('webSurfaceCompassTape');
   if (!guideEl) return;
 
-  const tLat = parseFloat((document.getElementById('webTargetLat')?.value || '').replace(',', '.'));
-  const tLon = parseFloat((document.getElementById('webTargetLon')?.value || '').replace(',', '.'));
+  const rawLat = document.getElementById('webTargetLat')?.value || '';
+  const rawLon = document.getElementById('webTargetLon')?.value || '';
+  const surfSig = `${state.sectionLanguage || ''}|${rawLat}|${rawLon}|${s?.HasLatLong ? 1 : 0}|${s?.Latitude ?? ''}|${s?.Longitude ?? ''}|${s?.PlanetRadius ?? ''}|${s?.Heading ?? ''}`;
+  if (state.renderSigs.get('webSurfaceGuidance') === surfSig) return;
+  state.renderSigs.set('webSurfaceGuidance', surfSig);
+
+  const tLat = parseFloat(rawLat.replace(',', '.'));
+  const tLon = parseFloat(rawLon.replace(',', '.'));
   if (!Number.isFinite(tLat) || tLat < -90 || tLat > 90 || !Number.isFinite(tLon) || tLon < -180 || tLon > 180) {
     if (tapeEl) tapeEl.hidden = true;
     guideEl.textContent = state.flightTranslations?.surfaceGuidancePrompt || '';
@@ -70,6 +87,7 @@ export function updateWebSurfaceGuidance(stateArg) {
 
 
 let _surfaceSyncTimer = null;
+let _surfaceTargetLocalLockUntil = 0;
 
 if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', () => {
@@ -80,18 +98,32 @@ if (typeof window !== 'undefined') {
   });
 }
 
+async function syncWebSurfaceTargetNow(lat, lon) {
+  if (_surfaceSyncTimer) {
+    clearTimeout(_surfaceSyncTimer);
+    _surfaceSyncTimer = null;
+  }
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180)
+    return;
+  _surfaceTargetLocalLockUntil = Date.now() + 1500;
+  try { await postWebJson('/api/surface/target', { latitude: lat, longitude: lon }); } catch { }
+}
+
 function scheduleWebSurfaceTargetSync() {
   if (_surfaceSyncTimer) clearTimeout(_surfaceSyncTimer);
+  _surfaceTargetLocalLockUntil = Date.now() + 1200;
   _surfaceSyncTimer = setTimeout(async () => {
     const latRaw = (document.getElementById('webTargetLat')?.value || '').trim().replace(',', '.');
     const lonRaw = (document.getElementById('webTargetLon')?.value || '').trim().replace(',', '.');
     if (!latRaw && !lonRaw) {
+      _surfaceTargetLocalLockUntil = Date.now() + 1000;
       try { await postWebJson('/api/surface/target', { clear: true }); } catch {}
       return;
     }
     const lat = parseFloat(latRaw);
     const lon = parseFloat(lonRaw);
     if (Number.isFinite(lat) && lat >= -90 && lat <= 90 && Number.isFinite(lon) && lon >= -180 && lon <= 180) {
+      _surfaceTargetLocalLockUntil = Date.now() + 1000;
       try { await postWebJson('/api/surface/target', { latitude: lat, longitude: lon }); } catch {}
     }
   }, 350);
@@ -106,6 +138,7 @@ export async function clearWebSurfaceTarget() {
   const lonEl = document.getElementById('webTargetLon');
   if (latEl) latEl.value = '';
   if (lonEl) lonEl.value = '';
+  _surfaceTargetLocalLockUntil = Date.now() + 1200;
   await postWebJson('/api/surface/target', { clear: true });
   updateWebSurfaceGuidance();
 }
@@ -130,7 +163,7 @@ export function renderWebPlanetaryNav(payload) {
   const tLat = nav.TargetLatitude ?? nav.targetLatitude;
   const tLon = nav.TargetLongitude ?? nav.targetLongitude;
 
-  if (latEl && lonEl && document.activeElement !== latEl && document.activeElement !== lonEl) {
+  if (latEl && lonEl && Date.now() >= _surfaceTargetLocalLockUntil && document.activeElement !== latEl && document.activeElement !== lonEl) {
     if (hasTarget && Number.isFinite(tLat) && Number.isFinite(tLon)) {
       const sLat = Number(tLat).toFixed(4);
       const sLon = Number(tLon).toFixed(4);
@@ -341,8 +374,7 @@ export function controlWebRouteStarMap(action) {
 export function renderWebRouteStarMap(payload) {
   const canvas = document.getElementById('webRouteStarMapCanvas');
   const metaEl = document.getElementById('webRouteStarMapMeta');
-  if (!canvas || !payload || !payload.state) return;
-  if (document.hidden || canvas.offsetParent === null) return;
+  if (!payload || !payload.state || !isElementInActiveView(canvas)) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
@@ -511,12 +543,13 @@ export function targetWebLastExoSample() {
     showToast(state.inputTranslations?.webNoExoCoords || 'No exobiology sample coordinates.');
     return;
   }
+  _surfaceTargetLocalLockUntil = Date.now() + 1500;
   const latEl = document.getElementById('webTargetLat');
   const lonEl = document.getElementById('webTargetLon');
   if (latEl) latEl.value = exo.LastSampleLatitude.toFixed(4);
   if (lonEl) lonEl.value = exo.LastSampleLongitude.toFixed(4);
   if (typeof updateWebSurfaceGuidance === 'function') updateWebSurfaceGuidance();
-  scheduleWebSurfaceTargetSync();
+  void syncWebSurfaceTargetNow(exo.LastSampleLatitude, exo.LastSampleLongitude);
 }
 
 let _bookmarkBusy = false;
@@ -554,12 +587,16 @@ export async function deleteWebSurfaceBookmark(label) {
 }
 
 export function navigateWebBookmark(lat, lon) {
+  const latNum = Number(lat);
+  const lonNum = Number(lon);
+  if (!Number.isFinite(latNum) || !Number.isFinite(lonNum)) return;
+  _surfaceTargetLocalLockUntil = Date.now() + 1500;
   const latEl = document.getElementById('webTargetLat');
   const lonEl = document.getElementById('webTargetLon');
-  if (latEl) latEl.value = Number(lat).toFixed(4);
-  if (lonEl) lonEl.value = Number(lon).toFixed(4);
+  if (latEl) latEl.value = latNum.toFixed(4);
+  if (lonEl) lonEl.value = lonNum.toFixed(4);
   if (typeof updateWebSurfaceGuidance === 'function') updateWebSurfaceGuidance();
-  scheduleWebSurfaceTargetSync();
+  void syncWebSurfaceTargetNow(latNum, lonNum);
 }
 
 export function renderWebSurfaceBookmarks(bookmarks) {
@@ -785,37 +822,74 @@ export function renderWebAvionicsVisuals(payload) {
     }
   }
 
-  const bgsFacs = (Array.isArray(s.SystemFactions) ? s.SystemFactions : [])
-    .filter(f => (f.InfluencePercent || 0) > 0)
-    .sort((a, b) => (b.InfluencePercent || 0) - (a.InfluencePercent || 0))
-    .slice(0, 6)
-    .map(f => ({ label: f.Name, value: f.InfluencePercent }));
-  renderWebSegmentedBar('webBgsStackedBar', bgsFacs, 100);
+  const bgsList = Array.isArray(s.SystemFactions) ? s.SystemFactions : [];
+  let bgsInSig = `${bgsList.length}`;
+  for (let i = 0; i < bgsList.length; i++) {
+    const f = bgsList[i];
+    if ((f.InfluencePercent || 0) > 0) bgsInSig += `|${f.Name || ''}:${f.InfluencePercent}`;
+  }
+  if (state.renderSigs.get('segIn:bgs') !== bgsInSig) {
+    state.renderSigs.set('segIn:bgs', bgsInSig);
+    const bgsFacs = bgsList
+      .filter(f => (f.InfluencePercent || 0) > 0)
+      .sort((a, b) => (b.InfluencePercent || 0) - (a.InfluencePercent || 0))
+      .slice(0, 6)
+      .map(f => ({ label: f.Name, value: f.InfluencePercent }));
+    renderWebSegmentedBar('webBgsStackedBar', bgsFacs, 100);
+  }
 
   const refinedList = s.MiningSession && Array.isArray(s.MiningSession.RefinedByMineral)
     ? s.MiningSession.RefinedByMineral : [];
-  const miningSegs = refinedList
-    .filter(m => (Number(m.Tons) || 0) > 0)
-    .sort((a, b) => (Number(b.Tons) || 0) - (Number(a.Tons) || 0))
-    .slice(0, 6)
-    .map(m => ({ label: m.Mineral, value: Number(m.Tons) || 0 }));
-  renderWebSegmentedBar('webMiningRefinedBar', miningSegs, null);
-
-  const colRes = s.Colonisation && Array.isArray(s.Colonisation.Resources) ? s.Colonisation.Resources : [];
-  if (colRes.length > 0) {
-    const req = colRes.reduce((a, r) => a + Math.max(0, r.RequiredAmount || 0), 0);
-    const prov = colRes.reduce((a, r) => a + Math.max(0, Math.min(r.ProvidedAmount || 0, r.RequiredAmount || 0)), 0);
-    renderWebSegmentedBar('webColonisationBar', [{ label: t('colonisationDelivered', 'Delivered'), value: prov, color: 'var(--hud-ok)' }], Math.max(req, 1));
-  } else {
-    renderWebSegmentedBar('webColonisationBar', [], null);
+  let minInSig = `${refinedList.length}`;
+  for (let i = 0; i < refinedList.length; i++) {
+    const m = refinedList[i];
+    const tVal = Number(m.Tons) || 0;
+    if (tVal > 0) minInSig += `|${m.Mineral || ''}:${tVal}`;
+  }
+  if (state.renderSigs.get('segIn:mining') !== minInSig) {
+    state.renderSigs.set('segIn:mining', minInSig);
+    const miningSegs = refinedList
+      .filter(m => (Number(m.Tons) || 0) > 0)
+      .sort((a, b) => (Number(b.Tons) || 0) - (Number(a.Tons) || 0))
+      .slice(0, 6)
+      .map(m => ({ label: m.Mineral, value: Number(m.Tons) || 0 }));
+    renderWebSegmentedBar('webMiningRefinedBar', miningSegs, null);
   }
 
-  const cargoSegs = (Array.isArray(s.CargoInventory) ? s.CargoInventory : [])
-    .filter(c => (c.Count || 0) > 0)
-    .sort((a, b) => (b.Count || 0) - (a.Count || 0))
-    .slice(0, 6)
-    .map(c => ({ label: c.DisplayName || c.Name, value: c.Count }));
-  renderWebSegmentedBar('webCargoHoldBar', cargoSegs, cargoCap > 0 ? cargoCap : null);
+  const colRes = s.Colonisation && Array.isArray(s.Colonisation.Resources) ? s.Colonisation.Resources : [];
+  let colInSig = `${langKey}|${colRes.length}`;
+  let colReq = 0, colProv = 0;
+  for (let i = 0; i < colRes.length; i++) {
+    const r = colRes[i];
+    const rq = Math.max(0, r.RequiredAmount || 0);
+    colReq += rq;
+    colProv += Math.max(0, Math.min(r.ProvidedAmount || 0, rq));
+  }
+  colInSig += `|${colReq}:${colProv}`;
+  if (state.renderSigs.get('segIn:col') !== colInSig) {
+    state.renderSigs.set('segIn:col', colInSig);
+    if (colRes.length > 0) {
+      renderWebSegmentedBar('webColonisationBar', [{ label: t('colonisationDelivered', 'Delivered'), value: colProv, color: 'var(--hud-ok)' }], Math.max(colReq, 1));
+    } else {
+      renderWebSegmentedBar('webColonisationBar', [], null);
+    }
+  }
+
+  const cargoInv = Array.isArray(s.CargoInventory) ? s.CargoInventory : [];
+  let cargoInSig = `${cargoCap}|${cargoInv.length}`;
+  for (let i = 0; i < cargoInv.length; i++) {
+    const c = cargoInv[i];
+    if ((c.Count || 0) > 0) cargoInSig += `|${c.DisplayName || c.Name || ''}:${c.Count}`;
+  }
+  if (state.renderSigs.get('segIn:cargo') !== cargoInSig) {
+    state.renderSigs.set('segIn:cargo', cargoInSig);
+    const cargoSegs = cargoInv
+      .filter(c => (c.Count || 0) > 0)
+      .sort((a, b) => (b.Count || 0) - (a.Count || 0))
+      .slice(0, 6)
+      .map(c => ({ label: c.DisplayName || c.Name, value: c.Count }));
+    renderWebSegmentedBar('webCargoHoldBar', cargoSegs, cargoCap > 0 ? cargoCap : null);
+  }
 
   // Streaming Radio & COVAS AI Spectrum Equalizer Visualizers
   ensureWebVizBars('webRadioVizBars', 24);
@@ -858,9 +932,12 @@ export function renderWebAvionicsVisuals(payload) {
 
 
 
+let _exoRadarAccentKey = '';
+let _exoRadarAccentColor = '#FF7100';
+
 export function renderWebExoRadar(exo) {
   const canvas = document.getElementById('webExoRadarCanvas');
-  if (!canvas || !exo || document.hidden || canvas.offsetParent === null) return;
+  if (!exo || !isElementInActiveView(canvas)) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
@@ -869,7 +946,12 @@ export function renderWebExoRadar(exo) {
   const h = 144;
   const points = Array.isArray(exo.SamplePoints) ? exo.SamplePoints : [];
   const isNight = document.body.classList.contains('night-red-shift');
-  const accentColor = (getComputedStyle(document.body).getPropertyValue('--hud-accent') || state.lastThemeAccent || '#FF7100').trim() || '#FF7100';
+  const accentKey = `${isNight ? 1 : 0}|${state.lastThemePaletteSig || ''}|${state.lastThemeAccent || ''}`;
+  if (_exoRadarAccentKey !== accentKey) {
+    _exoRadarAccentKey = accentKey;
+    _exoRadarAccentColor = (getComputedStyle(document.body).getPropertyValue('--hud-accent') || state.lastThemeAccent || '#FF7100').trim() || '#FF7100';
+  }
+  const accentColor = _exoRadarAccentColor;
   const sig = `${dpr}|${isNight ? 1 : 0}|${accentColor}|${exo.RequiredDistanceMeters ?? 500}|${Math.round(Number(exo.PlayerHeadingDegrees) || 0)}|` +
     points.map(p => p ? `${p.Index}:${Math.round(Number(p.RelativeX) || 0)},${Math.round(Number(p.RelativeY) || 0)}:${Math.round(Number(p.DistanceMeters) || 0)}` : '').join(';');
   if (state.renderSigs.get('exoRadar') === sig) return;

@@ -178,19 +178,14 @@ public static class ExpeditionAnalyticsService
                     Math.Clamp(maxFiles, 1, 300),
                     ct);
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
                 AppDiagnosticsLogger.Warn("ExpeditionAnalytics", $"Failed to enumerate journal files in '{journalFolder}': {ex.Message}");
                 return new ExpeditionStatsSnapshot(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, null, null);
-            }
-
-            JournalIndexStore? store = ResolveIndexStore(indexStore);
-            var sourceKeys = files.Select(GetSourceKey).ToList();
-            Dictionary<string, IndexedJournalFileRecord> sqliteRows = [];
-            if (store is not null && sourceKeys.Count > 0)
-            {
-                try { sqliteRows = store.TryGetEntries(sourceKeys); }
-                catch (Exception ex) { AppDiagnosticsLogger.Warn("ExpeditionAnalytics", $"SQLite journal index read failed: {ex.Message}"); }
             }
 
             var partials = new ConcurrentBag<FileStats>();
@@ -198,30 +193,55 @@ public static class ExpeditionAnalyticsService
             int scannedFiles = 0;
             int cacheHits = 0;
             int reindexedFiles = 0;
-            var parallelOptions = new ParallelOptions
-            {
-                MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8),
-                CancellationToken = ct
-            };
 
-            Parallel.ForEach(files, parallelOptions, entry =>
+            var ramMisses = new List<(JournalSourceEntry Entry, string FullPath, long Length, long MtimeTicks)>();
+            var ramMissKeys = new List<string>();
+            foreach (var entry in files)
             {
                 ct.ThrowIfCancellationRequested();
                 string fullPath = GetSourceKey(entry);
                 long len = entry.Length;
                 long mtimeTicks = entry.LastWriteUtc.UtcTicks;
-
                 if (FileStatsCache.TryGetValue(fullPath, out var cached) &&
                     cached.Length == len &&
                     cached.LastWriteUtcTicks == mtimeTicks)
                 {
                     partials.Add(cached.Stats);
-                    Interlocked.Increment(ref scannedFiles);
-                    Interlocked.Increment(ref cacheHits);
-                    return;
+                    scannedFiles++;
+                    cacheHits++;
+                }
+                else
+                {
+                    ramMisses.Add((entry, fullPath, len, mtimeTicks));
+                    ramMissKeys.Add(fullPath);
+                }
+            }
+
+            JournalIndexStore? store = ResolveIndexStore(indexStore);
+            Dictionary<string, IndexedJournalFileRecord> sqliteRows = [];
+            if (ramMisses.Count > 0)
+            {
+                if (store is not null)
+                {
+                    try { sqliteRows = store.TryGetEntries(ramMissKeys); }
+                    catch (Exception ex) { AppDiagnosticsLogger.Warn("ExpeditionAnalytics", $"SQLite journal index read failed: {ex.Message}"); }
                 }
 
-                if (sqliteRows.TryGetValue(fullPath, out var sqlRow) &&
+                var parallelOptions = new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8),
+                    CancellationToken = ct
+                };
+
+                Parallel.ForEach(ramMisses, parallelOptions, item =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var entry = item.Entry;
+                    string fullPath = item.FullPath;
+                    long len = item.Length;
+                    long mtimeTicks = item.MtimeTicks;
+
+                    if (sqliteRows.TryGetValue(fullPath, out var sqlRow) &&
                     sqlRow.HasExpeditionData &&
                     sqlRow.FileLength == len &&
                     sqlRow.LastWriteUtcTicks == mtimeTicks)
@@ -437,7 +457,8 @@ public static class ExpeditionAnalyticsService
                             HasExpeditionData: true));
                     }
                 }
-            });
+                });
+            }
 
             if (store is not null && !toUpsert.IsEmpty)
             {
@@ -573,6 +594,10 @@ public static class ExpeditionAnalyticsService
                     commanderFidFilter,
                     Math.Clamp(maxFiles, 1, 200),
                     ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -845,6 +870,10 @@ public static class ExpeditionAnalyticsService
                     Math.Clamp(maxFiles, 1, 500),
                     ct);
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
                 AppDiagnosticsLogger.Warn("ExpeditionAnalytics", $"Failed to scan journals for trophies: {ex.Message}");
@@ -854,44 +883,60 @@ public static class ExpeditionAnalyticsService
             if (files.Count == 0)
                 return CareerTrophyAndHeatmapSnapshot.Empty;
 
-            JournalIndexStore? store = ResolveIndexStore(indexStore);
-            var sourceKeys = files.Select(GetSourceKey).ToList();
-            Dictionary<string, IndexedJournalFileRecord> sqliteRows = [];
-            if (store is not null && sourceKeys.Count > 0)
-            {
-                try { sqliteRows = store.TryGetEntries(sourceKeys); }
-                catch (Exception ex) { AppDiagnosticsLogger.Warn("ExpeditionAnalytics", $"SQLite trophy index read failed: {ex.Message}"); }
-            }
-
             var partials = new ConcurrentBag<TrophyFileData>();
             var reindexedForStore = new ConcurrentBag<(JournalSourceEntry Entry, string FullPath, long Length, long MtimeTicks, TrophyFileData Local)>();
             int scannedFiles = 0;
             int cacheHits = 0;
             int reindexedFiles = 0;
-            var parallelOptions = new ParallelOptions
-            {
-                MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8),
-                CancellationToken = ct
-            };
 
-            Parallel.ForEach(files, parallelOptions, entry =>
+            var ramMisses = new List<(JournalSourceEntry Entry, string FullPath, long Length, long MtimeTicks)>();
+            var ramMissKeys = new List<string>();
+            foreach (var entry in files)
             {
                 ct.ThrowIfCancellationRequested();
                 string fullPath = GetSourceKey(entry);
                 long len = entry.Length;
                 long mtimeTicks = entry.LastWriteUtc.UtcTicks;
-
                 if (TrophyFileCache.TryGetValue(fullPath, out var cached) &&
                     cached.Length == len &&
                     cached.LastWriteUtcTicks == mtimeTicks)
                 {
                     partials.Add(cached.Data);
-                    Interlocked.Increment(ref scannedFiles);
-                    Interlocked.Increment(ref cacheHits);
-                    return;
+                    scannedFiles++;
+                    cacheHits++;
+                }
+                else
+                {
+                    ramMisses.Add((entry, fullPath, len, mtimeTicks));
+                    ramMissKeys.Add(fullPath);
+                }
+            }
+
+            JournalIndexStore? store = ResolveIndexStore(indexStore);
+            Dictionary<string, IndexedJournalFileRecord> sqliteRows = [];
+            if (ramMisses.Count > 0)
+            {
+                if (store is not null)
+                {
+                    try { sqliteRows = store.TryGetEntries(ramMissKeys); }
+                    catch (Exception ex) { AppDiagnosticsLogger.Warn("ExpeditionAnalytics", $"SQLite trophy index read failed: {ex.Message}"); }
                 }
 
-                if (sqliteRows.TryGetValue(fullPath, out var sqlRow) &&
+                var parallelOptions = new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8),
+                    CancellationToken = ct
+                };
+
+                Parallel.ForEach(ramMisses, parallelOptions, item =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var entry = item.Entry;
+                    string fullPath = item.FullPath;
+                    long len = item.Length;
+                    long mtimeTicks = item.MtimeTicks;
+
+                    if (sqliteRows.TryGetValue(fullPath, out var sqlRow) &&
                     sqlRow.HasTrophyData &&
                     sqlRow.FileLength == len &&
                     sqlRow.LastWriteUtcTicks == mtimeTicks)
@@ -1063,7 +1108,8 @@ public static class ExpeditionAnalyticsService
                 {
                     AppDiagnosticsLogger.Warn("ExpeditionAnalytics", $"Trophy scan failed for '{Path.GetFileName(fullPath)}': {ex.Message}");
                 }
-            });
+                });
+            }
 
             var coordSystems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var systemVisits = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);

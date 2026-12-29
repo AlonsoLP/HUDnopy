@@ -46,6 +46,32 @@ export async function sendCmd(actionId) {
 
 
 
+function flushPendingStateRender() {
+  state.wsRenderRafId = 0;
+  if (document.hidden) return;
+  const next = state.pendingWsStatePayload;
+  if (!next) return;
+  state.pendingWsStatePayload = null;
+  try {
+    hooks.onWsState?.(next);
+  } catch (e) {
+    console.error('Invalid state update:', e);
+    reportWebClientError(e && e.message ? e.message : String(e), 'ws.onmessage', e && e.stack ? e.stack : '');
+    document.body.classList.add('localized');
+  }
+}
+
+function scheduleStateRender(data) {
+  state.pendingWsStatePayload = data;
+  state.lastPayload = data;
+  if (document.hidden) return;
+  if (typeof requestAnimationFrame === 'function') {
+    if (!state.wsRenderRafId) state.wsRenderRafId = requestAnimationFrame(flushPendingStateRender);
+  } else {
+    flushPendingStateRender();
+  }
+}
+
 function clearWsReconnectTimer() {
   if (state.wsReconnectTimer) {
     clearTimeout(state.wsReconnectTimer);
@@ -163,7 +189,7 @@ export function connectWs() {
         return;
       }
       state.wsStateReceived = true;
-      hooks.onWsState?.(data);
+      scheduleStateRender(data);
     } catch (e) {
       console.error('Invalid state update:', e);
       reportWebClientError(e && e.message ? e.message : String(e), 'ws.onmessage', e && e.stack ? e.stack : '');
@@ -226,7 +252,22 @@ export function initWsConnectivityListeners() {
   };
   window.addEventListener('online', () => triggerFastReconnect(true));
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) triggerFastReconnect(true);
+    if (!document.hidden) {
+      if (state.pendingWsStatePayload) {
+        if (state.wsRenderRafId && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(state.wsRenderRafId);
+          state.wsRenderRafId = 0;
+        }
+        flushPendingStateRender();
+      }
+      triggerFastReconnect(true);
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    if (state.wsRenderRafId && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(state.wsRenderRafId);
+      state.wsRenderRafId = 0;
+    }
   });
 }
 

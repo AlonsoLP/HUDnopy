@@ -41,6 +41,7 @@ public sealed class GroundConflictZoneService : IDisposable
     private DateTimeOffset? _sessionStartedUtc;
     private DateTimeOffset? _lastBondUtc;
     private bool _relogReminder;
+    private volatile bool _needsRelogCheck;
     private int _disposed;
 
     public GroundConflictZoneSnapshot Current => Volatile.Read(ref _current);
@@ -48,23 +49,38 @@ public sealed class GroundConflictZoneService : IDisposable
     public GroundConflictZoneSnapshot GetSnapshot(bool hideLocation, bool hideCredits = false)
     {
         var snap = Volatile.Read(ref _current);
-        if (!hideLocation && !hideCredits)
+        if ((!hideLocation && !hideCredits) ||
+            (!snap.Active &&
+             snap.SessionRounds == 0 &&
+             snap.SessionBondCredits == 0 &&
+             snap.RoundBondCredits == 0 &&
+             snap.CreditsPerHour == 0 &&
+             string.IsNullOrWhiteSpace(snap.StarSystem) &&
+             string.IsNullOrWhiteSpace(snap.SettlementName)))
             return snap;
         string sys = hideLocation && !string.IsNullOrWhiteSpace(snap.StarSystem) ? StreamerPrivacyService.RedactedTag : snap.StarSystem;
         string settle = hideLocation && !string.IsNullOrWhiteSpace(snap.SettlementName) ? StreamerPrivacyService.RedactedTag : snap.SettlementName;
-        string roundCrText = hideCredits
-            ? StreamerPrivacyService.RedactedTag
-            : string.Create(CultureInfo.InvariantCulture, $"{snap.RoundBondCredits:N0} CR");
-        string sessionCrText = hideCredits
-            ? StreamerPrivacyService.RedactedTag
-            : string.Create(CultureInfo.InvariantCulture, $"{snap.SessionBondCredits:N0} CR ({snap.CreditsPerHour:N0} CR/h)");
-        string status = snap.Active
-            ? (snap.RelogReminderActive
+        string status;
+        if (snap.Active)
+        {
+            string roundCrText = hideCredits
+                ? StreamerPrivacyService.RedactedTag
+                : string.Create(CultureInfo.InvariantCulture, $"{snap.RoundBondCredits:N0} CR");
+            status = snap.RelogReminderActive
                 ? string.Create(CultureInfo.InvariantCulture, $"GCZ {settle} · {snap.RoundKills} kills ({roundCrText}) · Ready for Dropship / Relog")
-                : string.Create(CultureInfo.InvariantCulture, $"GCZ ACTIVE: {settle} · Round {snap.RoundKills} kills ({roundCrText})"))
-            : (snap.SessionRounds > 0 || snap.SessionBondCredits > 0
-                ? string.Create(CultureInfo.InvariantCulture, $"Standby · {snap.Wins}W/{snap.Losses}L · {sessionCrText}")
-                : snap.StatusText);
+                : string.Create(CultureInfo.InvariantCulture, $"GCZ ACTIVE: {settle} · Round {snap.RoundKills} kills ({roundCrText})");
+        }
+        else if (snap.SessionRounds > 0 || snap.SessionBondCredits > 0)
+        {
+            string sessionCrText = hideCredits
+                ? StreamerPrivacyService.RedactedTag
+                : string.Create(CultureInfo.InvariantCulture, $"{snap.SessionBondCredits:N0} CR ({snap.CreditsPerHour:N0} CR/h)");
+            status = string.Create(CultureInfo.InvariantCulture, $"Standby · {snap.Wins}W/{snap.Losses}L · {sessionCrText}");
+        }
+        else
+        {
+            status = snap.StatusText;
+        }
         return snap with
         {
             StarSystem = sys,
@@ -86,15 +102,14 @@ public sealed class GroundConflictZoneService : IDisposable
         _fileWatcher.StateUpdated += OnShipStateUpdated;
     }
 
+    private void RefreshNeedsRelogCheckLocked() =>
+        _needsRelogCheck = _active && _roundKills > 0 && !_relogReminder;
+
     private void OnShipStateUpdated(ShipState _)
     {
-        if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode)
+        if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode || !_needsRelogCheck)
             return;
-        bool shouldCheck;
-        lock (_sync)
-            shouldCheck = _active && _roundKills > 0 && !_relogReminder;
-        if (shouldCheck)
-            EvaluateRelogReminder(DateTimeOffset.UtcNow);
+        EvaluateRelogReminder(DateTimeOffset.UtcNow);
     }
 
     private void OnJournalEventReceived(GameJournalEvent ev)
@@ -119,6 +134,7 @@ public sealed class GroundConflictZoneService : IDisposable
                 _roundBonds = 0;
                 _relogReminder = false;
                 _sessionStartedUtc ??= evUtc;
+                RefreshNeedsRelogCheckLocked();
                 updated = true;
             }
         }
@@ -141,10 +157,11 @@ public sealed class GroundConflictZoneService : IDisposable
                     _sessionStartedUtc ??= evUtc;
                     _lastBondUtc = evUtc;
                     _roundKills++;
-                    _roundBonds += reward;
+                    _roundBonds = JournalEventHelpers.SaturatingAdd(_roundBonds, reward, 0, 0);
                     _sessionKills++;
-                    _sessionBonds += reward;
+                    _sessionBonds = JournalEventHelpers.SaturatingAdd(_sessionBonds, reward, 0, 0);
                     _relogReminder = false;
+                    RefreshNeedsRelogCheckLocked();
                     updated = true;
                 }
             }
@@ -162,6 +179,7 @@ public sealed class GroundConflictZoneService : IDisposable
                 {
                     _active = false;
                     _relogReminder = false;
+                    RefreshNeedsRelogCheckLocked();
                     updated = true;
                 }
             }
@@ -183,6 +201,7 @@ public sealed class GroundConflictZoneService : IDisposable
                 (utcNow - _lastBondUtc.Value) >= RelogReminderThreshold && !_relogReminder)
             {
                 _relogReminder = true;
+                RefreshNeedsRelogCheckLocked();
                 changed = true;
             }
         }
@@ -205,6 +224,7 @@ public sealed class GroundConflictZoneService : IDisposable
             else _losses++;
             _roundKills = 0;
             _roundBonds = 0;
+            RefreshNeedsRelogCheckLocked();
         }
         PublishSnapshot(DateTimeOffset.UtcNow);
     }
@@ -229,6 +249,7 @@ public sealed class GroundConflictZoneService : IDisposable
             _sessionStartedUtc = null;
             _lastBondUtc = null;
             _relogReminder = false;
+            RefreshNeedsRelogCheckLocked();
         }
         PublishSnapshot(DateTimeOffset.UtcNow);
     }

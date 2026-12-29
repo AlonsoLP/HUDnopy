@@ -103,9 +103,9 @@ public static class PrometheusMetricsBuilder
         WriteGauge(sb, "hudnopy_active_alerts_total", "Total active HUDnopy alerts.", totalActiveAlerts);
         sb.Append("# HELP hudnopy_active_alerts_by_severity Active HUDnopy alerts grouped by severity.\n");
         sb.Append("# TYPE hudnopy_active_alerts_by_severity gauge\n");
-        sb.Append("hudnopy_active_alerts_by_severity{severity=\"info\"} ").Append(infoCount.ToString(CultureInfo.InvariantCulture)).Append('\n');
-        sb.Append("hudnopy_active_alerts_by_severity{severity=\"warning\"} ").Append(warningCount.ToString(CultureInfo.InvariantCulture)).Append('\n');
-        sb.Append("hudnopy_active_alerts_by_severity{severity=\"critical\"} ").Append(criticalCount.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        sb.Append(CultureInfo.InvariantCulture, $"hudnopy_active_alerts_by_severity{{severity=\"info\"}} {infoCount}\n");
+        sb.Append(CultureInfo.InvariantCulture, $"hudnopy_active_alerts_by_severity{{severity=\"warning\"}} {warningCount}\n");
+        sb.Append(CultureInfo.InvariantCulture, $"hudnopy_active_alerts_by_severity{{severity=\"critical\"}} {criticalCount}\n");
 
         return sb.ToString();
     }
@@ -116,27 +116,27 @@ public static class PrometheusMetricsBuilder
     {
         sb.Append("# HELP ").Append(name).Append(' ').Append(help).Append('\n');
         sb.Append("# TYPE ").Append(name).Append(" gauge\n");
-        sb.Append(name).Append(' ').Append(FiniteOrZero(value).ToString("0.####", CultureInfo.InvariantCulture)).Append('\n');
+        sb.Append(name).Append(' ').Append(CultureInfo.InvariantCulture, $"{FiniteOrZero(value):0.####}").Append('\n');
     }
 
     private static void WriteGauge(StringBuilder sb, string name, string help, long value)
     {
         sb.Append("# HELP ").Append(name).Append(' ').Append(help).Append('\n');
         sb.Append("# TYPE ").Append(name).Append(" gauge\n");
-        sb.Append(name).Append(' ').Append(value.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        sb.Append(name).Append(' ').Append(CultureInfo.InvariantCulture, $"{value}").Append('\n');
     }
 
     private static void WriteCounter(StringBuilder sb, string name, string help, double value)
     {
         sb.Append("# HELP ").Append(name).Append(' ').Append(help).Append('\n');
         sb.Append("# TYPE ").Append(name).Append(" counter\n");
-        sb.Append(name).Append(' ').Append(FiniteOrZero(value).ToString("0.####", CultureInfo.InvariantCulture)).Append('\n');
+        sb.Append(name).Append(' ').Append(CultureInfo.InvariantCulture, $"{FiniteOrZero(value):0.####}").Append('\n');
     }
 
     private static void WriteCounter(StringBuilder sb, string name, string help, long value)
     {
         sb.Append("# HELP ").Append(name).Append(' ').Append(help).Append('\n');
         sb.Append("# TYPE ").Append(name).Append(" counter\n");
-        sb.Append(name).Append(' ').Append(value.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        sb.Append(name).Append(' ').Append(CultureInfo.InvariantCulture, $"{value}").Append('\n');
     }
 }

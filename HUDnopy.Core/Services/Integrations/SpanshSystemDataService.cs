@@ -39,6 +39,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
     private static readonly JsonSerializerOptions SharedJsonOptions = HttpClientHeaderDefaults.CaseInsensitiveJsonOptions;
 
     private sealed record CachedSearchEntry(object Payload, string Message, DateTimeOffset ExpiresAtUtc);
+    private sealed record EvaluateFastPath(string Address, long ValidUntilUtcTicks);
 
     public bool IsEnabled => _configService.Current.EnableSpanshSystemData && Volatile.Read(ref _disposed) == 0;
 
@@ -70,20 +71,15 @@ public sealed partial class SpanshSystemDataService : IDisposable
     private DateTimeOffset _retryAfterUtc;
     private long _publishSequence;
     private long _lastPublishedSequence;
-    private SpanshSystemDataState _state = new(
+    private volatile SpanshSystemDataState _state = new(
         SpanshSystemDataStatus.Disabled, null, false);
+    private volatile EvaluateFastPath? _evaluateFastPath;
+    private int _hasActiveRequest;
     private int _disposed;
 
     public event Action<SpanshSystemDataState>? StateChanged;
 
-    public SpanshSystemDataState State
-    {
-        get
-        {
-            lock (_sync)
-                return _state;
-        }
-    }
+    public SpanshSystemDataState State => _state;
 
     public SpanshSystemDataService(
         ConfigService configService,
@@ -104,15 +100,57 @@ public sealed partial class SpanshSystemDataService : IDisposable
 
         _configService.ConfigChanged += OnConfigChanged;
         _fileWatcher.StateUpdated += OnShipStateUpdated;
-        Evaluate(_fileWatcher.State);
+        Evaluate(_fileWatcher.State, bypassFastPath: true);
     }
 
-    private void OnConfigChanged(AppConfig config) => Evaluate(_fileWatcher.State);
+    private void OnConfigChanged(AppConfig config) => Evaluate(_fileWatcher.State, bypassFastPath: true);
 
-    private void OnShipStateUpdated(ShipState state) => Evaluate(state);
+    private void OnShipStateUpdated(ShipState state) => Evaluate(state, bypassFastPath: false);
 
-    private void Evaluate(ShipState shipState)
+    private void SetActiveRequestLocked(CancellationTokenSource? request)
     {
+        _activeRequest = request;
+        Volatile.Write(ref _hasActiveRequest, request is not null ? 1 : 0);
+    }
+
+    private void InvalidateEvaluateFastPathLocked() => _evaluateFastPath = null;
+
+    private void SetEvaluateFastPathLocked(string? systemAddress, long validUntilUtcTicks) =>
+        _evaluateFastPath = string.IsNullOrEmpty(systemAddress)
+            ? null
+            : new EvaluateFastPath(systemAddress, validUntilUtcTicks);
+
+    private void Evaluate(ShipState shipState, bool bypassFastPath = false)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        if (!bypassFastPath)
+        {
+            if (!_configService.Current.EnableSpanshSystemData)
+            {
+                var curState = _state;
+                if (curState.Status == SpanshSystemDataStatus.Disabled &&
+                    curState.Snapshot is null &&
+                    Volatile.Read(ref _hasActiveRequest) == 0)
+                {
+                    return;
+                }
+            }
+            else if (!_fileWatcher.IsReplayMode)
+            {
+                string? addr = shipState.SystemAddress;
+                if (!string.IsNullOrEmpty(addr) &&
+                    _evaluateFastPath is { } fp &&
+                    string.Equals(addr, fp.Address, StringComparison.Ordinal) &&
+                    (fp.ValidUntilUtcTicks == long.MaxValue ||
+                     (fp.ValidUntilUtcTicks > 0 && _timeProvider.GetUtcNow().UtcTicks < fp.ValidUntilUtcTicks)))
+                {
+                    return;
+                }
+            }
+        }
+
         CancellationTokenSource? requestToCancel = null;
         CancellationTokenSource? requestToStart = null;
         long? seqToPublish = null;
@@ -128,9 +166,10 @@ public sealed partial class SpanshSystemDataService : IDisposable
             if (!_configService.Current.EnableSpanshSystemData)
             {
                 requestToCancel = _activeRequest;
-                _activeRequest = null;
+                SetActiveRequestLocked(null);
                 _activeId64 = null;
                 _retryAfterUtc = default;
+                InvalidateEvaluateFastPathLocked();
                 ClearInMemoryCaches();
                 if (_state.Status != SpanshSystemDataStatus.Disabled || _state.Snapshot is not null)
                     changedState = new(SpanshSystemDataStatus.Disabled, null, false);
@@ -138,8 +177,9 @@ public sealed partial class SpanshSystemDataService : IDisposable
             else if (_fileWatcher.IsReplayMode)
             {
                 requestToCancel = _activeRequest;
-                _activeRequest = null;
+                SetActiveRequestLocked(null);
                 _activeId64 = null;
+                InvalidateEvaluateFastPathLocked();
                 if (_state.Status == SpanshSystemDataStatus.Loading)
                 {
                     changedState = _state.Snapshot is not null
@@ -150,9 +190,10 @@ public sealed partial class SpanshSystemDataService : IDisposable
             else if (!ulong.TryParse(shipState.SystemAddress, NumberStyles.None, CultureInfo.InvariantCulture, out id64))
             {
                 requestToCancel = _activeRequest;
-                _activeRequest = null;
+                SetActiveRequestLocked(null);
                 _activeId64 = null;
                 _retryAfterUtc = default;
+                InvalidateEvaluateFastPathLocked();
                 if (_state.Status != SpanshSystemDataStatus.WaitingForSystem || _state.Snapshot is not null)
                     changedState = new(SpanshSystemDataStatus.WaitingForSystem, null, false);
             }
@@ -167,7 +208,15 @@ public sealed partial class SpanshSystemDataService : IDisposable
 
                 if (!systemChanged &&
                     (requestInProgress || cacheIsFresh || now < _retryAfterUtc))
+                {
+                    long validUntil = requestInProgress
+                        ? long.MaxValue
+                        : Math.Max(
+                            cacheIsFresh ? (_state.Snapshot!.FetchedAtUtc + CacheLifetime).UtcTicks : 0,
+                            now < _retryAfterUtc ? _retryAfterUtc.UtcTicks : 0);
+                    SetEvaluateFastPathLocked(shipState.SystemAddress, validUntil);
                     return;
+                }
 
                 requestToCancel = _activeRequest;
                 _activeId64 = id64;
@@ -177,7 +226,8 @@ public sealed partial class SpanshSystemDataService : IDisposable
                     : null;
                 bool isStale = cached is not null && now - cached.FetchedAtUtc >= CacheLifetime;
                 requestToStart = new CancellationTokenSource();
-                _activeRequest = requestToStart;
+                SetActiveRequestLocked(requestToStart);
+                SetEvaluateFastPathLocked(shipState.SystemAddress, long.MaxValue);
                 changedState = new(
                     SpanshSystemDataStatus.Loading,
                     cached,
@@ -257,7 +307,10 @@ public sealed partial class SpanshSystemDataService : IDisposable
             lock (_sync)
             {
                 if (ReferenceEquals(_activeRequest, request))
+                {
                     _retryAfterUtc = _timeProvider.GetUtcNow() + RetryDelay;
+                    SetEvaluateFastPathLocked(id64.ToString(CultureInfo.InvariantCulture), _retryAfterUtc.UtcTicks);
+                }
             }
         }
         catch (Exception ex)
@@ -271,7 +324,10 @@ public sealed partial class SpanshSystemDataService : IDisposable
             lock (_sync)
             {
                 if (ReferenceEquals(_activeRequest, request))
+                {
                     _retryAfterUtc = _timeProvider.GetUtcNow() + RetryDelay;
+                    SetEvaluateFastPathLocked(id64.ToString(CultureInfo.InvariantCulture), _retryAfterUtc.UtcTicks);
+                }
             }
         }
         finally
@@ -279,7 +335,11 @@ public sealed partial class SpanshSystemDataService : IDisposable
             lock (_sync)
             {
                 if (ReferenceEquals(_activeRequest, request))
-                    _activeRequest = null;
+                {
+                    SetActiveRequestLocked(null);
+                    if (_evaluateFastPath?.ValidUntilUtcTicks == long.MaxValue)
+                        InvalidateEvaluateFastPathLocked();
+                }
             }
             request.Dispose();
         }
@@ -299,6 +359,10 @@ public sealed partial class SpanshSystemDataService : IDisposable
                 !ReferenceEquals(_activeRequest, request))
                 return false;
             _state = state;
+            if (state.Status == SpanshSystemDataStatus.Ready && !state.IsStale && state.Snapshot is { } snap)
+                SetEvaluateFastPathLocked(snap.Id64.ToString(CultureInfo.InvariantCulture), (snap.FetchedAtUtc + CacheLifetime).UtcTicks);
+            else
+                InvalidateEvaluateFastPathLocked();
             ++_publishSequence;
         }
 
@@ -472,10 +536,12 @@ public sealed partial class SpanshSystemDataService : IDisposable
                 count += sqlCount;
                 totalBytes += sqlBytes;
             }
-            if (Directory.Exists(_systemsCacheDir))
+            if (!JournalEventHelpers.HasReparsePointInPath(_systemsCacheDir) && Directory.Exists(_systemsCacheDir))
             {
                 foreach (var fi in new DirectoryInfo(_systemsCacheDir).EnumerateFiles("*.json.gz"))
                 {
+                    if (JournalEventHelpers.HasReparsePointInPath(fi.FullName))
+                        continue;
                     count++;
                     totalBytes += fi.Length;
                 }
@@ -499,9 +565,10 @@ public sealed partial class SpanshSystemDataService : IDisposable
         lock (_sync)
         {
             requestToCancel = _activeRequest;
-            _activeRequest = null;
+            SetActiveRequestLocked(null);
             _activeId64 = null;
             _retryAfterUtc = default;
+            InvalidateEvaluateFastPathLocked();
             var targetStatus = _configService.Current.EnableSpanshSystemData
                 ? SpanshSystemDataStatus.WaitingForSystem
                 : SpanshSystemDataStatus.Disabled;
@@ -751,10 +818,14 @@ public sealed partial class SpanshSystemDataService : IDisposable
             await using (var fileStream = new FileStream(
                 temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
                 16 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
-            await using (var gzipStream = new GZipStream(fileStream, CompressionLevel.Fastest, leaveOpen: true))
             {
-                await JsonSerializer.SerializeAsync(gzipStream, snapshot, SharedJsonOptions, cancellationToken).ConfigureAwait(false);
-                await gzipStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                await using (var gzipStream = new GZipStream(fileStream, CompressionLevel.Fastest, leaveOpen: true))
+                {
+                    await JsonSerializer.SerializeAsync(gzipStream, snapshot, SharedJsonOptions, cancellationToken).ConfigureAwait(false);
+                    await gzipStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                }
+                await fileStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                fileStream.Flush(flushToDisk: true);
             }
             if (cancellationToken.IsCancellationRequested ||
                 Volatile.Read(ref _disposed) != 0 ||
@@ -1215,7 +1286,8 @@ public sealed partial class SpanshSystemDataService : IDisposable
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
                 return;
             request = _activeRequest;
-            _activeRequest = null;
+            SetActiveRequestLocked(null);
+            InvalidateEvaluateFastPathLocked();
         }
 
         _configService.ConfigChanged -= OnConfigChanged;

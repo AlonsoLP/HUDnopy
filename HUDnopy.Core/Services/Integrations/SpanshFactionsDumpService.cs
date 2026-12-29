@@ -189,6 +189,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
         HttpClientHeaderDefaults.GetCooldownRemainingSeconds(
             Interlocked.Read(ref _lastManualDownloadTicks),
             TimeSpan.FromSeconds(60),
+            cooldownUntilTicks: Interlocked.Read(ref _cooldownUntilTicks),
             nowUtcTicks: _timeProvider.GetUtcNow().UtcTicks);
 
     public event Action<SpanshFactionsDumpStatus>? StatusChanged;
@@ -897,6 +898,8 @@ public sealed class SpanshFactionsDumpService : IDisposable
                     await JsonSerializer.SerializeAsync(gz, records, JsonOptions, ct).ConfigureAwait(false);
                     await gz.FlushAsync(ct).ConfigureAwait(false);
                 }
+                await fs.FlushAsync(ct).ConfigureAwait(false);
+                fs.Flush(flushToDisk: true);
                 indexBytes = fs.Length;
             }
             var finalMeta = pendingMeta with { IndexSizeBytes = indexBytes };
@@ -905,6 +908,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
             {
                 await mfs.WriteAsync(metaBytes, ct).ConfigureAwait(false);
                 await mfs.FlushAsync(ct).ConfigureAwait(false);
+                mfs.Flush(flushToDisk: true);
             }
 
             lock (_indexLoadLock)

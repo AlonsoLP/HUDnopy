@@ -108,6 +108,14 @@ internal static class CarrierJournal
         data.TryGetProperty(key, out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False
             ? value.GetBoolean() : null;
 
+    private static long ComputeWeeklyUpkeep(IReadOnlyList<CarrierCrewServiceInfo> services)
+    {
+        long total = CarrierCrewCatalog.CoreBaseWeeklyUpkeep;
+        foreach (var s in services)
+            total = HUDnopy.Services.JournalEventHelpers.SaturatingAdd(total, Math.Max(0L, s.CurrentWeeklyCost), 0, 0);
+        return total;
+    }
+
     public static void Reset()
     {
         lock (CarriersLock)
@@ -318,7 +326,7 @@ internal static class CarrierJournal
                     parsedCrew.Add(CarrierCrewCatalog.Resolve(role, installed: true, active: enabled));
                 }
                 carrier.CrewServices = parsedCrew;
-                carrier.WeeklyUpkeep = CarrierCrewCatalog.CoreBaseWeeklyUpkeep + parsedCrew.Sum(static s => s.CurrentWeeklyCost);
+                carrier.WeeklyUpkeep = ComputeWeeklyUpkeep(parsedCrew);
             }
         }
         if (type == "CarrierCrewServices")
@@ -340,7 +348,7 @@ internal static class CarrierJournal
                     if (idx >= 0) carrier.CrewServices[idx] = entry;
                     else carrier.CrewServices.Add(entry);
                 }
-                carrier.WeeklyUpkeep = CarrierCrewCatalog.CoreBaseWeeklyUpkeep + carrier.CrewServices.Sum(static s => s.CurrentWeeklyCost);
+                carrier.WeeklyUpkeep = ComputeWeeklyUpkeep(carrier.CrewServices);
             }
         }
         if (type == "CarrierDepositFuel")
@@ -364,7 +372,7 @@ internal static class CarrierJournal
 
             if (incomingBalance.HasValue && !incomingAvailable.HasValue && carrier.Balance.HasValue && carrier.Reserve.HasValue)
             {
-                carrier.Available = Math.Max(0, carrier.Balance.Value - carrier.Reserve.Value);
+                carrier.Available = Math.Max(0L, Math.Max(0L, carrier.Balance.Value) - Math.Max(0L, carrier.Reserve.Value));
             }
             if (incomingBalance.HasValue && !incomingReservePercent.HasValue && carrier.Balance is > 0 && carrier.Reserve is >= 0)
             {

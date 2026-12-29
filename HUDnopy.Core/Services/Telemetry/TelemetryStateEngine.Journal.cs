@@ -19,6 +19,14 @@ namespace HUDnopy.Services;
 
 internal sealed partial class TelemetryStateEngine
 {
+    private static readonly IEqualityComparer<(string Issuing, string Target)> MassacreStackKeyComparer =
+        EqualityComparer<(string Issuing, string Target)>.Create(
+            static (a, b) => string.Equals(a.Issuing, b.Issuing, StringComparison.OrdinalIgnoreCase) &&
+                             string.Equals(a.Target, b.Target, StringComparison.OrdinalIgnoreCase),
+            static x => HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(x.Issuing),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(x.Target)));
+
     private void SyncPassengerManifest()
     {
         _state.PassengerManifest = _state.ActiveMissions
@@ -51,19 +59,14 @@ internal sealed partial class TelemetryStateEngine
                 static m => (
                     Issuing: string.IsNullOrWhiteSpace(m.Faction) ? "—" : m.Faction.Trim(),
                     Target: string.IsNullOrWhiteSpace(m.TargetFaction) ? "—" : m.TargetFaction.Trim()),
-                EqualityComparer<(string Issuing, string Target)>.Create(
-                    static (a, b) => string.Equals(a.Issuing, b.Issuing, StringComparison.OrdinalIgnoreCase) &&
-                                     string.Equals(a.Target, b.Target, StringComparison.OrdinalIgnoreCase),
-                    static x => HashCode.Combine(
-                        StringComparer.OrdinalIgnoreCase.GetHashCode(x.Issuing),
-                        StringComparer.OrdinalIgnoreCase.GetHashCode(x.Target))))
+                MassacreStackKeyComparer)
             .Select(g => new MassacreStackItem
             {
                 IssuingFaction = g.Key.Issuing,
                 TargetFaction = g.Key.Target,
                 MissionCount = g.Count(),
-                RequiredKills = g.Sum(static m => m.KillCount ?? m.Count ?? 0),
-                TotalReward = g.Sum(static m => m.Reward ?? 0)
+                RequiredKills = (int)g.Aggregate(0L, static (acc, m) => Math.Min(int.MaxValue, acc + Math.Max(0, m.KillCount ?? m.Count ?? 0))),
+                TotalReward = g.Aggregate(0L, static (acc, m) => JournalEventHelpers.SaturatingAdd(acc, m.Reward ?? 0L, 0, 0))
             })
             .OrderByDescending(static s => s.RequiredKills)
             .ThenByDescending(static s => s.TotalReward)
@@ -377,7 +380,7 @@ internal sealed partial class TelemetryStateEngine
             _materialsInventory[id] = material;
         }
 
-        material.Count = Math.Max(0, material.Count + direction * amount);
+        material.Count = (int)Math.Clamp((long)material.Count + (long)direction * amount, 0L, int.MaxValue);
     }
 
     private void SyncMaterialsToState()
@@ -561,7 +564,8 @@ internal sealed partial class TelemetryStateEngine
         string? occurrenceKey = null,
         bool isHistorical = false,
         bool flushBatch = false,
-        bool isReplay = false)
+        bool isReplay = false,
+        bool deferLiveFlush = false)
     {
         if (string.IsNullOrWhiteSpace(line)) return;
         try
@@ -580,19 +584,20 @@ internal sealed partial class TelemetryStateEngine
             UpdateColonisationState(evt, root);
 
             DateTimeOffset eventTimestamp;
-            string ts;
+            bool hasParsedTimestamp = false;
             if (root.TryGetProperty("timestamp", out var tsProp) &&
                 tsProp.ValueKind == JsonValueKind.String &&
                 DateTimeOffset.TryParse(tsProp.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedTimestamp))
             {
                 eventTimestamp = parsedTimestamp;
-                ts = parsedTimestamp.ToLocalTime().ToString("HH:mm:ss");
+                hasParsedTimestamp = true;
             }
             else
             {
                 eventTimestamp = _timeProvider.GetLocalNow();
-                ts = eventTimestamp.ToString("HH:mm:ss");
             }
+            string? cachedTs = null;
+            string GetTs() => cachedTs ??= (hasParsedTimestamp ? eventTimestamp.ToLocalTime() : eventTimestamp).ToString("HH:mm:ss");
 
             switch (evt)
             {
@@ -634,7 +639,7 @@ internal sealed partial class TelemetryStateEngine
                         string.IsNullOrEmpty(incomingFid) ||
                         string.Equals(prevFid, incomingFid, StringComparison.OrdinalIgnoreCase);
 
-                    if (!sameCommander)
+                    if (!sameCommander && !isReplay)
                         CarrierJournal.Reset();
 
                     if (_journalSessionActive != true || !sameCommander)
@@ -769,7 +774,7 @@ internal sealed partial class TelemetryStateEngine
                         _sessionStartedUtc ??= eventTimestamp.ToUniversalTime();
                         _sessionStatsChanged = true;
                     }
-                    AddLocalizedJournalEntry(evt, "session", ts, _state.CommanderName, _state.ShipType);
+                    AddLocalizedJournalEntry(evt, "session", GetTs(), _state.CommanderName, _state.ShipType);
                     break;
                 }
 
@@ -831,6 +836,7 @@ internal sealed partial class TelemetryStateEngine
                                 StringComparer.OrdinalIgnoreCase)
                             : null;
                         _shipModulesBySlot.Clear();
+                        string interfaceLang = ReadInterfaceLanguage();
                         foreach (var module in modulesProp.EnumerateArray())
                         {
                             string item = ReadJsonString(module, "Item");
@@ -888,7 +894,7 @@ internal sealed partial class TelemetryStateEngine
                             {
                                 Slot = slot,
                                 Item = item,
-                                DisplayName = FormatModuleDisplayName(item),
+                                DisplayName = ModuleDisplayCatalog.Format(item, interfaceLang),
                                 On = ReadJsonNullableBool(module, "On") ?? true,
                                 Priority = (TryGetJournalInt(module, "Priority", out int prio) ? prio : 0) + 1,
                                 PowerDrawMw = preservedPower,
@@ -1131,7 +1137,7 @@ internal sealed partial class TelemetryStateEngine
                         _state.JumpTargetIsScoopable = false;
                         _state.JumpTargetIsHazardous = false;
                         _state.IsFsdSupercharged = false;
-                        AddLocalizedJournalEntry(evt, "arrival", ts, _state.CurrentSystem);
+                        AddLocalizedJournalEntry(evt, "arrival", GetTs(), _state.CurrentSystem);
                     }
                     else if (evt == "Location" &&
                              ReadJsonNullableBool(root, "Landed") == true &&
@@ -1186,7 +1192,7 @@ internal sealed partial class TelemetryStateEngine
                     _state.LandedShipLongitude = null;
                     _state.LandedShipBodyName = "";
                     _state.ShipDismissedInOrbit = false;
-                    AddLocalizedJournalEntry(evt, "docked", ts, _state.StationName, _state.CurrentSystem);
+                    AddLocalizedJournalEntry(evt, "docked", GetTs(), _state.StationName, _state.CurrentSystem);
                     break;
 
                 case "MissionAccepted":
@@ -1201,11 +1207,11 @@ internal sealed partial class TelemetryStateEngine
                         _sessionStatsChanged = true;
                     }
                     string? missionName = GetJournalText(root, "Name_Localised", "LocalisedName", "Name", "MissionName");
-                    AddLocalizedJournalEntry(evt, char.ToLowerInvariant(evt[0]) + evt[1..], ts, missionName);
+                    AddLocalizedJournalEntry(evt, char.ToLowerInvariant(evt[0]) + evt[1..], GetTs(), missionName);
                     break;
 
                 case "Undocked":
-                    AddLocalizedJournalEntry(evt, "undocked", ts, _state.StationName);
+                    AddLocalizedJournalEntry(evt, "undocked", GetTs(), _state.StationName);
                     _state.StationName = "";
                     _state.DockedStationType = "";
                     _state.DockedStationEconomy = "";
@@ -1226,7 +1232,7 @@ internal sealed partial class TelemetryStateEngine
                         _state.JumpTargetIsScoopable = IsScoopableStarClass(starClass);
                         _state.JumpTargetIsHazardous = IsHazardousStarClass(starClass);
                         if (!string.IsNullOrWhiteSpace(targetSystem))
-                            AddLocalizedJournalEntry(evt, "jump", ts, targetSystem);
+                            AddLocalizedJournalEntry(evt, "jump", GetTs(), targetSystem);
                     }
                     break;
 
@@ -1250,7 +1256,7 @@ internal sealed partial class TelemetryStateEngine
                         string.Equals(scanType.GetString(), "Analyse", StringComparison.OrdinalIgnoreCase))
                     {
                         var (summaryKey, summaryArguments) = BuildExplorationJournalSummary(evt, root);
-                        AddLocalizedJournalEntry(evt, summaryKey, ts, summaryArguments);
+                        AddLocalizedJournalEntry(evt, summaryKey, GetTs(), summaryArguments);
                     }
                     break;
 
@@ -1297,17 +1303,24 @@ internal sealed partial class TelemetryStateEngine
                         _state.ApproachBodyName = approachBody;
                         _state.ApproachBodyGravityG = null;
                         ExplorationBodyItem? matched = null;
-                        if (TryFindExplorationBodyByName(approachSys, approachBody, out _, out var normMatched) &&
-                            normMatched?.SurfaceGravity is not null)
+                        if (TryFindExplorationBodyByName(approachSys, approachBody, out _, out var normMatched))
                         {
-                            matched = normMatched;
+                            if (normMatched?.SurfaceGravity is not null)
+                                matched = normMatched;
                         }
-                        if (matched is null)
+                        else if (!string.IsNullOrWhiteSpace(approachSys) &&
+                                 _bodyKeysBySystem.TryGetValue(approachSys, out var sysKeys))
                         {
-                            matched = _explorationBodies.Values.FirstOrDefault(item =>
-                                string.Equals(item.SystemName, approachSys, StringComparison.OrdinalIgnoreCase) &&
-                                string.Equals(item.BodyName, approachBody, StringComparison.OrdinalIgnoreCase) &&
-                                item.SurfaceGravity.HasValue);
+                            foreach (string key in sysKeys)
+                            {
+                                if (_explorationBodies.TryGetValue(key, out var item) &&
+                                    string.Equals(item.BodyName, approachBody, StringComparison.OrdinalIgnoreCase) &&
+                                    item.SurfaceGravity.HasValue)
+                                {
+                                    matched = item;
+                                    break;
+                                }
+                            }
                         }
                         if (matched?.SurfaceGravity is double gravMs2)
                             _state.ApproachBodyGravityG = Math.Round(gravMs2 / 9.80665, 2);
@@ -1375,7 +1388,7 @@ internal sealed partial class TelemetryStateEngine
                     break;
 
                 case "ProspectedAsteroid":
-                    ParseProspectedAsteroid(root, ts, eventTimestamp);
+                    ParseProspectedAsteroid(root, GetTs(), eventTimestamp);
                     break;
 
                 case "MiningRefined":
@@ -1383,7 +1396,7 @@ internal sealed partial class TelemetryStateEngine
                     break;
 
                 case "ApproachSettlement":
-                    RecordSurfaceEvent(evt, root, ts);
+                    RecordSurfaceEvent(evt, root, GetTs());
                     break;
 
                 case "Touchdown":
@@ -1408,7 +1421,7 @@ internal sealed partial class TelemetryStateEngine
                         _state.LandedShipBodyName = GetJournalRawText(root, "BodyName", "Body") ?? _state.BodyName;
                         _state.ShipDismissedInOrbit = false;
                     }
-                    RecordSurfaceEvent(evt, root, ts);
+                    RecordSurfaceEvent(evt, root, GetTs());
                     break;
 
                 case "Liftoff":
@@ -1425,7 +1438,7 @@ internal sealed partial class TelemetryStateEngine
                         _state.LandedShipBodyName = "";
                         _state.ShipDismissedInOrbit = false;
                     }
-                    RecordSurfaceEvent(evt, root, ts);
+                    RecordSurfaceEvent(evt, root, GetTs());
                     break;
 
                 case "ShipTargeted":
@@ -1497,7 +1510,7 @@ internal sealed partial class TelemetryStateEngine
                     {
                         _state.HullHealth = Math.Round(hDmgVal * 100.0, 1);
                         _state.HasHullTelemetry = true;
-                        AddLocalizedJournalEntry(evt, "hull", ts, _state.HullHealth);
+                        AddLocalizedJournalEntry(evt, "hull", GetTs(), _state.HullHealth);
                     }
                     break;
 
@@ -1600,10 +1613,10 @@ internal sealed partial class TelemetryStateEngine
                         long totalCost = TryGetJournalLong(root, "TotalCost", out long tc) && tc > 0
                             ? tc
                             : (TryGetJournalLong(root, "BuyPrice", out long bp) && TryGetJournalInt(root, "Count", out int buyCount)
-                                ? Math.Max(0, bp * buyCount)
+                                ? JournalEventHelpers.SaturatingMultiply(bp, buyCount)
                                 : 0);
                         if (totalCost > 0)
-                            _state.CargoValueAtRiskCredits = Math.Max(0, _state.CargoValueAtRiskCredits + totalCost);
+                            _state.CargoValueAtRiskCredits = JournalEventHelpers.SaturatingAdd(_state.CargoValueAtRiskCredits, totalCost, 0, 0);
                     }
                     break;
 
@@ -1612,10 +1625,10 @@ internal sealed partial class TelemetryStateEngine
                         long totalSale = TryGetJournalLong(root, "TotalSale", out long tsVal) && tsVal > 0
                             ? tsVal
                             : (TryGetJournalLong(root, "SellPrice", out long sp) && TryGetJournalInt(root, "Count", out int sellCount)
-                                ? Math.Max(0, sp * sellCount)
+                                ? JournalEventHelpers.SaturatingMultiply(sp, sellCount)
                                 : 0);
                         if (totalSale > 0)
-                            _state.CargoValueAtRiskCredits = Math.Max(0, _state.CargoValueAtRiskCredits - totalSale);
+                            _state.CargoValueAtRiskCredits = Math.Max(0L, _state.CargoValueAtRiskCredits - totalSale);
                     }
                     break;
 
@@ -1628,7 +1641,7 @@ internal sealed partial class TelemetryStateEngine
                             ? _state.RawFlags | (uint)EliteStatusFlags.ShieldsUp
                             : _state.RawFlags & ~(uint)EliteStatusFlags.ShieldsUp;
                         _state.HasShieldTelemetry = true;
-                        AddLocalizedJournalEntry(evt, up ? "shieldsUp" : "shieldsDown", ts);
+                        AddLocalizedJournalEntry(evt, up ? "shieldsUp" : "shieldsDown", GetTs());
                     }
                     break;
             }
@@ -1639,8 +1652,8 @@ internal sealed partial class TelemetryStateEngine
                 if (!_state.LastCarrierJournalUtc.HasValue || eventUtc >= _state.LastCarrierJournalUtc.Value)
                     _state.LastCarrierJournalUtc = eventUtc;
             }
-            if (!isReplay && ReadConfig(static c => c.CaptureUnhandledEvents) && !IsJournalEventHandled(evt, root))
-                _callbacks.RecordUnhandledMessage("Journal", evt, ts, line, occurrenceKey);
+            if (!isReplay && !IsJournalEventHandled(evt, root) && ReadConfig(static c => c.CaptureUnhandledEvents))
+                _callbacks.RecordUnhandledMessage("Journal", evt, GetTs(), line, occurrenceKey);
 
             _stateDirty = true;
             if (isHistorical)
@@ -1661,8 +1674,11 @@ internal sealed partial class TelemetryStateEngine
             }
             else
             {
-                FlushPendingJournalBatch();
-                _callbacks.SyncPublishedSnapshot(_state.Snapshot());
+                if (!deferLiveFlush)
+                {
+                    FlushPendingJournalBatch();
+                    _callbacks.SyncPublishedSnapshot(_state.Snapshot());
+                }
                 _callbacks.PublishJournalEvent(new GameJournalEvent(evt, eventTimestamp, root.Clone(), IsHistorical: false, IsReplay: isReplay));
             }
         }
@@ -1793,7 +1809,7 @@ internal sealed partial class TelemetryStateEngine
         {
             string key = $"{item.Type}:{item.Name}";
             if (changed.TryGetValue(key, out var existing))
-                existing.Count += item.Count;
+                existing.Count = (int)Math.Clamp((long)existing.Count + Math.Max(0, item.Count), 0L, int.MaxValue);
             else
                 changed[key] = item.Snapshot();
         }
@@ -1845,7 +1861,13 @@ internal sealed partial class TelemetryStateEngine
             string rawEntryType = GetJournalRawText(entry, "Type") ?? "";
             string type = string.IsNullOrWhiteSpace(rawEntryType) ? fallbackType : NormalizeBackpackCategory(rawEntryType);
             string key = $"{type}:{name}";
-            int count = TryGetJournalInt(entry, "Count", out int parsedCount) ? parsedCount : 1;
+            int count = 1;
+            if (TryGetJournalInt(entry, "Count", out int parsedCount))
+            {
+                if (parsedCount <= 0)
+                    continue;
+                count = parsedCount;
+            }
             if (!items.TryGetValue(key, out var existing))
             {
                 existing = new BackpackItem
@@ -1856,7 +1878,7 @@ internal sealed partial class TelemetryStateEngine
                 };
                 items[key] = existing;
             }
-            existing.Count = Math.Max(0, existing.Count + direction * count);
+            existing.Count = (int)Math.Clamp((long)existing.Count + (long)direction * count, 0L, int.MaxValue);
         }
     }
 
@@ -1923,7 +1945,9 @@ internal sealed partial class TelemetryStateEngine
                 var resource = next.Resources.FirstOrDefault(item =>
                     CommodityMatches(item.Name, item.DisplayName, name, localised));
                 if (resource != null)
-                    resource.ProvidedAmount = Math.Min(resource.RequiredAmount, resource.ProvidedAmount + Math.Max(0, amount));
+                    resource.ProvidedAmount = Math.Min(
+                        resource.RequiredAmount,
+                        JournalEventHelpers.SaturatingAdd(resource.ProvidedAmount, amount, 0, 0));
             }
             next.Timestamp = _timeProvider.GetUtcNow();
             _state.Colonisation = next;
@@ -1996,7 +2020,7 @@ internal sealed partial class TelemetryStateEngine
             foreach (string key in toRemove)
                 _unsoldCartographyByBody.Remove(key);
         }
-        _state.UnsoldCartographyCredits = _unsoldCartographyByBody.Values.Sum(static v => v.Credits);
+        _state.UnsoldCartographyCredits = _unsoldCartographyByBody.Values.Aggregate(0L, static (acc, v) => JournalEventHelpers.SaturatingAdd(acc, v.Credits, 0, 0));
     }
 
     private void ApplyPartialOrganicSale(JsonElement root)
@@ -2021,7 +2045,7 @@ internal sealed partial class TelemetryStateEngine
             if (matchKey is not null)
                 _unsoldExobiologyByKey.Remove(matchKey);
         }
-        _state.UnsoldExobiologyCredits = _unsoldExobiologyByKey.Values.Sum(static v => v.Credits);
+        _state.UnsoldExobiologyCredits = _unsoldExobiologyByKey.Values.Aggregate(0L, static (acc, v) => JournalEventHelpers.SaturatingAdd(acc, v.Credits, 0, 0));
     }
 
     private bool UpdateModuleHealthBySlotOrItem(
@@ -2037,6 +2061,8 @@ internal sealed partial class TelemetryStateEngine
             clean = clean[1..];
         if (clean.EndsWith("_name;", StringComparison.OrdinalIgnoreCase))
             clean = clean[..^6];
+        if (string.IsNullOrWhiteSpace(clean))
+            return false;
 
         bool updated = false;
         foreach (var mod in _shipModulesBySlot.Values)
@@ -2063,9 +2089,29 @@ internal sealed partial class TelemetryStateEngine
             return;
         }
 
-        int currentIdx = !string.IsNullOrWhiteSpace(_state.CurrentSystem)
-            ? route.FindIndex(w => string.Equals(w.StarSystem, _state.CurrentSystem, StringComparison.OrdinalIgnoreCase))
-            : route.FindIndex(static w => w.IsCurrentSystem);
+        int currentIdx = -1;
+        if (!string.IsNullOrWhiteSpace(_state.CurrentSystem))
+        {
+            for (int i = 0; i < route.Count; i++)
+            {
+                if (string.Equals(route[i].StarSystem, _state.CurrentSystem, StringComparison.OrdinalIgnoreCase))
+                {
+                    currentIdx = i;
+                    break;
+                }
+            }
+        }
+        else
+        {
+            for (int i = 0; i < route.Count; i++)
+            {
+                if (route[i].IsCurrentSystem)
+                {
+                    currentIdx = i;
+                    break;
+                }
+            }
+        }
 
         bool flagsNeedSync = false;
         for (int i = 0; i < route.Count; i++)
@@ -2323,9 +2369,6 @@ internal sealed partial class TelemetryStateEngine
             .ToList();
     }
 
-    private string FormatModuleDisplayName(string rawItem) =>
-        ModuleDisplayCatalog.Format(rawItem, ReadInterfaceLanguage());
-
     private static double ResolveGuardianFsdBoosterBonus(string rawItem)
     {
         if (rawItem.Contains("size5", StringComparison.OrdinalIgnoreCase)) return 10.5;
@@ -2486,6 +2529,13 @@ internal sealed partial class TelemetryStateEngine
         string subsystem = GetJournalText(data, "Subsystem_Localised", "Subsystem") ?? "";
         double? subsystemHealth = TryGetJournalDouble(data, "SubsystemHealth", out double subH) ? Math.Round(subH, 1) : null;
 
+        if (_missionsChanged)
+        {
+            _state.ActiveMissions = GetActiveMissions();
+            SyncPassengerManifest();
+            _missionsChanged = false;
+        }
+
         bool isMassacreTarget = !string.IsNullOrWhiteSpace(faction) &&
             _state.MassacreStacks.Any(m => string.Equals(m.TargetFaction, faction, StringComparison.OrdinalIgnoreCase));
 
@@ -2521,7 +2571,7 @@ internal sealed partial class TelemetryStateEngine
                 string faction = GetJournalText(reward, "Faction") ?? "Desconocida";
                 long amount = TryGetJournalLong(reward, "Reward", out long r) ? r : 0;
                 var cur = _combatByFaction.TryGetValue(faction, out var existing) ? existing : (Kills: 0, Credits: 0L);
-                _combatByFaction[faction] = (cur.Kills + (countedKill ? 0 : 1), cur.Credits + amount);
+                _combatByFaction[faction] = (cur.Kills + (countedKill ? 0 : 1), JournalEventHelpers.SaturatingAdd(cur.Credits, amount, 0, 0));
                 countedKill = true;
             }
         }
@@ -2535,7 +2585,7 @@ internal sealed partial class TelemetryStateEngine
                 amount = rw;
 
             var cur = _combatByFaction.TryGetValue(faction, out var existing) ? existing : (Kills: 0, Credits: 0L);
-            _combatByFaction[faction] = (cur.Kills + 1, cur.Credits + amount);
+            _combatByFaction[faction] = (cur.Kills + 1, JournalEventHelpers.SaturatingAdd(cur.Credits, amount, 0, 0));
         }
 
         _combatChanged = true;
@@ -2544,12 +2594,12 @@ internal sealed partial class TelemetryStateEngine
     private void SyncCombatSessionToState()
     {
         int totalKills = _combatByFaction.Values.Sum(static v => v.Kills);
-        long pendingCredits = _combatByFaction.Values.Sum(static v => v.Credits);
+        long pendingCredits = _combatByFaction.Values.Aggregate(0L, static (acc, v) => JournalEventHelpers.SaturatingAdd(acc, v.Credits, 0, 0));
         long crPerHour = 0;
         if (_combatSessionStartedUtc.HasValue && pendingCredits > 0)
         {
             double elapsedHours = Math.Max(1.0 / 60.0, (_timeProvider.GetUtcNow() - _combatSessionStartedUtc.Value).TotalHours);
-            crPerHour = (long)Math.Round(pendingCredits / elapsedHours);
+            crPerHour = JournalEventHelpers.ClampDoubleToInt64(pendingCredits / elapsedHours);
         }
 
         _state.CombatSession = new CombatSessionState

@@ -10,6 +10,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -33,6 +34,16 @@ public sealed record ResolvedCovasProfile(
 /// </summary>
 public static class ShipCovasProfileResolver
 {
+    private sealed record CachedShipRole(
+        string ShipType,
+        IReadOnlyList<ShipModuleItem>? ModulesRef,
+        int ModulesCount,
+        bool HasCarrier,
+        bool HasLargeCargo,
+        string Role);
+
+    private static CachedShipRole? _lastDetectedRole;
+
     /// <summary>
     /// Detects the active ship role ("combat", "exploration", "mining", "trade", or "carrier")
     /// from the fitted loadout and ship type.
@@ -41,13 +52,37 @@ public static class ShipCovasProfileResolver
     {
         ArgumentNullException.ThrowIfNull(state);
 
+        string shipType = state.ShipType ?? "";
+        IReadOnlyList<ShipModuleItem>? modulesRef = state.ShipModules;
+        int modulesCount = modulesRef?.Count ?? 0;
+        bool hasCarrier = state.Carrier is not null;
+        bool hasLargeCargo = state.CargoCapacity >= 128;
+
+        var cached = Volatile.Read(ref _lastDetectedRole);
+        if (cached is not null &&
+            cached.HasCarrier == hasCarrier &&
+            cached.HasLargeCargo == hasLargeCargo &&
+            cached.ModulesCount == modulesCount &&
+            (modulesCount == 0 || ReferenceEquals(cached.ModulesRef, modulesRef)) &&
+            string.Equals(cached.ShipType, shipType, StringComparison.Ordinal))
+        {
+            return cached.Role;
+        }
+
+        string role = DetectRoleCore(state, modulesRef);
+        Volatile.Write(ref _lastDetectedRole, new CachedShipRole(shipType, modulesRef, modulesCount, hasCarrier, hasLargeCargo, role));
+        return role;
+    }
+
+    private static string DetectRoleCore(ShipState state, IReadOnlyList<ShipModuleItem>? modulesRef)
+    {
         if (state.Carrier is not null &&
             (string.IsNullOrWhiteSpace(state.ShipType) || state.ShipType == "---"))
         {
             return "carrier";
         }
 
-        IReadOnlyList<ShipModuleItem> modules = state.ShipModules is { Count: > 0 } m
+        IReadOnlyList<ShipModuleItem> modules = modulesRef is { Count: > 0 } m
             ? m
             : Array.Empty<ShipModuleItem>();
         int miningTools = 0;

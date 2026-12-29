@@ -86,10 +86,13 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
     private readonly Lock _sync = new();
     private readonly Lock _ioSync = new();
 
+    private sealed record CachedChecklist(ChecklistFingerprint Fingerprint, FlightChecklistSnapshot Snapshot);
+
     private PersistedChecklistState _persisted;
     private long _persistedVersion;
     private long _saveVersion;
     private ChecklistFingerprint? _lastFingerprint;
+    private CachedChecklist? _cachedChecklist;
     private FlightChecklistSnapshot _current = FlightChecklistSnapshot.Empty;
     private int _disposed;
 
@@ -166,7 +169,7 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
                     return;
 
                 _filePath = targetPath;
-                _persistedVersion++;
+                Interlocked.Increment(ref _persistedVersion);
                 _saveVersion++;
 
                 if (loaded is not null)
@@ -214,7 +217,7 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
         {
             _persisted.ActiveProfileId = norm;
             _persisted.ManualCheckedIds.Clear();
-            _persistedVersion++;
+            Interlocked.Increment(ref _persistedVersion);
             version = ++_saveVersion;
             path = _filePath;
             json = SerializeStateLocked();
@@ -239,7 +242,7 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
                 _persisted.ManualCheckedIds.RemoveAt(idx);
             else
                 _persisted.ManualCheckedIds.Add(id);
-            _persistedVersion++;
+            Interlocked.Increment(ref _persistedVersion);
             version = ++_saveVersion;
             path = _filePath;
             json = SerializeStateLocked();
@@ -259,7 +262,7 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
         lock (_sync)
         {
             _persisted.ManualCheckedIds.Clear();
-            _persistedVersion++;
+            Interlocked.Increment(ref _persistedVersion);
             version = ++_saveVersion;
             path = _filePath;
             json = SerializeStateLocked();
@@ -285,7 +288,7 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
                 return false;
 
             _persisted.CustomItems.Add(clean);
-            _persistedVersion++;
+            Interlocked.Increment(ref _persistedVersion);
             version = ++_saveVersion;
             path = _filePath;
             json = SerializeStateLocked();
@@ -307,7 +310,7 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
         {
             _persisted.CustomItems.Clear();
             _persisted.ManualCheckedIds.RemoveAll(static id => id.StartsWith("custom_", StringComparison.OrdinalIgnoreCase));
-            _persistedVersion++;
+            Interlocked.Increment(ref _persistedVersion);
             version = ++_saveVersion;
             path = _filePath;
             json = SerializeStateLocked();
@@ -334,7 +337,7 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
             if (!_persisted.ManualCheckedIds.Contains(pending.Id, StringComparer.OrdinalIgnoreCase))
             {
                 _persisted.ManualCheckedIds.Add(pending.Id);
-                _persistedVersion++;
+                Interlocked.Increment(ref _persistedVersion);
                 version = ++_saveVersion;
                 path = _filePath;
                 json = SerializeStateLocked();
@@ -407,7 +410,7 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
             if (!_persisted.ManualCheckedIds.Contains(matchedId, StringComparer.OrdinalIgnoreCase))
             {
                 _persisted.ManualCheckedIds.Add(matchedId);
-                _persistedVersion++;
+                Interlocked.Increment(ref _persistedVersion);
                 version = ++_saveVersion;
                 path = _filePath;
                 json = SerializeStateLocked();
@@ -452,34 +455,46 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
 
     private FlightChecklistSnapshot Reevaluate(ShipState state)
     {
+        var fastFp = new ChecklistFingerprint(
+            Interlocked.Read(ref _persistedVersion),
+            state.FuelMain,
+            state.FuelMax,
+            state.HullHealth,
+            state.HasHullTelemetry,
+            state.Credits,
+            state.ShipRebuyCost,
+            state.ActiveSuit ?? "",
+            state.HasShieldGenerator,
+            state.ShieldsUp,
+            state.HasShieldTelemetry,
+            state.ShipModules,
+            state.ShipModules.Count,
+            state.CargoInventory,
+            state.CargoInventory.Count);
+        var cached = Volatile.Read(ref _cachedChecklist);
+        if (cached is not null && cached.Fingerprint == fastFp)
+            return cached.Snapshot;
+
         FlightChecklistSnapshot next;
         bool changed;
         lock (_sync)
         {
-            var fp = new ChecklistFingerprint(
-                _persistedVersion,
-                state.FuelMain,
-                state.FuelMax,
-                state.HullHealth,
-                state.HasHullTelemetry,
-                state.Credits,
-                state.ShipRebuyCost,
-                state.ActiveSuit ?? "",
-                state.HasShieldGenerator,
-                state.ShieldsUp,
-                state.HasShieldTelemetry,
-                state.ShipModules,
-                state.ShipModules.Count,
-                state.CargoInventory,
-                state.CargoInventory.Count);
+            long currentVer = Interlocked.Read(ref _persistedVersion);
+            var fp = currentVer == fastFp.PersistedVersion
+                ? fastFp
+                : fastFp with { PersistedVersion = currentVer };
             if (_lastFingerprint.HasValue && _lastFingerprint.Value == fp)
+            {
+                Volatile.Write(ref _cachedChecklist, new CachedChecklist(fp, _current));
                 return _current;
+            }
 
             _lastFingerprint = fp;
             next = BuildSnapshotLocked(state);
             changed = !SnapshotsEqual(_current, next);
             if (changed)
                 Volatile.Write(ref _current, next);
+            Volatile.Write(ref _cachedChecklist, new CachedChecklist(fp, _current));
         }
 
         if (changed)
@@ -620,11 +635,16 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
                         (m.Item.Contains("limpet", StringComparison.OrdinalIgnoreCase) ||
                          m.Item.Contains("dronecontrol", StringComparison.OrdinalIgnoreCase) ||
                          m.Item.Contains("drone", StringComparison.OrdinalIgnoreCase)));
-                    int limpets = s.CargoInventory
-                        .Where(static c => c is not null &&
-                                           ((c.Name ?? "").Equals("drones", StringComparison.OrdinalIgnoreCase) ||
-                                            (c.DisplayName ?? "").Contains("limpet", StringComparison.OrdinalIgnoreCase)))
-                        .Sum(static c => c.Count);
+                    long limpets = 0;
+                    foreach (var c in s.CargoInventory)
+                    {
+                        if (c is not null &&
+                            ((c.Name ?? "").Equals("drones", StringComparison.OrdinalIgnoreCase) ||
+                             (c.DisplayName ?? "").Contains("limpet", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            limpets += Math.Max(0, c.Count);
+                        }
+                    }
                     if (!hasController)
                         return (true, "No controller fitted");
                     return (limpets > 0, limpets > 0 ? $"{limpets} limpets loaded" : "⚠ 0 limpets in cargo!");

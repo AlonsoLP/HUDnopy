@@ -394,16 +394,14 @@ public sealed class FfmpegPipeWaveStream : WaveStream, IAbortableWaveStream
     private async Task PumpInputToStdinAsync(Stream input, Stream ffmpegStdin, CancellationToken ct)
     {
         byte[] buf = new byte[InputPumpBufferBytes];
+        using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                int n;
-                using (var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
-                {
-                    readCts.CancelAfter(InputReadStallTimeout);
-                    n = await input.ReadAsync(buf.AsMemory(0, buf.Length), readCts.Token).ConfigureAwait(false);
-                }
+                readCts.CancelAfter(InputReadStallTimeout);
+                int n = await input.ReadAsync(buf.AsMemory(0, buf.Length), readCts.Token).ConfigureAwait(false);
+                readCts.CancelAfter(Timeout.InfiniteTimeSpan);
 
                 if (n <= 0)
                     break;

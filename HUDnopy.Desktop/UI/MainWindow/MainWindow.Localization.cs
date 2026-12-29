@@ -338,10 +338,18 @@ public partial class MainWindow
             sv.TxtAlertVoiceStatus.Text = text["searchingVoices"];
     }
 
+    private IReadOnlyList<CargoItem>? _lastSarCargoSource;
+    private string _lastSarCargoLang = "";
+
     private void UpdateSarCargoSummaryUi(ShipState s)
     {
         if (ViewNavigation.TxtSarCargoSummary is not { } sarTxt)
             return;
+        if (ReferenceEquals(_lastSarCargoSource, s.CargoInventory) &&
+            string.Equals(_lastSarCargoLang, _uiLanguage, StringComparison.Ordinal))
+            return;
+        _lastSarCargoSource = s.CargoInventory;
+        _lastSarCargoLang = _uiLanguage;
         var sar = SearchAndRescueService.AnalyzeCargo(s);
         if (sar.HasSarCargo)
         {
@@ -583,6 +591,11 @@ public partial class MainWindow
     }
 
     private (int? TotalBodies, int ScannedBodies, bool AllFound, long UnsoldCarto, long UnsoldExo, string Language)? _lastExplorationPortfolioKey;
+    private bool? _lastExoTrackerActive;
+    private ExobiologyTrackerState? _lastExoTrackerRef;
+    private string? _lastExoTrackerLang;
+    private System.Windows.Media.Color? _lastExoRadarAccentColor;
+    private (string Species, string Genus, string Language)? _lastExoGuideKey;
 
     private readonly Dictionary<string, System.Windows.Media.Geometry> _exoGuideGeometryCache = new(StringComparer.Ordinal);
 
@@ -638,6 +651,19 @@ public partial class MainWindow
 
         if (state.ExobiologyTracker is { SamplesCollected: > 0 and < 3 } exo)
         {
+            System.Windows.Media.Color? accentColor = (TryFindResource("HudAccentBrush") as System.Windows.Media.SolidColorBrush)?.Color;
+            if (_lastExoTrackerActive == true &&
+                ReferenceEquals(_lastExoTrackerRef, exo) &&
+                string.Equals(_lastExoTrackerLang, _uiLanguage, StringComparison.Ordinal) &&
+                _lastExoRadarAccentColor == accentColor)
+            {
+                return;
+            }
+            _lastExoTrackerActive = true;
+            _lastExoTrackerRef = exo;
+            _lastExoTrackerLang = _uiLanguage;
+            _lastExoRadarAccentColor = accentColor;
+
             double rawPct = exo.RequiredDistanceMeters > 0
                 ? (exo.CurrentDistanceMeters / exo.RequiredDistanceMeters) * 100.0
                 : 0;
@@ -652,24 +678,36 @@ public partial class MainWindow
                 : string.Format(culture, text["exoTrackerDistance"], exo.CurrentDistanceMeters, exo.RequiredDistanceMeters);
             ViewNavigation.BarExobiologyDistance.Value = pct;
             ViewNavigation.ExoRadarControl?.UpdateRadar(exo);
-            var flGuide = FlightTranslations.ForLanguage(_uiLanguage);
-            var guide = ExobiologyVisualGuideCatalog.Resolve(
-                !string.IsNullOrWhiteSpace(exo.Species) ? exo.Species : exo.Genus);
-            if (guide is not null && ViewNavigation.ExoGuidePanel is not null)
+            var guideKey = (Species: exo.Species ?? "", Genus: exo.Genus ?? "", Language: _uiLanguage);
+            if (_lastExoGuideKey != guideKey)
             {
-                ViewNavigation.ExoGuideSvgPath.Data = GetCachedExoGuideGeometry(guide.SvgPathData);
-                ViewNavigation.TxtExoGuideTerrain.Text = $"{guide.DisplayName} · {flGuide[guide.TerrainKey]}";
-                ViewNavigation.TxtExoGuideTip.Text = flGuide[guide.SearchTipKey];
-                ViewNavigation.ExoGuidePanel.Visibility = Visibility.Visible;
-            }
-            else if (ViewNavigation.ExoGuidePanel is not null)
-            {
-                ViewNavigation.ExoGuidePanel.Visibility = Visibility.Collapsed;
+                _lastExoGuideKey = guideKey;
+                var flGuide = FlightTranslations.ForLanguage(_uiLanguage);
+                var guide = ExobiologyVisualGuideCatalog.Resolve(
+                    !string.IsNullOrWhiteSpace(exo.Species) ? exo.Species : exo.Genus);
+                if (guide is not null && ViewNavigation.ExoGuidePanel is not null)
+                {
+                    ViewNavigation.ExoGuideSvgPath.Data = GetCachedExoGuideGeometry(guide.SvgPathData);
+                    ViewNavigation.TxtExoGuideTerrain.Text = $"{guide.DisplayName} · {flGuide[guide.TerrainKey]}";
+                    ViewNavigation.TxtExoGuideTip.Text = flGuide[guide.SearchTipKey];
+                    ViewNavigation.ExoGuidePanel.Visibility = Visibility.Visible;
+                }
+                else if (ViewNavigation.ExoGuidePanel is not null)
+                {
+                    ViewNavigation.ExoGuidePanel.Visibility = Visibility.Collapsed;
+                }
             }
             ViewNavigation.ExobiologyTrackerCard.Visibility = Visibility.Visible;
         }
         else
         {
+            if (_lastExoTrackerActive == false)
+                return;
+            _lastExoTrackerActive = false;
+            _lastExoTrackerRef = null;
+            _lastExoTrackerLang = null;
+            _lastExoRadarAccentColor = null;
+            _lastExoGuideKey = null;
             ViewNavigation.ExoRadarControl?.UpdateRadar(null);
             if (ViewNavigation.ExoGuidePanel is not null)
                 ViewNavigation.ExoGuidePanel.Visibility = Visibility.Collapsed;
@@ -677,8 +715,14 @@ public partial class MainWindow
         }
     }
 
+    private (bool HasTel, int Count, string Lang)? _lastMaterialsStatusKey;
+
     private void UpdateMaterialsStatus(ShipState state)
     {
+        var key = (state.HasMaterialsTelemetry, state.MaterialsInventory.Count, _uiLanguage);
+        if (_lastMaterialsStatusKey == key)
+            return;
+        _lastMaterialsStatusKey = key;
         var text = MaterialTranslations.ForLanguage(_uiLanguage);
         ViewInventory.TxtMaterialsStatus.Text = !state.HasMaterialsTelemetry
             ? text["waiting"]

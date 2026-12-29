@@ -58,6 +58,8 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
     private string _activeStationType = "";
     private double? _lastDockingSeconds;
     private bool _lastDockingWasNewPb;
+    private int _mutationVersion;
+    private (int Version, string ShipType, bool HideLoc, string Lang, BuckyballTimerSnapshot Snapshot)? _cachedIdleSnapshot;
     private int _disposed;
 
     /// <summary>Raised outside locks whenever split history or docking PBs update.</summary>
@@ -119,7 +121,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                     _personalBests.Clear();
                     _personalBests.AddRange(SanitizePersonalBests(loaded));
                 }
-                else if (isInitialAdoption && _personalBests.Count > 0)
+                else if (isInitialAdoption && newRepo is not null && _personalBests.Count > 0)
                 {
                     pbsToAdopt = _personalBests.ToList();
                 }
@@ -162,6 +164,8 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
             _dockingStartedUtc = null;
             _lastDockingSeconds = null;
             _lastDockingWasNewPb = false;
+            _mutationVersion++;
+            _cachedIdleSnapshot = null;
         }
 
         var snap = GetSnapshot(nowOverride: now);
@@ -190,10 +194,12 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
         DateTimeOffset? nowOverride = null)
     {
         string lang = !string.IsNullOrWhiteSpace(language) ? language : (_getLanguage?.Invoke() ?? "en-GB");
-        var flight = FlightTranslations.ForLanguage(lang);
         ShipState state = _fileWatcher.State;
+        string shipType = string.IsNullOrWhiteSpace(state.ShipType) ? "—" : state.ShipType.Trim();
         DateTimeOffset now = nowOverride ?? DateTimeOffset.UtcNow;
 
+        bool canCacheIdle;
+        int version;
         bool runActive;
         bool dockingActive;
         double elapsedRun = 0.0;
@@ -206,6 +212,18 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
 
         lock (_syncLock)
         {
+            canCacheIdle = !_runActive && !_dockingTimerActive && !nowOverride.HasValue;
+            if (canCacheIdle &&
+                _cachedIdleSnapshot is { } cached &&
+                cached.Version == _mutationVersion &&
+                cached.HideLoc == hideSensitiveLocation &&
+                string.Equals(cached.ShipType, shipType, StringComparison.Ordinal) &&
+                string.Equals(cached.Lang, lang, StringComparison.OrdinalIgnoreCase))
+            {
+                return cached.Snapshot;
+            }
+            version = _mutationVersion;
+
             runActive = _runActive;
             dockingActive = _dockingTimerActive;
             lastDocking = _lastDockingSeconds;
@@ -235,7 +253,9 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
             }
         }
 
-        pbsCopy.Sort(static (a, b) => a.BestDockingSeconds.CompareTo(b.BestDockingSeconds));
+        var flight = FlightTranslations.ForLanguage(lang);
+        if (pbsCopy.Count > 1)
+            pbsCopy.Sort(static (a, b) => a.BestDockingSeconds.CompareTo(b.BestDockingSeconds));
 
         if (hideSensitiveLocation)
         {
@@ -252,7 +272,6 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
             }
         }
 
-        string shipType = string.IsNullOrWhiteSpace(state.ShipType) ? "—" : state.ShipType.Trim();
         string elapsedDisplay = FormatElapsedRun(elapsedRun);
         string dockDisplay = string.Create(CultureInfo.InvariantCulture, $"{currentDocking:0.0} s");
 
@@ -278,7 +297,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
             lastDockText,
             pbSuffix);
 
-        return new BuckyballTimerSnapshot(
+        var snapshot = new BuckyballTimerSnapshot(
             IsRunActive: runActive,
             IsDockingTimerActive: dockingActive,
             RunStatusBadge: badge,
@@ -293,6 +312,15 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
             Summary: summary,
             CurrentSplits: splitsCopy,
             PersonalBests: pbsCopy);
+        if (canCacheIdle)
+        {
+            lock (_syncLock)
+            {
+                if (_mutationVersion == version && !_runActive && !_dockingTimerActive)
+                    _cachedIdleSnapshot = (version, shipType, hideSensitiveLocation, lang, snapshot);
+            }
+        }
+        return snapshot;
     }
 
     /// <summary>Exports current Buckyball splits and docking personal bests to RFC4180 CSV with CWE-1236 formula neutralization.</summary>
@@ -354,6 +382,8 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                     _activeStationTarget = "";
                     _activeStationType = "";
                     _lastDockingWasNewPb = false;
+                    _mutationVersion++;
+                    _cachedIdleSnapshot = null;
                     updated = true;
                 }
                 break;
@@ -371,6 +401,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                         _runActive = true;
                         _runStartedUtc = ev.Timestamp;
                         _lastJumpUtc = ev.Timestamp;
+                        _lastRecordedTimestampUtc = ev.Timestamp;
                     }
 
                     double splitSec = Math.Round(Math.Max(0.0, (ev.Timestamp - (_lastJumpUtc ?? _runStartedUtc.Value)).TotalSeconds), 1);
@@ -391,6 +422,8 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                         _lastJumpUtc = ev.Timestamp;
                     if (!_lastRecordedTimestampUtc.HasValue || ev.Timestamp > _lastRecordedTimestampUtc.Value)
                         _lastRecordedTimestampUtc = ev.Timestamp;
+                    _mutationVersion++;
+                    _cachedIdleSnapshot = null;
                     updated = true;
                 }
                 break;
@@ -408,6 +441,8 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                     _lastDockingWasNewPb = false;
                     if (_runActive && (!_lastRecordedTimestampUtc.HasValue || ev.Timestamp > _lastRecordedTimestampUtc.Value))
                         _lastRecordedTimestampUtc = ev.Timestamp;
+                    _mutationVersion++;
+                    _cachedIdleSnapshot = null;
                     updated = true;
                 }
                 break;
@@ -422,6 +457,8 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                     {
                         _dockingTimerActive = false;
                         _dockingStartedUtc = null;
+                        _mutationVersion++;
+                        _cachedIdleSnapshot = null;
                         updated = true;
                     }
                 }
@@ -490,6 +527,8 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                         if (_runActive && (!_lastRecordedTimestampUtc.HasValue || ev.Timestamp > _lastRecordedTimestampUtc.Value))
                             _lastRecordedTimestampUtc = ev.Timestamp;
                         _runActive = false;
+                        _mutationVersion++;
+                        _cachedIdleSnapshot = null;
                         updated = true;
 
                         if (persistPb)
@@ -512,6 +551,8 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                         _runActive = false;
                         _dockingTimerActive = false;
                         _dockingStartedUtc = null;
+                        _mutationVersion++;
+                        _cachedIdleSnapshot = null;
                         updated = true;
                     }
                 }
@@ -537,6 +578,8 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
         _activeStationType = "";
         _lastDockingSeconds = null;
         _lastDockingWasNewPb = false;
+        _mutationVersion++;
+        _cachedIdleSnapshot = null;
     }
 
     private static string FormatElapsedRun(double elapsedSeconds)
@@ -597,6 +640,8 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
             {
                 _personalBests.Clear();
                 _personalBests.AddRange(SanitizePersonalBests(loaded));
+                _mutationVersion++;
+                _cachedIdleSnapshot = null;
             }
         }
     }

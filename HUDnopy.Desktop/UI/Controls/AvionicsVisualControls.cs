@@ -42,6 +42,9 @@ internal static class AvionicsBrushHelper
     private static readonly DependencyProperty ThemeChangedCallbackProperty = DependencyProperty.RegisterAttached(
         "ThemeChangedCallback", typeof(Action), typeof(AvionicsBrushHelper), new PropertyMetadata(null));
 
+    private static readonly DependencyProperty ThemeRefreshPendingProperty = DependencyProperty.RegisterAttached(
+        "ThemeRefreshPending", typeof(bool), typeof(AvionicsBrushHelper), new PropertyMetadata(false));
+
     private static readonly (DependencyProperty Property, string ResourceKey)[] ThemeBrushHooks =
     [
         (CreateThemeHook("HudAccentBrushHook"), "HudAccentBrush"),
@@ -58,8 +61,26 @@ internal static class AvionicsBrushHelper
 
     private static void OnThemeBrushHookChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
-        if (d.GetValue(ThemeChangedCallbackProperty) is Action callback)
+        if (d.GetValue(ThemeChangedCallbackProperty) is not Action callback)
+            return;
+        if ((bool)d.GetValue(ThemeRefreshPendingProperty))
+            return;
+        d.SetValue(ThemeRefreshPendingProperty, true);
+        var dispatcher = d.Dispatcher;
+        if (dispatcher is not null && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
+        {
+            dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
+            {
+                d.SetValue(ThemeRefreshPendingProperty, false);
+                if (d.GetValue(ThemeChangedCallbackProperty) is Action cb)
+                    cb();
+            });
+        }
+        else
+        {
+            d.SetValue(ThemeRefreshPendingProperty, false);
             callback();
+        }
     }
 
     public static void RegisterThemeHooks(FrameworkElement element, Action onThemeChanged)
@@ -148,7 +169,12 @@ public sealed class ShipVitalsGaugeControl : Canvas
     private static readonly Geometry FootSilhouette = AvionicsBrushHelper.FreezeGeometry("M 60,44 A 6,6 0 1 1 59.9,44 Z M 51,68 C 51,57 69,57 69,68 Z");
     private static readonly Geometry FuelDropletGeometry = AvionicsBrushHelper.FreezeGeometry("M 166,37 C 166,37 179,52 179,60 A 13,13 0 1 1 153,60 C 153,52 166,37 166,37 Z");
     private static readonly Geometry CargoCanisterGeometry = AvionicsBrushHelper.FreezeGeometry("M 262,40 L 276,48 L 276,64 L 262,72 L 248,64 L 248,48 Z M 248,48 L 262,56 L 276,48 M 262,56 L 262,72");
-    private string _lastSig = "";
+    private readonly record struct VitalsRenderKey(
+        Color Accent, Color Secondary, Color Ok, Color Danger, Color Muted, Color Text,
+        int HullTenths, bool ShieldsUp, int FuelTenths, int CargoTenths,
+        string ModeTag, string FuelLabel, string CargoLabel, string ShdOn, string FuelTitle, string CargoTitle);
+    private bool _hasRenderedKey;
+    private VitalsRenderKey _lastKey;
     private bool _hasState;
     private double _lastHullPct;
     private bool _lastShieldsUp;
@@ -216,10 +242,15 @@ public sealed class ShipVitalsGaugeControl : Canvas
         string shdOn = labels is not null && labels.TryGetValue("gaugeShieldOn", out var sOn) ? sOn : "SHD ON";
         string fuelTitle = labels is not null && labels.TryGetValue("gaugeFuel", out var fLbl) ? fLbl : "FUEL";
         string cargoTitle = labels is not null && labels.TryGetValue("gaugeCargo", out var cLbl) ? cLbl : "CARGO";
-        string sig = $"{accent}|{secondary}|{ok}|{danger}|{muted}|{text}|{hullPct:0.0}|{shieldsUp}|{fuelPct:0.0}|{cargoPct:0.0}|{modeTag}|{fuelLabel}|{cargoLabel}|{shdOn}|{fuelTitle}|{cargoTitle}";
-        if (string.Equals(sig, _lastSig, StringComparison.Ordinal))
+        var key = new VitalsRenderKey(
+            accent, secondary, ok, danger, muted, text,
+            (int)Math.Round(hullPct * 10.0), shieldsUp,
+            (int)Math.Round(fuelPct * 10.0), (int)Math.Round(cargoPct * 10.0),
+            modeTag, fuelLabel, cargoLabel, shdOn, fuelTitle, cargoTitle);
+        if (_hasRenderedKey && key == _lastKey)
             return;
-        _lastSig = sig;
+        _hasRenderedKey = true;
+        _lastKey = key;
 
         Children.Clear();
 
@@ -336,7 +367,11 @@ public sealed class HeaderMiniGaugeControl : Canvas
     private static readonly Geometry MiniFootGeo = AvionicsBrushHelper.FreezeGeometry("M 22,15 A 3,3 0 1 1 21.9,15 Z M 17,28 C 17,22 27,22 27,28 Z");
     private static readonly Geometry MiniFuelGeo = AvionicsBrushHelper.FreezeGeometry("M 22,12 C 22,12 29,19.5 29,23.5 A 7,7 0 1 1 15,23.5 C 15,19.5 22,12 22,12 Z");
     private static readonly Geometry MiniCargoGeo = AvionicsBrushHelper.FreezeGeometry("M 22,13 L 29.5,17 L 29.5,26 L 22,30 L 14.5,26 L 14.5,17 Z M 14.5,17 L 22,21.5 L 29.5,17 M 22,21.5 L 22,30");
-    private string _lastSig = "";
+    private readonly record struct MiniGaugeRenderKey(
+        Color Accent, Color Secondary, Color Ok, Color Danger, Color Muted, Color Text,
+        string GaugeKind, int PctTenths, bool SecondaryActive, string? ModeTag);
+    private bool _hasRenderedKey;
+    private MiniGaugeRenderKey _lastKey;
 
     private static DropShadowEffect CreateMiniTextHalo()
     {
@@ -378,7 +413,7 @@ public sealed class HeaderMiniGaugeControl : Canvas
         if (module is null || string.IsNullOrEmpty(module.GaugeKind))
         {
             Children.Clear();
-            _lastSig = "";
+            _hasRenderedKey = false;
             return;
         }
 
@@ -389,10 +424,13 @@ public sealed class HeaderMiniGaugeControl : Canvas
         Color muted = AvionicsBrushHelper.ResolveColor(this, "HudMutedBrush", Color.FromRgb(138, 150, 168));
         Color text = AvionicsBrushHelper.ResolveColor(this, "HudTextBrush", Colors.White);
         double rawPct = double.IsFinite(module.Percent) ? module.Percent : 0.0;
-        string sig = $"{accent}|{secondary}|{ok}|{danger}|{muted}|{text}|{module.GaugeKind}|{rawPct:0.0}|{module.SecondaryActive}|{module.ModeTag}";
-        if (!force && string.Equals(sig, _lastSig, StringComparison.Ordinal))
+        var key = new MiniGaugeRenderKey(
+            accent, secondary, ok, danger, muted, text,
+            module.GaugeKind, (int)Math.Round(rawPct * 10.0), module.SecondaryActive, module.ModeTag);
+        if (!force && _hasRenderedKey && key == _lastKey)
             return;
-        _lastSig = sig;
+        _hasRenderedKey = true;
+        _lastKey = key;
 
         Children.Clear();
 
@@ -668,7 +706,11 @@ public sealed class AnnunciatorPanelControl : System.Windows.Controls.Primitives
 /// </summary>
 public sealed class SurfaceHsiCompassControl : Canvas
 {
-    private string _lastSig = "";
+    private readonly record struct HsiRenderKey(
+        Color Accent, Color Secondary, Color Ok, Color Muted, Color Text, Color Bg,
+        int? DisplayHdg, int? DisplayBrg, string DistanceText, string CN, string CE, string CS, string CW);
+    private bool _hasRenderedKey;
+    private HsiRenderKey _lastKey;
     private bool _hasState;
     private double? _lastHeadingDeg;
     private double? _lastTargetBearingDeg;
@@ -719,10 +761,11 @@ public sealed class SurfaceHsiCompassControl : Canvas
         string cE = labels is not null && labels.TryGetValue("compassEast", out var vE) ? vE : "E";
         string cS = labels is not null && labels.TryGetValue("compassSouth", out var vS) ? vS : "S";
         string cW = labels is not null && labels.TryGetValue("compassWest", out var vW) ? vW : "W";
-        string sig = $"{accent}|{secondary}|{ok}|{muted}|{text}|{bg}|{displayHdg}|{displayBrg}|{distanceText}|{cN}{cE}{cS}{cW}";
-        if (string.Equals(sig, _lastSig, StringComparison.Ordinal))
+        var key = new HsiRenderKey(accent, secondary, ok, muted, text, bg, displayHdg, displayBrg, distanceText, cN, cE, cS, cW);
+        if (_hasRenderedKey && key == _lastKey)
             return;
-        _lastSig = sig;
+        _hasRenderedKey = true;
+        _lastKey = key;
 
         Children.Clear();
 
@@ -1018,7 +1061,13 @@ public sealed class RouteFlightStripControl : Canvas
 /// </summary>
 public sealed class SegmentedBarControl : StackPanel
 {
-    private string _lastSig = "";
+    private readonly record struct SegmentedBarThemeKey(
+        Color Accent, Color Secondary, Color Ok, Color Danger, Color Muted, Color Text, Color Bg,
+        long TotalHundredths, int ValidCount);
+
+    private bool _hasRenderedKey;
+    private SegmentedBarThemeKey _lastThemeKey;
+    private readonly List<(string Label, long ValueHundredths, Color? CustomColor)> _lastRenderedSegments = new();
     private IReadOnlyList<(string Label, double Value, Color? CustomColor)>? _lastSegments;
     private double? _lastTotalOverride;
 
@@ -1041,7 +1090,8 @@ public sealed class SegmentedBarControl : StackPanel
             if (Children.Count > 0)
                 Children.Clear();
             Visibility = Visibility.Collapsed;
-            _lastSig = "";
+            _hasRenderedKey = false;
+            _lastRenderedSegments.Clear();
             return;
         }
 
@@ -1063,7 +1113,8 @@ public sealed class SegmentedBarControl : StackPanel
             if (Children.Count > 0)
                 Children.Clear();
             Visibility = Visibility.Collapsed;
-            _lastSig = "";
+            _hasRenderedKey = false;
+            _lastRenderedSegments.Clear();
             return;
         }
 
@@ -1074,24 +1125,41 @@ public sealed class SegmentedBarControl : StackPanel
         Color muted = AvionicsBrushHelper.ResolveColor(this, "HudMutedBrush", Color.FromRgb(138, 150, 168));
         Color text = AvionicsBrushHelper.ResolveColor(this, "HudTextBrush", Colors.White);
         Color bg = AvionicsBrushHelper.ResolveColor(this, "HudBgBrush", Color.FromRgb(8, 10, 14));
-        var sigBuilder = new System.Text.StringBuilder(160);
-        sigBuilder.Append(accent).Append('|').Append(secondary).Append('|').Append(ok).Append('|')
-                  .Append(danger).Append('|').Append(muted).Append('|').Append(text).Append('|')
-                  .Append(bg).Append('|').Append(total.ToString("0.##", CultureInfo.InvariantCulture));
+        var themeKey = new SegmentedBarThemeKey(
+            accent, secondary, ok, danger, muted, text, bg,
+            (long)Math.Round(total * 100.0), validCount);
+        if (_hasRenderedKey && themeKey == _lastThemeKey && _lastRenderedSegments.Count == validCount)
+        {
+            int matchIdx = 0;
+            bool allSame = true;
+            for (int i = 0; i < segments.Count; i++)
+            {
+                var seg = segments[i];
+                if (!double.IsFinite(seg.Value) || seg.Value <= 0)
+                    continue;
+                var prev = _lastRenderedSegments[matchIdx++];
+                if (!string.Equals(prev.Label, seg.Label, StringComparison.Ordinal) ||
+                    prev.ValueHundredths != (long)Math.Round(seg.Value * 100.0) ||
+                    prev.CustomColor != seg.CustomColor)
+                {
+                    allSame = false;
+                    break;
+                }
+            }
+            if (allSame)
+                return;
+        }
+
+        _hasRenderedKey = true;
+        _lastThemeKey = themeKey;
+        _lastRenderedSegments.Clear();
         for (int i = 0; i < segments.Count; i++)
         {
             var seg = segments[i];
             if (!double.IsFinite(seg.Value) || seg.Value <= 0)
                 continue;
-            sigBuilder.Append('|').Append(seg.Label).Append(':')
-                      .Append(seg.Value.ToString("0.##", CultureInfo.InvariantCulture)).Append(':');
-            if (seg.CustomColor.HasValue)
-                sigBuilder.Append(seg.CustomColor.Value);
+            _lastRenderedSegments.Add((seg.Label, (long)Math.Round(seg.Value * 100.0), seg.CustomColor));
         }
-        string sig = sigBuilder.ToString();
-        if (string.Equals(sig, _lastSig, StringComparison.Ordinal))
-            return;
-        _lastSig = sig;
         Visibility = Visibility.Visible;
         Children.Clear();
 
@@ -1180,10 +1248,19 @@ public sealed class AudioSpectrumVisualizerControl : Border
 {
     private static readonly SolidColorBrush SpectrumDefaultBorderBrush = AvionicsBrushHelper.AlphaBrush(Color.FromRgb(255, 255, 255), 60);
 
+    private const double MaxBarHeight = 32.0;
+    private const double IdleScaleY = 4.0 / MaxBarHeight;
+    private readonly record struct SpectrumStateKey(
+        Color Accent, Color Secondary, Color Ok, Color Muted,
+        bool Active, bool Ducked, string BeaconLabel, string Subtitle, int GainMilli);
+
     private readonly Canvas _canvas;
     private readonly TextBlock _beaconText;
     private readonly TextBlock _subText;
     private readonly Rectangle[] _bars;
+    private readonly ScaleTransform[] _barTransforms;
+    private readonly double[] _lastScaleY;
+    private readonly Brush?[] _lastBarFills;
     private readonly double[] _phases;
     private readonly DispatcherTimer _timer;
     private readonly int _barCount;
@@ -1191,7 +1268,8 @@ public sealed class AudioSpectrumVisualizerControl : Border
     private bool _ducked;
     private double _gain = 0.75;
     private double _tick;
-    private string _lastStateSig = "";
+    private bool _hasStateKey;
+    private SpectrumStateKey _lastStateKey;
     private string _lastBeaconLabel = "● STANDBY";
     private string _lastSubtitle = "No active stream";
     private Color _cachedAccentCol;
@@ -1211,6 +1289,9 @@ public sealed class AudioSpectrumVisualizerControl : Border
     {
         _barCount = 24;
         _bars = new Rectangle[_barCount];
+        _barTransforms = new ScaleTransform[_barCount];
+        _lastScaleY = new double[_barCount];
+        _lastBarFills = new Brush?[_barCount];
         _phases = new double[_barCount];
         for (int i = 0; i < _barCount; i++)
             _phases[i] = i * 0.48;
@@ -1247,16 +1328,22 @@ public sealed class AudioSpectrumVisualizerControl : Border
         _canvas = new Canvas { Height = 34, MinWidth = _barCount * 7, ClipToBounds = true };
         for (int i = 0; i < _barCount; i++)
         {
+            var st = new ScaleTransform(1.0, IdleScaleY);
             var bar = new Rectangle
             {
                 Width = 4.5,
-                Height = 4,
+                Height = MaxBarHeight,
                 RadiusX = 1.5,
                 RadiusY = 1.5,
-                Fill = Brushes.DimGray
+                Fill = Brushes.DimGray,
+                RenderTransformOrigin = new Point(0.5, 1.0),
+                RenderTransform = st
             };
             Canvas.SetLeft(bar, i * 7);
-            Canvas.SetTop(bar, 30);
+            Canvas.SetTop(bar, 2);
+            _barTransforms[i] = st;
+            _lastScaleY[i] = IdleScaleY;
+            _lastBarFills[i] = Brushes.DimGray;
             _bars[i] = bar;
             _canvas.Children.Add(bar);
         }
@@ -1303,10 +1390,30 @@ public sealed class AudioSpectrumVisualizerControl : Border
         Color ok = AvionicsBrushHelper.ResolveColor(this, "HudOkBrush", Color.FromRgb(0, 230, 118));
         Color muted = AvionicsBrushHelper.ResolveColor(this, "HudMutedBrush", Color.FromRgb(138, 150, 168));
 
-        string sig = $"{accent}|{secondary}|{ok}|{muted}|{_active}|{_ducked}|{_lastBeaconLabel}|{_lastSubtitle}|{_gain:0.###}";
-        if (!force && string.Equals(sig, _lastStateSig, StringComparison.Ordinal))
+        var stateKey = new SpectrumStateKey(
+            accent, secondary, ok, muted,
+            _active, _ducked, _lastBeaconLabel, _lastSubtitle,
+            (int)Math.Round(_gain * 1000.0));
+        if (!force && _hasStateKey && stateKey == _lastStateKey)
             return;
-        _lastStateSig = sig;
+        _hasStateKey = true;
+        _lastStateKey = stateKey;
+
+        if (_accentBarBrush is null || accent != _cachedAccentCol)
+        {
+            _cachedAccentCol = accent;
+            _accentBarBrush = AvionicsBrushHelper.AlphaBrush(accent, 230);
+        }
+        if (_secondaryBarBrush is null || secondary != _cachedSecondaryCol)
+        {
+            _cachedSecondaryCol = secondary;
+            _secondaryBarBrush = AvionicsBrushHelper.AlphaBrush(secondary, 230);
+        }
+        if (_okBarBrush is null || ok != _cachedOkCol)
+        {
+            _cachedOkCol = ok;
+            _okBarBrush = AvionicsBrushHelper.AlphaBrush(ok, 230);
+        }
 
         _beaconText.Text = _lastBeaconLabel;
         _subText.Text = _lastSubtitle;
@@ -1329,9 +1436,16 @@ public sealed class AudioSpectrumVisualizerControl : Border
             var idleBrush = AvionicsBrushHelper.AlphaBrush(muted, 80);
             for (int i = 0; i < _barCount; i++)
             {
-                _bars[i].Height = 4;
-                Canvas.SetTop(_bars[i], 30);
-                _bars[i].Fill = idleBrush;
+                if (Math.Abs(_lastScaleY[i] - IdleScaleY) >= 0.001)
+                {
+                    _barTransforms[i].ScaleY = IdleScaleY;
+                    _lastScaleY[i] = IdleScaleY;
+                }
+                if (!ReferenceEquals(_lastBarFills[i], idleBrush))
+                {
+                    _bars[i].Fill = idleBrush;
+                    _lastBarFills[i] = idleBrush;
+                }
             }
         }
     }
@@ -1372,7 +1486,19 @@ public sealed class AudioSpectrumVisualizerControl : Border
         }
 
         _tick = (_tick + 0.34) % (20.0 * Math.PI);
-        EnsureBarBrushes(out var accentBrush, out var secondaryBrush, out var okBrush);
+        SolidColorBrush accentBrush;
+        SolidColorBrush secondaryBrush;
+        SolidColorBrush okBrush;
+        if (_accentBarBrush is null || _secondaryBarBrush is null || _okBarBrush is null)
+        {
+            EnsureBarBrushes(out accentBrush, out secondaryBrush, out okBrush);
+        }
+        else
+        {
+            accentBrush = _accentBarBrush;
+            secondaryBrush = _secondaryBarBrush;
+            okBrush = _okBarBrush;
+        }
         double duckScale = _ducked ? 0.38 : 1.0;
         float[]? liveBands = LiveBandsProvider?.Invoke();
 
@@ -1383,17 +1509,26 @@ public sealed class AudioSpectrumVisualizerControl : Border
             {
                 float rawBand = liveBands[i * liveBands.Length / _barCount];
                 float bandVal = float.IsFinite(rawBand) ? Math.Clamp(rawBand, 0f, 1f) : 0f;
-                h = Math.Clamp(4 + 28 * bandVal, 4, 32);
+                h = Math.Clamp(4 + 28 * bandVal, 4, MaxBarHeight);
             }
             else
             {
                 double env = 1.0 - Math.Abs((i - (_barCount - 1) / 2.0) / ((_barCount + 1) / 2.0)) * 0.45;
                 double wave = 0.5 + 0.32 * Math.Sin(_tick * 1.4 + _phases[i]) + 0.18 * Math.Cos(_tick * 2.7 - _phases[i] * 1.3);
-                h = Math.Clamp(4 + 28 * wave * env * _gain * duckScale, 4, 32);
+                h = Math.Clamp(4 + 28 * wave * env * _gain * duckScale, 4, MaxBarHeight);
             }
-            _bars[i].Height = h;
-            Canvas.SetTop(_bars[i], 34 - h);
-            _bars[i].Fill = h > 23 ? accentBrush : (h > 14 ? secondaryBrush : okBrush);
+            double scaleY = h / MaxBarHeight;
+            if (Math.Abs(scaleY - _lastScaleY[i]) >= 0.012)
+            {
+                _barTransforms[i].ScaleY = scaleY;
+                _lastScaleY[i] = scaleY;
+            }
+            var targetFill = h > 23 ? accentBrush : (h > 14 ? secondaryBrush : okBrush);
+            if (!ReferenceEquals(_lastBarFills[i], targetFill))
+            {
+                _bars[i].Fill = targetFill;
+                _lastBarFills[i] = targetFill;
+            }
         }
     }
 }

@@ -133,17 +133,16 @@ public sealed class AlertSoundService : IDisposable
         {
             try
             {
-                if (JournalEventHelpers.IsReparsePointPath(directory))
+                if (JournalEventHelpers.HasReparsePointInPath(directory))
                     continue;
-                foreach (string path in Directory.EnumerateFiles(directory))
+                foreach (FileInfo info in new DirectoryInfo(directory).EnumerateFiles())
                 {
-                    if (JournalEventHelpers.IsReparsePointPath(path))
+                    if (!allowedExtensions.Contains(info.Extension))
                         continue;
-                    if (allowedExtensions.Contains(Path.GetExtension(path)))
-                    {
-                        string fullPath = Path.GetFullPath(path);
-                        files.TryAdd(FileProfilePrefix + fullPath, fullPath);
-                    }
+                    if (JournalEventHelpers.IsFileInfoReparsePoint(info))
+                        continue;
+                    string fullPath = info.FullName;
+                    files.TryAdd(FileProfilePrefix + fullPath, fullPath);
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
@@ -285,7 +284,7 @@ public sealed class AlertSoundService : IDisposable
     internal static WaveStream OpenCustomAlertReader(string path, bool isWindows)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        if (JournalEventHelpers.IsReparsePointPath(path))
+        if (JournalEventHelpers.HasReparsePointInPath(path))
             throw new IOException($"Refusing to open symbolic link audio file '{path}'.");
         if (isWindows)
             return new AudioFileReader(path);

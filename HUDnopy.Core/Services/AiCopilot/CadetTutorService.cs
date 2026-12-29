@@ -52,7 +52,15 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
     private readonly List<CadetMilestoneTip> _recentTips = new();
     private string _storagePath;
     private int _lowFuelNotifiedThisFlight;
+    private volatile bool _allMilestonesCompleted;
+    private volatile bool _highGCompleted;
     private int _disposed;
+
+    private void RefreshCompletedFlagsLocked()
+    {
+        _allMilestonesCompleted = _completed.Count >= TotalMilestonesCatalog;
+        _highGCompleted = _completed.Contains("first-high-g");
+    }
 
     public event Action? Changed;
     public event Action<CadetMilestoneTip>? TipTriggered;
@@ -111,11 +119,13 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
                 {
                     adoptSnapshot = new CadetStateRecord(_completed.ToHashSet(StringComparer.OrdinalIgnoreCase), _recentTips.ToList());
                 }
-                else if (!isInitialAdoption)
+                else if (exists || !isInitialAdoption)
                 {
                     _completed.Clear();
                     _recentTips.Clear();
-                    Interlocked.Exchange(ref _lowFuelNotifiedThisFlight, 0);
+                    RefreshCompletedFlagsLocked();
+                    if (!isInitialAdoption)
+                        Interlocked.Exchange(ref _lowFuelNotifiedThisFlight, 0);
                 }
             }
 
@@ -156,6 +166,7 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
             {
                 _completed.Clear();
                 _recentTips.Clear();
+                RefreshCompletedFlagsLocked();
                 Interlocked.Exchange(ref _lowFuelNotifiedThisFlight, 0);
                 path = _storagePath;
             }
@@ -224,10 +235,7 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
         if (Volatile.Read(ref _disposed) != 0 || state is null || _fileWatcher.IsReplayMode || !state.HasStatusTelemetry)
             return;
 
-        bool enabled;
-        lock (ConfigService.StateSyncRoot)
-            enabled = _configService.Current.EnableCadetTutorMode;
-        if (!enabled)
+        if (!_configService.Current.EnableCadetTutorMode || _allMilestonesCompleted)
             return;
 
         if (state.Docked)
@@ -240,7 +248,7 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
                 TryTriggerMilestone("first-low-fuel", DateTimeOffset.UtcNow);
         }
 
-        if (state.ApproachBodyGravityG is double approachG && double.IsFinite(approachG) && approachG >= 1.5)
+        if (!_highGCompleted && state.ApproachBodyGravityG is double approachG && double.IsFinite(approachG) && approachG >= 1.5)
             TryTriggerMilestone("first-high-g", DateTimeOffset.UtcNow);
     }
 
@@ -249,10 +257,7 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
         if (Volatile.Read(ref _disposed) != 0 || ev.IsHistorical || ev.IsReplay || _fileWatcher.IsReplayMode)
             return;
 
-        bool enabled;
-        lock (ConfigService.StateSyncRoot)
-            enabled = _configService.Current.EnableCadetTutorMode;
-        if (!enabled)
+        if (!_configService.Current.EnableCadetTutorMode || _allMilestonesCompleted)
             return;
 
         bool hasDataObject = ev.Data.ValueKind == JsonValueKind.Object;
@@ -325,6 +330,7 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
             {
                 if (!_completed.Add(milestoneId))
                     return;
+                RefreshCompletedFlagsLocked();
                 _recentTips.Insert(0, tip);
                 if (_recentTips.Count > 20)
                     _recentTips.RemoveRange(20, _recentTips.Count - 20);
@@ -501,6 +507,7 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
                 }
             }
         }
+        RefreshCompletedFlagsLocked();
     }
 
     private void LoadFromDisk()

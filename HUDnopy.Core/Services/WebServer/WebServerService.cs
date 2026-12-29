@@ -378,7 +378,33 @@ public partial class WebServerService : IDisposable
     private sealed record UnifiedStationsCache(SpanshSystemSnapshot? Spansh, string CurrentSystem, string StationName, bool Docked, string DockedStationType, string DockedStationEconomy, string AssignedType, string Economy, string BodyName, MarketSnapshot? Market, OutfittingSnapshot? Outfitting, ShipyardSnapshot? Shipyard, PreSerializedJson SerializedRows);
     private sealed record UnifiedOnFootCache(IReadOnlyList<BackpackItem>? Backpack, IReadOnlyList<BackpackItem>? Locker, IReadOnlyList<WishlistMaterialRow>? WishlistRows, PreSerializedJson SerializedRows);
     private sealed record UnifiedCarrierCache(IReadOnlyList<CarrierCargoItem>? Cargo, IReadOnlyList<CarrierMarketOrderItem>? Orders, PreSerializedJson SerializedRows);
-    private sealed record RadioStationListsCache(CockpitRadioService? Radio, string Signature, PreSerializedJson SerializedStations, PreSerializedJson SerializedPresets);
+    private sealed record EvalConfigCache(
+        long Revision,
+        string Language,
+        int HeaderModulesCount,
+        string MiningTargetMinerals,
+        int MiningMinPercent,
+        string MiningTargetCores,
+        int EnableFlagsMask,
+        string EdsmApiKey,
+        string InaraApiKey,
+        string DiscordWebhookUrl,
+        AppConfig EvalConfig);
+    private sealed record DashboardLayoutCache(
+        long Revision,
+        string Preset,
+        int OrderCount,
+        int HiddenCount,
+        int WideCount,
+        WebDashboardLayoutDto Layout);
+    private sealed record RadioStationListsCache(CockpitRadioService? Radio, long Revision, int CustomCount, int FavCount, string Signature, PreSerializedJson SerializedStations, PreSerializedJson SerializedPresets);
+    private sealed record ScreenshotsSnapshotCache(ScreenshotManagerService? Source, long Version, ProcessedScreenshotItem[] Items);
+    private sealed record LogbookSnapshotCache(CommanderLogbookService? Source, long Version, CommanderLogbookEntry[] Items);
+    private sealed record BulkSalesTaxCache(bool Docked, string DockedStationType, string StationName, MarketSnapshot? Market, IReadOnlyList<CargoItem>? Cargo, bool HideLocation, BulkSalesTaxSnapshot Snapshot);
+    private sealed record AstrophotographyCache(IReadOnlyList<ExplorationBodyItem>? Bodies, string CurrentSystem, long MinuteEpoch, string Language, bool HideLocation, AstrophotographySnapshot Snapshot);
+    private sealed record StationQuickFlipCache(MarketSnapshot? Market, IReadOnlyList<ShipModuleItem>? ShipModules, int CargoCapacity, int CargoUsed, string StationName, string Language, bool HideLocation, StationQuickFlipSnapshot Snapshot);
+    private sealed record PadSizeGuardCache(string ShipType, string ShipTypeInternal, string DestinationName, string DestinationSystem, string AssignedStation, string AssignedType, string CurrentSystem, IReadOnlyList<MissionItem>? Missions, SpanshSystemSnapshot? Spansh, string Language, bool HideLocation, PadSizeGuardSnapshot Snapshot);
+    private sealed record ExobiologyGuideCache(string? Species, string? Genus, IReadOnlyList<ExplorationBodyItem>? Bodies, WebExobiologyGuideDto? View);
     private sealed record ActiveSpanshRouteCache(SpanshRouteWaypoint[] Source, PreSerializedJson Serialized);
     private sealed record UnlockRoadmapCache(IReadOnlyList<MaterialItem>? Mats, IReadOnlyList<CargoItem>? Cargo, IReadOnlyList<BackpackItem>? Locker, IReadOnlyList<BackpackItem>? Backpack, IReadOnlyList<EngineerProgressItem>? Engineers, bool HasCredits500k, bool HasBounty100k, string Language, PreSerializedJson Serialized);
     private sealed record SynthesisAdvisorCache(IReadOnlyList<MaterialItem>? Mats, bool IsLowDensityOrEdge, string Language, PreSerializedJson Serialized);
@@ -488,6 +514,18 @@ public partial class WebServerService : IDisposable
     private UnifiedOnFootCache? _cachedUnifiedOnFoot;
     private UnifiedCarrierCache? _cachedUnifiedCarrier;
     private RadioStationListsCache? _cachedRadioStationLists;
+    private EvalConfigCache? _cachedEvalConfig;
+    private DashboardLayoutCache? _cachedDashboardLayout;
+    private ScreenshotsSnapshotCache? _cachedScreenshots;
+    private LogbookSnapshotCache? _cachedLogbook;
+    private BulkSalesTaxCache? _cachedBulkSalesTax;
+    private AstrophotographyCache? _cachedAstrophotography;
+    private StationQuickFlipCache? _cachedStationQuickFlip;
+    private PadSizeGuardCache? _cachedPadSizeGuard;
+    private ExobiologyGuideCache? _cachedExobiologyGuide;
+    private long _logbookVersion;
+    private byte[]? _lastRadioSpectrumBytes;
+    private byte[]? _lastAiSpectrumBytes;
     private ActiveSpanshRouteCache? _cachedActiveSpanshRoute;
     private UnlockRoadmapCache? _cachedUnlockRoadmap;
     private SynthesisAdvisorCache? _cachedSynthesisAdvisor;
@@ -1209,10 +1247,11 @@ public partial class WebServerService : IDisposable
             if (ReferenceEquals(_commanderLogbook, value))
                 return;
             if (_commanderLogbook is not null)
-                _commanderLogbook.EntriesChanged -= OnBroadcastRequested;
+                _commanderLogbook.EntriesChanged -= OnLogbookEntriesChanged;
             _commanderLogbook = value;
+            Interlocked.Increment(ref _logbookVersion);
             if (_commanderLogbook is not null && Volatile.Read(ref _disposed) == 0)
-                _commanderLogbook.EntriesChanged += OnBroadcastRequested;
+                _commanderLogbook.EntriesChanged += OnLogbookEntriesChanged;
         }
     }
 
@@ -1537,6 +1576,11 @@ public partial class WebServerService : IDisposable
         OnBroadcastRequested();
     }
     private void OnSpanshStateChanged(SpanshSystemDataState state) => OnBroadcastRequested();
+    private void OnLogbookEntriesChanged()
+    {
+        Interlocked.Increment(ref _logbookVersion);
+        OnBroadcastRequested();
+    }
     private void OnScreenshotProcessed(ProcessedScreenshotItem _) => OnBroadcastRequested();
     private void OnMacroRunningChanged(bool _) => OnBroadcastRequested();
     private void OnConfigChanged(AppConfig config)
@@ -1768,6 +1812,8 @@ public partial class WebServerService : IDisposable
             try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
             Volatile.Write(ref _lastBroadcastBytes, null);
             Volatile.Write(ref _lastHardwareBroadcastBytes, null);
+            Volatile.Write(ref _lastRadioSpectrumBytes, null);
+            Volatile.Write(ref _lastAiSpectrumBytes, null);
             ClearTtsClips();
         }
         catch
@@ -1895,7 +1941,7 @@ public partial class WebServerService : IDisposable
         if (_galpedia is not null)
             _galpedia.EntryUpdated -= OnBroadcastRequested;
         if (_commanderLogbook is not null)
-            _commanderLogbook.EntriesChanged -= OnBroadcastRequested;
+            _commanderLogbook.EntriesChanged -= OnLogbookEntriesChanged;
         if (_screenshotManager is not null)
             _screenshotManager.ScreenshotProcessed -= OnScreenshotProcessed;
         if (_ravenColonial is not null)

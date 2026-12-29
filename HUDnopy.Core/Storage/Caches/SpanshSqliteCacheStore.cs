@@ -8,6 +8,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -81,10 +82,18 @@ public sealed class SpanshSqliteCacheStore : IDisposable
                 faction_count       INTEGER NOT NULL,
                 presence_count      INTEGER NOT NULL
             );
+            """),
+        new(2, """
+            ALTER TABLE spansh_systems ADD COLUMN payload_bytes INTEGER NOT NULL DEFAULT 0;
+            UPDATE spansh_systems SET payload_bytes = LENGTH(payload_gz) WHERE payload_bytes = 0;
+            CREATE INDEX IF NOT EXISTS ix_spansh_systems_lru_bytes
+                ON spansh_systems(last_accessed_ticks, id64, payload_bytes);
             """)
     ];
 
+    private const int MaxPendingLruTouches = 512;
     private readonly HudnopyDatabase _db;
+    private readonly ConcurrentDictionary<long, long> _pendingLruTouches = new();
 
     /// <summary>Gets the full filesystem path to the underlying SQLite database.</summary>
     public string DbPath => _db.DbPath;
@@ -123,27 +132,66 @@ public sealed class SpanshSqliteCacheStore : IDisposable
             return false;
         }
 
-        // Best-effort LRU timestamp refresh; never fail the cache read on contention.
-        try
-        {
-            long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
-            _db.WithWrite((conn, tx) =>
-            {
-                using var cmd = conn.CreateCommand();
-                cmd.Transaction = tx;
-                cmd.CommandText = "UPDATE spansh_systems SET last_accessed_ticks = @ts WHERE id64 = @id64;";
-                cmd.Parameters.AddWithValue("@ts", nowTicks);
-                cmd.Parameters.AddWithValue("@id64", key);
-                cmd.ExecuteNonQuery();
-            });
-        }
-        catch
-        {
-            // Non-fatal LRU touch failure.
-        }
+        // Defer LRU timestamp persistence until UpsertSystem/Dispose so cache hits remain read-only.
+        long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
+        if (_pendingLruTouches.Count >= MaxPendingLruTouches && !_pendingLruTouches.ContainsKey(key))
+            FlushPendingLruTouches();
+        _pendingLruTouches[key] = nowTicks;
 
         payloadGz = found;
         return true;
+    }
+
+    private void FlushPendingLruTouches()
+    {
+        if (_pendingLruTouches.IsEmpty || _db.IsDisposed)
+            return;
+        try
+        {
+            _db.WithWrite((conn, tx) => FlushPendingLruTouchesLocked(conn, tx));
+        }
+        catch
+        {
+            // Non-fatal LRU flush failure.
+        }
+    }
+
+    private void FlushPendingLruTouchesLocked(SqliteConnection conn, SqliteTransaction tx, long? skipId64 = null)
+    {
+        if (_pendingLruTouches.IsEmpty)
+            return;
+
+        SqliteCommand? cmd = null;
+        SqliteParameter? pTs = null;
+        SqliteParameter? pId = null;
+        try
+        {
+            foreach (var key in _pendingLruTouches.Keys)
+            {
+                if (!_pendingLruTouches.TryRemove(key, out long ts))
+                    continue;
+                if (skipId64.HasValue && key == skipId64.Value)
+                    continue;
+
+                if (cmd is null)
+                {
+                    cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = "UPDATE spansh_systems SET last_accessed_ticks = MAX(last_accessed_ticks, @ts) WHERE id64 = @id64;";
+                    pTs = cmd.Parameters.Add("@ts", SqliteType.Integer);
+                    pId = cmd.Parameters.Add("@id64", SqliteType.Integer);
+                    cmd.Prepare();
+                }
+
+                pTs!.Value = ts;
+                pId!.Value = key;
+                cmd.ExecuteNonQuery();
+            }
+        }
+        finally
+        {
+            cmd?.Dispose();
+        }
     }
 
     /// <summary>
@@ -164,20 +212,25 @@ public sealed class SpanshSqliteCacheStore : IDisposable
         int capSystems = Math.Max(1, maxSystems);
         long capBytes = Math.Max(1024L, maxBytes);
 
+        _pendingLruTouches.TryRemove(key, out _);
+
         _db.WithWrite((conn, tx) =>
         {
+            FlushPendingLruTouchesLocked(conn, tx, skipId64: key);
+
             using (var cmd = conn.CreateCommand())
             {
                 cmd.Transaction = tx;
                 cmd.CommandText = """
-                    INSERT INTO spansh_systems (id64, name, schema_version, fetched_at_ticks, last_accessed_ticks, payload_gz)
-                    VALUES (@id64, @name, @ver, @fetched, @accessed, @payload)
+                    INSERT INTO spansh_systems (id64, name, schema_version, fetched_at_ticks, last_accessed_ticks, payload_gz, payload_bytes)
+                    VALUES (@id64, @name, @ver, @fetched, @accessed, @payload, @bytes)
                     ON CONFLICT(id64) DO UPDATE SET
                         name = excluded.name,
                         schema_version = excluded.schema_version,
                         fetched_at_ticks = excluded.fetched_at_ticks,
                         last_accessed_ticks = excluded.last_accessed_ticks,
-                        payload_gz = excluded.payload_gz;
+                        payload_gz = excluded.payload_gz,
+                        payload_bytes = excluded.payload_bytes;
                     """;
                 cmd.Parameters.AddWithValue("@id64", key);
                 cmd.Parameters.AddWithValue("@name", name ?? "");
@@ -185,45 +238,53 @@ public sealed class SpanshSqliteCacheStore : IDisposable
                 cmd.Parameters.AddWithValue("@fetched", fetchedAtUtc.UtcTicks);
                 cmd.Parameters.AddWithValue("@accessed", nowTicks);
                 cmd.Parameters.AddWithValue("@payload", payloadGz);
+                cmd.Parameters.AddWithValue("@bytes", payloadGz.Length);
                 cmd.ExecuteNonQuery();
             }
 
-            // Enforce count-based LRU eviction.
-            using (var countEvict = conn.CreateCommand())
+            static (int Count, long TotalBytes) ReadQuotaStats(SqliteConnection c, SqliteTransaction t)
             {
-                countEvict.Transaction = tx;
-                countEvict.CommandText = """
-                    DELETE FROM spansh_systems
-                    WHERE id64 IN (
-                        SELECT id64 FROM spansh_systems
-                        ORDER BY last_accessed_ticks DESC
-                        LIMIT -1 OFFSET @maxSystems
-                    );
-                    """;
-                countEvict.Parameters.AddWithValue("@maxSystems", capSystems);
-                countEvict.ExecuteNonQuery();
-            }
-
-            // Enforce total payload byte LRU eviction while keeping at least the newest row.
-            long totalBytes;
-            int totalCount;
-            using (var statCmd = conn.CreateCommand())
-            {
-                statCmd.Transaction = tx;
-                statCmd.CommandText = "SELECT COUNT(*), COALESCE(SUM(LENGTH(payload_gz)), 0) FROM spansh_systems;";
+                using var statCmd = c.CreateCommand();
+                statCmd.Transaction = t;
+                statCmd.CommandText = "SELECT COUNT(*), COALESCE(SUM(payload_bytes), 0) FROM spansh_systems;";
                 using var reader = statCmd.ExecuteReader();
                 reader.Read();
-                totalCount = reader.GetInt32(0);
-                totalBytes = reader.GetInt64(1);
+                return (reader.GetInt32(0), reader.GetInt64(1));
             }
 
+            var (totalCount, totalBytes) = ReadQuotaStats(conn, tx);
+
+            // Enforce count-based LRU eviction only when row quota is exceeded.
+            if (totalCount > capSystems)
+            {
+                int deleted;
+                using (var countEvict = conn.CreateCommand())
+                {
+                    countEvict.Transaction = tx;
+                    countEvict.CommandText = """
+                        DELETE FROM spansh_systems
+                        WHERE id64 IN (
+                            SELECT id64 FROM spansh_systems
+                            ORDER BY last_accessed_ticks DESC
+                            LIMIT -1 OFFSET @maxSystems
+                        );
+                        """;
+                    countEvict.Parameters.AddWithValue("@maxSystems", capSystems);
+                    deleted = countEvict.ExecuteNonQuery();
+                }
+
+                if (deleted > 0)
+                    (totalCount, totalBytes) = ReadQuotaStats(conn, tx);
+            }
+
+            // Enforce total payload byte LRU eviction via covering index while keeping at least the newest row.
             if (totalBytes > capBytes && totalCount > 1)
             {
                 var victims = new List<long>();
                 using (var scanCmd = conn.CreateCommand())
                 {
                     scanCmd.Transaction = tx;
-                    scanCmd.CommandText = "SELECT id64, LENGTH(payload_gz) FROM spansh_systems ORDER BY last_accessed_ticks ASC;";
+                    scanCmd.CommandText = "SELECT id64, payload_bytes FROM spansh_systems ORDER BY last_accessed_ticks ASC;";
                     using var reader = scanCmd.ExecuteReader();
                     while (reader.Read() && totalBytes > capBytes && totalCount - victims.Count > 1)
                     {
@@ -253,7 +314,7 @@ public sealed class SpanshSqliteCacheStore : IDisposable
         _db.WithRead(conn =>
         {
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT COUNT(*), COALESCE(SUM(LENGTH(payload_gz)), 0) FROM spansh_systems;";
+            cmd.CommandText = "SELECT COUNT(*), COALESCE(SUM(payload_bytes), 0) FROM spansh_systems;";
             using var reader = cmd.ExecuteReader();
             if (!reader.Read())
                 return (0, 0L);
@@ -261,7 +322,9 @@ public sealed class SpanshSqliteCacheStore : IDisposable
         });
 
     /// <summary>Deletes all cached Spansh system snapshots from SQLite.</summary>
-    public void ClearSystems() =>
+    public void ClearSystems()
+    {
+        _pendingLruTouches.Clear();
         _db.WithWrite((conn, tx) =>
         {
             using var cmd = conn.CreateCommand();
@@ -269,6 +332,7 @@ public sealed class SpanshSqliteCacheStore : IDisposable
             cmd.CommandText = "DELETE FROM spansh_systems;";
             cmd.ExecuteNonQuery();
         });
+    }
 
     // -------------------------------------------------------------------------
     // Offline Factions FTS5 Index
@@ -655,7 +719,11 @@ public sealed class SpanshSqliteCacheStore : IDisposable
             _db.GetDatabaseSizeBytes());
     }
 
-    public void Dispose() => _db.Dispose();
+    public void Dispose()
+    {
+        FlushPendingLruTouches();
+        _db.Dispose();
+    }
 
     private static SpanshFactionRecord? ReadSingleFaction(SqliteCommand cmd)
     {

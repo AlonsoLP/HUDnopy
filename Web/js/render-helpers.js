@@ -26,8 +26,11 @@ export function applyNavigationMenuPosition(position) {
   if (!workspace) return;
   const allowedPositions = ['left', 'right', 'top', 'bottom'];
   const safePosition = allowedPositions.includes(position) ? position : 'left';
+  const targetClass = `layout-${safePosition}`;
+  if (state.lastNavMenuPos === safePosition && workspace.classList.contains(targetClass)) return;
+  state.lastNavMenuPos = safePosition;
   workspace.classList.remove(...allowedPositions.map(value => `layout-${value}`));
-  workspace.classList.add(`layout-${safePosition}`);
+  workspace.classList.add(targetClass);
 }
 
 function showAlertToast(alert) {
@@ -59,18 +62,25 @@ export function renderAlerts(payload) {
     if (activeAlerts.length > 0) {
       const current = activeAlerts[0];
       state.activeAlertBannerTopId = current.Id || null;
-      const severityName = ['information', 'warning', 'critical'][current.Severity] || 'information';
-      activeBanner.className = `alert-${severityName}`;
-      const args = activeAlerts.length === 1 ? [current.Title] : [activeAlerts.length, current.Title];
-      const template = activeAlerts.length === 1 ? state.coreAlertTranslations.activeOne : state.coreAlertTranslations.activeMany;
-      const bTitle = document.getElementById('activeAlertBannerTitle');
-      const bMsg = document.getElementById('activeAlertBannerMessage');
-      if (bTitle) bTitle.textContent = formatText(template, ...args);
-      if (bMsg) bMsg.textContent = current.Message || '';
-      activeBanner.hidden = false;
+      const activeBannerSig = `${state.sectionLanguage || ''}|${activeAlerts.length}|${current.Id || ''}|${current.Severity ?? ''}|${current.Title || ''}|${current.Message || ''}`;
+      if (state.renderSigs.get('activeAlertBanner') !== activeBannerSig) {
+        state.renderSigs.set('activeAlertBanner', activeBannerSig);
+        const severityName = ['information', 'warning', 'critical'][current.Severity] || 'information';
+        activeBanner.className = `alert-${severityName}`;
+        const args = activeAlerts.length === 1 ? [current.Title] : [activeAlerts.length, current.Title];
+        const template = activeAlerts.length === 1 ? state.coreAlertTranslations.activeOne : state.coreAlertTranslations.activeMany;
+        const bTitle = document.getElementById('activeAlertBannerTitle');
+        const bMsg = document.getElementById('activeAlertBannerMessage');
+        if (bTitle) bTitle.textContent = formatText(template, ...args);
+        if (bMsg) bMsg.textContent = current.Message || '';
+        activeBanner.hidden = false;
+      }
     } else {
       state.activeAlertBannerTopId = null;
-      activeBanner.hidden = true;
+      if (state.renderSigs.get('activeAlertBanner') !== 'none') {
+        state.renderSigs.set('activeAlertBanner', 'none');
+        activeBanner.hidden = true;
+      }
     }
   }
 
@@ -201,7 +211,7 @@ function buildHeaderMiniGaugeSvg(module) {
 export function renderHeaderModules(modules) {
   if (!Array.isArray(modules)) return;
   const enabledModules = modules.filter(item => item && item.Enabled);
-  const renderKey = JSON.stringify(enabledModules);
+  const renderKey = enabledModules.map(m => `${m.Id || ''}:${m.Label || ''}:${m.Value || ''}:${m.GaugeKind || ''}:${m.Percent ?? ''}:${m.SecondaryActive ? 1 : 0}:${m.ModeTag || ''}`).join('|');
   if (renderKey === state.lastHeaderModulesKey) return;
   state.lastHeaderModulesKey = renderKey;
   const telemetry = document.getElementById('headerTelemetry');

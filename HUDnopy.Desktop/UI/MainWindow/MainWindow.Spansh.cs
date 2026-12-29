@@ -674,6 +674,14 @@ public partial class MainWindow
         BtnSearchSpanshService_Click(new System.Windows.Controls.Button { Tag = serviceKey }, new RoutedEventArgs());
     }
 
+    private bool IsGalpediaTargetRedacted(string? stationName)
+    {
+        var privacy = GetDesktopPrivacyFlags();
+        if (privacy.HideLocation)
+            return true;
+        return privacy.HideCarrier && !string.IsNullOrWhiteSpace(stationName) && GalpediaService.IsFleetCarrierName(stationName);
+    }
+
     private void RefreshGalpediaUi()
     {
         if (ViewNavigation.TxtGalpediaSummary is null || ViewNavigation.TxtGalpediaHeading is null)
@@ -682,17 +690,17 @@ public partial class MainWindow
         var fl = FlightTranslations.ForLanguage(_uiLanguage);
         var entry = _galpedia.CurrentEntry;
 
-        bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
         if (_galpedia.IsLoading)
         {
             string target = !string.IsNullOrWhiteSpace(ViewNavigation.TxtGalpediaSearch?.Text)
                 ? ViewNavigation.TxtGalpediaSearch.Text.Trim()
                 : _fileWatcher.State.StationName;
+            bool hideLoadingTarget = IsGalpediaTargetRedacted(target);
             ViewNavigation.TxtGalpediaHeading.Visibility = Visibility.Collapsed;
             ViewNavigation.TxtGalpediaSummary.Text = string.Format(
                 System.Globalization.CultureInfo.CurrentCulture,
                 fl["galpediaLoading"],
-                hideLocation ? StreamerPrivacyService.RedactedTag : (string.IsNullOrWhiteSpace(target) ? "..." : target));
+                hideLoadingTarget ? StreamerPrivacyService.RedactedTag : (string.IsNullOrWhiteSpace(target) ? "..." : target));
             if (ViewNavigation.BtnOpenGalpediaWiki is not null)
                 ViewNavigation.BtnOpenGalpediaWiki.Visibility = Visibility.Collapsed;
             return;
@@ -707,7 +715,7 @@ public partial class MainWindow
             return;
         }
 
-        if (hideLocation)
+        if (IsGalpediaTargetRedacted(entry.StationName))
         {
             ViewNavigation.TxtGalpediaHeading.Text = StreamerPrivacyService.RedactedTag;
             ViewNavigation.TxtGalpediaHeading.Visibility = Visibility.Visible;
@@ -749,6 +757,12 @@ public partial class MainWindow
                 RefreshGalpediaUi();
                 return;
             }
+            if (IsGalpediaTargetRedacted(query))
+            {
+                RefreshGalpediaUi();
+                SetStatusBarMessage(StreamerPrivacyService.RedactedTag);
+                return;
+            }
             await _galpedia.LookupStationAsync(query, _uiLanguage);
             if (_isExplicitExit || Dispatcher.HasShutdownStarted)
                 return;
@@ -766,10 +780,8 @@ public partial class MainWindow
 
     internal void BtnSpeakGalpedia_Click(object sender, RoutedEventArgs e)
     {
-        if (GetDesktopPrivacyFlags().HideLocation)
-            return;
         var entry = _galpedia.CurrentEntry;
-        if (entry is null || !entry.Found || string.IsNullOrWhiteSpace(entry.Summary))
+        if (entry is null || !entry.Found || string.IsNullOrWhiteSpace(entry.Summary) || IsGalpediaTargetRedacted(entry.StationName))
             return;
         string spoken = string.IsNullOrWhiteSpace(entry.Subtitle)
             ? $"{entry.Title}. {entry.Summary}"
@@ -779,20 +791,19 @@ public partial class MainWindow
 
     internal void BtnOpenGalpediaWiki_Click(object sender, RoutedEventArgs e)
     {
-        if (GetDesktopPrivacyFlags().HideLocation)
+        var entry = _galpedia.CurrentEntry;
+        if (entry is null || IsGalpediaTargetRedacted(entry.StationName))
             return;
-        string url = _galpedia.CurrentEntry?.ArticleUrl ?? "";
+        string url = entry.ArticleUrl ?? "";
         OpenSafeExternalUrl(url);
     }
 
     internal void BtnOpenGalpediaInara_Click(object sender, RoutedEventArgs e)
     {
-        if (GetDesktopPrivacyFlags().HideLocation)
-            return;
         string station = !string.IsNullOrWhiteSpace(_galpedia.CurrentEntry?.StationName)
             ? _galpedia.CurrentEntry!.StationName
             : (!string.IsNullOrWhiteSpace(ViewNavigation.TxtGalpediaSearch?.Text) ? ViewNavigation.TxtGalpediaSearch.Text.Trim() : _fileWatcher.State.StationName);
-        if (IsRedactedText(station))
+        if (IsGalpediaTargetRedacted(station) || IsRedactedText(station))
             return;
         string url = GalpediaService.BuildInaraStationUrl(station);
         OpenSafeExternalUrl(url);
@@ -805,15 +816,29 @@ public partial class MainWindow
     private string _lastBoxelKey = "";
     private string? _lastNextBoxelCandidate;
 
+    private (IReadOnlyList<RouteWaypoint> Nav, IReadOnlyList<SpanshRouteWaypoint> Spansh, IReadOnlyList<VisitedSystemPoint> Visited, IReadOnlyList<DssaCarrierItem> Dssa, string CurrentSys)? _lastRouteStarMapKey;
+
     private void UpdateRouteStarMapUi(ShipState s)
     {
         bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
+        IReadOnlyList<SpanshRouteWaypoint> spanshWps = hideLocation ? Array.Empty<SpanshRouteWaypoint>() : _spanshRouteWaypoints;
+        string curSys = s.CurrentSystem ?? "";
+        if (_lastRouteStarMapKey is { } prev &&
+            ReferenceEquals(prev.Nav, s.NavRoute) &&
+            ReferenceEquals(prev.Spansh, spanshWps) &&
+            ReferenceEquals(prev.Visited, s.RecentVisitedSystems) &&
+            ReferenceEquals(prev.Dssa, s.NearestDssaCarriers) &&
+            string.Equals(prev.CurrentSys, curSys, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _lastRouteStarMapKey = (s.NavRoute, spanshWps, s.RecentVisitedSystems, s.NearestDssaCarriers, curSys);
         ViewNavigation.RouteStarMapControl?.UpdateData(
             s.NavRoute,
-            hideLocation ? Array.Empty<SpanshRouteWaypoint>() : _spanshRouteWaypoints,
+            spanshWps,
             s.RecentVisitedSystems,
             s.NearestDssaCarriers,
-            s.CurrentSystem);
+            curSys);
     }
 
     internal void BtnRouteMapMode_Click(object sender, RoutedEventArgs e)

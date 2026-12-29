@@ -138,22 +138,16 @@ public sealed partial class GalpediaService : IDisposable
     private readonly Lock _stateLock = new();
     private readonly Lock _fileLock = new();
     private CancellationTokenSource? _activeLookupCts;
-    private GalpediaEntry? _currentEntry;
-    private bool _isLoading;
+    private volatile GalpediaEntry? _currentEntry;
+    private volatile bool _isLoading;
     private string _lastAutoKey = "";
     private int _disposed;
 
     public event Action? EntryUpdated;
 
-    public GalpediaEntry? CurrentEntry
-    {
-        get { lock (_stateLock) return _currentEntry; }
-    }
+    public GalpediaEntry? CurrentEntry => _currentEntry;
 
-    public bool IsLoading
-    {
-        get { lock (_stateLock) return _isLoading; }
-    }
+    public bool IsLoading => _isLoading;
 
     public GalpediaService(HttpClient? httpClient = null, string? customCachePath = null, Func<bool>? isEnabled = null)
     {

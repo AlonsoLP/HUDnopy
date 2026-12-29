@@ -220,20 +220,27 @@ public static partial class BoxelSurveyService
             var ordered = JournalArchiverService.EnumerateAllJournals(journalFolder, includeArchives: true);
 
             int matchedCount = 0;
+            var sessionFidCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var entry in ordered)
             {
                 if (matchedCount >= limit)
                     break;
                 if (!string.IsNullOrEmpty(targetFid))
                 {
-                    bool resolved = EliteFileWatcherService.TryResolveJournalSessionFid(journalFolder, entry, ordered, out string fileFid);
-                    if (resolved && !string.IsNullOrEmpty(fileFid) &&
+                    int partIdx = entry.FileName.LastIndexOf('.');
+                    int secondDot = partIdx > 0 ? entry.FileName.LastIndexOf('.', partIdx - 1) : -1;
+                    string sessionStem = secondDot > 0 ? entry.FileName[..secondDot] : entry.FileName;
+                    string fileFid = JournalArchiverService.ResolveSessionCommanderFid(
+                        sessionStem,
+                        sessionFidCache,
+                        () => EliteFileWatcherService.TryResolveJournalSessionFid(journalFolder, entry, ordered, out string rf) ? rf : null);
+                    if (!string.IsNullOrEmpty(fileFid) &&
                         !string.Equals(fileFid, targetFid, StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
                     }
                     // Fail closed on orphan continuation parts (.02+, etc.) whose session FID cannot be resolved.
-                    if ((!resolved || string.IsNullOrEmpty(fileFid)) &&
+                    if (string.IsNullOrEmpty(fileFid) &&
                         !entry.FileName.EndsWith(".01.log", StringComparison.OrdinalIgnoreCase))
                     {
                         continue;

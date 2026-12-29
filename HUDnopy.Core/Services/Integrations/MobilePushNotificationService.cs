@@ -47,9 +47,10 @@ public sealed partial class MobilePushNotificationService : IDisposable
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly CancellationToken _lifetimeToken;
     private readonly SemaphoreSlim _sendGate = new(2, 2);
+    private sealed record TritiumAlertState(long CarrierId, bool Armed);
+
     private readonly Lock _stateSync = new();
-    private bool _tritiumLowAlertArmed = true;
-    private long _lastTritiumCarrierId;
+    private volatile TritiumAlertState _tritiumAlertState = new(0, true);
     private long _lastCarrierJumpStampTicks;
     private long _lastManualTestTicks;
     private long _ntfyCooldownUntilTicks;
@@ -172,6 +173,13 @@ public sealed partial class MobilePushNotificationService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode)
             return;
 
+        if (state.Carrier?.Fuel is not long fuel || fuel < 0)
+            return;
+
+        var cfgSnap = _configService.Current;
+        if (!cfgSnap.EnableMobilePush && !cfgSnap.EnableDiscord)
+            return;
+
         bool wantPush;
         bool wantDiscord;
         int rawThreshold;
@@ -185,31 +193,39 @@ public sealed partial class MobilePushNotificationService : IDisposable
         if (!wantPush && !wantDiscord)
             return;
 
-        if (state.Carrier?.Fuel is not long fuel || fuel < 0)
+        int threshold = Math.Clamp(rawThreshold, 50, 1000);
+        long carrierId = state.Carrier.Id;
+        var fastTritium = _tritiumAlertState;
+        bool carrierChanged = carrierId > 0 && carrierId != fastTritium.CarrierId;
+        if (!carrierChanged && (fastTritium.Armed ? fuel > threshold : fuel < threshold + 50))
             return;
 
-        int threshold = Math.Clamp(rawThreshold, 50, 1000);
         bool shouldTrigger = false;
         lock (_stateSync)
         {
-            if (state.Carrier.Id > 0 && state.Carrier.Id != _lastTritiumCarrierId)
+            var current = _tritiumAlertState;
+            long trackedCarrierId = current.CarrierId;
+            bool armed = current.Armed;
+            if (carrierId > 0 && carrierId != trackedCarrierId)
             {
-                _lastTritiumCarrierId = state.Carrier.Id;
-                _tritiumLowAlertArmed = true;
+                trackedCarrierId = carrierId;
+                armed = true;
             }
             if (fuel <= threshold)
             {
-                if (_tritiumLowAlertArmed)
+                if (armed)
                 {
-                    _tritiumLowAlertArmed = false;
+                    armed = false;
                     shouldTrigger = true;
                 }
             }
             else if (fuel >= threshold + 50)
             {
                 // Rearm once tritium rises safely above threshold + 50t hysteresis band
-                _tritiumLowAlertArmed = true;
+                armed = true;
             }
+            if (trackedCarrierId != current.CarrierId || armed != current.Armed)
+                _tritiumAlertState = new TritiumAlertState(trackedCarrierId, armed);
         }
 
         if (!shouldTrigger)
@@ -277,22 +293,46 @@ public sealed partial class MobilePushNotificationService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsHistorical || gameEvent.IsReplay || _fileWatcher.IsReplayMode)
             return;
 
+        bool isCarrierJumpEvent = gameEvent.EventType is "CarrierJumpRequest" or "CarrierJump" or "CarrierJumpCancelled";
+        bool isScanEvent = !isCarrierJumpEvent && gameEvent.EventType == "Scan";
+        bool isScanOrganicEvent = !isCarrierJumpEvent && !isScanEvent && gameEvent.EventType == "ScanOrganic";
+        if (!isCarrierJumpEvent && !isScanEvent && !isScanOrganicEvent)
+            return;
+
+        if (!_configService.Current.EnableMobilePush)
+            return;
+
+        if (isScanEvent)
+        {
+            string pClass = JsonElementExtensions.GetStr(gameEvent.Data, "PlanetClass") ?? "";
+            if (!pClass.Equals("Earthlike body", StringComparison.OrdinalIgnoreCase))
+                return;
+        }
+        else if (isScanOrganicEvent)
+        {
+            string scanType = JsonElementExtensions.GetStr(gameEvent.Data, "ScanType") ?? "";
+            if (!scanType.Equals("Analyse", StringComparison.OrdinalIgnoreCase))
+                return;
+        }
+
         bool enablePush;
         bool pushOnCarrierJump;
         bool pushOnValuableDiscovery;
+        bool hideLocation;
+        bool hideCarrier;
         lock (ConfigService.StateSyncRoot)
         {
             var cfg = _configService.Current;
             enablePush = cfg.EnableMobilePush;
             pushOnCarrierJump = cfg.PushOnCarrierJump;
             pushOnValuableDiscovery = cfg.PushOnValuableDiscovery;
+            (hideLocation, hideCarrier, _, _) = CommunitySyncHelpers.CaptureGlobalPrivacyFlagsLocked(cfg);
         }
-        if (!enablePush)
+        if (!enablePush || (isCarrierJumpEvent ? !pushOnCarrierJump : !pushOnValuableDiscovery))
             return;
 
-        var (hideLocation, hideCarrier, _) = GetGlobalPrivacyFlags();
         var state = _fileWatcher.State;
-        if (pushOnCarrierJump && gameEvent.EventType is "CarrierJumpRequest" or "CarrierJump" or "CarrierJumpCancelled")
+        if (isCarrierJumpEvent)
         {
             long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
             lock (_stateSync)
@@ -322,29 +362,21 @@ public sealed partial class MobilePushNotificationService : IDisposable
             else
                 _ = SendPushAsync("🚢 Carrier Jump Complete", $"{carrier} arrived at {dest}.", "high");
         }
-        else if (pushOnValuableDiscovery && gameEvent.EventType == "Scan")
+        else if (isScanEvent)
         {
-            string pClass = JsonElementExtensions.GetStr(gameEvent.Data, "PlanetClass") ?? "";
-            if (pClass.Equals("Earthlike body", StringComparison.OrdinalIgnoreCase))
-            {
-                string rawBody = JsonElementExtensions.GetStr(gameEvent.Data, "BodyName") ?? state.CurrentSystem;
-                string body = hideLocation ? StreamerPrivacyService.RedactedTag : rawBody;
-                string curSys = hideLocation ? StreamerPrivacyService.RedactedTag : state.CurrentSystem;
-                _ = SendPushAsync("🌍 Earth-Like World Scanned", $"{body} ({curSys})", "default");
-            }
+            string rawBody = JsonElementExtensions.GetStr(gameEvent.Data, "BodyName") ?? state.CurrentSystem;
+            string body = hideLocation ? StreamerPrivacyService.RedactedTag : rawBody;
+            string curSys = hideLocation ? StreamerPrivacyService.RedactedTag : state.CurrentSystem;
+            _ = SendPushAsync("🌍 Earth-Like World Scanned", $"{body} ({curSys})", "default");
         }
-        else if (pushOnValuableDiscovery && gameEvent.EventType == "ScanOrganic")
+        else
         {
-            string scanType = JsonElementExtensions.GetStr(gameEvent.Data, "ScanType") ?? "";
-            if (scanType.Equals("Analyse", StringComparison.OrdinalIgnoreCase))
-            {
-                string species = JsonElementExtensions.GetStr(gameEvent.Data, "Species_Localised")
-                    ?? JsonElementExtensions.GetStr(gameEvent.Data, "Species") ?? "Organic";
-                string rawLoc = !string.IsNullOrWhiteSpace(state.BodyName) ? state.BodyName : state.CurrentSystem;
-                string loc = hideLocation ? StreamerPrivacyService.RedactedTag : rawLoc;
-                string curSys = hideLocation ? StreamerPrivacyService.RedactedTag : state.CurrentSystem;
-                _ = SendPushAsync("🧬 Exobiology Completed", $"{species} on {loc} ({curSys})", "default");
-            }
+            string species = JsonElementExtensions.GetStr(gameEvent.Data, "Species_Localised")
+                ?? JsonElementExtensions.GetStr(gameEvent.Data, "Species") ?? "Organic";
+            string rawLoc = !string.IsNullOrWhiteSpace(state.BodyName) ? state.BodyName : state.CurrentSystem;
+            string loc = hideLocation ? StreamerPrivacyService.RedactedTag : rawLoc;
+            string curSys = hideLocation ? StreamerPrivacyService.RedactedTag : state.CurrentSystem;
+            _ = SendPushAsync("🧬 Exobiology Completed", $"{species} on {loc} ({curSys})", "default");
         }
     }
 
@@ -529,7 +561,7 @@ public sealed partial class MobilePushNotificationService : IDisposable
                 return (false, $"ntfy HTTP {(int)res.StatusCode}");
             return (true, "ntfy OK");
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
@@ -588,7 +620,7 @@ public sealed partial class MobilePushNotificationService : IDisposable
                 return (false, $"Telegram HTTP {(int)res.StatusCode}");
             return (true, "Telegram OK");
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }

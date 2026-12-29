@@ -822,6 +822,9 @@ public partial class MainWindow
 
     private string _lastCarrierCargoSignature = "";
     private IReadOnlyList<CarrierCargoItem>? _lastCarrierCargoSource;
+    private IReadOnlyList<string>? _lastCarrierServicesSource;
+    private InaraCommanderProfile? _lastInaraProfileSource;
+    private bool _lastInaraProfileSyncOn;
     private IReadOnlyList<CarrierMarketOrderItem>? _lastCarrierOrdersSource;
     private IReadOnlyList<CommunityGoalItem>? _lastCommunityGoalsSource;
     private int _lastCgCargoCapacity = -1;
@@ -865,8 +868,10 @@ public partial class MainWindow
             }
         }
 
-        if (ViewNavigation.CarrierServicesCard is not null && ViewNavigation.TxtCarrierServices is not null)
+        if (ViewNavigation.CarrierServicesCard is not null && ViewNavigation.TxtCarrierServices is not null &&
+            !ReferenceEquals(s.CarrierServices, _lastCarrierServicesSource))
         {
+            _lastCarrierServicesSource = s.CarrierServices;
             bool hasServices = s.CarrierServices.Count > 0;
             ViewNavigation.CarrierServicesCard.Visibility = hasServices ? Visibility.Visible : Visibility.Collapsed;
             if (hasServices)
@@ -920,19 +925,25 @@ public partial class MainWindow
 
         if (ViewActivity.InaraProfileCard is not null && ViewActivity.TxtInaraProfileSummary is not null)
         {
-            if (_configService.Current.EnableInaraSync && s.InaraProfile is { } ip && !string.IsNullOrWhiteSpace(ip.CommanderName))
+            bool inaraOn = _configService.Current.EnableInaraSync;
+            if (!ReferenceEquals(s.InaraProfile, _lastInaraProfileSource) || inaraOn != _lastInaraProfileSyncOn)
             {
-                var parts = new List<string> { $"INARA · {ip.CommanderName}" };
-                if (!string.IsNullOrWhiteSpace(ip.SquadronName))
-                    parts.Add(string.IsNullOrWhiteSpace(ip.SquadronRank) ? ip.SquadronName : $"{ip.SquadronName} ({ip.SquadronRank})");
-                if (!string.IsNullOrWhiteSpace(ip.PreferredAllegiance))
-                    parts.Add(ip.PreferredAllegiance);
-                ViewActivity.TxtInaraProfileSummary.Text = string.Join("  ·  ", parts);
-                ViewActivity.InaraProfileCard.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                ViewActivity.InaraProfileCard.Visibility = Visibility.Collapsed;
+                _lastInaraProfileSource = s.InaraProfile;
+                _lastInaraProfileSyncOn = inaraOn;
+                if (inaraOn && s.InaraProfile is { } ip && !string.IsNullOrWhiteSpace(ip.CommanderName))
+                {
+                    var parts = new List<string> { $"INARA · {ip.CommanderName}" };
+                    if (!string.IsNullOrWhiteSpace(ip.SquadronName))
+                        parts.Add(string.IsNullOrWhiteSpace(ip.SquadronRank) ? ip.SquadronName : $"{ip.SquadronName} ({ip.SquadronRank})");
+                    if (!string.IsNullOrWhiteSpace(ip.PreferredAllegiance))
+                        parts.Add(ip.PreferredAllegiance);
+                    ViewActivity.TxtInaraProfileSummary.Text = string.Join("  ·  ", parts);
+                    ViewActivity.InaraProfileCard.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    ViewActivity.InaraProfileCard.Visibility = Visibility.Collapsed;
+                }
             }
         }
 
@@ -1970,16 +1981,19 @@ public partial class MainWindow
         return brush;
     }
 
-    private void RefreshServiceHealthUi(bool forceOverlay = false)
+    private string _lastServiceHealthRawSig = "";
+
+    private void RefreshServiceHealthUi(bool forceOverlay = false, ShipState? sanitizedStateOverride = null)
     {
         if (ServiceHealthStrip is null)
             return;
 
         var privacy = GetDesktopPrivacyFlags();
         var rawState = _fileWatcher.State;
+        var sanitized = sanitizedStateOverride ?? GetDesktopSanitizedState();
         var items = ExternalServiceHealthEvaluator.Build(
             _configService.Current,
-            GetDesktopSanitizedState(),
+            sanitized,
             _spanshSystemDataService,
             _communitySync,
             _frontierCapi,
@@ -1989,6 +2003,21 @@ public partial class MainWindow
             _discord,
             _galpedia,
             _uiLanguage);
+        bool overlayOpen = ServiceHealthOverlay?.Visibility == Visibility.Visible;
+        var rawSigBuilder = new System.Text.StringBuilder(items.Count * 32 + 64);
+        rawSigBuilder.Append(_uiLanguage).Append('|')
+            .Append(_desktopFontScale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)).Append('|')
+            .Append(_configService.Current.ThemeAccentHex).Append('|')
+            .Append(_configService.Current.ThemeSecondaryHex).Append('|')
+            .Append(privacy.Active ? '1' : '0').Append(privacy.HideLocation ? '1' : '0')
+            .Append(privacy.HideCarrier ? '1' : '0').Append(privacy.HideTargetsAndCmdr ? '1' : '0').Append('|');
+        foreach (var i in items)
+            rawSigBuilder.Append(i.Id).Append(':').Append(i.Enabled ? '1' : '0').Append(':').Append(i.Status).Append(':').Append(i.Detail).Append('|');
+        string rawSig = rawSigBuilder.ToString();
+        if (!forceOverlay && !overlayOpen && string.Equals(rawSig, _lastServiceHealthRawSig, StringComparison.Ordinal))
+            return;
+        _lastServiceHealthRawSig = rawSig;
+
         if (privacy.Active)
         {
             items = items.Select(i => i with { Detail = _streamerPrivacy.RedactFreeText(i.Detail, rawState, "desktop") }).ToList();
@@ -2010,7 +2039,6 @@ public partial class MainWindow
 
         string sig = $"{_uiLanguage}|{_desktopFontScale:0.00}|{_configService.Current.ThemeAccentHex}|{_configService.Current.ThemeSecondaryHex}|" +
                      string.Join("|", items.Select(static i => $"{i.Id}:{i.Enabled}:{i.Status}:{i.Detail}"));
-        bool overlayOpen = ServiceHealthOverlay?.Visibility == Visibility.Visible;
         if (!forceOverlay && string.Equals(sig, _lastServiceHealthSignature, StringComparison.Ordinal))
             return;
         _lastServiceHealthSignature = sig;

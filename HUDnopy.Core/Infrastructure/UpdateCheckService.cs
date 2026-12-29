@@ -214,7 +214,7 @@ public static class UpdateCheckService
             return new(false, "", "", 0, "Destination folder is required.");
 
         string destDirFull = Path.GetFullPath(destinationDirectory);
-        if (JournalEventHelpers.IsReparsePointPath(destDirFull))
+        if (JournalEventHelpers.HasReparsePointInPath(destDirFull))
             return new(false, "", "", 0, "Refused to download installer into a symbolic link or reparse point directory.");
         Directory.CreateDirectory(destDirFull);
 
@@ -231,7 +231,7 @@ public static class UpdateCheckService
         string dirPrefix = destDirFull.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
         if (!destFile.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase))
             return new(false, "", "", 0, "Resolved destination escapes updates directory.");
-        if (JournalEventHelpers.IsReparsePointPath(destFile))
+        if (JournalEventHelpers.HasReparsePointInPath(destFile))
             return new(false, "", "", 0, "Refused to overwrite a symbolic link or reparse point.");
 
         string partialFile = $"{destFile}.{Guid.NewGuid():N}.partial";

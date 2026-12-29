@@ -529,18 +529,24 @@ public partial class MainWindow
         UpdateAiStatusBadge();
     }
 
+    private (bool Enabled, string RoleKey, string Personality, string VoiceDspMode, bool HasSettingsView)? _lastActiveCovasProfileKey;
+
     internal void RefreshActiveCovasProfileUi()
     {
         if (_aiCopilot is null) return;
         var prof = _aiCopilot.GetActiveCovasProfile();
+        var key = (prof.Enabled, RoleKey: prof.RoleKey ?? "", Personality: prof.Personality ?? "", VoiceDspMode: prof.VoiceDspMode ?? "", HasSettingsView: _settingsView is not null);
+        if (_lastActiveCovasProfileKey == key)
+            return;
+        _lastActiveCovasProfileKey = key;
         if (ViewActivity.TxtAiActiveProfileBadge is not null)
         {
             ViewActivity.TxtAiActiveProfileBadge.Text = prof.Enabled
-                ? $"🧭 {prof.RoleKey.ToUpperInvariant()} ({prof.Personality}/{prof.VoiceDspMode})"
+                ? $"🧭 {key.RoleKey.ToUpperInvariant()} ({key.Personality}/{key.VoiceDspMode})"
                 : "";
         }
         if (_settingsView is { } sv && sv.TxtShipProfileDetectedRole is not null)
-            sv.TxtShipProfileDetectedRole.Text = prof.RoleKey.ToUpperInvariant();
+            sv.TxtShipProfileDetectedRole.Text = key.RoleKey.ToUpperInvariant();
     }
 
     internal void ChkEnableShipCovasProfiles_Click(object sender, RoutedEventArgs e)
@@ -2580,7 +2586,7 @@ public partial class MainWindow
             return;
         double clamped = Math.Min(lightYears, 100_000.0);
         ViewNavigation.TxtCarrierRouteLy.Text = Math.Round(clamped).ToString(System.Globalization.CultureInfo.InvariantCulture);
-        UpdateCarrierTritiumCalc(_fileWatcher.State);
+        UpdateCarrierTritiumCalc(GetDesktopSanitizedState());
     }
 
     internal void BtnCopyAiChat_Click(object sender, RoutedEventArgs e)
@@ -2975,6 +2981,12 @@ public partial class MainWindow
     internal void BtnGenerateLogbookAi_Click(object sender, RoutedEventArgs e) =>
         ObserveBackgroundTask("Generate Logbook (COVAS AI)", GenerateLogbookFromUiAsync(useAi: true));
 
+    private bool ShouldRedactDesktopLogbook()
+    {
+        var privacy = GetDesktopPrivacyFlags();
+        return privacy.HideLocation || privacy.HideTargetsAndCmdr || privacy.HideCredits;
+    }
+
     private async Task GenerateLogbookFromUiAsync(bool useAi)
     {
         string scope = ViewActivity.CmbLogbookScope?.SelectedValue as string ?? "session";
@@ -2984,9 +2996,13 @@ public partial class MainWindow
         {
             var (ok, entry, msg) = await _commanderLogbook.GenerateEntryAsync(scope, useAi, _windowLifetimeCts.Token);
             if (_isExplicitExit || Dispatcher.HasShutdownStarted) return;
+            bool redactLogbook = ShouldRedactDesktopLogbook();
+            string displayMsg = ok && redactLogbook
+                ? "Logbook entry saved (hidden by Streamer Privacy mode)."
+                : msg;
             if (ViewActivity.TxtLogbookStatus is not null)
-                ViewActivity.TxtLogbookStatus.Text = ok ? $"✓ {msg}" : $"⚠ {msg}";
-            SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+                ViewActivity.TxtLogbookStatus.Text = ok ? $"✓ {displayMsg}" : $"⚠ {displayMsg}";
+            SetStatusBarMessage(ok ? $"✓ {displayMsg}" : $"⚠ {displayMsg}");
             RefreshLogbookEntriesUi(entry?.Id);
         }
         finally
@@ -3001,6 +3017,7 @@ public partial class MainWindow
 
     internal void BtnCopyLogbookMd_Click(object sender, RoutedEventArgs e)
     {
+        if (ShouldRedactDesktopLogbook()) return;
         var entry = GetSelectedLogbookEntry();
         if (entry is not null && TrySetClipboardText(entry.Markdown))
             SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["logbookMdCopied"]);
@@ -3008,6 +3025,7 @@ public partial class MainWindow
 
     internal void BtnCopyLogbookInara_Click(object sender, RoutedEventArgs e)
     {
+        if (ShouldRedactDesktopLogbook()) return;
         var entry = GetSelectedLogbookEntry();
         if (entry is not null && TrySetClipboardText(entry.InaraBbCode))
             SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["logbookInaraCopied"]);
@@ -3016,6 +3034,7 @@ public partial class MainWindow
     internal void BtnExportLogbookMd_Click(object sender, RoutedEventArgs e) =>
         RunUi("Export Logbook Markdown", () =>
         {
+            if (ShouldRedactDesktopLogbook()) return;
             var entry = GetSelectedLogbookEntry();
             if (entry is null) return;
             var dlg = new Microsoft.Win32.SaveFileDialog
@@ -3067,8 +3086,7 @@ public partial class MainWindow
     internal void RefreshLogbookEntriesUi(string? selectId = null)
     {
         if (_commanderLogbook is null || ViewActivity.CmbLogbookSavedEntries is null) return;
-        var privacy = GetDesktopPrivacyFlags();
-        bool redactLogbook = privacy.HideLocation || privacy.HideTargetsAndCmdr;
+        bool redactLogbook = ShouldRedactDesktopLogbook();
         var entries = _commanderLogbook.GetEntries();
         var options = entries.Select((e, idx) => new FilterOption(
             e.Id,
@@ -3098,8 +3116,7 @@ public partial class MainWindow
 
     private void UpdateLogbookPreviewFromSelection()
     {
-        var privacy = GetDesktopPrivacyFlags();
-        bool redactLogbook = privacy.HideLocation || privacy.HideTargetsAndCmdr;
+        bool redactLogbook = ShouldRedactDesktopLogbook();
         var entry = GetSelectedLogbookEntry();
         if (ViewActivity.TxtLogbookPreview is not null)
             ViewActivity.TxtLogbookPreview.Text = entry is null ? "" : (redactLogbook ? StreamerPrivacyService.RedactedTag : entry.Markdown);

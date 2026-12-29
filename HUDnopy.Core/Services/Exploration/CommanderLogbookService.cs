@@ -445,7 +445,10 @@ public sealed class CommanderLogbookService : ICommanderScopedService
         // Attach recent converted screenshots captured during the same window
         if (_screenshotManager is not null && summary.EarliestUtc.HasValue)
         {
-            DateTimeOffset upperBound = (summary.LatestUtc ?? DateTimeOffset.UtcNow).AddMinutes(5);
+            DateTimeOffset latestUtc = summary.LatestUtc ?? DateTimeOffset.UtcNow;
+            DateTimeOffset upperBound = latestUtc <= DateTimeOffset.MaxValue.AddMinutes(-5)
+                ? latestUtc.AddMinutes(5)
+                : DateTimeOffset.MaxValue;
             foreach (var shot in _screenshotManager.GetRecentScreenshots())
             {
                 if (shot.TimestampUtc >= summary.EarliestUtc.Value &&

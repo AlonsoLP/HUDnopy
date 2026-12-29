@@ -126,7 +126,7 @@ public partial class EliteFileWatcherService : IDisposable
         _configService = configService;
         _inputSimulator = inputSimulator;
         _gameEvents = gameEvents;
-        _watchedJournalFolder = configService.Current.JournalFolderPath ?? "";
+        _watchedJournalFolder = ReadConfig(static c => c.JournalFolderPath ?? "");
         _pollLifetimeToken = _pollCts.Token;
         _engine = new TelemetryStateEngine(
             configService,
@@ -300,7 +300,7 @@ public partial class EliteFileWatcherService : IDisposable
 
             string path = ReadConfig(static c => c.JournalFolderPath);
             _watchedJournalFolder = path;
-            if (!Directory.Exists(path)) return;
+            if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path) || JournalEventHelpers.HasReparsePointInPath(path)) return;
 
             var watcher = new FileSystemWatcher(path)
             {
@@ -436,22 +436,28 @@ public partial class EliteFileWatcherService : IDisposable
                     (c.JournalFolderPath, c.ActiveCommanderFid, c.ThemeAccentHex, c.ThemeSecondaryHex, c.GameProcessExitGraceSeconds, c.CaptureUnhandledEvents));
                 _engine.SyncThemeFromConfig(accentHex, secondaryHex);
                 EnsureCachedSnapshotPathsLocked(folder);
+                bool folderSafe = !string.IsNullOrWhiteSpace(folder) && !JournalEventHelpers.HasReparsePointInPath(folder);
+                if (!folderSafe)
+                {
+                    _snapshotFileStamps.Clear();
+                    _pendingSnapshotStamps.Clear();
+                }
                 long prevJournalPos = _lastJournalPosition;
                 string prevJournalFile = _currentJournalFile;
                 bool prevGameDetected = _engine.RawState.IsGameDetected;
                 bool isGameProcessRunning = IsEliteDangerousProcessRunning();
                 activeConfigFid = CommanderProfileService.SanitizeFid(activeConfigFid);
 
-                if ((dirtyFlags & WatcherDirtyFlags.Journal) != 0 &&
+                if (folderSafe && (dirtyFlags & WatcherDirtyFlags.Journal) != 0 &&
                     (isGameProcessRunning || _engine.JournalSessionActive == true))
                 {
                     bool allowDirectoryRescan = forcePublish ||
                         _watcher is null ||
                         Interlocked.Exchange(ref _journalDirectoryRescanNeeded, 0) != 0 ||
                         Environment.TickCount64 - _lastJournalDirScanTick >= 5000;
-                    ReadLatestJournal(folder, allowDirectoryRescan);
+                    ReadLatestJournal(folder, allowDirectoryRescan, folderAlreadyVerified: true);
                 }
-                else if (!_hasCompletedInitialJournalLoad &&
+                else if (folderSafe && !_hasCompletedInitialJournalLoad &&
                          _engine.RawState.Carrier is null &&
                          (!_hasAttemptedIdleCarrierRestore ||
                           !string.Equals(_carrierHistoryRestoredFolder, folder, StringComparison.OrdinalIgnoreCase) ||
@@ -492,23 +498,31 @@ public partial class EliteFileWatcherService : IDisposable
                 if (isGameSessionActive)
                 {
                     _engine.MarkSessionActive();
-                    if ((dirtyFlags & WatcherDirtyFlags.Status) != 0)
-                        ReadStatusJson(_statusJsonPath);
+                    if (folderSafe && (dirtyFlags & WatcherDirtyFlags.Status) != 0)
+                        ReadStatusJson(_statusJsonPath, folderAlreadyVerified: true);
 
                     if ((dirtyFlags & WatcherDirtyFlags.Snapshots) != 0)
                     {
-                        ReadNavRouteJson(_navRouteJsonPath);
-                        ReadCargoJson(_cargoJsonPath);
-                        ReadMarketJson(_marketJsonPath);
+                        if (folderSafe)
+                        {
+                            ReadNavRouteJson(_navRouteJsonPath, folderAlreadyVerified: true);
+                            ReadCargoJson(_cargoJsonPath, folderAlreadyVerified: true);
+                            ReadMarketJson(_marketJsonPath, folderAlreadyVerified: true);
+                        }
                         _engine.SyncMarketColonisationNeeds();
-                        ReadOutfittingJson(_outfittingJsonPath);
+                        if (folderSafe)
+                            ReadOutfittingJson(_outfittingJsonPath, folderAlreadyVerified: true);
                         _engine.RelocalizeModuleNames();
-                        ReadShipyardJson(_shipyardJsonPath);
+                        if (folderSafe)
+                            ReadShipyardJson(_shipyardJsonPath, folderAlreadyVerified: true);
                         TryEnsureEdsmShipyardFallback();
-                        ReadModulesInfoJson(_modulesInfoJsonPath);
-                        ReadBackpackJson(_backpackJsonPath);
-                        ReadShipLockerJson(_shipLockerJsonPath);
-                        ReadCarrierMaterialsJson(_carrierMaterialsJsonPath);
+                        if (folderSafe)
+                        {
+                            ReadModulesInfoJson(_modulesInfoJsonPath, folderAlreadyVerified: true);
+                            ReadBackpackJson(_backpackJsonPath, folderAlreadyVerified: true);
+                            ReadShipLockerJson(_shipLockerJsonPath, folderAlreadyVerified: true);
+                            ReadCarrierMaterialsJson(_carrierMaterialsJsonPath, folderAlreadyVerified: true);
+                        }
                     }
 
                     if (!string.Equals(_engine.RawState.StationName, _lastDockedStationForShipyard, StringComparison.OrdinalIgnoreCase))
@@ -520,8 +534,8 @@ public partial class EliteFileWatcherService : IDisposable
 
                     _engine.SyncCurrentSystemNote();
                     _engine.SyncSessionStatsToState();
-                    if (captureUnhandled && (dirtyFlags & WatcherDirtyFlags.Unhandled) != 0)
-                        ReadUnhandledJsonFiles(folder);
+                    if (folderSafe && captureUnhandled && (dirtyFlags & WatcherDirtyFlags.Unhandled) != 0)
+                        ReadUnhandledJsonFiles(folder, folderAlreadyVerified: true);
                 }
                 else
                 {
@@ -1099,16 +1113,16 @@ public partial class EliteFileWatcherService : IDisposable
             InvokeUnhandledMessagesUpdated();
     }
 
-    private void ReadUnhandledJsonFiles(string folder)
+    private void ReadUnhandledJsonFiles(string folder, bool folderAlreadyVerified = false)
     {
         try
         {
-            if (!Directory.Exists(folder))
+            if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder) || (!folderAlreadyVerified && JournalEventHelpers.HasReparsePointInPath(folder)))
                 return;
 
             foreach (var info in new DirectoryInfo(folder).EnumerateFiles("*.json"))
             {
-                if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+                if (JournalEventHelpers.IsFileInfoReparsePoint(info))
                     continue;
                 if (IsHandledSnapshotFileName(info.Name))
                     continue;
@@ -1264,7 +1278,7 @@ public partial class EliteFileWatcherService : IDisposable
 
         try
         {
-            if (File.Exists(targetPath) && !JournalEventHelpers.IsReparsePointPath(targetPath))
+            if (File.Exists(targetPath) && !JournalEventHelpers.HasReparsePointInPath(targetPath))
                 File.Delete(targetPath);
         }
         catch
@@ -1310,7 +1324,7 @@ public partial class EliteFileWatcherService : IDisposable
         try
         {
             string path = UnhandledEventsFilePath;
-            if (!File.Exists(path) || JournalEventHelpers.IsReparsePointPath(path))
+            if (!File.Exists(path) || JournalEventHelpers.HasReparsePointInPath(path))
                 return;
             if (new FileInfo(path).Length > MaxUnhandledJsonFileBytes)
                 return;

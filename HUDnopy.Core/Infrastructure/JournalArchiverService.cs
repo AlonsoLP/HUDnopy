@@ -123,7 +123,8 @@ public sealed partial class JournalArchiverService : IDisposable
     /// </summary>
     public static IReadOnlyList<JournalSourceEntry> EnumerateAllJournals(string? journalFolder, bool includeArchives = true)
     {
-        if (string.IsNullOrWhiteSpace(journalFolder) || !Directory.Exists(journalFolder))
+        if (string.IsNullOrWhiteSpace(journalFolder) || !Directory.Exists(journalFolder) ||
+            JournalEventHelpers.HasReparsePointInPath(journalFolder))
             return Array.Empty<JournalSourceEntry>();
 
         var entries = new List<JournalSourceEntry>();
@@ -134,7 +135,7 @@ public sealed partial class JournalArchiverService : IDisposable
             var dirInfo = new DirectoryInfo(journalFolder);
             foreach (var file in dirInfo.EnumerateFiles("Journal.*.log"))
             {
-                if ((file.Attributes & FileAttributes.ReparsePoint) != 0)
+                if (JournalEventHelpers.HasReparsePointInPath(file.FullName))
                     continue;
                 if (!IsSafeFlatJournalFileName(file.Name))
                     continue;
@@ -163,7 +164,7 @@ public sealed partial class JournalArchiverService : IDisposable
                 try
                 {
                     var archiveDirInfo = new DirectoryInfo(archiveDir);
-                    if ((archiveDirInfo.Attributes & FileAttributes.ReparsePoint) == 0)
+                    if (!JournalEventHelpers.HasReparsePointInPath(archiveDir))
                     {
                         var zipFiles = archiveDirInfo
                             .EnumerateFiles("*.zip")
@@ -175,7 +176,7 @@ public sealed partial class JournalArchiverService : IDisposable
                         {
                             if (totalArchiveEntries >= MaxTotalArchiveEntries)
                                 break;
-                            if ((zipInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+                            if (JournalEventHelpers.HasReparsePointInPath(zipInfo.FullName))
                                 continue;
 
                             try
@@ -252,7 +253,7 @@ public sealed partial class JournalArchiverService : IDisposable
         if (IsPathInside(directPath, folderFull) && File.Exists(directPath))
         {
             var fi = new FileInfo(directPath);
-            if ((fi.Attributes & FileAttributes.ReparsePoint) == 0)
+            if (!JournalEventHelpers.HasReparsePointInPath(directPath))
             {
                 return new JournalSourceEntry(
                     fi.Name,
@@ -274,7 +275,7 @@ public sealed partial class JournalArchiverService : IDisposable
         try
         {
             var archiveDirInfo = new DirectoryInfo(archiveDir);
-            if ((archiveDirInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+            if (JournalEventHelpers.HasReparsePointInPath(archiveDir))
                 return null;
 
             // Short-circuit on first match rather than opening/sorting every ZIP in Archive/.
@@ -285,7 +286,7 @@ public sealed partial class JournalArchiverService : IDisposable
 
             foreach (var zipInfo in zipFiles)
             {
-                if ((zipInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+                if (JournalEventHelpers.HasReparsePointInPath(zipInfo.FullName))
                     continue;
 
                 try
@@ -516,8 +517,7 @@ public sealed partial class JournalArchiverService : IDisposable
                 return new JournalArchiveResult(true, 0, 0, 0, 0, "No eligible old journal files to archive.");
 
             string archiveDir = Path.Combine(folder, ArchiveSubfolderName);
-            if (Directory.Exists(archiveDir) &&
-                (new DirectoryInfo(archiveDir).Attributes & FileAttributes.ReparsePoint) != 0)
+            if (JournalEventHelpers.HasReparsePointInPath(archiveDir))
             {
                 return new JournalArchiveResult(false, 0, 0, 0, 0, "Archive directory is an unsupported reparse point.");
             }
@@ -541,7 +541,7 @@ public sealed partial class JournalArchiverService : IDisposable
                 string targetZip = Path.GetFullPath(Path.Combine(archiveDirFull, zipName));
                 if (!IsPathInside(targetZip, archiveDirFull))
                     continue;
-                if (File.Exists(targetZip) && (File.GetAttributes(targetZip) & FileAttributes.ReparsePoint) != 0)
+                if (JournalEventHelpers.HasReparsePointInPath(targetZip))
                     continue;
 
                 string tempZip = Path.GetFullPath(Path.Combine(archiveDirFull, $"{ArchiveFilePrefix}{group.Key}.{Guid.NewGuid():N}.tmp"));
@@ -711,8 +711,7 @@ public sealed partial class JournalArchiverService : IDisposable
             if (!IsPathInside(zipPath, archiveDirFull) || !File.Exists(zipPath))
                 return new JournalArchiveResult(false, 0, 0, 0, 0, "Archive file not found.");
 
-            if ((new DirectoryInfo(archiveDirFull).Attributes & FileAttributes.ReparsePoint) != 0 ||
-                (File.GetAttributes(zipPath) & FileAttributes.ReparsePoint) != 0)
+            if (JournalEventHelpers.HasReparsePointInPath(zipPath))
             {
                 return new JournalArchiveResult(false, 0, 0, 0, 0, "Archive path is an unsupported reparse point.");
             }
@@ -835,9 +834,12 @@ public sealed partial class JournalArchiverService : IDisposable
         int retainDays,
         int retainMinFiles)
     {
+        if (JournalEventHelpers.HasReparsePointInPath(folder))
+            return (new List<FileInfo>(), 0);
+
         var allLogs = new DirectoryInfo(folder)
             .EnumerateFiles("Journal.*.log")
-            .Where(static f => IsSafeFlatJournalFileName(f.Name) && (f.Attributes & FileAttributes.ReparsePoint) == 0)
+            .Where(static f => IsSafeFlatJournalFileName(f.Name) && !JournalEventHelpers.HasReparsePointInPath(f.FullName))
             .OrderByDescending(static f => f.LastWriteTimeUtc)
             .ThenByDescending(static f => f.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -873,11 +875,11 @@ public sealed partial class JournalArchiverService : IDisposable
         try
         {
             var dirInfo = new DirectoryInfo(archiveDir);
-            if ((dirInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+            if (JournalEventHelpers.HasReparsePointInPath(archiveDir))
                 return result;
 
             foreach (var zip in dirInfo.EnumerateFiles("*.zip")
-                .Where(static z => (z.Attributes & FileAttributes.ReparsePoint) == 0)
+                .Where(static z => !JournalEventHelpers.HasReparsePointInPath(z.FullName))
                 .OrderByDescending(static z => z.Name, StringComparer.OrdinalIgnoreCase)
                 .Take(MaxArchiveZipFiles))
             {
@@ -949,7 +951,7 @@ public sealed partial class JournalArchiverService : IDisposable
             {
                 if (string.IsNullOrWhiteSpace(entry.DiskPath) || !File.Exists(entry.DiskPath))
                     return false;
-                if ((File.GetAttributes(entry.DiskPath) & FileAttributes.ReparsePoint) != 0)
+                if (JournalEventHelpers.HasReparsePointInPath(entry.DiskPath))
                     return false;
 
                 var fs = new FileStream(entry.DiskPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -963,7 +965,7 @@ public sealed partial class JournalArchiverService : IDisposable
             {
                 return false;
             }
-            if ((File.GetAttributes(entry.ArchiveZipPath) & FileAttributes.ReparsePoint) != 0)
+            if (JournalEventHelpers.HasReparsePointInPath(entry.ArchiveZipPath))
                 return false;
 
             var zipFs = new FileStream(entry.ArchiveZipPath, FileMode.Open, FileAccess.Read, FileShare.Read);

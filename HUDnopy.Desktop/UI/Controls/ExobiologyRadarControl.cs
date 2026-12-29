@@ -31,8 +31,19 @@ public sealed class ExobiologyRadarControl : Border
     private static readonly EllipseGeometry CanvasClipGeometry = CreateFrozenClip();
     private static readonly PointCollection CenterArrowPoints = CreateFrozenArrow(85, 85);
 
+    private readonly record struct RadarRenderKey(
+        System.Windows.Media.Color Accent,
+        System.Windows.Media.Color Ok,
+        System.Windows.Media.Color Danger,
+        int ReqRounded,
+        int SamplesCollected,
+        int HeadingRounded,
+        int PointsCount,
+        int PointsHash);
+
     private readonly Canvas _canvas;
-    private string _lastSignature = "";
+    private bool _hasRenderedKey;
+    private RadarRenderKey _lastKey;
 
     private static SolidColorBrush CreateFrozenBrush(byte a, byte r, byte g, byte b)
     {
@@ -87,42 +98,44 @@ public sealed class ExobiologyRadarControl : Border
         {
             if (_canvas.Children.Count > 0)
                 _canvas.Children.Clear();
-            _lastSignature = "";
+            _hasRenderedKey = false;
             return;
         }
 
         var okBrush = TryFindResource("HudOkBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.LimeGreen;
         var dangerBrush = TryFindResource("HudDangerBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.OrangeRed;
         var accentBrush = TryFindResource("HudAccentBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.Orange;
-        string accentKey = accentBrush is SolidColorBrush scb ? scb.Color.ToString() : "";
-        string okKey = okBrush is SolidColorBrush okScb ? okScb.Color.ToString() : "";
-        string dangerKey = dangerBrush is SolidColorBrush dngScb ? dngScb.Color.ToString() : "";
+        var accentCol = accentBrush is SolidColorBrush scb ? scb.Color : Colors.Orange;
+        var okCol = okBrush is SolidColorBrush okScb ? okScb.Color : Colors.LimeGreen;
+        var dangerCol = dangerBrush is SolidColorBrush dngScb ? dngScb.Color : Colors.OrangeRed;
 
         double safeReq = double.IsFinite(tracker.RequiredDistanceMeters) ? Math.Max(100, tracker.RequiredDistanceMeters) : 500;
         double safeHeading = double.IsFinite(tracker.PlayerHeadingDegrees) ? tracker.PlayerHeadingDegrees : 0;
 
-        var sigBuilder = new System.Text.StringBuilder(96);
-        sigBuilder.Append(accentKey).Append('|')
-                  .Append(okKey).Append('|')
-                  .Append(dangerKey).Append('|')
-                  .Append(safeReq.ToString("0", CultureInfo.InvariantCulture)).Append('|')
-                  .Append(tracker.SamplesCollected).Append('|')
-                  .Append(safeHeading.ToString("0", CultureInfo.InvariantCulture)).Append('|');
-        foreach (var pt in tracker.SamplePoints)
+        int reqRounded = (int)Math.Round(safeReq);
+        int headingRounded = (int)Math.Round(safeHeading);
+        var ptsHash = new HashCode();
+        var pts = tracker.SamplePoints;
+        for (int i = 0; i < pts.Count; i++)
         {
+            var pt = pts[i];
             double rx = double.IsFinite(pt.RelativeX) ? pt.RelativeX : 0;
             double ry = double.IsFinite(pt.RelativeY) ? pt.RelativeY : 0;
             double dist = double.IsFinite(pt.DistanceMeters) ? pt.DistanceMeters : 0;
-            sigBuilder.Append(pt.Index).Append(':')
-                      .Append(rx.ToString("0.0", CultureInfo.InvariantCulture)).Append(',')
-                      .Append(ry.ToString("0.0", CultureInfo.InvariantCulture)).Append(',')
-                      .Append(dist.ToString("0", CultureInfo.InvariantCulture)).Append(';');
+            ptsHash.Add(pt.Index);
+            ptsHash.Add((int)Math.Round(rx * 10.0));
+            ptsHash.Add((int)Math.Round(ry * 10.0));
+            ptsHash.Add((int)Math.Round(dist));
         }
 
-        string sig = sigBuilder.ToString();
-        if (string.Equals(sig, _lastSignature, StringComparison.Ordinal))
+        var key = new RadarRenderKey(
+            accentCol, okCol, dangerCol,
+            reqRounded, tracker.SamplesCollected, headingRounded,
+            pts.Count, ptsHash.ToHashCode());
+        if (_hasRenderedKey && key == _lastKey)
             return;
-        _lastSignature = sig;
+        _hasRenderedKey = true;
+        _lastKey = key;
 
         _canvas.Children.Clear();
 

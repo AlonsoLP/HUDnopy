@@ -197,11 +197,11 @@ public partial class WebServerService
                 if (template is null)
                 {
                     string path = Path.Combine(webDir, "manifest.json");
-                    if (!File.Exists(path)) { context.Response.StatusCode = 404; return; }
+                    if (!File.Exists(path) || JournalEventHelpers.HasReparsePointInPath(path)) { context.Response.StatusCode = 404; return; }
                     template = await File.ReadAllTextAsync(path, context.RequestAborted);
                     Volatile.Write(ref _cachedManifestTemplate, template);
                 }
-                string accentHex = _configService.Current.ThemeAccentHex ?? "#FF7100";
+                string accentHex = ReadConfigLocked(static c => c.ThemeAccentHex) ?? "#FF7100";
                 var cached = Volatile.Read(ref _cachedManifestAsset);
                 if (cached is null || !string.Equals(cached.AccentHex, accentHex, StringComparison.OrdinalIgnoreCase))
                 {
@@ -443,7 +443,7 @@ public partial class WebServerService
                 string safeMessage = privacyActive
                     ? StreamerPrivacyService.RedactFreeText(message, rawState, privacySettings, "web")
                     : message;
-                string language = _configService.Current.InterfaceLanguage;
+                string language = GetConfigInterfaceLanguage();
                 await WriteJsonAsync(context, new
                 {
                     success,

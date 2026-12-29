@@ -34,6 +34,19 @@ public sealed class CommsHubService : IDisposable
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private static readonly string[] VoicePrefixes = ["send ", "chat ", "comms ", "enviar ", "mensaje "];
+    private static readonly List<CommsQuickReplyPreset> DefaultPresets = CommsQuickReplyPreset.CreateDefaults();
+
+    private sealed record CachedCommsSnapshot(
+        long MsgVersion,
+        long PresetsVersion,
+        IReadOnlyList<CommsQuickReplyPreset>? CustomPresetsRef,
+        int CustomPresetsCount,
+        bool TranslatorEnabled,
+        bool SpeakTranslations,
+        string TargetLang,
+        bool MaskTargetsAndCmdr,
+        bool ShouldRedactBody,
+        CommsHubSnapshot Snapshot);
 
     private readonly ConfigService _configService;
     private readonly GameEventHub _gameEvents;
@@ -46,6 +59,9 @@ public sealed class CommsHubService : IDisposable
     private readonly List<Task> _pendingTranslations = new();
     private readonly SemaphoreSlim _translateGate = new(1, 1);
     private readonly CancellationTokenSource _disposeCts = new();
+    private long _messagesVersion;
+    private long _presetsVersion;
+    private CachedCommsSnapshot? _cachedSnapshot;
     private int _disposed;
 
     /// <summary>Raised outside locks whenever chat feed, translations, settings, or presets update.</summary>
@@ -74,7 +90,8 @@ public sealed class CommsHubService : IDisposable
         bool translatorEnabled;
         bool speakTranslations;
         string targetLanguage;
-        List<CommsQuickReplyPreset> presets;
+        List<CommsQuickReplyPreset>? customPresetsRef;
+        int customPresetsCount;
         StreamerPrivacySettings privacy;
         lock (ConfigService.StateSyncRoot)
         {
@@ -82,17 +99,42 @@ public sealed class CommsHubService : IDisposable
             translatorEnabled = cfg.EnableCommsTranslator;
             speakTranslations = cfg.CommsTranslatorSpeakTts;
             targetLanguage = string.IsNullOrWhiteSpace(cfg.InterfaceLanguage) ? "en-GB" : cfg.InterfaceLanguage;
-            presets = ResolvePresetsLocked(cfg);
+            customPresetsRef = cfg.CommsQuickReplies;
+            customPresetsCount = customPresetsRef?.Count ?? 0;
             privacy = StreamerPrivacyService.CaptureSettings(cfg);
         }
 
-        ShipState? effectiveState = rawState ?? _getState?.Invoke();
         bool shouldRedactBody = (maskTargetsAndCmdr || maskBody) && privacy.Enabled &&
                                 (privacy.HideLocation || privacy.HideCarrier || privacy.HideTargetsAndCmdr || privacy.HideCredits);
+        long msgVer = Volatile.Read(ref _messagesVersion);
+        long presetsVer = Volatile.Read(ref _presetsVersion);
+        var cached = Volatile.Read(ref _cachedSnapshot);
+        if (cached is not null &&
+            cached.MsgVersion == msgVer &&
+            cached.PresetsVersion == presetsVer &&
+            ReferenceEquals(cached.CustomPresetsRef, customPresetsRef) &&
+            cached.CustomPresetsCount == customPresetsCount &&
+            cached.TranslatorEnabled == translatorEnabled &&
+            cached.SpeakTranslations == speakTranslations &&
+            cached.MaskTargetsAndCmdr == maskTargetsAndCmdr &&
+            cached.ShouldRedactBody == shouldRedactBody &&
+            string.Equals(cached.TargetLang, targetLanguage, StringComparison.Ordinal) &&
+            (!shouldRedactBody || cached.Snapshot.Messages.Count == 0))
+        {
+            return cached.Snapshot;
+        }
+
+        List<CommsQuickReplyPreset> presets;
+        lock (ConfigService.StateSyncRoot)
+            presets = ResolvePresetsLocked(_configService.Current);
+
+        ShipState? effectiveState = rawState ?? _getState?.Invoke();
 
         List<CommsChatMessage> msgs;
+        long lockedMsgVer;
         lock (_syncLock)
         {
+            lockedMsgVer = Volatile.Read(ref _messagesVersion);
             if (maskTargetsAndCmdr || shouldRedactBody)
             {
                 msgs = new List<CommsChatMessage>(_messages.Count);
@@ -119,7 +161,7 @@ public sealed class CommsHubService : IDisposable
         }
 
         int translatedCount = msgs.Count(static m => m.WasTranslated);
-        return new CommsHubSnapshot(
+        var snap = new CommsHubSnapshot(
             translatorEnabled,
             speakTranslations,
             targetLanguage,
@@ -127,12 +169,30 @@ public sealed class CommsHubService : IDisposable
             translatedCount,
             msgs,
             presets);
+
+        if (!shouldRedactBody || msgs.Count == 0)
+        {
+            Volatile.Write(
+                ref _cachedSnapshot,
+                new CachedCommsSnapshot(
+                    lockedMsgVer,
+                    presetsVer,
+                    customPresetsRef,
+                    customPresetsCount,
+                    translatorEnabled,
+                    speakTranslations,
+                    targetLanguage,
+                    maskTargetsAndCmdr,
+                    shouldRedactBody,
+                    snap));
+        }
+        return snap;
     }
 
     private static List<CommsQuickReplyPreset> ResolvePresetsLocked(AppConfig cfg) =>
         cfg.CommsQuickReplies is { Count: > 0 } list
             ? list.Where(static p => p is not null).ToList()
-            : CommsQuickReplyPreset.CreateDefaults();
+            : DefaultPresets;
 
     public CommsHubSnapshot UpdateSettings(bool? translatorEnabled = null, bool? speakTranslations = null)
     {
@@ -193,6 +253,7 @@ public sealed class CommsHubService : IDisposable
                 cfg.CommsQuickReplies.Add(preset);
             else
                 return GetSnapshot();
+            Interlocked.Increment(ref _presetsVersion);
         }
         _configService.Save();
         PublishChanged();
@@ -208,6 +269,8 @@ public sealed class CommsHubService : IDisposable
         {
             var list = _configService.Current.CommsQuickReplies;
             removed = list is not null && list.RemoveAll(p => p is null || string.Equals(p.Id, id.Trim(), StringComparison.OrdinalIgnoreCase)) > 0;
+            if (removed)
+                Interlocked.Increment(ref _presetsVersion);
         }
         if (removed)
         {
@@ -223,7 +286,10 @@ public sealed class CommsHubService : IDisposable
             return;
 
         lock (_syncLock)
+        {
             _messages.Clear();
+            Interlocked.Increment(ref _messagesVersion);
+        }
         PublishChanged();
     }
 
@@ -371,6 +437,7 @@ public sealed class CommsHubService : IDisposable
                 targetLang));
             if (_messages.Count > MaxMessages)
                 _messages.RemoveRange(MaxMessages, _messages.Count - MaxMessages);
+            Interlocked.Increment(ref _messagesVersion);
         }
 
         PublishChanged();
@@ -430,6 +497,7 @@ public sealed class CommsHubService : IDisposable
                         WasTranslated = true,
                         TargetLanguage = targetLang
                     };
+                    Interlocked.Increment(ref _messagesVersion);
                     updated = true;
                 }
             }
@@ -483,7 +551,10 @@ public sealed class CommsHubService : IDisposable
             return;
 
         lock (_syncLock)
+        {
             _messages.Clear();
+            Interlocked.Increment(ref _messagesVersion);
+        }
         PublishChanged();
     }
 

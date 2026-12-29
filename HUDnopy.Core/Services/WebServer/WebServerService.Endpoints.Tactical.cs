@@ -645,11 +645,11 @@ public partial class WebServerService
                 try
                 {
                     _ = await svc.AuditHistoricalJournalsAsync(
-                        _configService.Current.JournalFolderPath,
+                        GetConfigJournalFolderPath(),
                         CommanderProfiles?.ActiveFid,
                         ct: context.RequestAborted).ConfigureAwait(false);
                     var (_, _, _, _, _, hideCredits, _) = GetWebPrivacyFlags();
-                    await WriteJsonAsync(context, new { success = true, slfCrew = svc.GetSnapshot(_configService.Current.InterfaceLanguage, hideCredits) }, camelCase: true);
+                    await WriteJsonAsync(context, new { success = true, slfCrew = svc.GetSnapshot(GetConfigInterfaceLanguage(), hideCredits) }, camelCase: true);
                 }
                 finally
                 {
@@ -669,7 +669,7 @@ public partial class WebServerService
                 var (_, _, hideLoc, _, hideTargets, hideCredits, _) = GetWebPrivacyFlags();
 
                 _ = CombatPostMortem.ClearHistory();
-                var snap = CombatPostMortem.GetSnapshot(hideLoc, _configService.Current.InterfaceLanguage, hideTargets, hideCredits);
+                var snap = CombatPostMortem.GetSnapshot(hideLoc, GetConfigInterfaceLanguage(), hideTargets, hideCredits);
                 OnBroadcastRequested();
                 await WriteJsonAsync(context, new { success = true, ok = true, combatPostMortem = snap }, camelCase: true);
             });
@@ -695,11 +695,11 @@ public partial class WebServerService
                         ? CommanderProfiles.ActiveFid
                         : _fileWatcher.State.CommanderFid;
                     _ = await CqcTracker.AuditHistoricalCqcAsync(
-                        _configService.Current.JournalFolderPath,
+                        GetConfigJournalFolderPath(),
                         activeFid,
                         context.RequestAborted).ConfigureAwait(false);
                     var (_, _, _, _, _, hideCredits, _) = GetWebPrivacyFlags();
-                    var snap = CqcTracker.GetSnapshot(_configService.Current.InterfaceLanguage, hideCredits);
+                    var snap = CqcTracker.GetSnapshot(GetConfigInterfaceLanguage(), hideCredits);
                     OnBroadcastRequested();
                     await WriteJsonAsync(context, new { success = true, ok = true, cqcTracker = snap }, camelCase: true);
                 }
@@ -737,7 +737,7 @@ public partial class WebServerService
 
                 _ = CqcTracker.AddManualMatch(mode, map, kills, deaths, won);
                 var (_, _, _, _, _, hideCredits, _) = GetWebPrivacyFlags();
-                var snap = CqcTracker.GetSnapshot(_configService.Current.InterfaceLanguage, hideCredits);
+                var snap = CqcTracker.GetSnapshot(GetConfigInterfaceLanguage(), hideCredits);
                 OnBroadcastRequested();
                 await WriteJsonAsync(context, new { success = true, ok = true, cqcTracker = snap }, camelCase: true);
             });

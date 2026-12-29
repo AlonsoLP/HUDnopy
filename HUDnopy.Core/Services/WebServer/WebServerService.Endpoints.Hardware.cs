@@ -447,19 +447,12 @@ public partial class WebServerService
 
         app.MapGet("/api/hardware/state", async context =>
         {
-            bool hwEnabled;
-            string accentHex;
-            lock (ConfigService.StateSyncRoot)
-            {
-                hwEnabled = _configService.Current.EnableHardwareApi;
-                accentHex = _configService.Current.ThemeAccentHex;
-            }
+            var (hwEnabled, accentHex, privacySettings, privacyActive) = ReadHardwareConfigAndPrivacy();
             if (!hwEnabled)
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
-            var (privacySettings, privacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
             var rawState = _fileWatcher.State;
             var safeState = privacyActive && _streamerPrivacy is not null
                 ? _streamerPrivacy.CreateSanitizedSnapshot(rawState, privacySettings, "web")
@@ -470,19 +463,12 @@ public partial class WebServerService
 
         app.MapGet("/api/hardware/icon/{key}", async (HttpContext context, string key) =>
         {
-            bool hwEnabled;
-            string accentHex;
-            lock (ConfigService.StateSyncRoot)
-            {
-                hwEnabled = _configService.Current.EnableHardwareApi;
-                accentHex = _configService.Current.ThemeAccentHex;
-            }
+            var (hwEnabled, accentHex, privacySettings, privacyActive) = ReadHardwareConfigAndPrivacy();
             if (!hwEnabled)
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
-            var (privacySettings, privacyActive, _, _, _, _, _) = GetWebPrivacyFlags();
             var rawState = _fileWatcher.State;
             var safeState = privacyActive && _streamerPrivacy is not null
                 ? _streamerPrivacy.CreateSanitizedSnapshot(rawState, privacySettings, "web")

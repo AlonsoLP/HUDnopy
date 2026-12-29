@@ -44,6 +44,7 @@ public sealed class ScreenshotManagerService : IDisposable
     private readonly DiscordIntegrationService? _discord;
     private readonly Lock _historyLock = new();
     private readonly List<ProcessedScreenshotItem> _recentItems = new();
+    private long _historyVersion;
     private readonly List<Task> _pendingDiscordTasks = new();
     private readonly Channel<(JsonElement Data, DateTimeOffset Timestamp, ShipState StateSnapshot)> _queue;
     private readonly CancellationTokenSource _disposeCts = new();
@@ -87,12 +88,15 @@ public sealed class ScreenshotManagerService : IDisposable
         lock (_historyLock)
         {
             _recentItems.Clear();
+            Interlocked.Increment(ref _historyVersion);
             _lastDiscoveryCardPath = "";
             _lastDiscoveryCardHiddenLocation = false;
             _lastDiscoveryCardHiddenCmdr = false;
             _hasLatestDiscoveryCard = false;
         }
     }
+
+    public long HistoryVersion => Volatile.Read(ref _historyVersion);
 
     public IReadOnlyList<ProcessedScreenshotItem> GetRecentScreenshots()
     {
@@ -158,11 +162,20 @@ public sealed class ScreenshotManagerService : IDisposable
             hideCmdr = hideSensitiveInfo || (privacyDesktop && privacy.HideTargetsAndCmdr);
         }
 
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+        CancellationTokenSource linkedCts;
+        try
+        {
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+        }
+        catch (ObjectDisposedException)
+        {
+            return new DiscoveryCardResult(false, "", "", "Screenshot manager disposed.", now);
+        }
+        using var linkedCtsGuard = linkedCts;
         var cardCt = linkedCts.Token;
 
         string source = await Task.Run(() => ResolveSourceImageForDiscoveryCard(sourceImagePath, outFolder, srcFolder), cardCt).ConfigureAwait(false);
-        if (JournalEventHelpers.HasReparsePointInPath(source))
+        if (string.IsNullOrWhiteSpace(source) || JournalEventHelpers.HasReparsePointInPath(source))
             return new DiscoveryCardResult(false, "", "", "No source screenshot found yet.", now);
 
         ShipState state = _fileWatcher.State;
@@ -574,7 +587,15 @@ public sealed class ScreenshotManagerService : IDisposable
         if (JournalEventHelpers.HasReparsePointInPath(targetPath))
             return (false, null, "Rejected reparse-point screenshot target file.");
 
-        long originalBytes = new FileInfo(sourcePath).Length;
+        long originalBytes;
+        try
+        {
+            originalBytes = new FileInfo(sourcePath).Length;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return (false, null, $"Source BMP file unavailable: {ex.Message}");
+        }
         var metadata = new ScreenshotMetadata(
             privacyHideLocation ? StreamerPrivacyService.RedactedTag : systemName,
             privacyHideLocation && !string.IsNullOrWhiteSpace(bodyName) ? StreamerPrivacyService.RedactedTag : bodyName,
@@ -609,7 +630,16 @@ public sealed class ScreenshotManagerService : IDisposable
         if (!File.Exists(targetPath))
             return (false, null, "Converted file was not created.");
 
-        long convertedBytes = new FileInfo(targetPath).Length;
+        long convertedBytes;
+        try
+        {
+            convertedBytes = new FileInfo(targetPath).Length;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            TryDeleteSilently(targetPath);
+            return (false, null, $"Converted file unavailable: {ex.Message}");
+        }
         if (convertedBytes <= 0)
         {
             TryDeleteSilently(targetPath);
@@ -618,7 +648,8 @@ public sealed class ScreenshotManagerService : IDisposable
 
         bool deletedOriginal = false;
         if (cfgDeleteOriginalBmp &&
-            !string.Equals(Path.GetFullPath(sourcePath), Path.GetFullPath(targetPath), pathCmp))
+            !string.Equals(Path.GetFullPath(sourcePath), Path.GetFullPath(targetPath), pathCmp) &&
+            !JournalEventHelpers.HasReparsePointInPath(sourcePath))
         {
             try
             {
@@ -655,6 +686,7 @@ public sealed class ScreenshotManagerService : IDisposable
             _recentItems.Insert(0, item);
             if (_recentItems.Count > MaxRecentItems)
                 _recentItems.RemoveRange(MaxRecentItems, _recentItems.Count - MaxRecentItems);
+            Interlocked.Increment(ref _historyVersion);
         }
 
         PublishScreenshotProcessed(item);
@@ -693,9 +725,9 @@ public sealed class ScreenshotManagerService : IDisposable
                 }
                 finally
                 {
-                    if (uploadTask is not null)
+                    lock (_historyLock)
                     {
-                        lock (_historyLock)
+                        if (uploadTask is not null)
                             _pendingDiscordTasks.Remove(uploadTask);
                     }
                 }

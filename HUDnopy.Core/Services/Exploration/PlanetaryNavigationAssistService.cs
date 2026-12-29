@@ -33,6 +33,7 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
     private double? _targetLat;
     private double? _targetLon;
     private string _targetLabel = "";
+    private volatile bool _hasTarget;
 
     private string _prevBody = "";
     private double _prevLat;
@@ -85,6 +86,7 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
             _targetLat = Math.Round(latitude, 4);
             _targetLon = Math.Round(longitude, 4);
             _targetLabel = (label ?? "").Trim();
+            _hasTarget = true;
             _nextMilestoneIndex = 0;
             _announcedArrival = false;
             _lastVoiceCalloutUtc = default;
@@ -104,6 +106,7 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
             _targetLat = null;
             _targetLon = null;
             _targetLabel = "";
+            _hasTarget = false;
             _nextMilestoneIndex = 0;
             _announcedArrival = false;
         }
@@ -153,6 +156,19 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || state is null)
             return _current;
 
+        bool hasSurface = state.HasLatLong && double.IsFinite(state.Latitude) && double.IsFinite(state.Longitude);
+        if (!hasSurface && !_hasTarget)
+        {
+            var prev = _current;
+            var cfg = _configService.Current;
+            if (!prev.HasSurfaceTelemetry && !prev.HasTarget &&
+                prev.VoiceGuidanceEnabled == cfg.EnableSurfaceVoiceGuidance &&
+                prev.GlideAudioEnabled == cfg.EnableGlideHelperAudio)
+            {
+                return prev;
+            }
+        }
+
         bool voiceEnabled;
         bool glideAudioEnabled;
         bool hideTtsLoc;
@@ -174,7 +190,6 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
         {
             prevSnapshot = _current;
             bool hasTarget = _targetLat is double tLat && _targetLon is double tLon;
-            bool hasSurface = state.HasLatLong && double.IsFinite(state.Latitude) && double.IsFinite(state.Longitude);
 
             if (!hasSurface && !hasTarget &&
                 !prevSnapshot.HasSurfaceTelemetry && !prevSnapshot.HasTarget &&

@@ -195,8 +195,8 @@ public sealed partial class AlertService
                 {
                     string dest = GetJournalText(gameEvent.Data, "NewDestinationStation", "NewDestinationSystem") ?? "Estación";
                     string? missionId = JsonElementExtensions.GetStr(gameEvent.Data, "MissionID")
-                        ?? (TryGetJournalNumber(gameEvent.Data, "MissionID", out double mIdNum)
-                            ? ((long)mIdNum).ToString(CultureInfo.InvariantCulture)
+                        ?? (TryGetJournalInt64(gameEvent.Data, "MissionID", out long mIdNum)
+                            ? mIdNum.ToString(CultureInfo.InvariantCulture)
                             : null);
                     bool isPassenger = !string.IsNullOrWhiteSpace(missionId) &&
                         _fileWatcher.State.PassengerManifest.Any(p => string.Equals(p.MissionId, missionId, StringComparison.OrdinalIgnoreCase));
@@ -406,7 +406,7 @@ public sealed partial class AlertService
                 {
                     string station = GetJournalText(gameEvent.Data, "StationName") ?? "Estación";
                     string stationType = GetJournalText(gameEvent.Data, "StationType") ?? "";
-                    int pad = TryGetJournalNumber(gameEvent.Data, "LandingPad", out double padNum) ? (int)padNum : 0;
+                    int pad = TryGetJournalInt32(gameEvent.Data, "LandingPad", out int padNum) ? padNum : 0;
                     if (pad > 0)
                     {
                         string language;
@@ -666,6 +666,7 @@ public sealed partial class AlertService
     private void ResetShipScopedTracking(bool clearCanopyAndCombat)
     {
         _warnedDamagedModuleLevel.Clear();
+        _lastEvaluatedShipModulesRef = null;
         _wasFsdWearActive = false;
         _wasCargoFullActive = false;
         _wasFuelScoopFullActive = false;
@@ -748,7 +749,7 @@ public sealed partial class AlertService
         // Check if collected material reached 100% max capacity (MaterialsInventory is synced prior to event publish)
         var inv = _fileWatcher.State.MaterialsInventory;
         var matItem = inv.FirstOrDefault(m => string.Equals(m.Name, rawName, StringComparison.OrdinalIgnoreCase));
-        int deltaCount = TryGetJournalNumber(gameEvent.Data, "Count", out double c) ? (int)c : 0;
+        int deltaCount = TryGetJournalInt32(gameEvent.Data, "Count", out int c) ? Math.Max(0, c) : 0;
         if (matItem is not null && matItem.MaxCapacity > 0)
         {
             int total = Math.Max(matItem.Count, deltaCount);
@@ -918,13 +919,13 @@ public sealed partial class AlertService
 
         foreach (var goal in goals.EnumerateArray())
         {
-            int cgId = TryGetJournalNumber(goal, "CGID", out double idVal) ? (int)idVal : 0;
+            int cgId = TryGetJournalInt32(goal, "CGID", out int idVal) ? idVal : 0;
             if (cgId == 0) continue;
-            long contrib = TryGetJournalNumber(goal, "PlayerContribution", out double cVal) ? (long)cVal : 0;
+            long contrib = TryGetJournalInt64(goal, "PlayerContribution", out long cVal) ? cVal : 0;
             if (contrib <= 0) continue;
 
             string title = GetJournalText(goal, "Title") ?? $"CG #{cgId}";
-            int band = TryGetJournalNumber(goal, "PlayerPercentileBand", out double bVal) ? (int)bVal : 100;
+            int band = TryGetJournalInt32(goal, "PlayerPercentileBand", out int bVal) ? bVal : 100;
             bool complete = goal.TryGetProperty("IsComplete", out var compProp) && compProp.ValueKind == JsonValueKind.True;
             string status = complete ? "100%" : $"Top {band}%";
 
@@ -1048,10 +1049,10 @@ public sealed partial class AlertService
         {
             foreach (string rankField in PromotionRankKeys)
             {
-                if (TryGetJournalNumber(data, rankField, out double rankVal))
+                if (TryGetJournalInt32(data, rankField, out int rankVal))
                 {
                     string displayRank = rankField == "Soldier" ? "Mercenary" : rankField;
-                    string label = $"{displayRank} ({(int)rankVal})";
+                    string label = $"{displayRank} ({rankVal})";
                     NotifyActivity(
                         "rank-promotion",
                         "¡Ascenso de rango!",
@@ -1124,7 +1125,7 @@ public sealed partial class AlertService
         if (gameEvent.IsReplay)
             return;
         var data = gameEvent.Data;
-        if (!TryGetJournalNumber(data, "TransferTime", out double seconds) || seconds <= 0)
+        if (!TryGetJournalNumber(data, "TransferTime", out double seconds) || seconds <= 0 || seconds > 30.0 * 86400.0)
             return;
 
         string item = gameEvent.EventType == "ShipyardTransfer"

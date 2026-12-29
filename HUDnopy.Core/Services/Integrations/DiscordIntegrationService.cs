@@ -179,10 +179,36 @@ public sealed partial class DiscordIntegrationService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsHistorical || gameEvent.IsReplay || _fileWatcher.IsReplayMode)
             return;
 
+        bool isScanEvent = gameEvent.EventType == "Scan";
+        bool isScanOrganicEvent = !isScanEvent && gameEvent.EventType == "ScanOrganic";
+        bool isCarrierJumpEvent = !isScanEvent && !isScanOrganicEvent &&
+            gameEvent.EventType is "CarrierJumpRequest" or "CarrierJump" or "CarrierJumpCancelled";
+        if (!isScanEvent && !isScanOrganicEvent && !isCarrierJumpEvent)
+            return;
+
+        if (!_configService.Current.EnableDiscord)
+            return;
+
+        if (isScanEvent)
+        {
+            string planetClass = JsonElementExtensions.GetStr(gameEvent.Data, "PlanetClass") ?? "";
+            if (!planetClass.Equals("Earthlike body", StringComparison.OrdinalIgnoreCase))
+                return;
+        }
+        else if (isScanOrganicEvent)
+        {
+            string scanType = JsonElementExtensions.GetStr(gameEvent.Data, "ScanType") ?? "";
+            if (!scanType.Equals("Analyse", StringComparison.OrdinalIgnoreCase))
+                return;
+        }
+
         bool enableDiscord;
         bool hasWebhookUrl;
         bool webhookOnElw;
         bool webhookOnCarrierJump;
+        bool hideLocation;
+        bool hideCarrier;
+        bool hideTargetsAndCmdr;
         lock (ConfigService.StateSyncRoot)
         {
             var cfg = _configService.Current;
@@ -190,46 +216,38 @@ public sealed partial class DiscordIntegrationService : IDisposable
             hasWebhookUrl = !string.IsNullOrWhiteSpace(cfg.DiscordWebhookUrl);
             webhookOnElw = cfg.DiscordWebhookOnElw;
             webhookOnCarrierJump = cfg.DiscordWebhookOnCarrierJump;
+            (hideLocation, hideCarrier, hideTargetsAndCmdr, _) = CommunitySyncHelpers.CaptureGlobalPrivacyFlagsLocked(cfg);
         }
-        if (!enableDiscord || !hasWebhookUrl)
+        if (!enableDiscord || !hasWebhookUrl || (isCarrierJumpEvent ? !webhookOnCarrierJump : !webhookOnElw))
             return;
 
-        var (hideLocation, hideCarrier, hideTargetsAndCmdr) = GetGlobalPrivacyFlags();
         var state = _fileWatcher.State;
         string displayCmdr = hideTargetsAndCmdr
             ? StreamerPrivacyService.RedactedTag
             : HttpClientHeaderDefaults.CleanCommanderName(state.CommanderName);
         string displaySys = hideLocation ? StreamerPrivacyService.RedactedTag : state.CurrentSystem;
 
-        if (webhookOnElw && gameEvent.EventType == "Scan")
+        if (isScanEvent)
         {
-            string planetClass = JsonElementExtensions.GetStr(gameEvent.Data, "PlanetClass") ?? "";
-            if (planetClass.Equals("Earthlike body", StringComparison.OrdinalIgnoreCase))
-            {
-                string rawBody = JsonElementExtensions.GetStr(gameEvent.Data, "BodyName") ?? state.CurrentSystem;
-                string displayBody = hideLocation ? StreamerPrivacyService.RedactedTag : rawBody;
-                _ = SendWebhookAsync(
-                    "🌍 Earth-Like World Discovered!",
-                    $"**{displayCmdr}** scanned an Earth-Like World: **{displayBody}** in `{displaySys}`.",
-                    0x2ECC71);
-            }
+            string rawBody = JsonElementExtensions.GetStr(gameEvent.Data, "BodyName") ?? state.CurrentSystem;
+            string displayBody = hideLocation ? StreamerPrivacyService.RedactedTag : rawBody;
+            _ = SendWebhookAsync(
+                "🌍 Earth-Like World Discovered!",
+                $"**{displayCmdr}** scanned an Earth-Like World: **{displayBody}** in `{displaySys}`.",
+                0x2ECC71);
         }
-        else if (webhookOnElw && gameEvent.EventType == "ScanOrganic")
+        else if (isScanOrganicEvent)
         {
-            string scanType = JsonElementExtensions.GetStr(gameEvent.Data, "ScanType") ?? "";
-            if (scanType.Equals("Analyse", StringComparison.OrdinalIgnoreCase))
-            {
-                string species = JsonElementExtensions.GetStr(gameEvent.Data, "Species_Localised")
-                    ?? JsonElementExtensions.GetStr(gameEvent.Data, "Species") ?? "Organic";
-                string rawBody = !string.IsNullOrWhiteSpace(state.BodyName) ? state.BodyName : state.CurrentSystem;
-                string displayBody = hideLocation ? StreamerPrivacyService.RedactedTag : rawBody;
-                _ = SendWebhookAsync(
-                    "🧬 Exobiology Species Analysed (3/3)",
-                    $"**{displayCmdr}** completed genetic sampling of **{species}** on **{displayBody}** (`{displaySys}`).",
-                    0x1ABC9C);
-            }
+            string species = JsonElementExtensions.GetStr(gameEvent.Data, "Species_Localised")
+                ?? JsonElementExtensions.GetStr(gameEvent.Data, "Species") ?? "Organic";
+            string rawBody = !string.IsNullOrWhiteSpace(state.BodyName) ? state.BodyName : state.CurrentSystem;
+            string displayBody = hideLocation ? StreamerPrivacyService.RedactedTag : rawBody;
+            _ = SendWebhookAsync(
+                "🧬 Exobiology Species Analysed (3/3)",
+                $"**{displayCmdr}** completed genetic sampling of **{species}** on **{displayBody}** (`{displaySys}`).",
+                0x1ABC9C);
         }
-        else if (webhookOnCarrierJump && gameEvent.EventType is "CarrierJumpRequest" or "CarrierJump" or "CarrierJumpCancelled")
+        else
         {
             string carrierName = !hideCarrier && state.Carrier is { } fc && !string.IsNullOrWhiteSpace(fc.Name)
                 ? $"{fc.Name} [{fc.Callsign}]"

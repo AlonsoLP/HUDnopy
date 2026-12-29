@@ -342,25 +342,21 @@ public sealed partial class CockpitRadioService : IDisposable
         }
 
         string contextKey = ResolveContextKey(state, inCombatNow || _combatDucked);
-        lock (_sync)
-            _lastEvaluatedContextKey = contextKey;
-
-        if (!enabled)
-        {
-            lock (_sync)
-            {
-                _autoContextCandidate = "";
-                _lastAppliedAutoContextKey = "";
-                _autoContextCandidateSinceUtc = DateTimeOffset.MinValue;
-            }
-            return;
-        }
-
         bool shouldSwitch = false;
         long capturedGeneration = 0;
         string targetStationOut = "";
         lock (_sync)
         {
+            _lastEvaluatedContextKey = contextKey;
+
+            if (!enabled)
+            {
+                _autoContextCandidate = "";
+                _lastAppliedAutoContextKey = "";
+                _autoContextCandidateSinceUtc = DateTimeOffset.MinValue;
+                return;
+            }
+
             if (!_isPlaying)
             {
                 if (_signalState is not ("connecting" or "reconnecting"))
@@ -372,8 +368,7 @@ public sealed partial class CockpitRadioService : IDisposable
                 return;
             }
 
-            string contextKeyLocked = _lastEvaluatedContextKey;
-            string targetStationId = contextKeyLocked switch
+            string targetStationId = contextKey switch
             {
                 "combat" => combatId,
                 "docked" => dockedId,
@@ -384,24 +379,24 @@ public sealed partial class CockpitRadioService : IDisposable
                 return;
 
             // Do not override a manual station selection while the commander remains in the same context.
-            if (string.Equals(_lastAppliedAutoContextKey, contextKeyLocked, StringComparison.Ordinal))
+            if (string.Equals(_lastAppliedAutoContextKey, contextKey, StringComparison.Ordinal))
             {
-                _autoContextCandidate = contextKeyLocked;
+                _autoContextCandidate = contextKey;
                 _autoContextCandidateSinceUtc = nowUtc;
                 return;
             }
 
             if (string.Equals(_currentStationId, targetStationId, StringComparison.OrdinalIgnoreCase))
             {
-                _lastAppliedAutoContextKey = contextKeyLocked;
-                _autoContextCandidate = contextKeyLocked;
+                _lastAppliedAutoContextKey = contextKey;
+                _autoContextCandidate = contextKey;
                 _autoContextCandidateSinceUtc = nowUtc;
                 return;
             }
 
-            if (!string.Equals(_autoContextCandidate, contextKeyLocked, StringComparison.Ordinal))
+            if (!string.Equals(_autoContextCandidate, contextKey, StringComparison.Ordinal))
             {
-                _autoContextCandidate = contextKeyLocked;
+                _autoContextCandidate = contextKey;
                 _autoContextCandidateSinceUtc = nowUtc;
                 if (!BypassAutoContextHysteresisForTests)
                     return;
@@ -419,7 +414,7 @@ public sealed partial class CockpitRadioService : IDisposable
                 return;
 
             _lastAutoContextSwitchUtc = nowUtc;
-            _lastAppliedAutoContextKey = contextKeyLocked;
+            _lastAppliedAutoContextKey = contextKey;
             capturedGeneration = Volatile.Read(ref _sessionGeneration);
             targetStationOut = targetStationId;
             shouldSwitch = true;
@@ -552,19 +547,19 @@ public sealed partial class CockpitRadioService : IDisposable
         string computedFreq = GetFrequencyMhz(station.Id);
         lock (_sync)
         {
+            if (_isPlaying)
+                return false;
+
             Interlocked.Increment(ref _sessionGeneration);
             pendingConnectCts = _connectCts;
             _connectCts = null;
-            if (!_isPlaying)
+            _currentStationId = station.Id;
+            _currentStationName = station.Name;
+            _currentFrequencyMhz = computedFreq;
+            if (_signalState is "standby" or "connecting" or "reconnecting" or "error")
             {
-                _currentStationId = station.Id;
-                _currentStationName = station.Name;
-                _currentFrequencyMhz = computedFreq;
-                if (_signalState is "standby" or "connecting" or "reconnecting" or "error")
-                {
-                    _signalState = "standby";
-                    _statusMessage = $"{computedFreq} MHz · {station.Name}";
-                }
+                _signalState = "standby";
+                _statusMessage = $"{computedFreq} MHz · {station.Name}";
             }
         }
         if (pendingConnectCts is not null)
@@ -618,14 +613,24 @@ public sealed partial class CockpitRadioService : IDisposable
         return freq.ToString("0.0", CultureInfo.InvariantCulture);
     }
 
+    private static bool IsFavoriteInList(List<string>? favorites, string? stationId)
+    {
+        if (favorites is null || favorites.Count == 0 || string.IsNullOrWhiteSpace(stationId))
+            return false;
+        for (int i = 0; i < favorites.Count; i++)
+        {
+            if (string.Equals(favorites[i], stationId, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
     public bool IsFavorite(string? stationId)
     {
         if (string.IsNullOrWhiteSpace(stationId))
             return false;
         lock (ConfigService.StateSyncRoot)
-        {
-            return _configService.Current.RadioFavoriteIds?.Any(id => string.Equals(id, stationId, StringComparison.OrdinalIgnoreCase)) ?? false;
-        }
+            return IsFavoriteInList(_configService.Current.RadioFavoriteIds, stationId);
     }
 
     public bool ToggleFavorite(string? stationId)
@@ -683,14 +688,14 @@ public sealed partial class CockpitRadioService : IDisposable
         bool isPlaying;
         string stationId;
         string stationName;
-        bool isDucked;
+        bool speechDucked;
+        bool combatDucked;
         string statusMessage;
         string frequencyMhz;
         string nowPlaying;
         string signalState;
         int sleepRem = 0;
 
-        var cfgSnap = ReadRadioConfigSnapshot();
         lock (_sync)
         {
             if (_sleepEndsAtUtc is DateTimeOffset endUtc)
@@ -699,13 +704,24 @@ public sealed partial class CockpitRadioService : IDisposable
             isPlaying = _isPlaying;
             stationId = _currentStationId;
             stationName = _currentStationName;
-            isDucked = IsEffectivelyDuckedLocked(cfgSnap);
+            speechDucked = _speechDucked;
+            combatDucked = _combatDucked;
             statusMessage = _statusMessage;
             frequencyMhz = _currentFrequencyMhz;
             nowPlaying = _nowPlaying;
             signalState = _signalState;
         }
 
+        RadioConfigSnapshot cfgSnap;
+        bool isFavorite;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            cfgSnap = CaptureRadioConfigSnapshot(cfg);
+            isFavorite = IsFavoriteInList(cfg.RadioFavoriteIds, stationId);
+        }
+
+        bool isDucked = (speechDucked && cfgSnap.AutoDuckEnabled) || (combatDucked && cfgSnap.CombatDuckEnabled);
         return new RadioStatusSnapshot(
             isPlaying,
             stationId,
@@ -718,7 +734,7 @@ public sealed partial class CockpitRadioService : IDisposable
             cfgSnap.DspMode,
             signalState,
             sleepRem,
-            IsFavorite(stationId));
+            isFavorite);
     }
 
     public static bool IsValidStreamUrl(string? url)
@@ -930,9 +946,12 @@ public sealed partial class CockpitRadioService : IDisposable
         try { prevOutput?.Stop(); } catch { }
         try { prevOutput?.Dispose(); } catch { }
         try { prevReader?.Dispose(); } catch { }
-        lock (ConfigService.StateSyncRoot)
-            _configService.Current.RadioLastStationId = station.Id;
-        _configService.Save();
+        if (!isAutoContext && !isReconnect)
+        {
+            lock (ConfigService.StateSyncRoot)
+                _configService.Current.RadioLastStationId = station.Id;
+            _configService.Save();
+        }
         NotifyStatus();
 
         try
@@ -1248,6 +1267,8 @@ public sealed partial class CockpitRadioService : IDisposable
     /// </summary>
     public void SetCombatDucked(bool combatDucked)
     {
+        if (_combatDucked == combatDucked)
+            return;
         var cfgSnap = ReadRadioConfigSnapshot();
         bool changed;
         lock (_sync)
@@ -1788,7 +1809,9 @@ public sealed partial class CockpitRadioService : IDisposable
         private const int FftM = 9; // 2^9 = 512
         private const int BandCount = 24;
 
-        private sealed record RadioFilterSet(string Mode, BiQuadFilter[] Hp, BiQuadFilter[] Lp, BiQuadFilter[] Shelf);
+        private enum RadioDspKind : byte { HiFi, Cockpit, Comms }
+
+        private sealed record RadioFilterSet(RadioDspKind Kind, string Mode, BiQuadFilter[] Hp, BiQuadFilter[] Lp, BiQuadFilter[] Shelf);
 
         private readonly ISampleProvider _source;
         private readonly int _channels;
@@ -1804,7 +1827,7 @@ public sealed partial class CockpitRadioService : IDisposable
         private readonly double[] _bandTiltDb = new double[BandCount];
         private readonly Random _rng = new();
 
-        private volatile RadioFilterSet _filterSet = new("hifi", Array.Empty<BiQuadFilter>(), Array.Empty<BiQuadFilter>(), Array.Empty<BiQuadFilter>());
+        private volatile RadioFilterSet _filterSet = new(RadioDspKind.HiFi, "hifi", Array.Empty<BiQuadFilter>(), Array.Empty<BiQuadFilter>(), Array.Empty<BiQuadFilter>());
         private float _currentGain;
         private float _targetGain;
         private int _pendingStaticBurstSamples;
@@ -1854,9 +1877,15 @@ public sealed partial class CockpitRadioService : IDisposable
         public void SetDspMode(string mode)
         {
             string norm = NormalizeDspMode(mode);
-            if (norm == "hifi")
+            RadioDspKind kind = norm switch
             {
-                _filterSet = new RadioFilterSet(norm, Array.Empty<BiQuadFilter>(), Array.Empty<BiQuadFilter>(), Array.Empty<BiQuadFilter>());
+                "comms" => RadioDspKind.Comms,
+                "cockpit" => RadioDspKind.Cockpit,
+                _ => RadioDspKind.HiFi
+            };
+            if (kind == RadioDspKind.HiFi)
+            {
+                _filterSet = new RadioFilterSet(kind, norm, Array.Empty<BiQuadFilter>(), Array.Empty<BiQuadFilter>(), Array.Empty<BiQuadFilter>());
                 return;
             }
 
@@ -1865,7 +1894,7 @@ public sealed partial class CockpitRadioService : IDisposable
             var shelf = new BiQuadFilter[_channels];
             for (int c = 0; c < _channels; c++)
                 CreateChannelFilters(norm, c, hp, lp, shelf);
-            _filterSet = new RadioFilterSet(norm, hp, lp, shelf);
+            _filterSet = new RadioFilterSet(kind, norm, hp, lp, shelf);
         }
 
         private void CreateChannelFilters(string normMode, int ch, BiQuadFilter[] hp, BiQuadFilter[] lp, BiQuadFilter[] shelf)
@@ -1926,6 +1955,14 @@ public sealed partial class CockpitRadioService : IDisposable
         private void ProcessSamples(Span<float> span)
         {
             var filters = _filterSet;
+            int channels = _channels;
+            var modeKind = filters.Kind;
+            var hp = filters.Hp;
+            var lp = filters.Lp;
+            var shelf = filters.Shelf;
+            bool applyDsp = modeKind != RadioDspKind.HiFi && hp.Length >= channels;
+            bool isComms = modeKind == RadioDspKind.Comms;
+            float[] hann = AudioPlaybackHelper.HannWindow512;
             float targetGain = Volatile.Read(ref _targetGain);
             int requestedBurst = Interlocked.Exchange(ref _pendingStaticBurstSamples, 0);
             if (requestedBurst > 0)
@@ -1935,32 +1972,34 @@ public sealed partial class CockpitRadioService : IDisposable
             }
 
             // ~250ms smooth ramp per sample
-            float gainStep = 1.0f / Math.Max(1f, _sampleRate * 0.25f * _channels);
+            float gainStep = 1.0f / Math.Max(1f, _sampleRate * 0.25f * channels);
+            double staticPhaseInc = 2.0 * Math.PI * 1050.0 / (_sampleRate * channels);
+            float invStaticTotal = _staticTotalSamples > 0 ? 1f / _staticTotalSamples : 0f;
+            int ch = 0;
 
             for (int i = 0; i < span.Length; i++)
             {
-                int ch = i % _channels;
                 float sample = span[i];
                 sample = float.IsFinite(sample) ? Math.Clamp(sample, -16f, 16f) : 0f;
 
                 // 1. Apply cabin/comms BiQuadFilter DSP
-                if (filters.Mode != "hifi" && ch < filters.Hp.Length)
+                if (applyDsp)
                 {
                     if (MathF.Abs(sample) < 1e-20f)
                         sample = 0f;
-                    sample = filters.Hp[ch].Transform(sample);
-                    sample = filters.Lp[ch].Transform(sample);
-                    sample = filters.Shelf[ch].Transform(sample);
+                    sample = hp[ch].Transform(sample);
+                    sample = lp[ch].Transform(sample);
+                    sample = shelf[ch].Transform(sample);
                     if (!float.IsFinite(sample))
                     {
                         sample = 0f;
-                        CreateChannelFilters(filters.Mode, ch, filters.Hp, filters.Lp, filters.Shelf);
+                        CreateChannelFilters(filters.Mode, ch, hp, lp, shelf);
                     }
                     else
                     {
                         if (MathF.Abs(sample) < 1e-20f)
                             sample = 0f;
-                        if (filters.Mode == "comms")
+                        if (isComms)
                             sample = MathF.Tanh(sample * 1.35f) * 0.85f;
                     }
                 }
@@ -1968,9 +2007,9 @@ public sealed partial class CockpitRadioService : IDisposable
                 // 2. Mix synthesized squelch / Witchspace static burst if active
                 if (_staticSamplesRemaining > 0)
                 {
-                    float env = _staticSamplesRemaining / (float)_staticTotalSamples;
+                    float env = _staticSamplesRemaining * invStaticTotal;
                     float noise = ((float)_rng.NextDouble() * 2f - 1f) * 0.28f;
-                    _phase += 2.0 * Math.PI * 1050.0 / (_sampleRate * _channels);
+                    _phase += staticPhaseInc;
                     if (_phase >= 2.0 * Math.PI)
                         _phase -= 2.0 * Math.PI;
                     float carrier = (float)Math.Sin(_phase) * 0.04f;
@@ -1996,7 +2035,7 @@ public sealed partial class CockpitRadioService : IDisposable
                 // 5. Feed mono pre-fader channel into 512-point Hann-windowed FFT
                 if (ch == 0)
                 {
-                    _fftBuf[_fftPos].X = fftSample * AudioPlaybackHelper.HannWindow512[_fftPos];
+                    _fftBuf[_fftPos].X = fftSample * hann[_fftPos];
                     _fftBuf[_fftPos].Y = 0;
                     _fftPos++;
                     if (_fftPos >= FftSize)
@@ -2005,6 +2044,9 @@ public sealed partial class CockpitRadioService : IDisposable
                         ComputeBandsIntoScratchAndPublish();
                     }
                 }
+
+                if (++ch == channels)
+                    ch = 0;
             }
         }
 

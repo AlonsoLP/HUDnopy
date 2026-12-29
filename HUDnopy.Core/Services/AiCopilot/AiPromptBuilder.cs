@@ -509,7 +509,14 @@ internal sealed class AiPromptBuilder
                 root["mining"] = $"{s.MiningSession.TotalRefinedTons}t ({(double.IsFinite(s.MiningSession.TonsPerHour) ? s.MiningSession.TonsPerHour : 0.0):0.0}t/h)";
             if (s.Colonisation.Resources.Count > 0)
             {
-                long rem = s.Colonisation.Resources.Sum(static r => Math.Max(0, r.RequiredAmount - r.ProvidedAmount));
+                long rem = 0;
+                foreach (var r in s.Colonisation.Resources)
+                {
+                    long req = Math.Max(0L, r.RequiredAmount);
+                    long prov = Math.Max(0L, r.ProvidedAmount);
+                    if (req > prov)
+                        rem = JournalEventHelpers.SaturatingAdd(rem, req - prov, 0, 0);
+                }
                 root["colonisationRemTons"] = rem;
             }
         }

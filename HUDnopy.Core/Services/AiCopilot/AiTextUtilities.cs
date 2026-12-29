@@ -468,77 +468,77 @@ internal static partial class AiTextUtilities
         return false;
     }
 
-    internal static bool IsRepeatVoiceCommand(string text, string? wakeWord)
-    {
-        string lower = NormalizeVoiceMatchText(text, wakeWord);
-        return lower is "repite" or "repitelo" or "repite eso" or "que dijiste"
+    internal static bool IsRepeatVoiceCommand(string text, string? wakeWord) =>
+        IsRepeatVoiceCommandNormalized(NormalizeVoiceMatchText(text, wakeWord));
+
+    internal static bool IsRepeatVoiceCommandNormalized(string lower) =>
+        lower is "repite" or "repitelo" or "repite eso" or "que dijiste"
             or "repeat" or "repeat that" or "say again" or "say that again"
             or "repete" or "repete ca"
             or "wiederhole" or "wiederhole das"
             or "repita" or "repita isso"
             or "повтори" or "повтори это";
-    }
 
-    internal static bool IsScreenVisionPrompt(string text, string? wakeWord)
-    {
-        string lower = NormalizeVoiceMatchText(text, wakeWord);
-        return lower.Contains("mira mi pantalla", StringComparison.Ordinal)
-            || lower.Contains("mira la pantalla", StringComparison.Ordinal)
-            || lower.Contains("analiza la pantalla", StringComparison.Ordinal)
-            || lower.Contains("analiza mi pantalla", StringComparison.Ordinal)
-            || lower.Contains("que ves en pantalla", StringComparison.Ordinal)
-            || lower.Contains("que hay en pantalla", StringComparison.Ordinal)
-            || lower.Contains("look at my screen", StringComparison.Ordinal)
-            || lower.Contains("analyze my screen", StringComparison.Ordinal)
-            || lower.Contains("analyse my screen", StringComparison.Ordinal)
-            || lower.Contains("whats on my screen", StringComparison.Ordinal)
-            || lower.Contains("what s on my screen", StringComparison.Ordinal)
-            || lower.Contains("what is on my screen", StringComparison.Ordinal)
-            || lower.Contains("regarde mon ecran", StringComparison.Ordinal)
-            || lower.Contains("analyse mon ecran", StringComparison.Ordinal)
-            || lower.Contains("que vois tu a l ecran", StringComparison.Ordinal)
-            || lower.Contains("schau auf meinen bildschirm", StringComparison.Ordinal)
-            || lower.Contains("analysiere meinen bildschirm", StringComparison.Ordinal)
-            || lower.Contains("was siehst du auf dem bildschirm", StringComparison.Ordinal)
-            || lower.Contains("посмотри на экран", StringComparison.Ordinal)
-            || lower.Contains("проанализируй экран", StringComparison.Ordinal)
-            || lower.Contains("что на экране", StringComparison.Ordinal)
-            || lower.Contains("olha minha tela", StringComparison.Ordinal)
-            || lower.Contains("analisa minha tela", StringComparison.Ordinal)
-            || lower.Contains("o que tem na tela", StringComparison.Ordinal);
-    }
+    internal static bool IsScreenVisionPrompt(string text, string? wakeWord) =>
+        IsScreenVisionPromptNormalized(NormalizeVoiceMatchText(text, wakeWord));
 
-    internal static bool IsMissionBoardVisionPrompt(string text, string? wakeWord)
-    {
-        string lower = NormalizeVoiceMatchText(text, wakeWord);
-        return lower.Contains("mission board", StringComparison.Ordinal)
-            || lower.Contains("scan missions", StringComparison.Ordinal)
-            || lower.Contains("massacre stack", StringComparison.Ordinal)
-            || lower.Contains("tablon de misiones", StringComparison.Ordinal)
-            || lower.Contains("analiza las misiones", StringComparison.Ordinal)
-            || lower.Contains("escanea las misiones", StringComparison.Ordinal)
-            || lower.Contains("apilar misiones", StringComparison.Ordinal)
-            || lower.Contains("tableau des missions", StringComparison.Ordinal)
-            || lower.Contains("missionsbrett", StringComparison.Ordinal)
-            || lower.Contains("доска миссий", StringComparison.Ordinal)
-            || lower.Contains("quadro de missoes", StringComparison.Ordinal);
-    }
+    internal static bool IsScreenVisionPromptNormalized(string lower) =>
+        lower.Contains("mira mi pantalla", StringComparison.Ordinal)
+        || lower.Contains("mira la pantalla", StringComparison.Ordinal)
+        || lower.Contains("analiza la pantalla", StringComparison.Ordinal)
+        || lower.Contains("analiza mi pantalla", StringComparison.Ordinal)
+        || lower.Contains("que ves en pantalla", StringComparison.Ordinal)
+        || lower.Contains("que hay en pantalla", StringComparison.Ordinal)
+        || lower.Contains("look at my screen", StringComparison.Ordinal)
+        || lower.Contains("analyze my screen", StringComparison.Ordinal)
+        || lower.Contains("analyse my screen", StringComparison.Ordinal)
+        || lower.Contains("whats on my screen", StringComparison.Ordinal)
+        || lower.Contains("what s on my screen", StringComparison.Ordinal)
+        || lower.Contains("what is on my screen", StringComparison.Ordinal)
+        || lower.Contains("regarde mon ecran", StringComparison.Ordinal)
+        || lower.Contains("analyse mon ecran", StringComparison.Ordinal)
+        || lower.Contains("que vois tu a l ecran", StringComparison.Ordinal)
+        || lower.Contains("schau auf meinen bildschirm", StringComparison.Ordinal)
+        || lower.Contains("analysiere meinen bildschirm", StringComparison.Ordinal)
+        || lower.Contains("was siehst du auf dem bildschirm", StringComparison.Ordinal)
+        || lower.Contains("посмотри на экран", StringComparison.Ordinal)
+        || lower.Contains("проанализируй экран", StringComparison.Ordinal)
+        || lower.Contains("что на экране", StringComparison.Ordinal)
+        || lower.Contains("olha minha tela", StringComparison.Ordinal)
+        || lower.Contains("analisa minha tela", StringComparison.Ordinal)
+        || lower.Contains("o que tem na tela", StringComparison.Ordinal);
 
-    internal static bool IsPioneerVisionPrompt(string text, string? wakeWord)
-    {
-        string lower = NormalizeVoiceMatchText(text, wakeWord);
-        return lower.Contains("pioneer supplies", StringComparison.Ordinal)
-            || lower.Contains("scan pioneer", StringComparison.Ordinal)
-            || lower.Contains("escanea pioneer", StringComparison.Ordinal)
-            || lower.Contains("tienda pioneer", StringComparison.Ordinal)
-            || lower.Contains("pioneer shop", StringComparison.Ordinal)
-            || lower.Contains("bartender", StringComparison.Ordinal)
-            || lower.Contains("trajes g3", StringComparison.Ordinal)
-            || lower.Contains("armas g3", StringComparison.Ordinal)
-            || lower.Contains("pre engineered", StringComparison.Ordinal)
-            || lower.Contains("pre ingenierizado", StringComparison.Ordinal)
-            || lower.Contains("camarero", StringComparison.Ordinal);
-    }
+    internal static bool IsMissionBoardVisionPrompt(string text, string? wakeWord) =>
+        IsMissionBoardVisionPromptNormalized(NormalizeVoiceMatchText(text, wakeWord));
+
+    internal static bool IsMissionBoardVisionPromptNormalized(string lower) =>
+        lower.Contains("mission board", StringComparison.Ordinal)
+        || lower.Contains("scan missions", StringComparison.Ordinal)
+        || lower.Contains("massacre stack", StringComparison.Ordinal)
+        || lower.Contains("tablon de misiones", StringComparison.Ordinal)
+        || lower.Contains("analiza las misiones", StringComparison.Ordinal)
+        || lower.Contains("escanea las misiones", StringComparison.Ordinal)
+        || lower.Contains("apilar misiones", StringComparison.Ordinal)
+        || lower.Contains("tableau des missions", StringComparison.Ordinal)
+        || lower.Contains("missionsbrett", StringComparison.Ordinal)
+        || lower.Contains("доска миссий", StringComparison.Ordinal)
+        || lower.Contains("quadro de missoes", StringComparison.Ordinal);
+
+    internal static bool IsPioneerVisionPrompt(string text, string? wakeWord) =>
+        IsPioneerVisionPromptNormalized(NormalizeVoiceMatchText(text, wakeWord));
+
+    internal static bool IsPioneerVisionPromptNormalized(string lower) =>
+        lower.Contains("pioneer supplies", StringComparison.Ordinal)
+        || lower.Contains("scan pioneer", StringComparison.Ordinal)
+        || lower.Contains("escanea pioneer", StringComparison.Ordinal)
+        || lower.Contains("tienda pioneer", StringComparison.Ordinal)
+        || lower.Contains("pioneer shop", StringComparison.Ordinal)
+        || lower.Contains("bartender", StringComparison.Ordinal)
+        || lower.Contains("trajes g3", StringComparison.Ordinal)
+        || lower.Contains("armas g3", StringComparison.Ordinal)
+        || lower.Contains("pre engineered", StringComparison.Ordinal)
+        || lower.Contains("pre ingenierizado", StringComparison.Ordinal)
+        || lower.Contains("camarero", StringComparison.Ordinal);
 
     internal static bool ContainsAny(string text, params ReadOnlySpan<string> terms)
     {
@@ -713,7 +713,8 @@ internal static partial class AiTextUtilities
             return null;
         }
 
-        var sb = new StringBuilder();
+        string? single = null;
+        StringBuilder? sb = null;
         foreach (var part in parts.EnumerateArray())
         {
             if (part.ValueKind != JsonValueKind.Object ||
@@ -726,14 +727,29 @@ internal static partial class AiTextUtilities
                 continue;
 
             string raw = txtProp.GetString() ?? "";
-            if (!string.IsNullOrEmpty(raw))
+            if (string.IsNullOrEmpty(raw))
+                continue;
+
+            if (sb is not null)
+            {
                 sb.Append(raw);
+            }
+            else if (single is null)
+            {
+                single = raw;
+            }
+            else
+            {
+                sb = new StringBuilder(single.Length + raw.Length);
+                sb.Append(single);
+                sb.Append(raw);
+            }
         }
 
-        if (sb.Length == 0)
+        if (single is null)
             return null;
 
-        string joined = sb.ToString();
+        string joined = sb is not null ? sb.ToString() : single;
         if (preserveWhitespace)
             return joined;
         string trimmed = joined.Trim();

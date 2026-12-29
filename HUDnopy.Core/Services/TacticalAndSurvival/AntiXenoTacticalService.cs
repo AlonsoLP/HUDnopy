@@ -9,6 +9,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Threading;
@@ -26,6 +27,18 @@ public sealed class AntiXenoTacticalService : IDisposable
     private const double ShutdownAlertCooldownSeconds = 8.0;
     private const double ShutdownBannerExpirySeconds = 12.0;
 
+    private static readonly FrozenSet<string> LiveHandledEvents = new[]
+    {
+        "ReceiveText", "Music", "FactionKillBond", "FSDJump", "SupercruiseEntry",
+        "Docked", "RepairAll", "Resurrect", "Died"
+    }.ToFrozenSet(StringComparer.Ordinal);
+
+    private static readonly FrozenSet<string> HistoricalHandledEvents = new[]
+    {
+        "FactionKillBond", "FSDJump", "SupercruiseEntry",
+        "Docked", "RepairAll", "Resurrect", "Died"
+    }.ToFrozenSet(StringComparer.Ordinal);
+
     private readonly EliteFileWatcherService _watcher;
     private readonly IGameEventSource _eventHub;
     private readonly ConfigService _configService;
@@ -33,8 +46,8 @@ public sealed class AntiXenoTacticalService : IDisposable
 
     private AntiXenoTacticalSnapshot _currentSnapshot = AntiXenoTacticalSnapshot.Empty;
     private bool _inThargoidEncounter;
-    private bool _causticActive;
-    private bool _shutdownFieldWarning;
+    private volatile bool _causticActive;
+    private volatile bool _shutdownFieldWarning;
     private string _activeAlertCue = "";
     private DateTimeOffset _lastCausticAlertUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastShutdownAlertUtc = DateTimeOffset.MinValue;
@@ -178,6 +191,9 @@ public sealed class AntiXenoTacticalService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || _watcher.IsReplayMode || state is null)
             return;
 
+        if (!_causticActive && !_shutdownFieldWarning)
+            return;
+
         AntiXenoTacticalSnapshot? updated = null;
         var now = DateTimeOffset.UtcNow;
 
@@ -237,9 +253,22 @@ public sealed class AntiXenoTacticalService : IDisposable
             return;
 
         bool isLiveEvent = !gameEvent.IsHistorical;
-        bool alertsEnabled;
-        lock (ConfigService.StateSyncRoot)
-            alertsEnabled = _configService.Current.EnableAxTacticalAlerts;
+        if (!(isLiveEvent ? LiveHandledEvents : HistoricalHandledEvents).Contains(gameEvent.EventType))
+            return;
+
+        if (gameEvent.EventType == "Music")
+        {
+            string track = JsonElementExtensions.GetStr(gameEvent.Data, "MusicTrack") ?? "";
+            if (!track.Contains("Thargoid", StringComparison.OrdinalIgnoreCase))
+                return;
+        }
+
+        bool alertsEnabled = false;
+        if (isLiveEvent && gameEvent.EventType is "ReceiveText" or "Music")
+        {
+            lock (ConfigService.StateSyncRoot)
+                alertsEnabled = _configService.Current.EnableAxTacticalAlerts;
+        }
 
         AntiXenoTacticalSnapshot? updated = null;
         string? alertTitle = null;
@@ -445,40 +474,40 @@ public sealed class AntiXenoTacticalService : IDisposable
         if (reward >= 55_000_000)
         {
             _hydra++;
-            _hydraCredits += reward;
+            _hydraCredits = JournalEventHelpers.SaturatingAdd(_hydraCredits, reward, 0, 0);
         }
         else if (reward >= 38_000_000)
         {
             if (victimFaction.Contains("Orthrus", StringComparison.OrdinalIgnoreCase))
             {
                 _orthrus++;
-                _orthrusCredits += reward;
+                _orthrusCredits = JournalEventHelpers.SaturatingAdd(_orthrusCredits, reward, 0, 0);
             }
             else
             {
                 _medusa++;
-                _medusaCredits += reward;
+                _medusaCredits = JournalEventHelpers.SaturatingAdd(_medusaCredits, reward, 0, 0);
             }
         }
         else if (reward >= 22_000_000)
         {
             _basilisk++;
-            _basiliskCredits += reward;
+            _basiliskCredits = JournalEventHelpers.SaturatingAdd(_basiliskCredits, reward, 0, 0);
         }
         else if (reward >= 7_500_000)
         {
             _cyclops++;
-            _cyclopsCredits += reward;
+            _cyclopsCredits = JournalEventHelpers.SaturatingAdd(_cyclopsCredits, reward, 0, 0);
         }
         else if (reward >= 4_000_000)
         {
             _hunters++;
-            _hunterCredits += reward;
+            _hunterCredits = JournalEventHelpers.SaturatingAdd(_hunterCredits, reward, 0, 0);
         }
         else
         {
             _scouts++;
-            _scoutCredits += reward;
+            _scoutCredits = JournalEventHelpers.SaturatingAdd(_scoutCredits, reward, 0, 0);
         }
     }
 
@@ -497,7 +526,11 @@ public sealed class AntiXenoTacticalService : IDisposable
     private AntiXenoTacticalSnapshot BuildSnapshotLocked()
     {
         int totalKills = _scouts + _hunters + _cyclops + _basilisk + _medusa + _hydra + _orthrus;
-        long totalBonds = _scoutCredits + _hunterCredits + _cyclopsCredits + _basiliskCredits + _medusaCredits + _hydraCredits + _orthrusCredits;
+        long totalBonds = JournalEventHelpers.SaturatingAdd(
+            JournalEventHelpers.SaturatingAdd(_scoutCredits, _hunterCredits, _cyclopsCredits, _basiliskCredits),
+            _medusaCredits,
+            _hydraCredits,
+            _orthrusCredits);
 
         double killsPerHour = 0;
         if (totalKills > 0 && _sessionStartUtc is DateTimeOffset startUtc)

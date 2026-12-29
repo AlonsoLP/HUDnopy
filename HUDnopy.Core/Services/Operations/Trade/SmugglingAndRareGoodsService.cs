@@ -209,11 +209,12 @@ public sealed class SmugglingAndRareGoodsService : ICommanderScopedService, IDis
                     _rareLots.Clear();
                     _rareLots.AddRange(loaded);
                 }
-                else if (isInitialAdoption && !exists && _rareLots.Count > 0)
+                else if (isInitialAdoption && !exists)
                 {
-                    jsonToSave = JsonSerializer.Serialize(SnapshotPersistenceLocked(), CoreJsonContext.Default.RareGoodsPersistenceDto);
+                    if (_rareLots.Count > 0)
+                        jsonToSave = JsonSerializer.Serialize(SnapshotPersistenceLocked(), CoreJsonContext.Default.RareGoodsPersistenceDto);
                 }
-                else if (!isInitialAdoption)
+                else
                 {
                     _rareLots.Clear();
                 }

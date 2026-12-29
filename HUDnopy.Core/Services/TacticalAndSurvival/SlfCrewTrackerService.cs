@@ -65,9 +65,19 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
     private readonly HashSet<string> _seenWageKeys = new(StringComparer.Ordinal);
     private readonly Queue<string> _seenWageOrder = new();
 
+    private sealed record CachedSlfSnapshot(
+        long Version,
+        IReadOnlyList<ShipModuleItem>? ModulesRef,
+        int ModulesCount,
+        string Lang,
+        bool HideCredits,
+        SlfCrewSnapshot Snapshot);
+
     private string _storagePath;
     private bool _undockWithoutPilotWarning;
     private long _commanderGeneration;
+    private long _stateVersion;
+    private CachedSlfSnapshot? _cachedSnapshot;
     private int _disposed;
 
     /// <summary>Raised outside locks whenever SLF crew records or warning state changes.</summary>
@@ -146,16 +156,18 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
                 {
                     RestorePersistedLocked(loaded);
                 }
-                else if (isInitialAdoption && !exists && _crew.Count > 0)
+                else if (isInitialAdoption && !exists)
                 {
-                    jsonToAdopt = SerializeLocked();
+                    if (_crew.Count > 0)
+                        jsonToAdopt = SerializeLocked();
                 }
-                else if (!isInitialAdoption)
+                else
                 {
                     _crew.Clear();
                     _seenWageKeys.Clear();
                     _seenWageOrder.Clear();
                 }
+                Interlocked.Increment(ref _stateVersion);
             }
 
             if (jsonToAdopt is not null)
@@ -302,6 +314,7 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
 
                 if (anyChanged)
                 {
+                    Interlocked.Increment(ref _stateVersion);
                     jsonToWrite = SerializeLocked();
                     pathToWrite = _storagePath;
                 }
@@ -320,15 +333,31 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
     public SlfCrewSnapshot GetSnapshot(string? language = null, bool hideCredits = false)
     {
         string lang = !string.IsNullOrWhiteSpace(language) ? language : (_getLanguage?.Invoke() ?? "en-GB");
+        var modules = _fileWatcher.State.ShipModules;
+        int modCount = modules?.Count ?? 0;
+        long curVer = Volatile.Read(ref _stateVersion);
+        var cached = Volatile.Read(ref _cachedSnapshot);
+        if (cached is not null &&
+            cached.Version == curVer &&
+            ReferenceEquals(cached.ModulesRef, modules) &&
+            cached.ModulesCount == modCount &&
+            cached.HideCredits == hideCredits &&
+            string.Equals(cached.Lang, lang, StringComparison.Ordinal))
+        {
+            return cached.Snapshot;
+        }
+
         var ops = OperationsTranslations.ForLanguage(lang);
         bool hasHangar = HasFighterHangar(_fileWatcher.State);
 
         List<SlfCrewRecord> copy;
         bool undockWarning;
+        long lockedVer;
         lock (_syncLock)
         {
             copy = _crew.Values.ToList();
             undockWarning = _undockWithoutPilotWarning;
+            lockedVer = Volatile.Read(ref _stateVersion);
         }
 
         var rows = copy
@@ -393,7 +422,7 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
             summary = string.Format(CultureInfo.InvariantCulture, fmt, activeDesc, wagesDisplay);
         }
 
-        return new SlfCrewSnapshot(
+        var snap = new SlfCrewSnapshot(
             hasHangar,
             hasActivePilot,
             activeWarning,
@@ -403,6 +432,8 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
             summary,
             rows.Count,
             rows);
+        Volatile.Write(ref _cachedSnapshot, new CachedSlfSnapshot(lockedVer, modules, modCount, lang, hideCredits, snap));
+        return snap;
     }
 
     private void OnJournalEventReceived(GameJournalEvent ev)
@@ -421,6 +452,7 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
                 if (_undockWithoutPilotWarning)
                 {
                     _undockWithoutPilotWarning = false;
+                    Interlocked.Increment(ref _stateVersion);
                     cleared = true;
                 }
             }
@@ -439,6 +471,7 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
                 if (hasHangar && !hasActive)
                 {
                     _undockWithoutPilotWarning = true;
+                    Interlocked.Increment(ref _stateVersion);
                     triggered = true;
                 }
             }
@@ -471,6 +504,7 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
                 {
                     if (_crew.Values.Any(static c => c.IsActive && !c.IsFired))
                         _undockWithoutPilotWarning = false;
+                    Interlocked.Increment(ref _stateVersion);
                     jsonToWrite = SerializeLocked();
                     pathToWrite = _storagePath;
                 }
@@ -705,7 +739,10 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
             if (loaded is null)
                 return;
             lock (_syncLock)
+            {
                 RestorePersistedLocked(loaded);
+                Interlocked.Increment(ref _stateVersion);
+            }
         }
     }
 

@@ -52,7 +52,7 @@ public partial class WebServerService
                     "galnet" => await _aiCopilot.SummarizeGalnetAsync(streamToUi: false, externalCt: context.RequestAborted),
                     "session" => await _aiCopilot.SummarizeSessionAsync(streamToUi: false, externalCt: context.RequestAborted),
                     _ => await _aiCopilot.AskAsync(
-                        OperationsTranslations.ForLanguage(_configService.Current.InterfaceLanguage)["aiQuickStatusPrompt"],
+                        OperationsTranslations.ForLanguage(GetConfigInterfaceLanguage())["aiQuickStatusPrompt"],
                         streamToUi: false,
                         externalCt: context.RequestAborted)
                 };
@@ -311,13 +311,13 @@ public partial class WebServerService
 
             app.MapPost("/api/galnet/refresh", async (HttpContext context) =>
             {
-                var (ok, message) = await _galnetService.RefreshAsync(_configService.Current.InterfaceLanguage, context.RequestAborted);
+                var (ok, message) = await _galnetService.RefreshAsync(GetConfigInterfaceLanguage(), context.RequestAborted);
                 await WriteJsonAsync(context, new { ok, message, count = _galnetService.Articles.Count });
             });
 
             app.MapPost("/api/galpedia/lookup", async (HttpContext context) =>
             {
-                if (Galpedia is null || !_configService.Current.EnableGalpedia)
+                if (Galpedia is null || !ReadConfigLocked(static c => c.EnableGalpedia))
                 {
                     await WriteJsonAsync(context, new { ok = false, message = "Galpedia is disabled in Settings" });
                     return;
@@ -344,7 +344,7 @@ public partial class WebServerService
                     }
                     station = _fileWatcher.State.StationName;
                 }
-                var entry = await Galpedia.LookupStationAsync(station, _configService.Current.InterfaceLanguage, context.RequestAborted);
+                var entry = await Galpedia.LookupStationAsync(station, GetConfigInterfaceLanguage(), context.RequestAborted);
                 await WriteJsonAsync(context, new { ok = true, entry });
             });
 
@@ -511,6 +511,7 @@ public partial class WebServerService
                 {
                     lock (ConfigService.StateSyncRoot)
                         _configService.Current.AiVoiceMacros = VoiceMacroDefinition.CreateDefaults();
+                    Interlocked.Increment(ref _deckConfigRevision);
                     _configService.Save();
                     RaiseVoiceMacrosUpdated();
                     await WriteJsonAsync(context, new { success = true, message = "Voice macros reset." });
@@ -535,6 +536,7 @@ public partial class WebServerService
                         await WriteJsonAsync(context, new { success = false, message = "Macro index not found." });
                         return;
                     }
+                    Interlocked.Increment(ref _deckConfigRevision);
                     _configService.Save();
                     RaiseVoiceMacrosUpdated();
                     await WriteJsonAsync(context, new { success = true, message = "Macro removed." });
@@ -595,6 +597,7 @@ public partial class WebServerService
                     await WriteJsonAsync(context, new { success = false, message = "Maximum of 24 voice macros reached." });
                     return;
                 }
+                Interlocked.Increment(ref _deckConfigRevision);
                 _configService.Save();
                 RaiseVoiceMacrosUpdated();
                 await WriteJsonAsync(context, new { success = true, message = "Macro saved." });
@@ -1146,9 +1149,10 @@ public partial class WebServerService
                 }
 
                 var result = await archiver.ArchiveOldJournalsAsync(ct: context.RequestAborted);
+                var safeResult = result with { Message = AppDiagnosticsLogger.SanitizeText(result.Message) };
                 var preview = await Task.Run(() => archiver.PreviewArchive(), context.RequestAborted);
                 var safePreview = preview with { ArchiveDirectory = RedactPathToFileName(preview.ArchiveDirectory) };
-                await WriteJsonAsync(context, new { ok = result.Success, result, preview = safePreview }, camelCase: true);
+                await WriteJsonAsync(context, new { ok = safeResult.Success, result = safeResult, preview = safePreview }, camelCase: true);
             });
 
             app.MapPost("/api/journals/archive/restore", async (HttpContext context) =>
@@ -1172,11 +1176,12 @@ public partial class WebServerService
                 string archiveFileName = JsonElementExtensions.GetStr(doc.RootElement, "archiveFileName") ?? "";
                 bool deleteAfter = GetOptionalBool(doc.RootElement, "deleteArchiveAfterRestore") == true;
                 var result = await archiver.RestoreArchiveMonthAsync(archiveFileName, deleteArchiveAfterRestore: deleteAfter, ct: context.RequestAborted);
-                if (!result.Success)
+                var safeResult = result with { Message = AppDiagnosticsLogger.SanitizeText(result.Message) };
+                if (!safeResult.Success)
                     context.Response.StatusCode = StatusCodes.Status400BadRequest;
                 var preview = await Task.Run(() => archiver.PreviewArchive(), context.RequestAborted);
                 var safePreview = preview with { ArchiveDirectory = RedactPathToFileName(preview.ArchiveDirectory) };
-                await WriteJsonAsync(context, new { ok = result.Success, result, preview = safePreview }, camelCase: true);
+                await WriteJsonAsync(context, new { ok = safeResult.Success, result = safeResult, preview = safePreview }, camelCase: true);
             });
 
 

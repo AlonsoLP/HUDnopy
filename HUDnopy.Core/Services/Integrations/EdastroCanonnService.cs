@@ -111,17 +111,20 @@ public sealed class EdastroCanonnService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsHistorical || gameEvent.IsReplay || _fileWatcher.IsReplayMode)
             return;
 
-        if (!_configService.Current.EnableCanonnUpload || IsCanonnUploadPausedByPrivacy())
-            return;
-
-        var state = _fileWatcher.State;
-        if (state.IsLegacyGalaxy || CommunitySyncHelpers.IsBetaVersion(state))
+        if (!_configService.Current.EnableCanonnUpload)
             return;
 
         if (!CanonnSupportedEvents.Contains(gameEvent.EventType))
             return;
 
         if (gameEvent.EventType == "FSSSignalDiscovered" && !IsScientificFssSignal(gameEvent.Data))
+            return;
+
+        if (IsCanonnUploadPausedByPrivacy())
+            return;
+
+        var state = _fileWatcher.State;
+        if (state.IsLegacyGalaxy || CommunitySyncHelpers.IsBetaVersion(state))
             return;
 
         if (!HttpClientHeaderDefaults.IsValidCommanderName(state.CommanderName) ||

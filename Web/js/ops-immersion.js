@@ -64,10 +64,12 @@ export async function generateWebLogbook(useAi) {
     if (statusEl) {
       statusEl.textContent = data?.message || (data?.success ? 'OK' : 'Error');
     }
-    if (data?.success && data.entry) {
-      showToast(`✓ ${data.entry.title || 'Logbook'}`);
-      const preview = document.getElementById('webLogbookPreview');
-      if (preview) preview.value = data.entry.markdown || '';
+    if (data?.success) {
+      showToast(`✓ ${data.entry?.title || data.message || 'Logbook'}`);
+      if (data.entry) {
+        const preview = document.getElementById('webLogbookPreview');
+        if (preview) preview.value = data.entry.markdown || '';
+      }
     } else if (data?.message) {
       showToast(`⚠ ${data.message}`);
     }

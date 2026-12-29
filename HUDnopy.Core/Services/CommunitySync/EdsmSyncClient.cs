@@ -1172,7 +1172,8 @@ internal sealed class EdsmSyncClient
                 double dy = cy - curPos[1];
                 double dz = cz - curPos[2];
                 double ly = Math.Sqrt(dx * dx + dy * dy + dz * dz);
-                distText = $"Distancia desde {curState.CurrentSystem}: {ly:0.0} AL";
+                if (double.IsFinite(ly))
+                    distText = $"Distancia desde {curState.CurrentSystem}: {ly:0.0} AL";
             }
 
             var parts = new List<string> { $"Sistema: {name}" };

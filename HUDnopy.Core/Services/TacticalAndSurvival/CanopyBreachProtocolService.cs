@@ -38,7 +38,7 @@ public sealed class CanopyBreachProtocolService : IDisposable
     private readonly Task _tickTask;
 
     private CanopyBreachSnapshot _current = CanopyBreachSnapshot.Empty;
-    private bool _active;
+    private volatile bool _active;
     private bool _statusConfirmedBreached;
     private DateTimeOffset _breachStartedUtc;
     private DateTimeOffset _breachActivatedWallUtc;
@@ -46,6 +46,7 @@ public sealed class CanopyBreachProtocolService : IDisposable
     private string _nearestRepairStation = "";
     private double? _nearestRepairDistLy;
     private bool _repairSearchAttempted;
+    private long _generation;
     private int _disposed;
 
     public CanopyBreachSnapshot Current => Volatile.Read(ref _current);
@@ -53,7 +54,10 @@ public sealed class CanopyBreachProtocolService : IDisposable
     public CanopyBreachSnapshot GetSnapshot(bool hideLocation)
     {
         var snap = Volatile.Read(ref _current);
-        if (!hideLocation)
+        if (!hideLocation ||
+            (!snap.Active &&
+             string.IsNullOrWhiteSpace(snap.NearestRepairSystem) &&
+             string.IsNullOrWhiteSpace(snap.NearestRepairStation)))
             return snap;
         string sys = !string.IsNullOrWhiteSpace(snap.NearestRepairSystem) ? StreamerPrivacyService.RedactedTag : snap.NearestRepairSystem;
         string st = !string.IsNullOrWhiteSpace(snap.NearestRepairStation) ? StreamerPrivacyService.RedactedTag : snap.NearestRepairStation;
@@ -137,6 +141,7 @@ public sealed class CanopyBreachProtocolService : IDisposable
 
         lock (_sync)
         {
+            _generation++;
             _active = false;
             _statusConfirmedBreached = false;
             _repairSearchAttempted = false;
@@ -236,6 +241,9 @@ public sealed class CanopyBreachProtocolService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || state is null || _fileWatcher.IsReplayMode)
             return;
 
+        if (!_active && !(state.HasStatusTelemetry && state.CockpitBreached))
+            return;
+
         bool changed = false;
         bool activateFromStatus = false;
         DateTimeOffset now = DateTimeOffset.UtcNow;
@@ -320,6 +328,10 @@ public sealed class CanopyBreachProtocolService : IDisposable
 
         using (linked)
         {
+            long gen;
+            lock (_sync)
+                gen = _generation;
+
             CancellationToken effectiveCt = linked.Token;
             bool spanshEnabled;
             bool hideGlobalLocation;
@@ -351,6 +363,8 @@ public sealed class CanopyBreachProtocolService : IDisposable
                     : null;
                 lock (_sync)
                 {
+                    if (gen != _generation || Volatile.Read(ref _disposed) != 0)
+                        return;
                     _repairSearchAttempted = true;
                     if (localStation is not null)
                     {
@@ -377,6 +391,8 @@ public sealed class CanopyBreachProtocolService : IDisposable
 
                 lock (_sync)
                 {
+                    if (gen != _generation || Volatile.Read(ref _disposed) != 0)
+                        return;
                     _repairSearchAttempted = true;
                     if (ok && results.Count > 0)
                     {
@@ -388,6 +404,10 @@ public sealed class CanopyBreachProtocolService : IDisposable
                 }
 
                 BuildAndPublishSnapshot(DateTimeOffset.UtcNow);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
             }
             catch (OperationCanceledException)
             {
@@ -416,8 +436,9 @@ public sealed class CanopyBreachProtocolService : IDisposable
         CanopyBreachSnapshot next;
         lock (_sync)
         {
+            double rawRemaining = maxSec - (utcNow - _breachStartedUtc).TotalSeconds;
             int remainingSec = _active
-                ? Math.Clamp((int)Math.Ceiling(maxSec - (utcNow - _breachStartedUtc).TotalSeconds), 0, maxSec)
+                ? (double.IsFinite(rawRemaining) ? (int)Math.Clamp(Math.Ceiling(rawRemaining), 0.0, maxSec) : maxSec)
                 : maxSec;
             string remainingDisplay = FormatMmSs(remainingSec);
             bool withinJump = _nearestRepairDistLy.HasValue && jumpRange > 0 && _nearestRepairDistLy.Value <= jumpRange;

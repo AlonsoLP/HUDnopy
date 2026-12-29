@@ -33,6 +33,18 @@ namespace HUDnopy;
 /// </summary>
 public partial class MainWindow
 {
+    private IReadOnlyList<JournalEntryItem>? _lastDashActivitySource;
+    private string _lastDashActivityLang = "";
+    private IReadOnlyList<CarrierMaterialItem>? _lastCarrierMaterialsSource;
+    private string _lastCarrierMaterialsStation = "";
+    private string _lastCarrierMaterialsLang = "";
+    private IReadOnlyList<EliteBgsFactionWatchItem>? _lastBgsDeltaItemsRef;
+    private IReadOnlyList<BgsWatchChangeEvent>? _lastBgsDeltaChangesRef;
+    private bool _lastBgsDeltaEnabled;
+    private bool _lastBgsDeltaHideLoc;
+    private string _lastBgsDeltaLang = "";
+    private (int Pad, string StationType, string Station, string RawStation, string Lang)? _lastLandingPadUiKey;
+
     private string _lastSpanshStationsSignature = "";
     private string _lastPowerplaySummaryText = "";
     private (string UiLang, long NetCredits, double CreditsPerHour, int SystemsVisited, double TotalDistanceLy, int BodiesScanned, int OrganicsAnalysed, int MissionsCompleted)? _lastSessionStatsKey;
@@ -42,6 +54,20 @@ public partial class MainWindow
 
     private void OnSpanshDataChanged(SpanshSystemDataState state) =>
         BeginUiDispatch(() => UpdateSpanshUi(state));
+
+    private (bool HasLatLong, double Lat, double Lon, double Alt, double Hdg, string Lang)? _lastNavSurfaceKey;
+    private (uint RawFlags2, double? Oxygen, double? Health, double? Temp, double? Grav, string Weapon, string Suit, string Loadout, string Lang)? _lastOnFootUiKey;
+    private (IReadOnlyList<RouteWaypoint> Route, bool NoFuel, int? NextFuel, string Lang)? _lastRouteSummaryKey;
+
+    private static int FindCurrentWaypointIndex(IReadOnlyList<RouteWaypoint> route)
+    {
+        for (int i = 0; i < route.Count; i++)
+        {
+            if (route[i].IsCurrentSystem)
+                return i;
+        }
+        return -1;
+    }
 
     internal static RouteWaypoint? ResolveNextNavWaypoint(IReadOnlyList<RouteWaypoint> navRoute, int currentWaypointIndex)
     {
@@ -149,7 +175,7 @@ public partial class MainWindow
         TxtShipTitle.Text = $"{shipName} [{s.ShipIdent}]";
         TxtShipSubHeader.Text = s.ShipType;
         TxtDashboardCommander.Text = hasSessionData ? s.CommanderName : text["unknownCommander"];
-        RefreshServiceHealthUi();
+        RefreshServiceHealthUi(sanitizedStateOverride: s);
         TxtDashboardShip.Text = $"{shipName} [{s.ShipIdent}] · {s.ShipType}";
         TxtDashboardSystem.Text = s.CurrentSystem;
         TxtDashboardLocation.Text = !string.IsNullOrEmpty(s.DestinationName)
@@ -159,7 +185,7 @@ public partial class MainWindow
                 : !string.IsNullOrEmpty(s.BodyName)
                     ? $"{text["body"]}: {s.BodyName}"
                     : hasSessionData ? text["deepSpace"] : "---";
-        var currentWaypointIndex = s.NavRoute.FindIndex(static waypoint => waypoint.IsCurrentSystem);
+        var currentWaypointIndex = FindCurrentWaypointIndex(s.NavRoute);
         var nextWaypoint = ResolveNextNavWaypoint(s.NavRoute, currentWaypointIndex);
         string routeText = nextWaypoint == null
             ? text["noNextJump"]
@@ -168,12 +194,18 @@ public partial class MainWindow
             TxtDashboardRoute.Text = routeText;
         RefreshHeaderModules(s);
 
-        var entry = s.RecentEvents.Count > 0 ? JournalTranslations.Present(s.RecentEvents[0], _uiLanguage) : null;
-        string activityText = entry is null
-            ? text["waitingEvents"]
-            : $"{entry.Timestamp} · {entry.EventType}: {entry.Summary}";
-        if (!string.Equals(TxtDashboardActivity.Text, activityText, StringComparison.Ordinal))
-            TxtDashboardActivity.Text = activityText;
+        if (!ReferenceEquals(s.RecentEvents, _lastDashActivitySource) ||
+            !string.Equals(_uiLanguage, _lastDashActivityLang, StringComparison.Ordinal))
+        {
+            _lastDashActivitySource = s.RecentEvents;
+            _lastDashActivityLang = _uiLanguage;
+            var entry = s.RecentEvents.Count > 0 ? JournalTranslations.Present(s.RecentEvents[0], _uiLanguage) : null;
+            string activityText = entry is null
+                ? text["waitingEvents"]
+                : $"{entry.Timestamp} · {entry.EventType}: {entry.Summary}";
+            if (!string.Equals(TxtDashboardActivity.Text, activityText, StringComparison.Ordinal))
+                TxtDashboardActivity.Text = activityText;
+        }
     }
 
 
@@ -197,30 +229,48 @@ public partial class MainWindow
         ViewNavigation.TxtNavBody.Text = !string.IsNullOrEmpty(s.StationName)
             ? $"{s.StationName} ({flight["docked"]})"
             : string.IsNullOrEmpty(s.BodyName) ? "---" : s.BodyName;
-        ViewNavigation.TxtNavSurface.Text = s.HasLatLong
-            ? $"LAT: {s.Latitude.ToString("0.0000", culture)}°  |  LON: {s.Longitude.ToString("0.0000", culture)}°\nALT: {s.Altitude.ToString("0.0", culture)} m  |  {flight["heading"]}: {s.Heading.ToString("0", culture)}°"
-            : flight["noSurface"];
-        TxtOnFootStatus.Text = FlightTranslations.OnFootStatus(s, _uiLanguage);
-        TxtOnFootOxygen.Text = s.Oxygen.HasValue ? $"{(s.Oxygen.Value * 100).ToString("0.#", culture)}%" : "---";
-        TxtOnFootHealth.Text = s.Health.HasValue ? $"{(s.Health.Value * 100).ToString("0.#", culture)}%" : "---";
-        TxtOnFootTemperature.Text = s.TemperatureKelvin.HasValue ? $"{s.TemperatureKelvin.Value.ToString("0.##", culture)} K" : "---";
-        TxtOnFootGravity.Text = s.Gravity.HasValue ? $"{s.Gravity.Value.ToString("0.##", culture)} G" : "---";
-        TxtOnFootWeapon.Text = string.IsNullOrWhiteSpace(s.SelectedWeapon) ? "---" : s.SelectedWeapon;
-        TxtActiveSuit.Text = $"{flight["suit"]}: {(string.IsNullOrWhiteSpace(s.ActiveSuit) ? "---" : s.ActiveSuit)} · {flight["loadout"]}: {(string.IsNullOrWhiteSpace(s.ActiveSuitLoadout) ? "---" : s.ActiveSuitLoadout)}";
-
-        int curRouteIdx = s.NavRoute.FindIndex(static w => w.IsCurrentSystem);
-        int remRouteJumps = Math.Max(0, s.NavRoute.Count - 1 - Math.Max(0, curRouteIdx));
-        string routeSummary = s.NavRoute.Count > 0
-            ? string.Format(culture, flight["remaining"], remRouteJumps)
-            : flight["noRoute"];
-        if (s.NavRoute.Count > 1)
+        var navSurfKey = (s.HasLatLong, s.Latitude, s.Longitude, s.Altitude, s.Heading, _uiLanguage);
+        if (_lastNavSurfaceKey != navSurfKey)
         {
-            if (s.RouteHasNoFuelStar)
-                routeSummary += "  ·  ⚠ " + flight["routeNoFuelStar"];
-            else if (s.JumpsToNextFuelStar is int nextFuel && nextFuel > 1)
-                routeSummary += "  ·  " + string.Format(culture, flight["routeNextFuelStar"], nextFuel);
+            _lastNavSurfaceKey = navSurfKey;
+            ViewNavigation.TxtNavSurface.Text = s.HasLatLong
+                ? $"LAT: {s.Latitude.ToString("0.0000", culture)}°  |  LON: {s.Longitude.ToString("0.0000", culture)}°\nALT: {s.Altitude.ToString("0.0", culture)} m  |  {flight["heading"]}: {s.Heading.ToString("0", culture)}°"
+                : flight["noSurface"];
         }
-        ViewNavigation.TxtRouteSummary.Text = routeSummary;
+        var onFootKey = (s.RawFlags2, s.Oxygen, s.Health, s.TemperatureKelvin, s.Gravity, s.SelectedWeapon ?? "", s.ActiveSuit ?? "", s.ActiveSuitLoadout ?? "", _uiLanguage);
+        if (_lastOnFootUiKey != onFootKey)
+        {
+            _lastOnFootUiKey = onFootKey;
+            TxtOnFootStatus.Text = FlightTranslations.OnFootStatus(s, _uiLanguage);
+            TxtOnFootOxygen.Text = s.Oxygen.HasValue ? $"{(s.Oxygen.Value * 100).ToString("0.#", culture)}%" : "---";
+            TxtOnFootHealth.Text = s.Health.HasValue ? $"{(s.Health.Value * 100).ToString("0.#", culture)}%" : "---";
+            TxtOnFootTemperature.Text = s.TemperatureKelvin.HasValue ? $"{s.TemperatureKelvin.Value.ToString("0.##", culture)} K" : "---";
+            TxtOnFootGravity.Text = s.Gravity.HasValue ? $"{s.Gravity.Value.ToString("0.##", culture)} G" : "---";
+            TxtOnFootWeapon.Text = string.IsNullOrWhiteSpace(s.SelectedWeapon) ? "---" : s.SelectedWeapon;
+            TxtActiveSuit.Text = $"{flight["suit"]}: {(string.IsNullOrWhiteSpace(s.ActiveSuit) ? "---" : s.ActiveSuit)} · {flight["loadout"]}: {(string.IsNullOrWhiteSpace(s.ActiveSuitLoadout) ? "---" : s.ActiveSuitLoadout)}";
+        }
+
+        if (_lastRouteSummaryKey is not { } prevRouteKey ||
+            !ReferenceEquals(prevRouteKey.Route, s.NavRoute) ||
+            prevRouteKey.NoFuel != s.RouteHasNoFuelStar ||
+            prevRouteKey.NextFuel != s.JumpsToNextFuelStar ||
+            !string.Equals(prevRouteKey.Lang, _uiLanguage, StringComparison.Ordinal))
+        {
+            _lastRouteSummaryKey = (s.NavRoute, s.RouteHasNoFuelStar, s.JumpsToNextFuelStar, _uiLanguage);
+            int curRouteIdx = FindCurrentWaypointIndex(s.NavRoute);
+            int remRouteJumps = Math.Max(0, s.NavRoute.Count - 1 - Math.Max(0, curRouteIdx));
+            string routeSummary = s.NavRoute.Count > 0
+                ? string.Format(culture, flight["remaining"], remRouteJumps)
+                : flight["noRoute"];
+            if (s.NavRoute.Count > 1)
+            {
+                if (s.RouteHasNoFuelStar)
+                    routeSummary += "  ·  ⚠ " + flight["routeNoFuelStar"];
+                else if (s.JumpsToNextFuelStar is int nextFuel && nextFuel > 1)
+                    routeSummary += "  ·  " + string.Format(culture, flight["routeNextFuelStar"], nextFuel);
+            }
+            ViewNavigation.TxtRouteSummary.Text = routeSummary;
+        }
 
         UpdateCopilotTacticalUi(s, flight, culture);
         UpdateShipModulesAndVehiclesUi(s, flight, culture);
@@ -385,6 +435,15 @@ public partial class MainWindow
         if (ViewNavigation.TxtCarrierMaterialsStatus is null || ViewNavigation.GridCarrierMaterials is null)
             return;
 
+        string stationRaw = s.CarrierMaterialsStation ?? "";
+        if (ReferenceEquals(s.CarrierMaterials, _lastCarrierMaterialsSource) &&
+            string.Equals(stationRaw, _lastCarrierMaterialsStation, StringComparison.Ordinal) &&
+            string.Equals(_uiLanguage, _lastCarrierMaterialsLang, StringComparison.Ordinal))
+            return;
+        _lastCarrierMaterialsSource = s.CarrierMaterials;
+        _lastCarrierMaterialsStation = stationRaw;
+        _lastCarrierMaterialsLang = _uiLanguage;
+
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
         var culture = UiCulture;
         if (s.CarrierMaterials.Count == 0)
@@ -393,7 +452,7 @@ public partial class MainWindow
         }
         else
         {
-            string station = string.IsNullOrWhiteSpace(s.CarrierMaterialsStation) ? flight["fcFallbackName"] : s.CarrierMaterialsStation;
+            string station = string.IsNullOrWhiteSpace(stationRaw) ? flight["fcFallbackName"] : stationRaw;
             ViewNavigation.TxtCarrierMaterialsStatus.Text = string.Format(culture, flight["fcMaterialsCount"], station, s.CarrierMaterials.Count);
         }
 
@@ -405,7 +464,7 @@ public partial class MainWindow
     {
         if (_fileWatcher is null)
             return;
-        UpdateCarrierTritiumCalc(_fileWatcher.State);
+        UpdateCarrierTritiumCalc(GetDesktopSanitizedState());
     }
 
     private (long Fuel, long Used, string RouteText, string Language)? _lastTritiumCalcKey;
@@ -575,12 +634,27 @@ public partial class MainWindow
             return;
 
         var changes = _eliteBgsWatchlist.RecentChanges;
-        bool visible = _configService.Current.EnableEliteBgsWatchlist || items.Count > 0 || changes.Count > 0;
+        bool bgsWatchEnabled = _configService.Current.EnableEliteBgsWatchlist;
+        bool visible = bgsWatchEnabled || items.Count > 0 || changes.Count > 0;
+        var privacy = GetDesktopPrivacyFlags();
+        if (ReferenceEquals(items, _lastBgsDeltaItemsRef) &&
+            ReferenceEquals(changes, _lastBgsDeltaChangesRef) &&
+            bgsWatchEnabled == _lastBgsDeltaEnabled &&
+            privacy.HideLocation == _lastBgsDeltaHideLoc &&
+            string.Equals(_uiLanguage, _lastBgsDeltaLang, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _lastBgsDeltaItemsRef = items;
+        _lastBgsDeltaChangesRef = changes;
+        _lastBgsDeltaEnabled = bgsWatchEnabled;
+        _lastBgsDeltaHideLoc = privacy.HideLocation;
+        _lastBgsDeltaLang = _uiLanguage;
+
         ViewNavigation.BgsWatchlistDeltaPanel.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         if (!visible)
             return;
 
-        var privacy = GetDesktopPrivacyFlags();
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
         if (ViewNavigation.TxtBgsRecentChanges is not null)
         {
@@ -1427,17 +1501,23 @@ public partial class MainWindow
 
         if (s.AssignedLandingPad is not int pad || pad <= 0)
         {
+            _lastLandingPadUiKey = null;
             LandingPadCard.Visibility = Visibility.Collapsed;
             _lastAnnouncedLandingPad = null;
             _lastAnnouncedLandingStation = "";
             return;
         }
 
-        var info = LandingPadLocatorService.Resolve(pad, s.AssignedLandingStationType);
         string rawStation = string.IsNullOrWhiteSpace(_fileWatcher.State.AssignedLandingStation)
             ? _fileWatcher.State.CurrentSystem
             : _fileWatcher.State.AssignedLandingStation;
         string station = string.IsNullOrWhiteSpace(s.AssignedLandingStation) ? s.CurrentSystem : s.AssignedLandingStation;
+        var padKey = (pad, s.AssignedLandingStationType ?? "", station, rawStation, _uiLanguage);
+        if (_lastLandingPadUiKey == padKey)
+            return;
+        _lastLandingPadUiKey = padKey;
+
+        var info = LandingPadLocatorService.Resolve(pad, s.AssignedLandingStationType);
         string guidance = info.FormatGuidance(_uiLanguage);
 
         TxtLandingPadStation.Text = $"🛬 {station.ToUpperInvariant()}";

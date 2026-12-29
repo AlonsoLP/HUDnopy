@@ -10,6 +10,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -24,6 +25,12 @@ namespace HUDnopy.Services;
 /// </summary>
 public sealed class PowerplayTacticalService : IDisposable
 {
+    private static readonly FrozenSet<string> TrackedJournalEvents = new[]
+    {
+        "Powerplay", "PowerplayJoin", "PowerplayLeave", "PowerplayDefect",
+        "PowerplayRank", "PowerplayMerits", "Location", "FSDJump", "CarrierJump"
+    }.ToFrozenSet(StringComparer.Ordinal);
+
     private readonly GameEventHub _gameEvents;
     private readonly EliteFileWatcherService? _fileWatcher;
     private readonly Lock _syncLock = new();
@@ -65,10 +72,19 @@ public sealed class PowerplayTacticalService : IDisposable
         DateTimeOffset utc = utcNow.ToUniversalTime();
         DateTimeOffset sameDayReset = new(utc.Year, utc.Month, utc.Day, 7, 0, 0, TimeSpan.Zero);
         int daysSinceThursday = ((int)utc.DayOfWeek - (int)DayOfWeek.Thursday + 7) % 7;
-        DateTimeOffset cycleStart = sameDayReset.AddDays(-daysSinceThursday);
+        DateTimeOffset cycleStart = (sameDayReset - DateTimeOffset.MinValue) <= TimeSpan.FromDays(daysSinceThursday)
+            ? DateTimeOffset.MinValue
+            : sameDayReset.AddDays(-daysSinceThursday);
         if (utc < cycleStart)
-            cycleStart = cycleStart.AddDays(-7);
-        return (cycleStart, cycleStart.AddDays(7));
+        {
+            cycleStart = (cycleStart - DateTimeOffset.MinValue) <= TimeSpan.FromDays(7)
+                ? DateTimeOffset.MinValue
+                : cycleStart.AddDays(-7);
+        }
+        DateTimeOffset cycleEnd = (DateTimeOffset.MaxValue - cycleStart) <= TimeSpan.FromDays(7)
+            ? DateTimeOffset.MaxValue
+            : cycleStart.AddDays(7);
+        return (cycleStart, cycleEnd);
     }
 
     /// <summary>
@@ -316,6 +332,9 @@ public sealed class PowerplayTacticalService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsReplay || (_fileWatcher?.IsReplayMode ?? false))
             return;
 
+        if (!TrackedJournalEvents.Contains(gameEvent.EventType))
+            return;
+
         bool changed = false;
         PowerplayTacticalSnapshot? updated = null;
         DateTimeOffset evtUtc = gameEvent.Timestamp == default ? DateTimeOffset.UtcNow : gameEvent.Timestamp.ToUniversalTime();
@@ -402,15 +421,15 @@ public sealed class PowerplayTacticalService : IDisposable
                         if (total.HasValue && total.Value >= 0)
                             _totalMerits = total.Value;
                         else
-                            _totalMerits += gained;
+                            _totalMerits = JournalEventHelpers.SaturatingAdd(_totalMerits, gained, 0, 0);
 
                         if (gained > 0 && evtUtc >= _activeCycleStartUtc && evtUtc < _activeCycleEndUtc)
-                            _weeklyCycleMerits += gained;
+                            _weeklyCycleMerits = JournalEventHelpers.SaturatingAdd(_weeklyCycleMerits, gained, 0, 0);
 
                         if (gained > 0 && !gameEvent.IsHistorical)
                         {
                             _sessionStartedUtc ??= evtUtc;
-                            _sessionMerits += gained;
+                            _sessionMerits = JournalEventHelpers.SaturatingAdd(_sessionMerits, gained, 0, 0);
                         }
                         changed = true;
                         break;

@@ -148,11 +148,12 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
         await Task.Run(() =>
         {
             var refs = JournalArchiverService.EnumerateAllJournals(journalFolderPath);
-            refs.Reverse(); // EnumerateAllJournals returns newest-first; reverse for chronological O(N) order.
             DateTimeOffset fallbackNow = DateTimeOffset.UtcNow;
             var sessionFidCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var jref in refs)
+            // EnumerateAllJournals returns newest-first; iterate backwards for chronological O(N) order.
+            for (int i = refs.Count - 1; i >= 0; i--)
             {
+                var jref = refs[i];
                 ct.ThrowIfCancellationRequested();
                 bool matchFid = string.IsNullOrEmpty(fidNorm);
                 if (!matchFid)

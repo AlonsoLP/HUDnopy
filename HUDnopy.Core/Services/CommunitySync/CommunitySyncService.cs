@@ -40,15 +40,15 @@ public sealed class CommunitySyncService : IDisposable
 
     private int _disposed;
     private string _lastLiveFid = "";
-    private string _lastSyncStatus = "";
-    private string _lastEdsmStatus = "";
-    private string _lastInaraStatus = "";
+    private volatile string _lastSyncStatus = "";
+    private volatile string _lastEdsmStatus = "";
+    private volatile string _lastInaraStatus = "";
 
     public int EddnUploadedCount => _eddn.UploadedCount;
     public int InaraUploadedCount => _inara.UploadedCount;
-    public string LastSyncStatus { get { lock (_statusLock) return _lastSyncStatus; } }
-    public string LastEdsmStatus { get { lock (_statusLock) return _lastEdsmStatus; } }
-    public string LastInaraStatus { get { lock (_statusLock) return _lastInaraStatus; } }
+    public string LastSyncStatus => _lastSyncStatus;
+    public string LastEdsmStatus => _lastEdsmStatus;
+    public string LastInaraStatus => _lastInaraStatus;
     public string LastEddnStatus => _eddn.LastStatus;
 
     public event Action? SyncStatusChanged;
@@ -138,6 +138,23 @@ public sealed class CommunitySyncService : IDisposable
     {
         if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsReplay || _fileWatcher.IsReplayMode)
             return;
+
+        var cfgSnap = _configService.Current;
+        if (gameEvent.IsHistorical)
+        {
+            if ((!cfgSnap.EnableEdsmSync && !cfgSnap.EnableInaraSync) ||
+                gameEvent.EventType is not ("FSDJump" or "Location" or "CarrierJump" or "LoadGame"))
+            {
+                return;
+            }
+        }
+        else if (!cfgSnap.EnableEdsmSync &&
+                 !cfgSnap.EnableInaraSync &&
+                 !cfgSnap.EnableEddnUpload &&
+                 gameEvent.EventType is not ("LoadGame" or "Commander"))
+        {
+            return;
+        }
 
         AppConfig cfg;
         StreamerPrivacySettings privacy;
@@ -272,6 +289,9 @@ public sealed class CommunitySyncService : IDisposable
     private void OnSnapshotFileUpdated(string snapshotName, JsonElement root)
     {
         if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode)
+            return;
+
+        if (!_configService.Current.EnableEddnUpload)
             return;
 
         AppConfig cfg;
@@ -632,6 +652,10 @@ public sealed class CommunitySyncService : IDisposable
             string joined = $"{string.Join(" · ", results)} ({DateTime.Now:HH:mm:ss})";
             UpdateStatus(joined);
             return (allOk, joined);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested && !allowDuringDispose)
+        {
+            throw;
         }
         catch (OperationCanceledException)
         {

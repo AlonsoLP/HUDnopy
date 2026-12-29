@@ -152,12 +152,14 @@ internal sealed class AiConfigProposalManager
         return removed;
     }
 
-    internal static AiCopilotService.ProposalVoiceAction ClassifyPendingProposalVoiceCommand(string rawPrompt, string? wakeWord, bool allowShortYesNo)
+    internal static AiCopilotService.ProposalVoiceAction ClassifyPendingProposalVoiceCommand(string rawPrompt, string? wakeWord, bool allowShortYesNo, string? preNormalizedInput = null)
     {
         if (string.IsNullOrWhiteSpace(rawPrompt))
             return AiCopilotService.ProposalVoiceAction.None;
 
-        string normalized = AiTextUtilities.NormalizeVoiceMatchText(rawPrompt, wakeWord);
+        string normalized = !string.IsNullOrEmpty(preNormalizedInput)
+            ? preNormalizedInput
+            : AiTextUtilities.NormalizeVoiceMatchText(rawPrompt, wakeWord);
         if (string.IsNullOrWhiteSpace(normalized))
             return AiCopilotService.ProposalVoiceAction.None;
 
@@ -221,13 +223,13 @@ internal sealed class AiConfigProposalManager
         return AiCopilotService.ProposalVoiceAction.None;
     }
 
-    internal (bool Handled, string Reply) TryHandlePendingProposalVoiceCommand(AppConfig cfg, string rawPrompt, bool allowShortYesNo = true, bool speakOverride = true)
+    internal (bool Handled, string Reply) TryHandlePendingProposalVoiceCommand(AppConfig cfg, string rawPrompt, bool allowShortYesNo = true, bool speakOverride = true, string? preNormalizedInput = null)
     {
         var pending = GetPendingConfigProposals();
         if (pending.Count == 0)
             return (false, "");
 
-        var action = ClassifyPendingProposalVoiceCommand(rawPrompt, cfg.AiWakeWord, allowShortYesNo);
+        var action = ClassifyPendingProposalVoiceCommand(rawPrompt, cfg.AiWakeWord, allowShortYesNo, preNormalizedInput);
         if (action == AiCopilotService.ProposalVoiceAction.None)
             return (false, "");
 

@@ -109,11 +109,12 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
                     _entries.Clear();
                     AddSanitizedEntriesLocked(loaded);
                 }
-                else if (isInitialAdoption && !exists && _entries.Count > 0)
+                else if (isInitialAdoption && !exists)
                 {
-                    jsonToAdopt = JsonSerializer.Serialize(_entries, JsonOptions);
+                    if (_entries.Count > 0)
+                        jsonToAdopt = JsonSerializer.Serialize(_entries, JsonOptions);
                 }
-                else if (!isInitialAdoption)
+                else
                 {
                     _entries.Clear();
                 }
@@ -176,7 +177,7 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
                 result = existing with
                 {
                     MinedAtUtc = now,
-                    ReadyAtUtc = now + cooldown,
+                    ReadyAtUtc = SafeAddCooldown(now, cooldown),
                     Notes = string.IsNullOrWhiteSpace(cleanNotes) ? existing.Notes : cleanNotes
                 };
                 _entries[existingIdx] = result;
@@ -190,7 +191,7 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
                     mineral,
                     normalizedMode,
                     now,
-                    now + cooldown,
+                    SafeAddCooldown(now, cooldown),
                     cleanNotes);
                 _entries.Insert(0, result);
                 if (_entries.Count > MaxEntries)
@@ -436,6 +437,9 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
         }
     }
 
+    private static DateTimeOffset SafeAddCooldown(DateTimeOffset startUtc, TimeSpan cooldown) =>
+        (DateTimeOffset.MaxValue - startUtc) <= cooldown ? DateTimeOffset.MaxValue : startUtc + cooldown;
+
     private static string NormalizeMode(string? mode) =>
         string.Equals(mode?.Trim(), "core", StringComparison.OrdinalIgnoreCase) ? "core" : "laser";
 
@@ -462,7 +466,7 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
             string ring = string.IsNullOrWhiteSpace(e.RingOrBodyName) ? sys : e.RingOrBodyName.Trim();
             string mineral = string.IsNullOrWhiteSpace(e.HotspotMineral) ? (mode == "core" ? "Core" : "Laser") : e.HotspotMineral.Trim();
             DateTimeOffset mined = e.MinedAtUtc == default ? DateTimeOffset.UtcNow : e.MinedAtUtc.ToUniversalTime();
-            DateTimeOffset ready = e.ReadyAtUtc == default ? mined + (mode == "core" ? CoreCooldown : LaserCooldown) : e.ReadyAtUtc.ToUniversalTime();
+            DateTimeOffset ready = e.ReadyAtUtc == default ? SafeAddCooldown(mined, mode == "core" ? CoreCooldown : LaserCooldown) : e.ReadyAtUtc.ToUniversalTime();
             _entries.Add(new AsteroidRespawnEntry(id, sys, ring, mineral, mode, mined, ready, e.Notes ?? ""));
         }
     }

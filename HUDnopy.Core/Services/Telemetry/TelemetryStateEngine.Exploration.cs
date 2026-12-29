@@ -346,7 +346,7 @@ internal sealed partial class TelemetryStateEngine
                             : (body.WasDiscovered == false || body.WasMapped == false);
                         long credits = ExobiologyPredictor.EstimateSpeciesCredits(lookupKey, firstFootfall);
                         _unsoldExobiologyByKey[exoKey] = (systemName, rawSp, credits);
-                        _state.UnsoldExobiologyCredits = _unsoldExobiologyByKey.Values.Sum(static v => v.Credits);
+                        _state.UnsoldExobiologyCredits = JournalEventHelpers.SaturatingAdd(_state.UnsoldExobiologyCredits, credits, 0, 0);
                     }
                 }
             }
@@ -354,17 +354,7 @@ internal sealed partial class TelemetryStateEngine
 
         ExplorationValueEstimator.UpdateEstimate(body, updateInsights: false);
         if (!isHistoryRestore)
-        {
-            var currentSysBodies = GetSystemBodies(systemName);
-            var (anomalyCfg, anomalyLang) = ReadAnomalyConfigSnapshot();
-            var anomalyHits = ExobiologyPredictor.UpdateBodyInsights(
-                body,
-                currentSysBodies,
-                anomalyCfg,
-                anomalyLang);
-            if (anomalyHits.Any(static h => h.IsHeliumRichBoxel))
-                _state.CurrentBoxelHeliumRich = true;
-        }
+            _pendingInsightBodyKeys.Add(id);
         bool isNavBeaconScan = eventType == "Scan" &&
             string.Equals(GetJournalRawText(data, "ScanType"), "NavBeaconDetail", StringComparison.OrdinalIgnoreCase);
         if (!isHistoryRestore &&
@@ -373,10 +363,107 @@ internal sealed partial class TelemetryStateEngine
             body.EstimatedCredits is long estCredits &&
             estCredits > 0)
         {
+            bool hadPrev = _unsoldCartographyByBody.TryGetValue(id, out var prev);
             _unsoldCartographyByBody[id] = (systemName, estCredits);
-            _state.UnsoldCartographyCredits = _unsoldCartographyByBody.Values.Sum(static v => v.Credits);
+            if (!hadPrev)
+            {
+                _state.UnsoldCartographyCredits = JournalEventHelpers.SaturatingAdd(_state.UnsoldCartographyCredits, estCredits, 0, 0);
+            }
+            else if (_state.UnsoldCartographyCredits < long.MaxValue)
+            {
+                if (estCredits >= prev.Credits)
+                    _state.UnsoldCartographyCredits = JournalEventHelpers.SaturatingAdd(_state.UnsoldCartographyCredits, estCredits - prev.Credits, 0, 0);
+                else
+                    _state.UnsoldCartographyCredits = Math.Max(0L, _state.UnsoldCartographyCredits - (prev.Credits - estCredits));
+            }
+            else if (estCredits < prev.Credits)
+            {
+                _state.UnsoldCartographyCredits = _unsoldCartographyByBody.Values.Aggregate(0L, static (acc, v) => JournalEventHelpers.SaturatingAdd(acc, v.Credits, 0, 0));
+            }
         }
         _explorationBodiesChanged = true;
+    }
+
+    private bool FlushPendingBodyInsights()
+    {
+        if (_pendingInsightBodyKeys.Count == 0)
+            return false;
+
+        string? singleSystem = null;
+        List<ExplorationBodyItem>? singleList = null;
+        Dictionary<string, List<ExplorationBodyItem>>? multiGroups = null;
+
+        foreach (string key in _pendingInsightBodyKeys)
+        {
+            if (!_explorationBodies.TryGetValue(key, out var body))
+                continue;
+            string sysName = body.SystemName ?? "";
+            if (multiGroups is not null)
+            {
+                if (!multiGroups.TryGetValue(sysName, out var list))
+                {
+                    list = new List<ExplorationBodyItem>();
+                    multiGroups[sysName] = list;
+                }
+                list.Add(body);
+            }
+            else if (singleList is null)
+            {
+                singleSystem = sysName;
+                singleList = new List<ExplorationBodyItem> { body };
+            }
+            else if (string.Equals(singleSystem, sysName, StringComparison.OrdinalIgnoreCase))
+            {
+                singleList.Add(body);
+            }
+            else
+            {
+                multiGroups = new Dictionary<string, List<ExplorationBodyItem>>(StringComparer.OrdinalIgnoreCase)
+                {
+                    [singleSystem!] = singleList,
+                    [sysName] = [body]
+                };
+                singleSystem = null;
+                singleList = null;
+            }
+        }
+        _pendingInsightBodyKeys.Clear();
+
+        if (singleList is null && multiGroups is null)
+            return false;
+
+        var (anomalyCfg, anomalyLang) = ReadAnomalyConfigSnapshot();
+
+        void ProcessGroup(string sysName, List<ExplorationBodyItem> bodies)
+        {
+            var sysBodies = GetSystemBodies(sysName);
+            bool matchesCurrentBoxel =
+                string.Equals(sysName, _state.CurrentSystem, StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrEmpty(_currentBoxelPrefix) &&
+                 BoxelSurveyService.TryParseProceduralSystem(sysName, out var sbInfo) &&
+                 sbInfo is not null &&
+                 string.Equals(sbInfo.BoxelPrefix, _currentBoxelPrefix, StringComparison.OrdinalIgnoreCase));
+
+            foreach (var b in bodies)
+            {
+                var hits = ExobiologyPredictor.UpdateBodyInsights(b, sysBodies, anomalyCfg, anomalyLang);
+                if (matchesCurrentBoxel && hits.Any(static h => h.IsHeliumRichBoxel))
+                    _state.CurrentBoxelHeliumRich = true;
+            }
+        }
+
+        if (singleList is not null)
+        {
+            ProcessGroup(singleSystem!, singleList);
+        }
+        else
+        {
+            foreach (var kv in multiGroups!)
+                ProcessGroup(kv.Key, kv.Value);
+        }
+
+        _explorationBodiesChanged = true;
+        return true;
     }
 
     public void RebuildExplorationBodiesSnapshot()
@@ -419,6 +506,7 @@ internal sealed partial class TelemetryStateEngine
         _bodyKeysBySystem.Clear();
         _explorationBodyOrder.Clear();
         _explorationHistoryResolvedSystems.Clear();
+        _pendingInsightBodyKeys.Clear();
         _pendingStationsByBodyKey.Clear();
     }
 
@@ -690,6 +778,8 @@ internal sealed partial class TelemetryStateEngine
         if (_explorationBodies.TryGetValue(oldKey, out var cur))
             UnindexExplorationBody(oldKey, cur);
         _explorationBodies.Remove(oldKey);
+        if (_pendingInsightBodyKeys.Remove(oldKey))
+            _pendingInsightBodyKeys.Add(newKey);
         body.Id = newKey;
         _explorationBodies[newKey] = body;
         _explorationBodyOrder.Enqueue(newKey);
@@ -709,6 +799,7 @@ internal sealed partial class TelemetryStateEngine
 
     private void RemoveExplorationBody(string key)
     {
+        _pendingInsightBodyKeys.Remove(key);
         if (_explorationBodies.Remove(key, out var removed))
             UnindexExplorationBody(key, removed);
     }
@@ -1030,18 +1121,41 @@ internal sealed partial class TelemetryStateEngine
         return true;
     }
 
-    private (AppConfig Config, string Language) ReadAnomalyConfigSnapshot() =>
-        ReadConfig(static c => (
-            new AppConfig
-            {
-                EnableAnomalyPredictor = c.EnableAnomalyPredictor,
-                AnomalyHighGravityThresholdG = c.AnomalyHighGravityThresholdG,
-                AnomalyEccentricityThreshold = c.AnomalyEccentricityThreshold,
-                AnomalyEnableShepherdMoons = c.AnomalyEnableShepherdMoons,
-                AnomalyEnableRingGrazing = c.AnomalyEnableRingGrazing,
-                AnomalyEnableHeliumRichBoxel = c.AnomalyEnableHeliumRichBoxel
-            },
+    private (AppConfig Config, string Language) ReadAnomalyConfigSnapshot()
+    {
+        var (enable, highG, ecc, shepherd, grazing, helium, lang) = ReadConfig(static c => (
+            c.EnableAnomalyPredictor,
+            c.AnomalyHighGravityThresholdG,
+            c.AnomalyEccentricityThreshold,
+            c.AnomalyEnableShepherdMoons,
+            c.AnomalyEnableRingGrazing,
+            c.AnomalyEnableHeliumRichBoxel,
             c.InterfaceLanguage));
+
+        var key = (
+            enable,
+            BitConverter.DoubleToInt64Bits(highG),
+            BitConverter.DoubleToInt64Bits(ecc),
+            shepherd,
+            grazing,
+            helium);
+
+        if (_cachedAnomalyConfig is null || _cachedAnomalyKey != key)
+        {
+            _cachedAnomalyKey = key;
+            _cachedAnomalyConfig = new AppConfig
+            {
+                EnableAnomalyPredictor = enable,
+                AnomalyHighGravityThresholdG = highG,
+                AnomalyEccentricityThreshold = ecc,
+                AnomalyEnableShepherdMoons = shepherd,
+                AnomalyEnableRingGrazing = grazing,
+                AnomalyEnableHeliumRichBoxel = helium
+            };
+        }
+
+        return (_cachedAnomalyConfig, lang);
+    }
 
     internal static (string Key, object?[] Arguments) BuildExplorationJournalSummary(string eventType, JsonElement root)
     {

@@ -163,9 +163,16 @@ public static class SearchAndRescueService
     {
         DateTimeOffset utc = nowUtc.ToUniversalTime();
         int daysUntilThursday = ((int)DayOfWeek.Thursday - (int)utc.DayOfWeek + 7) % 7;
-        var candidate = new DateTimeOffset(utc.Year, utc.Month, utc.Day, 7, 0, 0, TimeSpan.Zero).AddDays(daysUntilThursday);
+        var baseReset = new DateTimeOffset(utc.Year, utc.Month, utc.Day, 7, 0, 0, TimeSpan.Zero);
+        var candidate = (DateTimeOffset.MaxValue - baseReset) <= TimeSpan.FromDays(daysUntilThursday)
+            ? DateTimeOffset.MaxValue
+            : baseReset.AddDays(daysUntilThursday);
         if (candidate <= utc)
-            candidate = candidate.AddDays(7);
+        {
+            candidate = (DateTimeOffset.MaxValue - candidate) <= TimeSpan.FromDays(7)
+                ? DateTimeOffset.MaxValue
+                : candidate.AddDays(7);
+        }
         return candidate;
     }
 }

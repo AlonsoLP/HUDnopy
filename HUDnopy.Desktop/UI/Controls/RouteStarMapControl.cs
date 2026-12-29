@@ -37,6 +37,21 @@ public sealed class RouteStarMapControl : Border
     private static readonly SolidColorBrush UnknownBrush = CreateFrozenBrush(255, 203, 213, 225);
     private static readonly SolidColorBrush CurrentRingBrush = CreateFrozenBrush(255, 255, 255, 255);
     private static readonly DoubleCollection DashTrail = CreateFrozenDash(3, 3);
+    private static readonly PointCollection DssaDiamondPoints = CreateFrozenDssaDiamond();
+
+    private static PointCollection CreateFrozenDssaDiamond()
+    {
+        const double s = 4.5;
+        var pts = new PointCollection(4)
+        {
+            new System.Windows.Point(0, -s),
+            new System.Windows.Point(s, 0),
+            new System.Windows.Point(0, s),
+            new System.Windows.Point(-s, 0)
+        };
+        pts.Freeze();
+        return pts;
+    }
 
     private readonly Canvas _canvas;
     private readonly TextBlock _summaryText;
@@ -60,6 +75,7 @@ public sealed class RouteStarMapControl : Border
     private double _cachedCx, _cachedCy, _cachedCz, _cachedSpan;
     private string _cachedSummaryText = "";
     private bool _cachedWarn;
+    private bool? _lastSummaryWarnState;
 
     public bool UseSpanshRoute => _useSpansh;
 
@@ -262,6 +278,11 @@ public sealed class RouteStarMapControl : Border
         return hc.ToHashCode();
     }
 
+    private const double MaxSafeCoordinateLy = 1_000_000_000.0;
+
+    private static bool IsSafeCoordinate(double value) =>
+        double.IsFinite(value) && Math.Abs(value) <= MaxSafeCoordinateLy;
+
     private void RebuildCachedPoints(int dataHash)
     {
         _cachedDataHash = dataHash;
@@ -277,7 +298,7 @@ public sealed class RouteStarMapControl : Border
             {
                 var wp = _spanshRoute[i];
                 if (wp.X is not double wx || wp.Y is not double wy || wp.Z is not double wz ||
-                    !double.IsFinite(wx) || !double.IsFinite(wy) || !double.IsFinite(wz))
+                    !IsSafeCoordinate(wx) || !IsSafeCoordinate(wy) || !IsSafeCoordinate(wz))
                 {
                     continue;
                 }
@@ -297,7 +318,7 @@ public sealed class RouteStarMapControl : Border
             {
                 var wp = _navRoute[i];
                 if (wp.X is not double wx || wp.Y is not double wy || wp.Z is not double wz ||
-                    !double.IsFinite(wx) || !double.IsFinite(wy) || !double.IsFinite(wz))
+                    !IsSafeCoordinate(wx) || !IsSafeCoordinate(wy) || !IsSafeCoordinate(wz))
                 {
                     continue;
                 }
@@ -323,7 +344,7 @@ public sealed class RouteStarMapControl : Border
 
         foreach (var v in _recentVisited)
         {
-            if (!double.IsFinite(v.X) || !double.IsFinite(v.Y) || !double.IsFinite(v.Z))
+            if (!IsSafeCoordinate(v.X) || !IsSafeCoordinate(v.Y) || !IsSafeCoordinate(v.Z))
                 continue;
             var pt = new StarPoint(v.SystemName, v.X, v.Y, v.Z, "trail", false, $"History: {v.SystemName}");
             trailPts.Add(pt);
@@ -335,7 +356,7 @@ public sealed class RouteStarMapControl : Border
         {
             if (dssaAdded >= 5)
                 break;
-            if (!double.IsFinite(d.X) || !double.IsFinite(d.Y) || !double.IsFinite(d.Z))
+            if (!IsSafeCoordinate(d.X) || !IsSafeCoordinate(d.Y) || !IsSafeCoordinate(d.Z))
                 continue;
             string distTxt = double.IsFinite(d.DistanceLy)
                 ? d.DistanceLy.ToString("0", CultureInfo.InvariantCulture)
@@ -365,10 +386,11 @@ public sealed class RouteStarMapControl : Border
                 if (p.Y < minY) minY = p.Y; if (p.Y > maxY) maxY = p.Y;
                 if (p.Z < minZ) minZ = p.Z; if (p.Z > maxZ) maxZ = p.Z;
             }
-            _cachedCx = (minX + maxX) * 0.5;
-            _cachedCy = (minY + maxY) * 0.5;
-            _cachedCz = (minZ + maxZ) * 0.5;
-            _cachedSpan = Math.Max(10.0, Math.Max(maxX - minX, Math.Max(maxY - minY, maxZ - minZ)));
+            _cachedCx = minX * 0.5 + maxX * 0.5;
+            _cachedCy = minY * 0.5 + maxY * 0.5;
+            _cachedCz = minZ * 0.5 + maxZ * 0.5;
+            double rawSpan = Math.Max(maxX - minX, Math.Max(maxY - minY, maxZ - minZ));
+            _cachedSpan = double.IsFinite(rawSpan) && rawSpan > 10.0 ? rawSpan : 10.0;
         }
     }
 
@@ -400,10 +422,14 @@ public sealed class RouteStarMapControl : Border
 
         _emptyText.Text = "";
         _summaryText.Text = _cachedSummaryText;
-        _summaryText.SetResourceReference(TextBlock.ForegroundProperty, _cachedWarn ? "HudDangerBrush" : "HudTextBrush");
+        if (_lastSummaryWarnState != _cachedWarn)
+        {
+            _lastSummaryWarnState = _cachedWarn;
+            _summaryText.SetResourceReference(TextBlock.ForegroundProperty, _cachedWarn ? "HudDangerBrush" : "HudTextBrush");
+        }
 
         double cx = _cachedCx, cy = _cachedCy, cz = _cachedCz;
-        double span = _cachedSpan > 0 ? _cachedSpan : 10.0;
+        double span = double.IsFinite(_cachedSpan) && _cachedSpan > 0 ? _cachedSpan : 10.0;
         double scale = Math.Min(w, h) * 0.72 / span * _zoom;
         double cosY = Math.Cos(_yaw), sinY = Math.Sin(_yaw);
         double cosP = Math.Cos(_pitch), sinP = Math.Sin(_pitch);
@@ -430,7 +456,8 @@ public sealed class RouteStarMapControl : Border
             foreach (var tp in trailPts)
             {
                 var (px, py, _) = Project(tp);
-                poly.Points.Add(new System.Windows.Point(px, py));
+                if (double.IsFinite(px) && double.IsFinite(py))
+                    poly.Points.Add(new System.Windows.Point(px, py));
             }
             _canvas.Children.Add(poly);
         }
@@ -446,7 +473,8 @@ public sealed class RouteStarMapControl : Border
             foreach (var rp in routePts)
             {
                 var (px, py, _) = Project(rp);
-                poly.Points.Add(new System.Windows.Point(px, py));
+                if (double.IsFinite(px) && double.IsFinite(py))
+                    poly.Points.Add(new System.Windows.Point(px, py));
             }
             _canvas.Children.Add(poly);
         }
@@ -457,7 +485,8 @@ public sealed class RouteStarMapControl : Border
         foreach (var p in points)
         {
             var (px, py, depth) = Project(p);
-            _projectedScratch.Add((p, px, py, depth));
+            if (double.IsFinite(px) && double.IsFinite(py))
+                _projectedScratch.Add((p, px, py, depth));
         }
         _projectedScratch.Sort(static (a, b) => a.Depth.CompareTo(b.Depth));
 
@@ -465,21 +494,14 @@ public sealed class RouteStarMapControl : Border
         {
             if (pt.Kind == "dssa")
             {
-                const double s = 4.5;
-                var dssaPts = new PointCollection
-                {
-                    new System.Windows.Point(projPx, projPy - s),
-                    new System.Windows.Point(projPx + s, projPy),
-                    new System.Windows.Point(projPx, projPy + s),
-                    new System.Windows.Point(projPx - s, projPy)
-                };
-                dssaPts.Freeze();
                 var diamond = new Polygon
                 {
-                    Points = dssaPts,
+                    Points = DssaDiamondPoints,
                     Fill = DssaBrush,
                     ToolTip = pt.Tooltip
                 };
+                Canvas.SetLeft(diamond, projPx);
+                Canvas.SetTop(diamond, projPy);
                 _canvas.Children.Add(diamond);
                 continue;
             }

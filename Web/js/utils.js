@@ -259,6 +259,34 @@ export const formatCount = value => {
   return state.cachedNumberFormatter.format(value ?? 0);
 };
 
+export function formatDecimal(value, minDigits, maxDigits, useGrouping = true) {
+  const lang = state.sectionLanguage || 'en-GB';
+  if (state.cachedDecimalFormatLang !== lang || !state.cachedDecimalFormatters) {
+    state.cachedDecimalFormatLang = lang;
+    state.cachedDecimalFormatters = new Map();
+  }
+  const key = `${minDigits}:${maxDigits}:${useGrouping ? 1 : 0}`;
+  let formatter = state.cachedDecimalFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(lang, {
+      minimumFractionDigits: minDigits,
+      maximumFractionDigits: maxDigits,
+      useGrouping
+    });
+    state.cachedDecimalFormatters.set(key, formatter);
+  }
+  return formatter.format(Number(value ?? 0));
+}
+
+export function formatLocalHm(date) {
+  const lang = state.sectionLanguage || '';
+  if (state.cachedTimeFormatLang !== lang || !state.cachedTimeFormatter) {
+    state.cachedTimeFormatLang = lang;
+    state.cachedTimeFormatter = new Intl.DateTimeFormat(lang || undefined, { hour: '2-digit', minute: '2-digit' });
+  }
+  return state.cachedTimeFormatter.format(date);
+}
+
 
 export const filterCategoryKey = value => value && value.trim() ? value : '\u0001';
 export const marketCategoryKey = item => filterCategoryKey(item.Category?.trim() ? item.Category : item.DisplayCategory);
@@ -267,21 +295,31 @@ export function updateFilterCategories(id, entries) {
   const select = document.getElementById(id);
   if (!select) return;
   const selected = select.value;
+  const allLabel = (state.materialTranslations && state.materialTranslations.allCategories) || 'All categories';
+  const locale = state.sectionLanguage || '';
+  let sig = `${locale}|${selected}|${allLabel}|${entries.length}`;
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    sig += `\u0002${entry[0]}:${entry[1] || ''}`;
+  }
+  const sigKey = 'filterCat:' + id;
+  if (state.renderSigs.get(sigKey) === sig) return;
   const oldLabel = select.selectedOptions[0]?.textContent;
   const categories = new Map();
   entries.forEach(([key, label]) => {
     if (!categories.has(key)) categories.set(key, label || '—');
   });
   if (selected && !categories.has(selected) && oldLabel) categories.set(selected, oldLabel);
-  const allLabel = (state.materialTranslations && state.materialTranslations.allCategories) || 'All categories';
-  const locale = state.sectionLanguage || undefined;
   const options = [['', allLabel], ...Array.from(categories)
-    .sort((a, b) => a[1].localeCompare(b[1], locale))];
+    .sort((a, b) => a[1].localeCompare(b[1], locale || undefined))];
   if (select.options.length === options.length &&
-    options.every(([value, label], index) => select.options[index].value === value && select.options[index].textContent === label))
+    options.every(([value, label], index) => select.options[index].value === value && select.options[index].textContent === label)) {
+    state.renderSigs.set(sigKey, sig);
     return;
+  }
   select.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
   select.value = selected;
+  state.renderSigs.set(sigKey, sig);
 }
 
 

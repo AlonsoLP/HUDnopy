@@ -28,8 +28,10 @@ public partial class MainWindow
     private readonly List<(string Label, double Value, System.Windows.Media.Color? Color)> _avionicsMiningSegs = new(6);
     private readonly List<(string Label, double Value, System.Windows.Media.Color? Color)> _avionicsCargoSegs = new(6);
     private readonly List<(string Label, double Value, System.Windows.Media.Color? Color)> _avionicsColSegs = new(1);
-    private ShipState? _lastAvionicsShipState;
-    private string _lastAvionicsLang = "";
+    private (bool HasHull, double Hull, bool Shields, double Fuel, double FuelMax, int Cargo, int CargoCap, bool InSrv, bool OnFoot, string Lang)? _lastAvionicsVitalsKey;
+    private (long RawFlags, string Lang)? _lastAvionicsAnnKey;
+    private IReadOnlyList<RouteWaypoint>? _lastAvionicsRouteRef;
+    private string _lastAvionicsRouteLang = "";
     private IReadOnlyList<SystemFactionItem>? _lastAvionicsBgsRef;
     private IReadOnlyList<MiningRefinedItem>? _lastAvionicsMiningRef;
     private IReadOnlyList<ColonisationResourceItem>? _lastAvionicsColRef;
@@ -529,10 +531,10 @@ public partial class MainWindow
     private void UpdateAvionicsVisuals(ShipState s)
     {
         var fl = FlightTranslations.ForLanguage(_uiLanguage);
-        if (!ReferenceEquals(s, _lastAvionicsShipState) || !string.Equals(_uiLanguage, _lastAvionicsLang, StringComparison.Ordinal))
+        var vitalsKey = (s.HasHullTelemetry, s.HullHealth, s.ShieldsUp, s.FuelMain, s.FuelMax, s.CargoUsed, s.CargoCapacity, s.InSRV, s.OnFoot, _uiLanguage);
+        if (_lastAvionicsVitalsKey != vitalsKey)
         {
-            _lastAvionicsShipState = s;
-            _lastAvionicsLang = _uiLanguage;
+            _lastAvionicsVitalsKey = vitalsKey;
             double hullPct = s.HasHullTelemetry && double.IsFinite(s.HullHealth)
                 ? Math.Clamp(s.HullHealth, 0, 100)
                 : 0;
@@ -548,7 +550,19 @@ public partial class MainWindow
 
             DashVitalsGauge?.Update(hullPct, s.ShieldsUp, fuelPct, cargoPct, modeTag, fuelLbl, cargoLbl, fl);
             FlightVitalsGauge?.Update(hullPct, s.ShieldsUp, fuelPct, cargoPct, modeTag, fuelLbl, cargoLbl, fl);
+        }
+
+        var annKey = (s.RawFlags, _uiLanguage);
+        if (_lastAvionicsAnnKey != annKey)
+        {
+            _lastAvionicsAnnKey = annKey;
             FlightAnnunciatorPanel?.Update(s, fl, _uiLanguage);
+        }
+
+        if (!ReferenceEquals(s.NavRoute, _lastAvionicsRouteRef) || !string.Equals(_uiLanguage, _lastAvionicsRouteLang, StringComparison.Ordinal))
+        {
+            _lastAvionicsRouteRef = s.NavRoute;
+            _lastAvionicsRouteLang = _uiLanguage;
             ViewNavigation.RouteFlightStrip?.Update(s.NavRoute, fl);
         }
 

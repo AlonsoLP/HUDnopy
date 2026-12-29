@@ -92,7 +92,7 @@ internal sealed partial class TelemetryStateEngine
         if (root.TryGetProperty("Cargo", out var cargoProp) &&
             cargoProp.ValueKind == JsonValueKind.Number && cargoProp.TryGetDouble(out double cargoVal) && double.IsFinite(cargoVal))
         {
-            _state.CargoUsed = Math.Max(0, (int)Math.Round(cargoVal));
+            _state.CargoUsed = (int)Math.Clamp(Math.Round(cargoVal), 0.0, int.MaxValue);
             if (_state.CargoUsed <= 0 && !_inSrvJournal && !_state.InSRV)
                 _state.CargoValueAtRiskCredits = 0;
         }
@@ -290,8 +290,8 @@ internal sealed partial class TelemetryStateEngine
         {
             string name = ReadJsonString(item, "Name");
             string loc = ReadJsonString(item, "Name_Localised", name);
-            int count = item.TryGetProperty("Count", out var c) && c.ValueKind == JsonValueKind.Number && c.TryGetInt32(out int ci) ? ci : 0;
-            int stolen = item.TryGetProperty("Stolen", out var st) && st.ValueKind == JsonValueKind.Number && st.TryGetInt32(out int si) ? si : 0;
+            int count = item.TryGetProperty("Count", out var c) && c.ValueKind == JsonValueKind.Number && c.TryGetInt32(out int ci) ? Math.Max(0, ci) : 0;
+            int stolen = item.TryGetProperty("Stolen", out var st) && st.ValueKind == JsonValueKind.Number && st.TryGetInt32(out int si) ? Math.Max(0, si) : 0;
 
             list.Add(new CargoItem
             {
@@ -307,7 +307,13 @@ internal sealed partial class TelemetryStateEngine
         _state.CargoInventory = list;
         if (list.Count == 0 && !string.Equals(vessel, "SRV", StringComparison.OrdinalIgnoreCase) && !_inSrvJournal)
             _state.CargoValueAtRiskCredits = 0;
-        _state.LimpetCount = list.Where(static item => item.Name.Equals("drones", StringComparison.OrdinalIgnoreCase)).Sum(static item => item.Count);
+        long limpetSum = 0;
+        foreach (var item in list)
+        {
+            if (item.Name.Equals("drones", StringComparison.OrdinalIgnoreCase))
+                limpetSum = Math.Min(int.MaxValue, limpetSum + Math.Max(0, item.Count));
+        }
+        _state.LimpetCount = (int)limpetSum;
         _state.CargoVessel = vessel;
         SyncMarketColonisationNeeds(force: true);
         _stateDirty = true;
@@ -372,6 +378,7 @@ internal sealed partial class TelemetryStateEngine
 
         if (root.TryGetProperty("Items", out var items) && items.ValueKind == JsonValueKind.Array)
         {
+            string interfaceLang = ReadInterfaceLanguage();
             foreach (var item in items.EnumerateArray())
             {
                 string name = ReadJsonString(item, "Name");
@@ -384,7 +391,7 @@ internal sealed partial class TelemetryStateEngine
                     HasLocalisedName = hasLocalised,
                     DisplayName = hasLocalised
                         ? localised
-                        : ModuleDisplayCatalog.Format(name, ReadInterfaceLanguage()),
+                        : ModuleDisplayCatalog.Format(name, interfaceLang),
                     BuyPrice = ReadJsonInt64(item, "BuyPrice") ?? 0
                 });
             }
@@ -472,6 +479,7 @@ internal sealed partial class TelemetryStateEngine
             modulesProp.ValueKind != JsonValueKind.Array)
             return false;
 
+        string interfaceLang = ReadInterfaceLanguage();
         foreach (var module in modulesProp.EnumerateArray())
         {
             string slot = ReadJsonString(module, "Slot");
@@ -486,7 +494,7 @@ internal sealed partial class TelemetryStateEngine
                 {
                     Slot = slot,
                     Item = item,
-                    DisplayName = FormatModuleDisplayName(item)
+                    DisplayName = ModuleDisplayCatalog.Format(item, interfaceLang)
                 };
                 _shipModulesBySlot[slot] = existing;
             }
@@ -663,25 +671,26 @@ internal sealed partial class TelemetryStateEngine
                 carrierCargoByKey[fcKey] = carrierCargoByKey.GetValueOrDefault(fcKey) + fc.Quantity;
         }
 
+        var resources = _state.Colonisation.Resources;
+        long[] shipAmounts = new long[resources.Count];
+        long[] carrierAmounts = new long[resources.Count];
         bool colChanged = false;
-        var colCopy = _state.Colonisation.Snapshot();
         var neededByKey = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        foreach (var res in colCopy.Resources)
+        for (int i = 0; i < resources.Count; i++)
         {
+            var res = resources[i];
             string k1 = NormalizeCommodityKey(res.Name);
             string k2 = NormalizeCommodityKey(res.DisplayName);
             long shipAmt = (!string.IsNullOrEmpty(k1) && shipCargoByKey.TryGetValue(k1, out long s1)) ? s1
                 : ((!string.IsNullOrEmpty(k2) && shipCargoByKey.TryGetValue(k2, out long s2)) ? s2 : 0);
             long fcAmt = (!string.IsNullOrEmpty(k1) && carrierCargoByKey.TryGetValue(k1, out long c1)) ? c1
                 : ((!string.IsNullOrEmpty(k2) && carrierCargoByKey.TryGetValue(k2, out long c2)) ? c2 : 0);
+            shipAmounts[i] = shipAmt;
+            carrierAmounts[i] = fcAmt;
             if (res.ShipCargoAmount != shipAmt || res.CarrierCargoAmount != fcAmt)
-            {
-                res.ShipCargoAmount = shipAmt;
-                res.CarrierCargoAmount = fcAmt;
                 colChanged = true;
-            }
 
-            long netRemaining = res.NetToBuyAmount;
+            long netRemaining = Math.Max(0, res.RemainingAmount - shipAmt - fcAmt);
             if (netRemaining <= 0)
                 continue;
             if (!string.IsNullOrEmpty(k1))
@@ -691,6 +700,12 @@ internal sealed partial class TelemetryStateEngine
         }
         if (colChanged)
         {
+            var colCopy = _state.Colonisation.Snapshot();
+            for (int i = 0; i < colCopy.Resources.Count; i++)
+            {
+                colCopy.Resources[i].ShipCargoAmount = shipAmounts[i];
+                colCopy.Resources[i].CarrierCargoAmount = carrierAmounts[i];
+            }
             _state.Colonisation = colCopy;
             _lastSyncedColonisationRef = colCopy;
             _stateDirty = true;

@@ -409,8 +409,17 @@ public sealed class SpecializedVisionService : ICommanderScopedService
 
     private const int MaxParsedVisionEntries = 40;
 
-    private static string TruncateField(string? value, int maxLen) =>
-        string.IsNullOrEmpty(value) ? "" : (value.Length <= maxLen ? value : value[..maxLen]);
+    private static string TruncateField(string? value, int maxLen)
+    {
+        if (string.IsNullOrEmpty(value) || maxLen <= 0)
+            return "";
+        if (value.Length <= maxLen)
+            return value;
+        int take = maxLen;
+        if (char.IsHighSurrogate(value[take - 1]))
+            take--;
+        return value[..take];
+    }
 
     private MissionBoardScanResult RedactMissionScanIfPrivacyActive(MissionBoardScanResult parsed)
     {
@@ -948,7 +957,8 @@ public sealed class SpecializedVisionService : ICommanderScopedService
         if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double d) && double.IsFinite(d))
         {
             double rounded = Math.Round(d);
-            if (rounded >= long.MinValue && rounded <= long.MaxValue)
+            // Reject >= 2^63 (9223372036854775808.0) so (long)rounded cannot wrap to long.MinValue, preserving 0 on overflow.
+            if (rounded >= -9223372036854775808.0 && rounded < 9223372036854775808.0)
                 return (long)rounded;
         }
         if (el.ValueKind == JsonValueKind.String)

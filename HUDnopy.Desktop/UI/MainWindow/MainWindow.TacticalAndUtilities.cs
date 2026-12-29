@@ -740,6 +740,23 @@ public partial class MainWindow
                 SetStatusBarMessage($"⚠ {DetailPopupTranslations.ForLanguage(_uiLanguage)["detailCopyFailed"]}");
         });
 
+    private NotorietySnapshot? _lastNotorietySnap;
+    private string _lastNotorietyLang = "";
+    private SlfCrewSnapshot? _lastSlfCrewSnap;
+    private string _lastSlfCrewLang = "";
+    private bool _lastSlfCrewHideCredits;
+    private CombatPostMortemSnapshot? _lastPostMortemSnap;
+    private string _lastPostMortemLang = "";
+    private bool _lastPostMortemHideLoc;
+    private bool _lastPostMortemHideTargets;
+    private bool _lastPostMortemHideCredits;
+    private AfkGuardianSnapshot? _lastAfkGuardianSnap;
+    private string _lastAfkGuardianLang = "";
+    private CadetTutorSnapshot? _lastCadetTutorSnap;
+    private string _lastCadetTutorLang = "";
+    private CqcTrackerSnapshot? _lastCqcTrackerSnap;
+    private string _lastCqcTrackerLang = "";
+    private bool _lastCqcTrackerHideCredits;
     private string _lastNotorietyUiSig = "";
     private string _lastSlfCrewUiSig = "";
     private string _lastPostMortemUiSig = "";
@@ -752,6 +769,10 @@ public partial class MainWindow
         if (TxtNotorietySummary is null || TxtNotorietyBadge is null)
             return;
         var snap = _notorietyTracker.GetSnapshot(_uiLanguage);
+        if (ReferenceEquals(snap, _lastNotorietySnap) && string.Equals(_uiLanguage, _lastNotorietyLang, StringComparison.Ordinal))
+            return;
+        _lastNotorietySnap = snap;
+        _lastNotorietyLang = _uiLanguage;
         string sig = $"{_uiLanguage}|{snap.Summary}|{snap.StatusBadge}|{snap.CanUseInterstellarFactors}";
         if (string.Equals(sig, _lastNotorietyUiSig, StringComparison.Ordinal))
             return;
@@ -769,6 +790,13 @@ public partial class MainWindow
             return;
         bool hideCredits = GetDesktopPrivacyFlags().HideCredits;
         var snap = _slfCrewTracker.GetSnapshot(_uiLanguage, hideCredits: hideCredits);
+        if (ReferenceEquals(snap, _lastSlfCrewSnap) &&
+            string.Equals(_uiLanguage, _lastSlfCrewLang, StringComparison.Ordinal) &&
+            hideCredits == _lastSlfCrewHideCredits)
+            return;
+        _lastSlfCrewSnap = snap;
+        _lastSlfCrewLang = _uiLanguage;
+        _lastSlfCrewHideCredits = hideCredits;
         string sig = $"{_uiLanguage}|{(hideCredits ? 1 : 0)}|{snap.ActivePilotSummary}|{snap.WarningBanner}|{snap.UndockWithoutPilotWarning}|{snap.CrewMembers.Count}";
         if (string.Equals(sig, _lastSlfCrewUiSig, StringComparison.Ordinal))
             return;
@@ -815,6 +843,7 @@ public partial class MainWindow
             {
                 return;
             }
+            _lastSlfCrewSnap = null;
             _lastSlfCrewUiSig = "";
             UpdateSlfCrewUi();
             SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["slfCrewAuditDoneToast"]);
@@ -851,6 +880,17 @@ public partial class MainWindow
             language: _uiLanguage,
             hideTargetsAndCmdr: hideTargets,
             hideCredits: hideCredits);
+        if (ReferenceEquals(snap, _lastPostMortemSnap) &&
+            string.Equals(_uiLanguage, _lastPostMortemLang, StringComparison.Ordinal) &&
+            hideLocation == _lastPostMortemHideLoc &&
+            hideTargets == _lastPostMortemHideTargets &&
+            hideCredits == _lastPostMortemHideCredits)
+            return;
+        _lastPostMortemSnap = snap;
+        _lastPostMortemLang = _uiLanguage;
+        _lastPostMortemHideLoc = hideLocation;
+        _lastPostMortemHideTargets = hideTargets;
+        _lastPostMortemHideCredits = hideCredits;
         string sig = $"{_uiLanguage}|{(hideLocation ? 1 : 0)}|{(hideTargets ? 1 : 0)}|{(hideCredits ? 1 : 0)}|{snap.Summary}|{snap.LatestReport?.TimestampDisplay}|{snap.LatestReport?.Timeline.Count ?? 0}";
         if (string.Equals(sig, _lastPostMortemUiSig, StringComparison.Ordinal))
             return;
@@ -898,6 +938,7 @@ public partial class MainWindow
     private void BtnClearCombatPostMortem_Click(object sender, RoutedEventArgs e)
     {
         _combatPostMortem.ClearHistory();
+        _lastPostMortemSnap = null;
         _lastPostMortemUiSig = "";
         UpdateCombatPostMortemUi();
         SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["postMortemClearToast"]);
@@ -909,6 +950,10 @@ public partial class MainWindow
             return;
 
         var snap = _afkGuardian.GetSnapshot(_uiLanguage);
+        if (ReferenceEquals(snap, _lastAfkGuardianSnap) && string.Equals(_uiLanguage, _lastAfkGuardianLang, StringComparison.Ordinal))
+            return;
+        _lastAfkGuardianSnap = snap;
+        _lastAfkGuardianLang = _uiLanguage;
         string sig = $"{_uiLanguage}|{snap.StatusBadge}|{snap.AlarmActive}|{snap.Enabled}|{snap.Summary}|{snap.TriggeredReasons.Count}";
         if (string.Equals(sig, _lastAfkGuardianUiSig, StringComparison.Ordinal))
             return;
@@ -940,6 +985,7 @@ public partial class MainWindow
     private void BtnToggleAfkGuardian_Click(object sender, RoutedEventArgs e)
     {
         _afkGuardian.ToggleEnabled();
+        _lastAfkGuardianSnap = null;
         _lastAfkGuardianUiSig = "";
         UpdateAfkGuardianUi();
     }
@@ -947,6 +993,7 @@ public partial class MainWindow
     private void BtnAcknowledgeAfkAlarm_Click(object sender, RoutedEventArgs e)
     {
         _afkGuardian.AcknowledgeAlarm();
+        _lastAfkGuardianSnap = null;
         _lastAfkGuardianUiSig = "";
         UpdateAfkGuardianUi();
         SetStatusBarMessage(FlightTranslations.ForLanguage(_uiLanguage)["afkGuardianAckToast"]);
@@ -957,6 +1004,10 @@ public partial class MainWindow
         if (ViewActivity.TxtCadetSummary is null || ViewActivity.GridCadetTips is null)
             return;
         var snap = _cadetTutor.GetSnapshot(_uiLanguage);
+        if (ReferenceEquals(snap, _lastCadetTutorSnap) && string.Equals(_uiLanguage, _lastCadetTutorLang, StringComparison.Ordinal))
+            return;
+        _lastCadetTutorSnap = snap;
+        _lastCadetTutorLang = _uiLanguage;
         string sig = $"{_uiLanguage}|{snap.Enabled}|{snap.SpeakTts}|{snap.Summary}|{snap.LatestTipTitle}|{snap.RecentTips.Count}";
         if (string.Equals(sig, _lastCadetTutorUiSig, StringComparison.Ordinal))
             return;
@@ -978,6 +1029,7 @@ public partial class MainWindow
     internal void ChkCadetTutorEnable_Click(object sender, RoutedEventArgs e)
     {
         _cadetTutor.SetSettings(enabled: ViewActivity.ChkCadetTutorEnable?.IsChecked == true);
+        _lastCadetTutorSnap = null;
         _lastCadetTutorUiSig = "";
         UpdateCadetTutorUi();
     }
@@ -990,6 +1042,7 @@ public partial class MainWindow
     internal void BtnResetCadetMilestones_Click(object sender, RoutedEventArgs e)
     {
         _cadetTutor.ResetMilestones();
+        _lastCadetTutorSnap = null;
         _lastCadetTutorUiSig = "";
         UpdateCadetTutorUi();
         SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["cadetResetToast"]);
@@ -1001,6 +1054,13 @@ public partial class MainWindow
             return;
         bool hideCredits = GetDesktopPrivacyFlags().HideCredits;
         var snap = _cqcTracker.GetSnapshot(_uiLanguage, hideCredits: hideCredits);
+        if (ReferenceEquals(snap, _lastCqcTrackerSnap) &&
+            string.Equals(_uiLanguage, _lastCqcTrackerLang, StringComparison.Ordinal) &&
+            hideCredits == _lastCqcTrackerHideCredits)
+            return;
+        _lastCqcTrackerSnap = snap;
+        _lastCqcTrackerLang = _uiLanguage;
+        _lastCqcTrackerHideCredits = hideCredits;
         string sig = $"{_uiLanguage}|{(hideCredits ? 1 : 0)}|{snap.Summary}|{snap.CreditsEarned}|{snap.TimePlayedDisplay}|{snap.SessionKills}|{snap.SessionDeaths}|{snap.InCqcSessionNow}|{snap.RecentMatches.Count}";
         if (string.Equals(sig, _lastCqcTrackerUiSig, StringComparison.Ordinal))
             return;
@@ -1031,6 +1091,7 @@ public partial class MainWindow
             {
                 return;
             }
+            _lastCqcTrackerSnap = null;
             _lastCqcTrackerUiSig = "";
             UpdateCqcTrackerUi();
             SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["cqcAuditDoneToast"]);

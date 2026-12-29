@@ -175,8 +175,14 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
         }
 
         long baseWeekly = CarrierCrewCatalog.CoreBaseWeeklyUpkeep;
-        long servicesWeekly = services.Sum(static s => s.CurrentWeeklyCost);
-        long computedWeekly = baseWeekly + servicesWeekly;
+        long servicesWeekly = 0;
+        long potentialSavings = 0;
+        foreach (var s in services)
+        {
+            servicesWeekly = JournalEventHelpers.SaturatingAdd(servicesWeekly, Math.Max(0L, s.CurrentWeeklyCost), 0, 0);
+            potentialSavings = JournalEventHelpers.SaturatingAdd(potentialSavings, Math.Max(0L, s.PotentialWeeklySavings), 0, 0);
+        }
+        long computedWeekly = JournalEventHelpers.SaturatingAdd(baseWeekly, servicesWeekly, 0, 0);
         long totalWeekly = carrier.WeeklyUpkeep is > 0 && services.Count == 0
             ? carrier.WeeklyUpkeep.Value
             : (carrier.WeeklyUpkeep is > 0 ? Math.Max(computedWeekly, carrier.WeeklyUpkeep.Value) : computedWeekly);
@@ -187,13 +193,17 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
         long balance = Math.Max(0, carrier.Balance ?? 0);
         long reserve = Math.Max(0, carrier.Reserve ?? 0);
         long available = Math.Max(0, carrier.Available ?? Math.Max(0, balance - reserve));
-        long potentialSavings = services.Sum(static s => s.PotentialWeeklySavings);
 
         double runwayWeeks = balance > 0 ? balance / (double)totalWeekly : 0.0;
         double runwayMonths = runwayWeeks / 4.345;
         DateTimeOffset now = utcNow ?? DateTimeOffset.UtcNow;
+        double maxDays = Math.Max(0.0, (DateTimeOffset.MaxValue - now).TotalDays);
+        double rawDays = runwayWeeks * 7.0;
+        double addDays = double.IsFinite(rawDays)
+            ? Math.Clamp(rawDays, 0.0, Math.Min(36500.0, maxDays))
+            : Math.Min(36500.0, maxDays);
         string depletionUtc = balance > 0
-            ? now.AddDays(Math.Min(36500.0, runwayWeeks * 7.0)).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+            ? now.AddDays(addDays).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
             : "—";
         bool isLowWarning = carrier.Balance.HasValue && runwayWeeks < safeWarnWeeks;
 
@@ -204,14 +214,20 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
             : Math.Max(0, carrier.Cargo ?? 0);
         long depotFuel = Math.Max(0, carrier.Fuel ?? 0);
 
-        int tritiumPerMaxJump = (int)Math.Round(5.0 + (500.0 / 8.0) * (1.0 + (usedCargoMass + depotFuel) / 25_000.0));
-        long tritiumCostPerMaxJump = tritiumPerMaxJump * TritiumGalacticAvgPrice;
+        double rawTritium = 5.0 + (500.0 / 8.0) * (1.0 + ((double)usedCargoMass + depotFuel) / 25_000.0);
+        int tritiumPerMaxJump = double.IsFinite(rawTritium)
+            ? (int)Math.Clamp(Math.Round(rawTritium), 0.0, int.MaxValue)
+            : int.MaxValue;
+        long tritiumCostPerMaxJump = JournalEventHelpers.SaturatingMultiply(tritiumPerMaxJump, TritiumGalacticAvgPrice);
 
         int depotJumps = 0;
         long simFuel = depotFuel;
         while (simFuel > 0 && depotJumps < 10_000)
         {
-            long stepCost = (long)Math.Round(5.0 + (500.0 / 8.0) * (1.0 + (usedCargoMass + simFuel) / 25_000.0));
+            double rawStep = 5.0 + (500.0 / 8.0) * (1.0 + ((double)usedCargoMass + simFuel) / 25_000.0);
+            long stepCost = double.IsFinite(rawStep)
+                ? Math.Max(0L, JournalEventHelpers.ClampDoubleToInt64(rawStep))
+                : long.MaxValue;
             if (stepCost <= 0 || simFuel < stepCost)
                 break;
             simFuel -= stepCost;
@@ -327,33 +343,40 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
         {
             var effectiveCt = linkedCts.Token;
             int updatedCount = 0;
-            foreach (var (key, commodity, orderType) in activeList)
+            try
             {
-                effectiveCt.ThrowIfCancellationRequested();
-                // Carrier Buy order wants stations exporting cheaply ("buy"); Carrier Sell order wants stations importing high ("sell")
-                string ardentMode = string.Equals(orderType, "Buy", StringComparison.OrdinalIgnoreCase) ? "buy" : "sell";
-                var (ok, offers, _) = await _ardentMarket
-                    .SearchCommodityAsync(commodity, ardentMode, refSys, includeCarriers: false, effectiveCt, updateShipState: false)
-                    .ConfigureAwait(false);
-                if (!ok || offers.Count == 0)
-                    continue;
-
-                var best = ardentMode == "buy"
-                    ? offers.OrderBy(static o => o.Price).ThenBy(static o => o.DistanceLy).First()
-                    : offers.OrderByDescending(static o => o.Price).ThenBy(static o => o.DistanceLy).First();
-
-                lock (_sync)
+                foreach (var (key, commodity, orderType) in activeList)
                 {
-                    if (gen != _generation || Volatile.Read(ref _disposed) != 0)
-                        return (false, "Commander switched during arbitrage refresh.");
-                    if (_orders.TryGetValue(key, out var entry))
+                    effectiveCt.ThrowIfCancellationRequested();
+                    // Carrier Buy order wants stations exporting cheaply ("buy"); Carrier Sell order wants stations importing high ("sell")
+                    string ardentMode = string.Equals(orderType, "Buy", StringComparison.OrdinalIgnoreCase) ? "buy" : "sell";
+                    var (ok, offers, _) = await _ardentMarket
+                        .SearchCommodityAsync(commodity, ardentMode, refSys, includeCarriers: false, effectiveCt, updateShipState: false)
+                        .ConfigureAwait(false);
+                    if (!ok || offers.Count == 0)
+                        continue;
+
+                    var best = ardentMode == "buy"
+                        ? offers.OrderBy(static o => o.Price).ThenBy(static o => o.DistanceLy).First()
+                        : offers.OrderByDescending(static o => o.Price).ThenBy(static o => o.DistanceLy).First();
+
+                    lock (_sync)
                     {
-                        entry.NearbyReferencePrice = best.Price;
-                        entry.NearbyStationName = $"{best.StationName} ({best.SystemName})";
-                        _ordersVersion++;
-                        updatedCount++;
+                        if (gen != _generation || Volatile.Read(ref _disposed) != 0)
+                            return (false, "Commander switched during arbitrage refresh.");
+                        if (_orders.TryGetValue(key, out var entry))
+                        {
+                            entry.NearbyReferencePrice = best.Price;
+                            entry.NearbyStationName = $"{best.StationName} ({best.SystemName})";
+                            _ordersVersion++;
+                            updatedCount++;
+                        }
                     }
                 }
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested && _lifetimeToken.IsCancellationRequested)
+            {
+                return (false, "Service disposed.");
             }
 
             EvaluateNow();

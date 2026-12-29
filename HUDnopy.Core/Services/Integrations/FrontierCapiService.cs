@@ -421,7 +421,7 @@ public sealed class FrontierCapiService : IDisposable
 
         if (failedAccessToken is null &&
             !string.IsNullOrWhiteSpace(currentTokens.AccessToken) &&
-            DateTimeOffset.UtcNow < currentTokens.ExpiresAtUtc.AddMinutes(-2))
+            DateTimeOffset.UtcNow.AddMinutes(2) < currentTokens.ExpiresAtUtc)
         {
             return currentTokens.AccessToken;
         }
@@ -442,7 +442,7 @@ public sealed class FrontierCapiService : IDisposable
 
             // Skip refresh if another caller already rotated to a fresh token distinct from failedAccessToken
             if (!string.IsNullOrWhiteSpace(lockedTokens.AccessToken) &&
-                DateTimeOffset.UtcNow < lockedTokens.ExpiresAtUtc.AddMinutes(-2) &&
+                DateTimeOffset.UtcNow.AddMinutes(2) < lockedTokens.ExpiresAtUtc &&
                 (failedAccessToken is null || !string.Equals(lockedTokens.AccessToken, failedAccessToken, StringComparison.Ordinal)))
             {
                 return lockedTokens.AccessToken;
@@ -1082,7 +1082,7 @@ public sealed class FrontierCapiService : IDisposable
         long? reserve = root.TryGetProperty("finance", out var fin) && fin.ValueKind == JsonValueKind.Object
             ? (GetLong(fin, "bankReservedBalance") ?? GetLong(fin, "reserveBalance"))
             : null;
-        long? available = (balance.HasValue && reserve.HasValue && balance.Value >= reserve.Value)
+        long? available = (balance.HasValue && reserve.HasValue && reserve.Value >= 0 && balance.Value >= reserve.Value)
             ? balance.Value - reserve.Value
             : balance;
         double? reservePct = (balance.HasValue && balance.Value > 0 && reserve.HasValue && reserve.Value >= 0)
@@ -1102,16 +1102,17 @@ public sealed class FrontierCapiService : IDisposable
         long? freeSpace = null, cargoUsed = null, totalCap = null;
         if (root.TryGetProperty("capacity", out var cap) && cap.ValueKind == JsonValueKind.Object)
         {
-            long shipPacks = GetLong(cap, "shipPacks") ?? 0;
-            long modPacks = GetLong(cap, "modulePacks") ?? 0;
-            long cargoForSale = GetLong(cap, "cargoForSale") ?? 0;
-            long cargoNotForSale = GetLong(cap, "cargoNotForSale") ?? 0;
-            long cargoReserved = GetLong(cap, "cargoSpaceReserved") ?? 0;
-            long crew = GetLong(cap, "crew") ?? 0;
-            freeSpace = GetLong(cap, "freeSpace");
-            cargoUsed = cargoForSale + cargoNotForSale + cargoReserved;
+            long shipPacks = Math.Max(0L, GetLong(cap, "shipPacks") ?? 0);
+            long modPacks = Math.Max(0L, GetLong(cap, "modulePacks") ?? 0);
+            long cargoForSale = Math.Max(0L, GetLong(cap, "cargoForSale") ?? 0);
+            long cargoNotForSale = Math.Max(0L, GetLong(cap, "cargoNotForSale") ?? 0);
+            long cargoReserved = Math.Max(0L, GetLong(cap, "cargoSpaceReserved") ?? 0);
+            long crew = Math.Max(0L, GetLong(cap, "crew") ?? 0);
+            long? rawFreeSpace = GetLong(cap, "freeSpace");
+            freeSpace = rawFreeSpace.HasValue ? Math.Max(0L, rawFreeSpace.Value) : null;
+            cargoUsed = JournalEventHelpers.SaturatingAdd(cargoForSale, cargoNotForSale, cargoReserved, 0);
             if (freeSpace.HasValue)
-                totalCap = freeSpace.Value + shipPacks + modPacks + cargoUsed.Value + crew;
+                totalCap = JournalEventHelpers.SaturatingAdd(freeSpace.Value, shipPacks, modPacks, cargoUsed.Value, crew);
         }
 
         var cargoByCommodity = new Dictionary<string, CarrierCargoItem>(StringComparer.OrdinalIgnoreCase);
@@ -1413,13 +1414,13 @@ public sealed class FrontierCapiService : IDisposable
                         break;
                     case "MissionCompleted":
                         missions++;
-                        earnedCredits = JournalEventHelpers.SaturatingAdd(earnedCredits, GetLong(root, "Reward") ?? 0, 0, 0);
+                        earnedCredits = JournalEventHelpers.SaturatingAdd(earnedCredits, Math.Max(0L, GetLong(root, "Reward") ?? 0), 0, 0);
                         break;
                     case "RedeemVoucher":
-                        earnedCredits = JournalEventHelpers.SaturatingAdd(earnedCredits, GetLong(root, "Amount") ?? 0, 0, 0);
+                        earnedCredits = JournalEventHelpers.SaturatingAdd(earnedCredits, Math.Max(0L, GetLong(root, "Amount") ?? 0), 0, 0);
                         break;
                     case "MultiSellExplorationData" or "SellExplorationData":
-                        earnedCredits = JournalEventHelpers.SaturatingAdd(earnedCredits, GetLong(root, "TotalEarnings") ?? 0, 0, 0);
+                        earnedCredits = JournalEventHelpers.SaturatingAdd(earnedCredits, Math.Max(0L, GetLong(root, "TotalEarnings") ?? 0), 0, 0);
                         break;
                     case "SellOrganicData":
                         if (root.TryGetProperty("BioData", out var bioArr) && bioArr.ValueKind == JsonValueKind.Array)
@@ -1427,12 +1428,12 @@ public sealed class FrontierCapiService : IDisposable
                             foreach (var bio in bioArr.EnumerateArray())
                             {
                                 if (bio.ValueKind != JsonValueKind.Object) continue;
-                                earnedCredits = JournalEventHelpers.SaturatingAdd(earnedCredits, GetLong(bio, "Value") ?? 0, GetLong(bio, "Bonus") ?? 0, 0);
+                                earnedCredits = JournalEventHelpers.SaturatingAdd(earnedCredits, Math.Max(0L, GetLong(bio, "Value") ?? 0), Math.Max(0L, GetLong(bio, "Bonus") ?? 0), 0);
                             }
                         }
                         else
                         {
-                            earnedCredits = JournalEventHelpers.SaturatingAdd(earnedCredits, GetLong(root, "TotalEarnings") ?? 0, 0, 0);
+                            earnedCredits = JournalEventHelpers.SaturatingAdd(earnedCredits, Math.Max(0L, GetLong(root, "TotalEarnings") ?? 0), 0, 0);
                         }
                         break;
                 }

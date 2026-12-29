@@ -1504,11 +1504,50 @@ public partial class MainWindow
         ViewNavigation.NavigationActionsGrid.Columns = width >= requiredWidth * 4 ? 4 : width >= requiredWidth * 2 ? 2 : 1;
     }
 
+    private AppConfig? _cachedHeaderTelemetryConfig;
+    private string[] _cachedHeaderModulesKeys = [];
+    private string _cachedHeaderConfigLang = "";
+
+    private AppConfig BuildHeaderTelemetryConfigSnapshot()
+    {
+        lock (ConfigService.StateSyncRoot)
+        {
+            var hm = _configService.Current.HeaderModules;
+            int count = hm?.Count ?? 0;
+            bool match = _cachedHeaderTelemetryConfig is not null &&
+                         string.Equals(_cachedHeaderConfigLang, _uiLanguage, StringComparison.Ordinal) &&
+                         count == _cachedHeaderModulesKeys.Length;
+            if (match && hm is not null)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    if (!string.Equals(hm[i], _cachedHeaderModulesKeys[i], StringComparison.Ordinal))
+                    {
+                        match = false;
+                        break;
+                    }
+                }
+            }
+            if (match && _cachedHeaderTelemetryConfig is not null)
+                return _cachedHeaderTelemetryConfig;
+
+            List<string> headerModulesSnapshot = count > 0 && hm is not null ? hm.ToList() : [];
+            _cachedHeaderModulesKeys = headerModulesSnapshot.Count > 0 ? headerModulesSnapshot.ToArray() : [];
+            _cachedHeaderConfigLang = _uiLanguage;
+            _cachedHeaderTelemetryConfig = new AppConfig
+            {
+                InterfaceLanguage = _uiLanguage,
+                HeaderModules = headerModulesSnapshot
+            };
+            return _cachedHeaderTelemetryConfig;
+        }
+    }
+
     private void RefreshHeaderModules(ShipState state)
     {
         var radioStatus = _cockpitRadio?.GetStatus();
         string? radioNow = radioStatus is { IsPlaying: true } ? radioStatus.StationName : null;
-        var modules = HeaderTelemetry.Present(state, _configService.Current, _uiLanguage, radioNow, onlyEnabled: true);
+        var modules = HeaderTelemetry.Present(state, BuildHeaderTelemetryConfigSnapshot(), _uiLanguage, radioNow, onlyEnabled: true);
         if (HeaderModules.ItemsSource is not IReadOnlyList<HeaderModule> current || !current.SequenceEqual(modules))
             HeaderModules.ItemsSource = modules;
     }
@@ -1537,7 +1576,7 @@ public partial class MainWindow
     {
         if (_settingsView is not { } sv) return;
         var dashboard = DashboardTranslations.ForLanguage(_uiLanguage);
-        var allModules = HeaderTelemetry.Present(_fileWatcher.State, _configService.Current, _uiLanguage);
+        var allModules = HeaderTelemetry.Present(GetDesktopSanitizedState(), BuildHeaderTelemetryConfigSnapshot(), _uiLanguage);
         int enabledCount = allModules.Count(m => m.Enabled);
         sv.LblHeaderModules.Text = $"{dashboard["headerModules"]} ({enabledCount}/{allModules.Count})";
 
@@ -2395,6 +2434,8 @@ public partial class MainWindow
         if (PluginWidgetsCard is null || ItemsPluginWidgets is null)
             return;
         var widgets = _declarativePlugins.GetRenderedWidgets(s);
+        if (widgets.Count == 0 && _lastPluginWidgetsSig.Length == 0 && !_hasActivePluginWidgets)
+            return;
         var sigBuilder = new System.Text.StringBuilder(widgets.Count * 48);
         foreach (var w in widgets)
         {

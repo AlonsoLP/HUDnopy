@@ -64,6 +64,12 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
     private readonly Lock _ioLock = new();
 
     private readonly List<CqcManualMatchEntry> _recentMatches = new();
+    private sealed record CachedCqcSnapshot(
+        long Version,
+        string Lang,
+        bool HideCredits,
+        CqcTrackerSnapshot Snapshot);
+
     private string _storagePath;
     private int _rankLevel;
     private int _rankProgressPercent;
@@ -79,6 +85,8 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
     private int _bestKillStreak;
     private int _auditFilesScanned;
     private long _commanderGeneration;
+    private long _stateVersion;
+    private CachedCqcSnapshot? _cachedSnapshot;
     private int _disposed;
 
     public event Action? Changed;
@@ -138,14 +146,16 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
                 {
                     ApplyPersistedLocked(loaded);
                 }
-                else if (isInitialAdoption && !exists && (_totalKills > 0 || _creditsEarned > 0 || _recentMatches.Count > 0))
+                else if (isInitialAdoption && !exists)
                 {
-                    jsonToAdopt = SerializeLocked();
+                    if (_totalKills > 0 || _creditsEarned > 0 || _recentMatches.Count > 0)
+                        jsonToAdopt = SerializeLocked();
                 }
-                else if (!isInitialAdoption)
+                else
                 {
                     ResetAllLocked();
                 }
+                Interlocked.Increment(ref _stateVersion);
             }
 
             if (jsonToAdopt is not null)
@@ -182,6 +192,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
                 _recentMatches.Insert(0, entry);
                 if (_recentMatches.Count > 30)
                     _recentMatches.RemoveRange(30, _recentMatches.Count - 30);
+                Interlocked.Increment(ref _stateVersion);
                 path = _storagePath;
                 json = SerializeLocked();
             }
@@ -352,6 +363,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
                 _timePlayedSeconds = Math.Max(_timePlayedSeconds, bestTime);
                 if (latestKd > 0) _kdRatio = latestKd;
                 if (latestWl > 0) _winLossRatio = latestWl;
+                Interlocked.Increment(ref _stateVersion);
                 path = _storagePath;
                 json = SerializeLocked();
                 committed = true;
@@ -367,6 +379,16 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
     public CqcTrackerSnapshot GetSnapshot(string? language = null, bool hideCredits = false)
     {
         string lang = !string.IsNullOrWhiteSpace(language) ? language : (_getLanguage?.Invoke() ?? "en-GB");
+        long curVer = Volatile.Read(ref _stateVersion);
+        var cached = Volatile.Read(ref _cachedSnapshot);
+        if (cached is not null &&
+            cached.Version == curVer &&
+            cached.HideCredits == hideCredits &&
+            string.Equals(cached.Lang, lang, StringComparison.Ordinal))
+        {
+            return cached.Snapshot;
+        }
+
         var ops = OperationsTranslations.ForLanguage(lang);
 
         int rank;
@@ -383,6 +405,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
         int bestStreak;
         int files;
         List<CqcManualMatchEntry> matches;
+        long lockedVer;
 
         lock (_syncLock)
         {
@@ -400,6 +423,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
             bestStreak = _bestKillStreak;
             files = _auditFilesScanned;
             matches = _recentMatches.ToList();
+            lockedVer = Volatile.Read(ref _stateVersion);
         }
 
         string rankName = CqcRankNames[Math.Clamp(rank, 0, CqcRankNames.Length - 1)];
@@ -421,7 +445,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
             curStreak,
             bestStreak);
 
-        return new CqcTrackerSnapshot(
+        var snap = new CqcTrackerSnapshot(
             RankLevel: rank,
             RankName: rankName,
             RankProgressPercent: prog,
@@ -440,6 +464,8 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
             RankProgressDisplay: rankProgDisp,
             Summary: summary,
             RecentMatches: matches);
+        Volatile.Write(ref _cachedSnapshot, new CachedCqcSnapshot(lockedVer, lang, hideCredits, snap));
+        return snap;
     }
 
     private void OnJournalEventReceived(GameJournalEvent ev)
@@ -453,7 +479,14 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
             {
                 string mode = JsonElementExtensions.GetStr(ev.Data, "GameMode") ?? "";
                 lock (_syncLock)
-                    _inCqcSessionNow = string.Equals(mode, "CQC", StringComparison.OrdinalIgnoreCase);
+                {
+                    bool nextInCqc = string.Equals(mode, "CQC", StringComparison.OrdinalIgnoreCase);
+                    if (_inCqcSessionNow != nextInCqc)
+                    {
+                        _inCqcSessionNow = nextInCqc;
+                        Interlocked.Increment(ref _stateVersion);
+                    }
+                }
             }
             return;
         }
@@ -478,6 +511,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
                             _sessionDeaths = 0;
                             _currentKillStreak = 0;
                         }
+                        Interlocked.Increment(ref _stateVersion);
                         changed = true;
                     }
                 }
@@ -494,6 +528,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
                         if (string.Equals(ev.EventType, "Promotion", StringComparison.OrdinalIgnoreCase) && clampedRank > _rankLevel)
                             _rankProgressPercent = 0;
                         _rankLevel = clampedRank;
+                        Interlocked.Increment(ref _stateVersion);
                         changed = true;
                         shouldSave = true;
                     }
@@ -507,6 +542,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
                     lock (_syncLock)
                     {
                         _rankProgressPercent = Math.Clamp(pr, 0, 100);
+                        Interlocked.Increment(ref _stateVersion);
                         changed = true;
                         shouldSave = true;
                     }
@@ -524,6 +560,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
                         if (JsonElementExtensions.GetLong(cqcObj, "CQC_Time_Played") is long tm) _timePlayedSeconds = Math.Clamp(tm, 0L, (long)TimeSpan.MaxValue.TotalSeconds - 1L);
                         if (JsonElementExtensions.GetDouble(cqcObj, "CQC_KD") is double kd && double.IsFinite(kd)) _kdRatio = Math.Max(0, kd);
                         if (JsonElementExtensions.GetDouble(cqcObj, "CQC_WL") is double wl && double.IsFinite(wl)) _winLossRatio = Math.Max(0, wl);
+                        Interlocked.Increment(ref _stateVersion);
                         changed = true;
                         shouldSave = true;
                     }
@@ -540,6 +577,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
                         _totalKills++;
                         _currentKillStreak++;
                         _bestKillStreak = Math.Max(_bestKillStreak, _currentKillStreak);
+                        Interlocked.Increment(ref _stateVersion);
                         changed = true;
                         shouldSave = true;
                     }
@@ -554,6 +592,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
                     {
                         _sessionDeaths++;
                         _currentKillStreak = 0;
+                        Interlocked.Increment(ref _stateVersion);
                         changed = true;
                     }
                 }
@@ -623,6 +662,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
                     m.Won));
             }
         }
+        Interlocked.Increment(ref _stateVersion);
     }
 
     private void ResetAllLocked()

@@ -192,8 +192,10 @@ public sealed class JournalIndexStore : IDisposable
     /// <summary>
     /// Atomically inserts or updates a batch of parsed journal file records in a single WAL transaction.
     /// </summary>
-    private static string NormalizeSourceKey(string sourceKey) =>
-        OperatingSystem.IsWindows() ? sourceKey.ToLowerInvariant() : sourceKey;
+    private static string NormalizeSourceKey(string? sourceKey) =>
+        string.IsNullOrEmpty(sourceKey)
+            ? ""
+            : (OperatingSystem.IsWindows() ? sourceKey.ToLowerInvariant() : sourceKey);
 
     public void UpsertEntries(IReadOnlyList<IndexedJournalFileRecord> entries)
     {
