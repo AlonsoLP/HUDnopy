@@ -18,6 +18,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 using HUDnopy.Services.AiCopilot;
 using HUDnopy.Services.Integrations;
@@ -33,6 +34,9 @@ public sealed class SpecializedVisionService : ICommanderScopedService
 {
     private const string FindsFileName = "pioneer-finds.json";
     private const int MaxStoredFinds = 100;
+
+    private string Loc(string key) =>
+        SettingsTranslations.ForLanguage(_configService.Current.InterfaceLanguage)[key];
 
     private static readonly string[] HighValueMaterials =
     [
@@ -180,7 +184,7 @@ public sealed class SpecializedVisionService : ICommanderScopedService
                 : new List<string>();
         }
         if (!aiEnabled)
-            return (false, "COVAS AI is disabled in Settings.", null);
+            return (false, Loc("visionCovasDisabledMsg"), null);
 
         long scanGeneration;
         lock (_sync)
@@ -222,7 +226,7 @@ public sealed class SpecializedVisionService : ICommanderScopedService
             .ConfigureAwait(false);
 
         if (!ok)
-            return (false, string.IsNullOrWhiteSpace(rawReply) ? "Mission Board scan failed." : rawReply, null);
+            return (false, string.IsNullOrWhiteSpace(rawReply) ? Loc("visionMissionScanFailedMsg") : rawReply, null);
 
         var parsed = ParseMissionBoardResponse(rawReply, state, missingWishlist, watchedFactions);
         parsed = RedactMissionScanIfPrivacyActive(parsed);
@@ -230,7 +234,7 @@ public sealed class SpecializedVisionService : ICommanderScopedService
         lock (_sync)
             staleDir = _directoryGeneration != scanGeneration;
         if (staleDir)
-            return (false, "Commander profile changed during scan; result discarded.", null);
+            return (false, Loc("visionCmdrChangedDiscardedMsg"), null);
         Volatile.Write(ref _lastMissionScan, parsed);
         InvokeStateChangedSafe();
 
@@ -258,7 +262,7 @@ public sealed class SpecializedVisionService : ICommanderScopedService
             interfaceLanguage = cfg.InterfaceLanguage;
         }
         if (!aiEnabled)
-            return (false, "COVAS AI is disabled in Settings.", null);
+            return (false, Loc("visionCovasDisabledMsg"), null);
 
         long scanGeneration;
         lock (_sync)
@@ -278,12 +282,12 @@ public sealed class SpecializedVisionService : ICommanderScopedService
             .ConfigureAwait(false);
 
         if (!ok)
-            return (false, string.IsNullOrWhiteSpace(rawReply) ? "Pioneer / Bartender scan failed." : rawReply, null);
+            return (false, string.IsNullOrWhiteSpace(rawReply) ? Loc("visionPioneerScanFailedMsg") : rawReply, null);
 
         var parsed = ParsePioneerResponse(rawReply, state);
         parsed = RedactPioneerScanIfPrivacyActive(parsed);
         if (!RecordPioneerScanResult(parsed, scanGeneration, persistFinds: !_fileWatcher.IsReplayMode && !hideLocation && !hideCredits))
-            return (false, "Commander profile changed during scan; result discarded.", null);
+            return (false, Loc("visionCmdrChangedDiscardedMsg"), null);
         InvokeStateChangedSafe();
 
         if (speakSummary && speakReplies && _alertSpeech is not null && !string.IsNullOrWhiteSpace(parsed.Summary))
@@ -357,17 +361,17 @@ public sealed class SpecializedVisionService : ICommanderScopedService
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(itemId))
-            return Task.FromResult((false, "Missing item identifier."));
+            return Task.FromResult((false, Loc("visionMissingItemIdMsg")));
 
         if (StreamerPrivacy?.GetSettingsSnapshot() is { } ps &&
             StreamerPrivacyService.ShouldRedact(ps, "desktop") &&
             (ps.HideLocation || ps.HideCredits || ps.HideCarrier))
         {
-            return Task.FromResult((false, "Discord share blocked while Streamer Privacy is active."));
+            return Task.FromResult((false, Loc("visionPrivacyBlockedDiscordMsg")));
         }
 
         if (_discord is null)
-            return Task.FromResult((false, "Discord service unavailable."));
+            return Task.FromResult((false, Loc("visionDiscordUnavailableMsg")));
 
         bool discordEnabled;
         bool hasWebhook;
@@ -377,11 +381,11 @@ public sealed class SpecializedVisionService : ICommanderScopedService
             hasWebhook = !string.IsNullOrWhiteSpace(_configService.Current.DiscordWebhookUrl);
         }
         if (!discordEnabled || !hasWebhook)
-            return Task.FromResult((false, "Discord integration is disabled or Webhook URL is empty."));
+            return Task.FromResult((false, Loc("visionDiscordDisabledOrEmptyMsg")));
 
         var found = SavedPioneerFinds.FirstOrDefault(i => string.Equals(i.Id, itemId.Trim(), StringComparison.OrdinalIgnoreCase));
         if (found is null)
-            return Task.FromResult((false, "Saved Pioneer/Bartender find not found."));
+            return Task.FromResult((false, Loc("visionSavedFindNotFoundMsg")));
 
         string title = $"🛒 Odyssey {found.ShopKind.ToUpperInvariant()} Find · {found.StarSystem}";
         string desc = FormatSharingIsCaringText(found);

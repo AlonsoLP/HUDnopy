@@ -19,6 +19,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 using HUDnopy.Storage.Indexing;
 
@@ -553,11 +554,15 @@ public static class ExpeditionAnalyticsService
         string query,
         int maxFiles = 100,
         CancellationToken ct = default,
-        string? commanderFidFilter = null)
+        string? commanderFidFilter = null,
+        string? language = null)
     {
+        string lang = string.IsNullOrWhiteSpace(language) ? "en-GB" : language;
+        var expT = ExplorationTranslations.ForLanguage(lang);
+        var cult = LanguageCatalog.GetCulture(lang);
         string clean = (query ?? "").Trim();
         if (string.IsNullOrWhiteSpace(journalFolder) || !Directory.Exists(journalFolder))
-            return "No se encontró la carpeta de diarios de Elite Dangerous.";
+            return expT["expJournalFolderNotFound"];
 
         if (string.IsNullOrWhiteSpace(clean) ||
             clean.Equals("summary", StringComparison.OrdinalIgnoreCase) ||
@@ -566,11 +571,11 @@ public static class ExpeditionAnalyticsService
         {
             var snap = await AnalyzeFolderAsync(journalFolder, maxFiles, ct, commanderFidFilter);
             string period = snap.EarliestUtc.HasValue && snap.LatestUtc.HasValue
-                ? $"{snap.EarliestUtc.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)} a {snap.LatestUtc.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}"
-                : "sin fechas";
+                ? $"{snap.EarliestUtc.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)} — {snap.LatestUtc.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}"
+                : expT["expNoDates"];
             return string.Format(
-                CultureInfo.InvariantCulture,
-                "Historial de {0} diarios ({1}): {2:N0} saltos, {3:N1} AL, {4:N0} sistemas únicos, {5} planetas tipo Tierra (ELW), {6} mundos acuáticos, {7} mundos de amoníaco, {8} especies exobiológicas, {9} misiones completadas, {10:N0} CR registrados en ventas y recompensas.",
+                cult,
+                expT["expSummaryFmt"],
                 snap.JournalsScanned, period, snap.TotalJumps, snap.TotalDistanceLy, snap.UniqueSystems,
                 snap.EarthLikeWorlds, snap.WaterWorlds, snap.AmmoniaWorlds, snap.OrganicsAnalysed,
                 snap.MissionsCompleted, snap.TotalBountiesAndSalesCredits);
@@ -580,7 +585,7 @@ public static class ExpeditionAnalyticsService
             ? clean["system:".Length..].Trim()
             : clean;
         if (string.IsNullOrWhiteSpace(systemFilter))
-            return "Indica un nombre de sistema válido para consultar el historial.";
+            return expT["expInvalidSystemName"];
 
         return await Task.Run(() =>
         {
@@ -602,7 +607,7 @@ public static class ExpeditionAnalyticsService
             catch (Exception ex)
             {
                 AppDiagnosticsLogger.Warn("ExpeditionAnalytics", $"Failed to enumerate journal files for logbook query in '{journalFolder}': {ex.Message}");
-                return $"No se pudieron leer los diarios de vuelo en '{journalFolder}'.";
+                return string.Format(cult, expT["expJournalReadFailedFmt"], journalFolder);
             }
 
             var matchPartials = new ConcurrentBag<LogbookMatchStats>();
@@ -754,7 +759,18 @@ public static class ExpeditionAnalyticsService
 
             if (merged.TryGetValue(systemFilter, out var exactBucket) && exactBucket.VisitCount > 0)
             {
-                return $"Sistema '{exactBucket.SystemName}': {exactBucket.VisitCount} visita(s) registrada(s) en los últimos {scannedFiles} diarios. Última visita: {exactBucket.LastVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "?"}, primera en este rango: {exactBucket.FirstVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "?"}{(exactBucket.ElwBodies.Count > 0 ? $". Planetas tipo Tierra detectados ahí: {exactBucket.ElwBodies.Count}" : "")}.";
+                string elwSuffix = exactBucket.ElwBodies.Count > 0
+                    ? string.Format(cult, expT["expSystemElwSuffixFmt"], exactBucket.ElwBodies.Count)
+                    : "";
+                return string.Format(
+                    cult,
+                    expT["expSystemVisitsFmt"],
+                    exactBucket.SystemName,
+                    exactBucket.VisitCount,
+                    scannedFiles,
+                    exactBucket.LastVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "?",
+                    exactBucket.FirstVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "?",
+                    elwSuffix);
             }
 
             var orderedMatches = merged.Values
@@ -764,17 +780,34 @@ public static class ExpeditionAnalyticsService
                 .ToList();
 
             if (orderedMatches.Count == 0)
-                return $"No se encontraron visitas a '{systemFilter}' en los últimos {scannedFiles} diarios.";
+                return string.Format(cult, expT["expNoSystemVisitsFmt"], systemFilter, scannedFiles);
 
             if (orderedMatches.Count == 1)
             {
                 var single = orderedMatches[0];
-                return $"Sistema '{single.SystemName}': {single.VisitCount} visita(s) registrada(s) en los últimos {scannedFiles} diarios. Última visita: {single.LastVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "?"}, primera en este rango: {single.FirstVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "?"}{(single.ElwBodies.Count > 0 ? $". Planetas tipo Tierra detectados ahí: {single.ElwBodies.Count}" : "")}.";
+                string elwSuffix = single.ElwBodies.Count > 0
+                    ? string.Format(cult, expT["expSystemElwSuffixFmt"], single.ElwBodies.Count)
+                    : "";
+                return string.Format(
+                    cult,
+                    expT["expSystemVisitsFmt"],
+                    single.SystemName,
+                    single.VisitCount,
+                    scannedFiles,
+                    single.LastVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "?",
+                    single.FirstVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "?",
+                    elwSuffix);
             }
 
-            string summaryList = string.Join(" | ", orderedMatches.Take(5).Select(static b =>
-                $"{b.SystemName}: {b.VisitCount} visita(s), última {b.LastVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "?"}{(b.ElwBodies.Count > 0 ? $", {b.ElwBodies.Count} ELW" : "")}"));
-            return $"Coincidencias parciales para '{systemFilter}' ({orderedMatches.Count} sistemas en los últimos {scannedFiles} diarios): {summaryList}.";
+            string summaryList = string.Join(" | ", orderedMatches.Take(5).Select(b =>
+                string.Format(
+                    cult,
+                    expT["expPartialEntryFmt"],
+                    b.SystemName,
+                    b.VisitCount,
+                    b.LastVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "?",
+                    b.ElwBodies.Count > 0 ? $", {b.ElwBodies.Count} ELW" : "")));
+            return string.Format(cult, expT["expPartialMatchesFmt"], systemFilter, orderedMatches.Count, scannedFiles, summaryList);
         }, ct);
     }
 

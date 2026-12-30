@@ -154,6 +154,28 @@ public partial class MainWindow
             activePort = _webServer.IsRunning && _webServer.CurrentPort > 0 ? _webServer.CurrentPort : _configService.Current.WebServerPort;
         if (sv.TxtHardwareApiEndpoint is not null)
             sv.TxtHardwareApiEndpoint.Text = $"https://127.0.0.1:{activePort}/api/hardware/state  |  /api/hardware/catalog  |  /ws/hardware";
+        if (sv.TxtHardwareClientsStatus is not null)
+        {
+            bool hwApiEnabled;
+            lock (ConfigService.StateSyncRoot)
+                hwApiEnabled = _configService.Current.EnableHardwareApi;
+            int hwClients = _webServer.ConnectedHardwareClientCount;
+            if (!hwApiEnabled)
+            {
+                sv.TxtHardwareClientsStatus.Text = text["hardwareClientsDisabled"];
+                sv.TxtHardwareClientsStatus.SetResourceReference(TextBlock.ForegroundProperty, "HudMutedBrush");
+            }
+            else if (hwClients > 0)
+            {
+                sv.TxtHardwareClientsStatus.Text = string.Format(text["hardwareClientsConnectedFmt"], hwClients);
+                sv.TxtHardwareClientsStatus.SetResourceReference(TextBlock.ForegroundProperty, "HudOkBrush");
+            }
+            else
+            {
+                sv.TxtHardwareClientsStatus.Text = text["hardwareClientsNone"];
+                sv.TxtHardwareClientsStatus.SetResourceReference(TextBlock.ForegroundProperty, "HudMutedBrush");
+            }
+        }
         if (sv.TxtMcpEndpoint is not null)
             sv.TxtMcpEndpoint.Text = $"https://127.0.0.1:{activePort}/mcp";
         if (sv.TxtPrometheusEndpoint is not null)
@@ -493,7 +515,7 @@ public partial class MainWindow
         {
             sv.CmbWebVpnInterface.ItemsSource = null;
             AppDiagnosticsLogger.Warn("WebHUD.VPN", $"Failed to enumerate VPN interfaces: {ex.Message}");
-            SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webError"], ex.Message)}");
+            SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webError"], AppDiagnosticsLogger.SanitizeText(ex.Message))}");
         }
         finally
         {
@@ -525,7 +547,7 @@ public partial class MainWindow
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
                 {
                     sv.ChkEnableWebServer.IsChecked = _configService.Current.AutoStartWebServer;
-                    SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webSaveError"], ex.Message)}");
+                    SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webSaveError"], AppDiagnosticsLogger.SanitizeText(ex.Message))}");
                     return;
                 }
 
@@ -838,6 +860,8 @@ public partial class MainWindow
                 _lastCarrierCargoSource = s.CarrierCargo;
                 _lastCarrierOrdersSource = s.CarrierMarketOrders;
                 ViewNavigation.CarrierCargoCard.Visibility = Visibility.Collapsed;
+                if (ViewNavigation.CarrierCargoCard.Parent is Grid carrierSplitEmpty)
+                    UpdateResponsiveSplit(carrierSplitEmpty);
                 if (_lastCarrierCargoSignature.Length > 0 || ViewNavigation.GridCarrierCargo.ItemsSource is not null)
                 {
                     _lastCarrierCargoSignature = "";
@@ -851,6 +875,8 @@ public partial class MainWindow
                 _lastCarrierOrdersSource = s.CarrierMarketOrders;
                 var unifiedCarrier = UnifiedDataMerger.BuildUnifiedCarrierInventory(s.CarrierCargo, s.CarrierMarketOrders);
                 ViewNavigation.CarrierCargoCard.Visibility = unifiedCarrier.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                if (ViewNavigation.CarrierCargoCard.Parent is Grid carrierSplit)
+                    UpdateResponsiveSplit(carrierSplit);
                 if (unifiedCarrier.Count > 0)
                 {
                     string sig = string.Join('|', unifiedCarrier.Select(static r => $"{r.Commodity}:{r.StockDisplay}:{r.OrderType}:{r.MarketSummary}"));
@@ -881,9 +907,11 @@ public partial class MainWindow
         if (ViewInventory.StoredShipsCard is not null && ViewInventory.GridStoredShips is not null)
         {
             bool hasShips = s.StoredShips.Count > 0;
-            ViewInventory.StoredShipsCard.Visibility = hasShips ? Visibility.Visible : Visibility.Collapsed;
+            ViewInventory.StoredShipsCard.Visibility = Visibility.Visible;
             if (hasShips && !ReferenceEquals(ViewInventory.GridStoredShips.ItemsSource, s.StoredShips))
                 ViewInventory.GridStoredShips.ItemsSource = s.StoredShips;
+            else if (!hasShips && ViewInventory.GridStoredShips.ItemsSource is not null)
+                ViewInventory.GridStoredShips.ItemsSource = null;
         }
 
         if (ViewInventory.StoredModulesCard is not null && ViewInventory.GridStoredModules is not null)
@@ -892,7 +920,7 @@ public partial class MainWindow
         if (ViewOperations.CommunityGoalsCard is not null && ViewOperations.GridCommunityGoals is not null)
         {
             bool hasCgs = s.CommunityGoals.Count > 0;
-            ViewOperations.CommunityGoalsCard.Visibility = hasCgs ? Visibility.Visible : Visibility.Collapsed;
+            ViewOperations.CommunityGoalsCard.Visibility = Visibility.Visible;
             if (hasCgs &&
                 (!ReferenceEquals(_lastCommunityGoalsSource, s.CommunityGoals) || _lastCgCargoCapacity != s.CargoCapacity))
             {
@@ -916,8 +944,13 @@ public partial class MainWindow
 
         if (ViewNavigation.BtnOpenInaraSystem is not null)
             ViewNavigation.BtnOpenInaraSystem.Visibility = _configService.Current.EnableInaraSync ? Visibility.Visible : Visibility.Collapsed;
+        bool ardentOn = _configService.Current.EnableArdentMarketApi;
         if (ViewInventory.ArdentMarketCard is not null)
-            ViewInventory.ArdentMarketCard.Visibility = _configService.Current.EnableArdentMarketApi ? Visibility.Visible : Visibility.Collapsed;
+            ViewInventory.ArdentMarketCard.Visibility = ardentOn ? Visibility.Visible : Visibility.Collapsed;
+        if (ViewInventory.TabInvMarketArdent is not null)
+            ViewInventory.TabInvMarketArdent.Visibility = ardentOn ? Visibility.Visible : Visibility.Collapsed;
+        if (!ardentOn && ViewInventory.InvMarketDeckTabs?.SelectedIndex == 3)
+            ViewInventory.InvMarketDeckTabs.SelectedIndex = 0;
         if (ViewNavigation.GalpediaCard is not null)
             ViewNavigation.GalpediaCard.Visibility = _configService.Current.EnableGalpedia ? Visibility.Visible : Visibility.Collapsed;
         if (ViewNavigation.BtnFetchNearestDssa is not null)
@@ -1125,6 +1158,23 @@ public partial class MainWindow
         TrySaveConfig("EDSM First Discovery");
     }
 
+    private void ReportUiErrorSafe(string actionName, Exception ex, bool showModalOnError)
+    {
+        if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+            return;
+        string msg = $"⚠ {actionName}: {AppDiagnosticsLogger.SanitizeText(ex.Message)}";
+        void Apply()
+        {
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
+            SetStatusBarMessage(msg);
+            if (showModalOnError)
+                App.ShowExceptionDialog(ex, $"UI.{actionName}", _configService?.Current, isFatal: false);
+        }
+        if (Dispatcher.CheckAccess()) Apply();
+        else BeginUiDispatch(Apply);
+    }
+
     private void RunUi(string actionName, Action action, bool showModalOnError = false)
     {
         AppDiagnosticsLogger.RecordBreadcrumb("UI", actionName);
@@ -1136,12 +1186,10 @@ public partial class MainWindow
         {
             // Normal cancellation
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!AppDiagnosticsLogger.IsCorruptedStateException(ex))
         {
             AppDiagnosticsLogger.Error("UI", $"Unhandled error in {actionName}.", ex);
-            SetStatusBarMessage($"⚠ {actionName}: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
-            if (showModalOnError)
-                App.ShowExceptionDialog(ex, $"UI.{actionName}", _configService?.Current, isFatal: false);
+            ReportUiErrorSafe(actionName, ex, showModalOnError);
         }
     }
 
@@ -1156,12 +1204,10 @@ public partial class MainWindow
         {
             // Normal cancellation
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!AppDiagnosticsLogger.IsCorruptedStateException(ex))
         {
             AppDiagnosticsLogger.Error("UI", $"Unhandled error in {actionName}.", ex);
-            SetStatusBarMessage($"⚠ {actionName}: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
-            if (showModalOnError)
-                App.ShowExceptionDialog(ex, $"UI.{actionName}", _configService?.Current, isFatal: false);
+            ReportUiErrorSafe(actionName, ex, showModalOnError);
         }
     }
 
@@ -1177,10 +1223,10 @@ public partial class MainWindow
             catch (OperationCanceledException)
             {
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!AppDiagnosticsLogger.IsCorruptedStateException(ex))
             {
                 AppDiagnosticsLogger.Error("BackgroundTask", $"Unhandled error in {name}.", ex);
-                BeginUiDispatch(() => SetStatusBarMessage($"⚠ {name}: {AppDiagnosticsLogger.SanitizeText(ex.Message)}"));
+                ReportUiErrorSafe(name, ex, showModalOnError: false);
             }
         }
     }
@@ -1247,7 +1293,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("Inara", $"Failed to open Inara commander profile URL: {ex.Message}");
-            SetStatusBarMessage($"⚠ {ex.Message}");
+            SetStatusBarMessage($"⚠ {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 
@@ -1269,7 +1315,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("Inara", $"Failed to open Inara system URL: {ex.Message}");
-            SetStatusBarMessage($"⚠ {ex.Message}");
+            SetStatusBarMessage($"⚠ {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 
@@ -1419,7 +1465,7 @@ public partial class MainWindow
             byte[] roomBytes = System.Security.Cryptography.RandomNumberGenerator.GetBytes(4);
             sv.TxtWingRoomId.Text = "wing-" + Convert.ToHexString(roomBytes).ToLowerInvariant()[..6];
         }
-        SetStatusBarMessage("🔑 Generated E2EE Wing Sync secret key.");
+        SetStatusBarMessage($"🔑 {SettingsTranslations.ForLanguage(_uiLanguage)["statusWingKeyGenerated"]}");
     }
 
     internal void BtnSaveWingSync_Click(object sender, RoutedEventArgs e)
@@ -1450,7 +1496,7 @@ public partial class MainWindow
         _wingSync.ConfigureFromConfig();
         RefreshWingSyncStatusUi(_wingSync.Current);
         if (TrySaveConfig("Wing Sync Settings"))
-            SetStatusBarMessage("💾 Wing Sync settings saved.");
+            SetStatusBarMessage($"💾 {SettingsTranslations.ForLanguage(_uiLanguage)["statusWingSaved"]}");
     }
 
     internal void RefreshWingSyncStatusUi(WingSyncSnapshot snap)
@@ -1470,17 +1516,23 @@ public partial class MainWindow
 
     internal void BtnImportTargetBuild_Click(object sender, RoutedEventArgs e)
     {
+        if (ViewInventory.InvOutfittingDeckTabs is not null)
+            ViewInventory.InvOutfittingDeckTabs.SelectedIndex = 1;
         string raw = ViewInventory.TxtTargetBuildSpec?.Text ?? "";
         bool ok = _outfittingComparator.ImportTargetBuild(raw, null, out string msg);
         SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+        RefreshInventoryDeckBadges();
     }
 
     internal void BtnClearTargetBuild_Click(object sender, RoutedEventArgs e)
     {
+        if (ViewInventory.InvOutfittingDeckTabs is not null)
+            ViewInventory.InvOutfittingDeckTabs.SelectedIndex = 1;
         _outfittingComparator.ClearTargetBuild();
         if (ViewInventory.TxtTargetBuildSpec is not null)
             ViewInventory.TxtTargetBuildSpec.Text = "";
-        SetStatusBarMessage("✕ Target build cleared.");
+        SetStatusBarMessage($"✕ {SettingsTranslations.ForLanguage(_uiLanguage)["statusTargetBuildCleared"]}");
+        RefreshInventoryDeckBadges();
     }
 
     internal void RefreshSpanshCacheUi()
@@ -1653,6 +1705,14 @@ public partial class MainWindow
         TrySaveConfig("Ardent Market Toggle");
         if (ViewInventory.ArdentMarketCard is not null)
             ViewInventory.ArdentMarketCard.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        if (ViewInventory.BtnQuickFlipFindArdent is not null)
+            ViewInventory.BtnQuickFlipFindArdent.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        if (ViewInventory.BtnBulkTaxFindArdent is not null)
+            ViewInventory.BtnBulkTaxFindArdent.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        if (ViewInventory.TabInvMarketArdent is not null)
+            ViewInventory.TabInvMarketArdent.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        if (!enabled && ViewInventory.InvMarketDeckTabs?.SelectedIndex == 3)
+            ViewInventory.InvMarketDeckTabs.SelectedIndex = 0;
         RefreshIntegrationHeaderBadges();
     }
 
@@ -1685,6 +1745,8 @@ public partial class MainWindow
 
     private async Task SearchArdentMarketAsync(int minDemand)
     {
+        if (ViewInventory.TabInvMarketArdent?.Visibility == Visibility.Visible && ViewInventory.InvMarketDeckTabs is not null)
+            ViewInventory.InvMarketDeckTabs.SelectedIndex = 3;
         if (GetDesktopPrivacyFlags().HideLocation)
         {
             if (ViewInventory.TxtArdentMarketStatus is not null)
@@ -1694,6 +1756,7 @@ public partial class MainWindow
                 ViewInventory.GridArdentMarket.ItemsSource = null;
                 ViewInventory.GridArdentMarket.Visibility = Visibility.Collapsed;
             }
+            RefreshInventoryDeckBadges();
             return;
         }
         long seq = Interlocked.Increment(ref _ardentMarketSeq);
@@ -1712,6 +1775,7 @@ public partial class MainWindow
             ViewInventory.GridArdentMarket.ItemsSource = ok && offers.Count > 0 ? offers : null;
             ViewInventory.GridArdentMarket.Visibility = ok && offers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
+        RefreshInventoryDeckBadges();
     }
 
     internal void ChkEnableEdastroDssa_Click(object sender, RoutedEventArgs e)
@@ -1739,6 +1803,8 @@ public partial class MainWindow
     internal async void BtnSearchSpanshBodies_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Bodies", async () =>
         {
+            if (ViewNavigation.NavSpanshDeckTabs is not null && ViewNavigation.TabNavSpanshDeep is not null)
+                ViewNavigation.NavSpanshDeckTabs.SelectedItem = ViewNavigation.TabNavSpanshDeep;
             long seq = Interlocked.Increment(ref _spanshBodiesSearchSeq);
             var ct = ResetSpanshQueryToken(ref _spanshBodiesCts);
             string query = (ViewNavigation.TxtSpanshBodyQuery?.Text ?? "").Trim();
@@ -1770,6 +1836,7 @@ public partial class MainWindow
                     ViewNavigation.GridSpanshBodiesSearch.ItemsSource = displayed;
                     ViewNavigation.GridSpanshBodiesSearch.Visibility = displayed is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
                 }
+                RefreshNavigationDeckBadges();
             }
             catch (OperationCanceledException)
             {
@@ -1782,6 +1849,8 @@ public partial class MainWindow
     internal async void BtnSearchSpanshCarriers_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Carriers", async () =>
         {
+            if (ViewNavigation.NavSpanshDeckTabs is not null && ViewNavigation.TabNavSpanshDeep is not null)
+                ViewNavigation.NavSpanshDeckTabs.SelectedItem = ViewNavigation.TabNavSpanshDeep;
             long seq = Interlocked.Increment(ref _spanshCarriersSearchSeq);
             var ct = ResetSpanshQueryToken(ref _spanshCarriersCts);
             string service = (ViewNavigation.CmbSpanshCarrierService?.SelectedItem as ComboBoxItem)?.Tag as string ?? "Vista Genomics";
@@ -1812,6 +1881,7 @@ public partial class MainWindow
                     ViewNavigation.GridSupportCarriers.ItemsSource = rows;
                     ViewNavigation.GridSupportCarriers.Visibility = rows is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
                 }
+                RefreshNavigationDeckBadges();
             }
             catch (OperationCanceledException)
             {
@@ -1822,6 +1892,8 @@ public partial class MainWindow
     internal async void BtnFetchNearestDssa_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("EDAstro DSSA", async () =>
         {
+            if (ViewNavigation.NavSpanshDeckTabs is not null && ViewNavigation.TabNavSpanshDeep is not null)
+                ViewNavigation.NavSpanshDeckTabs.SelectedItem = ViewNavigation.TabNavSpanshDeep;
             long seq = Interlocked.Increment(ref _spanshCarriersSearchSeq);
             var ct = ResetSpanshQueryToken(ref _spanshCarriersCts);
             if (ViewNavigation.TxtSpanshDeepSearchStatus is not null)
@@ -1850,6 +1922,7 @@ public partial class MainWindow
                     ViewNavigation.GridSupportCarriers.ItemsSource = rows;
                     ViewNavigation.GridSupportCarriers.Visibility = rows is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
                 }
+                RefreshNavigationDeckBadges();
             }
             catch (OperationCanceledException)
             {
@@ -2463,15 +2536,113 @@ public partial class MainWindow
         SetStatusBarMessage(nextActive ? fl["webNightModeOnToast"] : fl["webNightModeOffToast"]);
     }
 
+    private void BtnQuickToolsMenu_Click(object sender, RoutedEventArgs e)
+    {
+        if (PopupQuickTools is null)
+            return;
+        if (PopupQuickTools.IsOpen)
+        {
+            PopupQuickTools.IsOpen = false;
+            return;
+        }
+        RefreshQuickToolsIndicator();
+        // Disable hit-testing while open so WPF's outside-click capture closes the popup on press without re-firing Click on release.
+        BtnQuickToolsMenu.IsHitTestVisible = false;
+        PopupQuickTools.IsOpen = true;
+    }
+
+    private void PopupQuickTools_Opened(object sender, EventArgs e)
+    {
+        if (PopupQuickTools?.Child is DependencyObject popupChild)
+            ApplyDesktopFontScale(_desktopFontScale, popupChild);
+    }
+
+    private void PopupQuickTools_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.Escape)
+        {
+            CloseQuickToolsPopup();
+            BtnQuickToolsMenu?.Focus();
+            e.Handled = true;
+        }
+        else if (e.Key == System.Windows.Input.Key.F11)
+        {
+            CloseQuickToolsPopup();
+            ToggleFullscreen();
+            e.Handled = true;
+        }
+    }
+
+    private void PopupQuickTools_Closed(object sender, EventArgs e)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (BtnQuickToolsMenu is not null && PopupQuickTools?.IsOpen != true)
+                BtnQuickToolsMenu.IsHitTestVisible = true;
+        }, System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    private void CloseQuickToolsPopup()
+    {
+        if (PopupQuickTools?.IsOpen == true)
+            PopupQuickTools.IsOpen = false;
+    }
+
+    private void RefreshQuickToolsIndicator()
+    {
+        bool nightActive;
+        lock (ConfigService.StateSyncRoot)
+            nightActive = NightModeEvaluator.IsActive(_configService.Current);
+        bool privacyActive = _streamerPrivacy?.GetSettings().Enabled == true;
+        bool overlayActive = _isOverlayOpen;
+        bool layoutActive = _isDesktopLayoutEditMode;
+
+        static void SetQuickToolButtonState(Button? btn, bool active, bool danger = false)
+        {
+            if (btn is null) return;
+            if (active)
+            {
+                string fillKey = danger ? "HudDangerBrush" : "HudAccentBrush";
+                btn.SetResourceReference(BackgroundProperty, fillKey);
+                btn.SetResourceReference(BorderBrushProperty, fillKey);
+                btn.SetResourceReference(ForegroundProperty, "HudBgBrush");
+                btn.FontWeight = FontWeights.Bold;
+            }
+            else
+            {
+                btn.SetResourceReference(BackgroundProperty, "HudPanelAltBrush");
+                btn.SetResourceReference(BorderBrushProperty, "HudBorderBrush");
+                btn.SetResourceReference(ForegroundProperty, "HudTextBrush");
+                btn.FontWeight = FontWeights.SemiBold;
+            }
+        }
+
+        SetQuickToolButtonState(BtnNightMode, nightActive, danger: true);
+        SetQuickToolButtonState(BtnStreamerPrivacy, privacyActive, danger: true);
+        SetQuickToolButtonState(BtnToggleOverlay, overlayActive);
+        SetQuickToolButtonState(BtnDesktopLayoutEditor, layoutActive);
+        SetQuickToolButtonState(BtnToggleFullscreen, _isFullscreen);
+
+        bool anyDanger = nightActive || privacyActive;
+        bool anyActive = anyDanger || overlayActive || layoutActive;
+        if (QuickToolsActiveDot is not null)
+        {
+            QuickToolsActiveDot.Visibility = anyActive ? Visibility.Visible : Visibility.Collapsed;
+            QuickToolsActiveDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, anyDanger ? "HudDangerBrush" : "HudAccentBrush");
+        }
+        if (BtnQuickToolsMenu is not null)
+        {
+            BtnQuickToolsMenu.SetResourceReference(
+                BorderBrushProperty,
+                anyDanger ? "HudDangerBrush" : (anyActive ? "HudAccentBrush" : "HudBorderBrush"));
+        }
+    }
+
     private void RefreshNightModeHeaderButton()
     {
         if (BtnNightMode is null)
             return;
-        bool active;
-        lock (ConfigService.StateSyncRoot)
-            active = NightModeEvaluator.IsActive(_configService.Current);
-        BtnNightMode.SetResourceReference(BorderBrushProperty, active ? "HudDangerBrush" : "HudBorderBrush");
-        BtnNightMode.SetResourceReference(ForegroundProperty, active ? "HudDangerBrush" : "HudTextBrush");
+        RefreshQuickToolsIndicator();
     }
 
     internal void StreamerPrivacyOption_Changed(object sender, RoutedEventArgs e)
@@ -2493,17 +2664,7 @@ public partial class MainWindow
     {
         if (BtnStreamerPrivacy is null || _streamerPrivacy is null)
             return;
-        bool active = _streamerPrivacy.GetSettings().Enabled;
-        if (active)
-        {
-            BtnStreamerPrivacy.SetResourceReference(BorderBrushProperty, "HudDangerBrush");
-            BtnStreamerPrivacy.SetResourceReference(ForegroundProperty, "HudDangerBrush");
-        }
-        else
-        {
-            BtnStreamerPrivacy.SetResourceReference(BorderBrushProperty, "HudBorderBrush");
-            BtnStreamerPrivacy.SetResourceReference(ForegroundProperty, "HudTextBrush");
-        }
+        RefreshQuickToolsIndicator();
     }
 
     internal void BtnCopyObsUrl_Click(object sender, RoutedEventArgs e)
@@ -2519,7 +2680,7 @@ public partial class MainWindow
         if (_settingsView is not { } sv) return;
         if (!_configService.Current.EnableObsOverlay)
         {
-            SetStatusBarMessage("⚠ Enable OBS Overlay first.");
+            SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["statusEnableObsFirst"]}");
             return;
         }
         try
@@ -2589,7 +2750,7 @@ public partial class MainWindow
         if ((!string.IsNullOrEmpty(tgTok) || !string.IsNullOrEmpty(tgChat)) &&
             !MobilePushNotificationService.TryValidateTelegram(tgTok, tgChat, out string tgErr))
         {
-            SetStatusBarMessage($"⚠ {(string.IsNullOrEmpty(tgErr) ? "Telegram Bot Token & Chat ID required." : tgErr)}");
+            SetStatusBarMessage($"⚠ {(string.IsNullOrEmpty(tgErr) ? SettingsTranslations.ForLanguage(_uiLanguage)["statusTelegramRequired"] : tgErr)}");
             return false;
         }
 
@@ -2603,7 +2764,7 @@ public partial class MainWindow
         }
         if (!TrySaveConfig("Save Mobile Push Credentials"))
             return false;
-        SetStatusBarMessage("✓ Mobile push settings encrypted & saved.");
+        SetStatusBarMessage($"✓ {SettingsTranslations.ForLanguage(_uiLanguage)["statusMobilePushSaved"]}");
         return true;
     }
 
@@ -2665,7 +2826,7 @@ public partial class MainWindow
         string buildId = (sv.TxtRavenBuildId?.Text ?? "").Trim();
         if (!string.IsNullOrEmpty(buildId) && !RavenColonialService.IsValidBuildId(buildId))
         {
-            SetStatusBarMessage("⚠ Invalid Raven Colonial Build ID format.");
+            SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["statusRavenInvalidBuildId"]}");
             return false;
         }
         lock (ConfigService.StateSyncRoot)
@@ -2675,7 +2836,7 @@ public partial class MainWindow
         }
         if (!TrySaveConfig("Save Raven Colonial Credentials"))
             return false;
-        SetStatusBarMessage("✓ Raven Colonial credentials saved.");
+        SetStatusBarMessage($"✓ {SettingsTranslations.ForLanguage(_uiLanguage)["statusRavenSaved"]}");
         return true;
     }
 
@@ -2803,7 +2964,7 @@ public partial class MainWindow
                 ("📋 Copy", () =>
                 {
                     if (TrySetClipboardText(rawReport))
-                        SetStatusBarMessage("✓ Health metrics copied to clipboard.");
+                        SetStatusBarMessage($"✓ {SettingsTranslations.ForLanguage(_uiLanguage)["statusHealthMetricsCopied"]}");
                 })
             };
             ShowStandaloneDetailOverlay(dp["statusBar"], "Elite Process & Network Health", fields, actions);

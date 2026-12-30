@@ -30,7 +30,7 @@ internal static class DashboardTranslations
         "sessionStatsTitle", "sessionReset", "sessionResetConfirm", "sessionStatsSummary",
         "sessionLedgerTitle", "sessionLedgerArchiveBtn", "sessionLedgerExportBtn",
         "ledgerDeltaAvg", "ledgerArchivedCount", "ledgerRareMats", "ledgerArchivedOk", "ledgerResetOk",
-        "pluginWidgetsTitle", "recorderBannerTitle"
+        "pluginWidgetsTitle", "recorderBannerTitle", "capiFleetCgTitle"
     };
 
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog =

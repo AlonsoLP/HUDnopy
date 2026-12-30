@@ -40,7 +40,7 @@ public partial class MainWindow
             var hideLoc = GetDesktopPrivacyFlags().HideLocation;
             var snap = EmergencyRescueService.BuildSnapshot(GetDesktopSanitizedState(), _canopyBreach.GetSnapshot(hideLoc));
             if (TrySetClipboardText(snap.FuelRatsText))
-                SetStatusBarMessage("🐀 Fuel Rats report copied to clipboard.");
+                SetStatusBarMessage($"🐀 {SettingsTranslations.ForLanguage(_uiLanguage)["statusFuelRatsCopied"]}");
         });
 
     internal void BtnCopyHullSeals_Click(object sender, RoutedEventArgs e) =>
@@ -49,7 +49,7 @@ public partial class MainWindow
             var hideLoc = GetDesktopPrivacyFlags().HideLocation;
             var snap = EmergencyRescueService.BuildSnapshot(GetDesktopSanitizedState(), _canopyBreach.GetSnapshot(hideLoc));
             if (TrySetClipboardText(snap.HullSealsText))
-                SetStatusBarMessage("🦭 Hull Seals report copied to clipboard.");
+                SetStatusBarMessage($"🦭 {SettingsTranslations.ForLanguage(_uiLanguage)["statusHullSealsCopied"]}");
         });
 
     private int _repairDockInFlight;
@@ -84,7 +84,7 @@ public partial class MainWindow
             string sys = _canopyBreach.Current.NearestRepairSystem;
             bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
             if (!hideLocation && !IsRedactedText(sys) && TrySetClipboardText(sys))
-                SetStatusBarMessage($"🔧 Repair system copied: {sys}");
+                SetStatusBarMessage($"🔧 {string.Format(UiCulture, SettingsTranslations.ForLanguage(_uiLanguage)["statusRepairSystemCopiedFmt"], sys)}");
         });
 
     internal void BtnGczWin_Click(object sender, RoutedEventArgs e) =>
@@ -103,7 +103,13 @@ public partial class MainWindow
             return;
 
         var snap = _bindsLauncher.Current;
-        sv.TxtBindsVaultStatus.Text = $"Preset: {snap.ActivePresetName} · Profiles: {snap.Profiles.Count} · Backups: {snap.BackupCount}/{snap.MaxBackups} · {snap.LastStatusMessage}";
+        string presetLabel = _bindingsService.UsingDefaultBindings
+            ? DeckTranslations.ForLanguage(_uiLanguage)["defaultProfile"]
+            : snap.ActivePresetName;
+        sv.TxtBindsVaultStatus.Text = string.Format(
+            UiCulture,
+            SettingsTranslations.ForLanguage(_uiLanguage)["bindsVaultStatusFmt"],
+            presetLabel, snap.Profiles.Count, snap.BackupCount, snap.MaxBackups, snap.LastStatusMessage);
 
         string? selectedProfile = sv.CmbBindsProfiles.SelectedValue as string;
         if (string.IsNullOrWhiteSpace(selectedProfile))
@@ -150,7 +156,7 @@ public partial class MainWindow
             string name = sv.TxtNewBindsProfileName.Text.Trim();
             if (string.IsNullOrWhiteSpace(name))
             {
-                SetStatusBarMessage("⚠ Enter a profile name first (e.g. HOTAS, Xbox, VR).");
+                SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["statusEnterProfileName"]}");
                 return;
             }
             var (ok, msg, profile) = _bindsLauncher.SaveCurrentAsProfile(name);
@@ -167,7 +173,7 @@ public partial class MainWindow
         {
             if (_settingsView?.CmbBindsProfiles.SelectedValue is not string id || string.IsNullOrWhiteSpace(id))
             {
-                SetStatusBarMessage("⚠ Select a saved .binds profile first.");
+                SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["statusSelectBindsProfile"]}");
                 return;
             }
             var (ok, msg) = _bindsLauncher.ApplyProfile(id);
@@ -188,7 +194,7 @@ public partial class MainWindow
         {
             if (_settingsView?.CmbBindsBackups.SelectedValue is not string id || string.IsNullOrWhiteSpace(id))
             {
-                SetStatusBarMessage("⚠ Select a backup snapshot first.");
+                SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["statusSelectBackupSnapshot"]}");
                 return;
             }
             var (ok, msg) = _bindsLauncher.RestoreBackup(id);
@@ -233,7 +239,7 @@ public partial class MainWindow
             return;
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
-            Title = "Select Elite Dangerous launcher executable (EDLaunch.exe)",
+            Title = SettingsTranslations.ForLanguage(_uiLanguage)["dialogSelectLauncherExe"],
             Filter = "Executable (*.exe)|*.exe|All files (*.*)|*.*",
             CheckFileExists = true,
             Multiselect = false
@@ -310,7 +316,10 @@ public partial class MainWindow
         if (ViewNavigation.GridCarrierUpkeepServices is not null)
         {
             if (!ReferenceEquals(ViewNavigation.GridCarrierUpkeepServices.ItemsSource, upkeep.Services))
+            {
                 ViewNavigation.GridCarrierUpkeepServices.ItemsSource = upkeep.Services;
+                RefreshNavigationDeckBadges();
+            }
             ViewNavigation.GridCarrierUpkeepServices.Visibility = upkeep.Services.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
@@ -382,6 +391,9 @@ public partial class MainWindow
                 GridAxKills.ItemsSource = rows;
             GridAxKills.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
+        _badgeAxKillsCount = ax.Breakdown.Count;
+        _badgeAxAlert = ax.CausticActive || ax.ShutdownFieldWarning || !string.IsNullOrWhiteSpace(ax.ActiveAlertCue);
+        RefreshCombatCompositeBadges();
     }
 
     internal void ApplySmugglingToUi()
@@ -494,7 +506,7 @@ public partial class MainWindow
         else if (hasLivePos)
         {
             ViewInventory.TxtNearbyRareStatus.Text = string.Format(
-                System.Globalization.CultureInfo.GetCultureInfo(_uiLanguage),
+                LanguageCatalog.GetCulture(_uiLanguage),
                 ops["rareFinderStatusFromSystem"],
                 items.Count,
                 refSys);
@@ -502,10 +514,11 @@ public partial class MainWindow
         else
         {
             ViewInventory.TxtNearbyRareStatus.Text = string.Format(
-                System.Globalization.CultureInfo.GetCultureInfo(_uiLanguage),
+                LanguageCatalog.GetCulture(_uiLanguage),
                 ops["rareFinderStatusFromSol"],
                 items.Count);
         }
+        RefreshInventoryDeckBadges();
     }
 
     internal void NearbyRareFilter_Changed(object sender, EventArgs e) => ApplyNearbyRareGoodsToUi(force: true);
@@ -657,7 +670,8 @@ public partial class MainWindow
             var (ok, _, msg) = _fieldNotes.AddNote(text, hideSensitiveLocation: privacy.HideLocation);
             if (ok && ViewActivity.TxtNewFieldNote is not null)
                 ViewActivity.TxtNewFieldNote.Text = "";
-            SetStatusBarMessage(ok ? (redactNotes ? "✓ Note saved." : $"✓ {msg}") : $"⚠ {msg}");
+            SetStatusBarMessage(ok ? (redactNotes ? $"✓ {SettingsTranslations.ForLanguage(_uiLanguage)["statusNoteSaved"]}" : $"✓ {msg}") : $"⚠ {msg}");
+            RefreshOperationsAndActivityDeckBadges();
         });
 
     internal void BtnDeleteFieldNote_Click(object sender, RoutedEventArgs e) =>
@@ -666,7 +680,8 @@ public partial class MainWindow
             if (ViewActivity.GridFieldNotes?.SelectedItem is FieldNoteItem item &&
                 _fieldNotes.DeleteNote(item.Id))
             {
-                SetStatusBarMessage("✓ Field note removed.");
+                SetStatusBarMessage($"✓ {SettingsTranslations.ForLanguage(_uiLanguage)["statusFieldNoteRemoved"]}");
+                RefreshOperationsAndActivityDeckBadges();
             }
         });
 
@@ -722,6 +737,7 @@ public partial class MainWindow
         string query = ViewInventory.TxtCheatsheetSearch?.Text ?? "";
         string category = (ViewInventory.CmbCheatsheetCategory?.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
         ViewInventory.GridMaterialCheatsheet.ItemsSource = MaterialFarmingCatalog.Search(query, category);
+        RefreshInventoryDeckBadges();
     }
 
     internal void CheatsheetFilter_Changed(object sender, EventArgs e) => ApplyMaterialCheatsheetToUi();
@@ -735,7 +751,7 @@ public partial class MainWindow
                 return;
 
             if (TrySetClipboardText(item.ReferenceSystem))
-                SetStatusBarMessage($"📋 Copied farming system: {item.ReferenceSystem} ({item.DisplayName})");
+                SetStatusBarMessage($"📋 {string.Format(UiCulture, SettingsTranslations.ForLanguage(_uiLanguage)["statusFarmingSystemCopiedFmt"], item.ReferenceSystem, item.DisplayName)}");
             else
                 SetStatusBarMessage($"⚠ {DetailPopupTranslations.ForLanguage(_uiLanguage)["detailCopyFailed"]}");
         });
@@ -782,6 +798,8 @@ public partial class MainWindow
         TxtNotorietyBadge.SetResourceReference(
             TextBlock.ForegroundProperty,
             snap.CanUseInterstellarFactors ? "HudOkBrush" : "HudDangerBrush");
+        _badgeNotorietyLevel = snap.NotorietyLevel;
+        RefreshCombatCompositeBadges();
     }
 
     private void UpdateSlfCrewUi()
@@ -808,6 +826,9 @@ public partial class MainWindow
             TxtSlfCrewWarning.Visibility = snap.UndockWithoutPilotWarning ? Visibility.Visible : Visibility.Collapsed;
         }
         GridSlfCrew.ItemsSource = snap.CrewMembers;
+        _badgeSlfCrewCount = snap.CrewMembers.Count;
+        _badgeSlfWarning = snap.UndockWithoutPilotWarning;
+        RefreshCombatCompositeBadges();
     }
 
     private void BtnNotorietyDec_Click(object sender, RoutedEventArgs e) => _notorietyTracker.AdjustNotoriety(-1);
@@ -827,44 +848,34 @@ public partial class MainWindow
         ExecuteSpanshServiceFromAi("interstellar_factors");
     }
 
-    private async void BtnAuditSlfCrewHistory_Click(object sender, RoutedEventArgs e)
-    {
-        if (BtnAuditSlfCrewHistory is not null)
-            BtnAuditSlfCrewHistory.IsEnabled = false;
-        try
+    private async void BtnAuditSlfCrewHistory_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Audit SLF Crew History", async () =>
         {
-            string startFid = _commanderProfiles.ActiveFid;
-            await _slfCrewTracker.AuditHistoricalJournalsAsync(
-                _configService.Current.JournalFolderPath,
-                startFid,
-                ct: _windowLifetimeCts.Token);
-            if (_isExplicitExit || Dispatcher.HasShutdownStarted ||
-                !string.Equals(startFid, _commanderProfiles.ActiveFid, StringComparison.OrdinalIgnoreCase))
+            if (BtnAuditSlfCrewHistory is not null)
+                BtnAuditSlfCrewHistory.IsEnabled = false;
+            try
             {
-                return;
+                string startFid = _commanderProfiles.ActiveFid;
+                await _slfCrewTracker.AuditHistoricalJournalsAsync(
+                    _configService.Current.JournalFolderPath,
+                    startFid,
+                    ct: _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted ||
+                    !string.Equals(startFid, _commanderProfiles.ActiveFid, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+                _lastSlfCrewSnap = null;
+                _lastSlfCrewUiSig = "";
+                UpdateSlfCrewUi();
+                SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["slfCrewAuditDoneToast"]);
             }
-            _lastSlfCrewSnap = null;
-            _lastSlfCrewUiSig = "";
-            UpdateSlfCrewUi();
-            SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["slfCrewAuditDoneToast"]);
-        }
-        catch (OperationCanceledException)
-        {
-            // Cancelled on shutdown
-        }
-        catch (Exception ex)
-        {
-            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
-                return;
-            AppDiagnosticsLogger.Warn("SlfCrewTracker", $"SLF crew audit failed: {ex.Message}");
-            SetStatusBarMessage($"⚠ {ex.Message}");
-        }
-        finally
-        {
-            if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && BtnAuditSlfCrewHistory is not null)
-                BtnAuditSlfCrewHistory.IsEnabled = true;
-        }
-    }
+            finally
+            {
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && BtnAuditSlfCrewHistory is not null)
+                    BtnAuditSlfCrewHistory.IsEnabled = true;
+            }
+        });
 
     private void UpdateCombatPostMortemUi()
     {
@@ -902,11 +913,19 @@ public partial class MainWindow
             if (TxtPostMortemDetails is not null)
             {
                 string red = StreamerPrivacyService.RedactedTag;
-                string rebuyStr = hideCredits ? red : $"{rep.RebuyCostCredits:N0} CR";
-                string cartoStr = hideCredits ? red : $"{rep.LostCartographyCredits:N0} CR";
-                string exoStr = hideCredits ? red : $"{rep.LostExobiologyCredits:N0} CR";
-                string bountyStr = hideCredits ? red : $"{rep.LostBountiesCredits:N0} CR";
-                TxtPostMortemDetails.Text = $"{rep.TimestampDisplay} · {rep.LocationShipDisplay} · Rebuy: {rebuyStr} · Carto: {cartoStr} · Exo: {exoStr} · Bounties: {bountyStr}";
+                string rebuyStr = hideCredits ? red : rep.RebuyCostCredits.ToString("N0", UiCulture);
+                string cartoStr = hideCredits ? red : rep.LostCartographyCredits.ToString("N0", UiCulture);
+                string exoStr = hideCredits ? red : rep.LostExobiologyCredits.ToString("N0", UiCulture);
+                string bountyStr = hideCredits ? red : rep.LostBountiesCredits.ToString("N0", UiCulture);
+                TxtPostMortemDetails.Text = string.Format(
+                    UiCulture,
+                    OperationsTranslations.ForLanguage(_uiLanguage)["postMortemDetailsFmt"],
+                    rep.TimestampDisplay,
+                    rep.LocationShipDisplay,
+                    rebuyStr,
+                    cartoStr,
+                    exoStr,
+                    bountyStr);
                 TxtPostMortemDetails.Visibility = Visibility.Visible;
             }
             if (TxtPostMortemModules is not null)
@@ -918,6 +937,8 @@ public partial class MainWindow
                 TxtPostMortemModules.Visibility = Visibility.Visible;
             }
             GridPostMortemTimeline.ItemsSource = rep.Timeline;
+            _badgePostMortemHasReport = true;
+            _badgePostMortemCount = rep.Timeline.Count;
         }
         else
         {
@@ -932,7 +953,10 @@ public partial class MainWindow
                 TxtPostMortemModules.Visibility = Visibility.Collapsed;
             }
             GridPostMortemTimeline.ItemsSource = Array.Empty<CombatTimelineEntry>();
+            _badgePostMortemHasReport = false;
+            _badgePostMortemCount = 0;
         }
+        RefreshCombatCompositeBadges();
     }
 
     private void BtnClearCombatPostMortem_Click(object sender, RoutedEventArgs e)
@@ -980,6 +1004,9 @@ public partial class MainWindow
                 TxtAfkGuardianReasons.Visibility = Visibility.Collapsed;
             }
         }
+        _badgeAfkAlarm = snap.AlarmActive;
+        _badgeAfkEnabled = snap.Enabled;
+        RefreshCombatCompositeBadges();
     }
 
     private void BtnToggleAfkGuardian_Click(object sender, RoutedEventArgs e)
@@ -1024,6 +1051,7 @@ public partial class MainWindow
                 : $"{snap.LatestTipTitle}: {snap.LatestTipText}";
         }
         ViewActivity.GridCadetTips.ItemsSource = snap.RecentTips;
+        RefreshOperationsAndActivityDeckBadges();
     }
 
     internal void ChkCadetTutorEnable_Click(object sender, RoutedEventArgs e)
@@ -1068,51 +1096,44 @@ public partial class MainWindow
         TxtCqcSummary.Text = snap.Summary;
         if (TxtCqcDetails is not null)
         {
-            string live = snap.InCqcSessionNow ? " · LIVE ARENA" : "";
-            string creditsStr = hideCredits ? StreamerPrivacyService.RedactedTag : $"{snap.CreditsEarned:N0} CR";
-            TxtCqcDetails.Text = $"Credits: {creditsStr} · Time: {snap.TimePlayedDisplay} · Session: {snap.SessionKills}K/{snap.SessionDeaths}D{live}";
+            var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+            string live = snap.InCqcSessionNow ? ops["cqcLiveArenaSuffix"] : "";
+            string creditsVal = hideCredits ? StreamerPrivacyService.RedactedTag : snap.CreditsEarned.ToString("N0", UiCulture);
+            TxtCqcDetails.Text = string.Format(UiCulture, ops["cqcDetailsFmt"], creditsVal, snap.TimePlayedDisplay, snap.SessionKills, snap.SessionDeaths) + live;
         }
         GridCqcMatches.ItemsSource = snap.RecentMatches;
+        _badgeCqcMatchesCount = snap.RecentMatches.Count;
+        RefreshCombatCompositeBadges();
     }
 
-    private async void BtnAuditCqcHistory_Click(object sender, RoutedEventArgs e)
-    {
-        if (BtnAuditCqcHistory is not null)
-            BtnAuditCqcHistory.IsEnabled = false;
-        try
+    private async void BtnAuditCqcHistory_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Audit CQC History", async () =>
         {
-            string startFid = _commanderProfiles.ActiveFid;
-            await _cqcTracker.AuditHistoricalCqcAsync(
-                _configService.Current.JournalFolderPath,
-                startFid,
-                _windowLifetimeCts.Token);
-            if (_isExplicitExit || Dispatcher.HasShutdownStarted ||
-                !string.Equals(startFid, _commanderProfiles.ActiveFid, StringComparison.OrdinalIgnoreCase))
+            if (BtnAuditCqcHistory is not null)
+                BtnAuditCqcHistory.IsEnabled = false;
+            try
             {
-                return;
+                string startFid = _commanderProfiles.ActiveFid;
+                await _cqcTracker.AuditHistoricalCqcAsync(
+                    _configService.Current.JournalFolderPath,
+                    startFid,
+                    _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted ||
+                    !string.Equals(startFid, _commanderProfiles.ActiveFid, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+                _lastCqcTrackerSnap = null;
+                _lastCqcTrackerUiSig = "";
+                UpdateCqcTrackerUi();
+                SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["cqcAuditDoneToast"]);
             }
-            _lastCqcTrackerSnap = null;
-            _lastCqcTrackerUiSig = "";
-            UpdateCqcTrackerUi();
-            SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["cqcAuditDoneToast"]);
-        }
-        catch (OperationCanceledException)
-        {
-            // Cancelled on shutdown
-        }
-        catch (Exception ex)
-        {
-            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
-                return;
-            AppDiagnosticsLogger.Warn("CqcTracker", $"CQC history audit failed: {ex.Message}");
-            SetStatusBarMessage($"⚠ {ex.Message}");
-        }
-        finally
-        {
-            if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && BtnAuditCqcHistory is not null)
-                BtnAuditCqcHistory.IsEnabled = true;
-        }
-    }
+            finally
+            {
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && BtnAuditCqcHistory is not null)
+                    BtnAuditCqcHistory.IsEnabled = true;
+            }
+        });
 
     private void BtnLogCqcMatch_Click(object sender, RoutedEventArgs e)
     {

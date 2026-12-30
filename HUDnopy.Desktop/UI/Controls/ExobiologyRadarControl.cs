@@ -41,6 +41,8 @@ public sealed class ExobiologyRadarControl : Border
         int PointsCount,
         int PointsHash);
 
+    public string SampleLabel { get; set; } = "Sample";
+
     private readonly Canvas _canvas;
     private bool _hasRenderedKey;
     private RadarRenderKey _lastKey;
@@ -227,7 +229,7 @@ public sealed class ExobiologyRadarControl : Border
                 Width = 8,
                 Height = 8,
                 Fill = ringBrush,
-                ToolTip = $"Sample #{pt.Index}: {safeDist:0} m / {req:0} m"
+                ToolTip = $"{SampleLabel} #{pt.Index}: {safeDist:0} m / {req:0} m"
             };
             Canvas.SetLeft(dot, sx - 4);
             Canvas.SetTop(dot, sy - 4);

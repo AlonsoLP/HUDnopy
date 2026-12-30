@@ -78,7 +78,7 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
         _storagePath = string.IsNullOrWhiteSpace(storageDirectory)
             ? HttpClientHeaderDefaults.GetRoamingDataPath(FileName)
             : Path.Combine(Path.GetFullPath(storageDirectory.Trim()), FileName);
-        _idleTimer = new Timer(_ => OnIdleTick(), null, Timeout.Infinite, Timeout.Infinite);
+        _idleTimer = new Timer(_ => AppDiagnosticsLogger.RunSafeTimerCallback("NotorietyTracker", "OnIdleTick", OnIdleTick), null, Timeout.Infinite, Timeout.Infinite);
 
         LoadFromDisk();
         UpdateIdleTimer();

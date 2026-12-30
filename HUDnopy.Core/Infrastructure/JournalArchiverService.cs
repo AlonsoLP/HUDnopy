@@ -20,6 +20,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -67,6 +68,17 @@ public sealed partial class JournalArchiverService : IDisposable
     private static partial Regex LegacyJournalMonthRegex();
 
     private readonly ConfigService _configService;
+
+    private string Loc(string key)
+    {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        return SettingsTranslations.ForLanguage(lang)[key];
+    }
+
+    private string LocFmt(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, Loc(key), args);
     private readonly SemaphoreSlim _archiveLock = new(1, 1);
     private int _disposed;
 
@@ -510,16 +522,16 @@ public sealed partial class JournalArchiverService : IDisposable
 
             var (folder, retainDays, retainMinFiles) = ResolveParameters(journalFolderOverride, retainDaysOverride, retainMinFilesOverride);
             if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
-                return new JournalArchiveResult(false, 0, 0, 0, 0, "Journal folder does not exist.");
+                return new JournalArchiveResult(false, 0, 0, 0, 0, Loc("archiverFolderMissingMsg"));
 
             var (candidates, _) = SelectArchiveCandidates(folder, retainDays, retainMinFiles);
             if (candidates.Count == 0)
-                return new JournalArchiveResult(true, 0, 0, 0, 0, "No eligible old journal files to archive.");
+                return new JournalArchiveResult(true, 0, 0, 0, 0, Loc("archiverNoEligibleFilesMsg"));
 
             string archiveDir = Path.Combine(folder, ArchiveSubfolderName);
             if (JournalEventHelpers.HasReparsePointInPath(archiveDir))
             {
-                return new JournalArchiveResult(false, 0, 0, 0, 0, "Archive directory is an unsupported reparse point.");
+                return new JournalArchiveResult(false, 0, 0, 0, 0, Loc("archiverSymlinkBlockedMsg"));
             }
             Directory.CreateDirectory(archiveDir);
             string archiveDirFull = Path.GetFullPath(archiveDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -645,8 +657,8 @@ public sealed partial class JournalArchiverService : IDisposable
             }
 
             string summary = archivedCount > 0
-                ? $"Archived {archivedCount} journal(s) into {touchedArchives} monthly archive(s) ({bytesBefore / 1024.0:0.0} KB -> {bytesAfter / 1024.0:0.0} KB)."
-                : "No unlocked old journal files were deleted.";
+                ? LocFmt("archiverSuccessFmt", archivedCount, touchedArchives, (bytesBefore / 1024.0).ToString("0.0", CultureInfo.InvariantCulture), (bytesAfter / 1024.0).ToString("0.0", CultureInfo.InvariantCulture))
+                : Loc("archiverNoUnlockedDeletedMsg");
             return new JournalArchiveResult(true, archivedCount, touchedArchives, bytesBefore, bytesAfter, summary);
         }
         catch (OperationCanceledException)
@@ -656,7 +668,7 @@ public sealed partial class JournalArchiverService : IDisposable
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Error("JournalArchiver", "Journal archival failed.", ex);
-            return new JournalArchiveResult(false, 0, 0, 0, 0, $"Journal archival failed: {ex.Message}");
+            return new JournalArchiveResult(false, 0, 0, 0, 0, LocFmt("archiverFailedFmt", AppDiagnosticsLogger.SanitizeText(ex.Message)));
         }
         finally
         {
@@ -682,7 +694,7 @@ public sealed partial class JournalArchiverService : IDisposable
             archiveFileName.Contains("..", StringComparison.Ordinal) ||
             !archiveFileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
         {
-            return new JournalArchiveResult(false, 0, 0, 0, 0, "Invalid archive filename.");
+            return new JournalArchiveResult(false, 0, 0, 0, 0, Loc("archiverInvalidFilenameMsg"));
         }
 
         try
@@ -701,7 +713,7 @@ public sealed partial class JournalArchiverService : IDisposable
 
             var (folder, _, _) = ResolveParameters(journalFolderOverride, null, null);
             if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
-                return new JournalArchiveResult(false, 0, 0, 0, 0, "Journal folder does not exist.");
+                return new JournalArchiveResult(false, 0, 0, 0, 0, Loc("archiverFolderMissingMsg"));
 
             string folderFull = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             string archiveDirFull = Path.GetFullPath(Path.Combine(folderFull, ArchiveSubfolderName))
@@ -709,11 +721,11 @@ public sealed partial class JournalArchiverService : IDisposable
             string zipPath = Path.GetFullPath(Path.Combine(archiveDirFull, archiveFileName));
 
             if (!IsPathInside(zipPath, archiveDirFull) || !File.Exists(zipPath))
-                return new JournalArchiveResult(false, 0, 0, 0, 0, "Archive file not found.");
+                return new JournalArchiveResult(false, 0, 0, 0, 0, Loc("archiverFileNotFoundMsg"));
 
             if (JournalEventHelpers.HasReparsePointInPath(zipPath))
             {
-                return new JournalArchiveResult(false, 0, 0, 0, 0, "Archive path is an unsupported reparse point.");
+                return new JournalArchiveResult(false, 0, 0, 0, 0, Loc("archiverSymlinkBlockedMsg"));
             }
 
             int restored = 0;
@@ -777,7 +789,7 @@ public sealed partial class JournalArchiverService : IDisposable
                 1,
                 zipSize,
                 totalBytes,
-                $"Restored {restored} journal file(s) from '{archiveFileName}'.");
+                LocFmt("archiverRestoreSuccessFmt", restored, archiveFileName));
         }
         catch (OperationCanceledException)
         {
@@ -786,7 +798,7 @@ public sealed partial class JournalArchiverService : IDisposable
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("JournalArchiver", $"Failed restoring archive '{archiveFileName}': {ex.Message}");
-            return new JournalArchiveResult(false, 0, 0, 0, 0, $"Restore failed: {ex.Message}");
+            return new JournalArchiveResult(false, 0, 0, 0, 0, LocFmt("archiverRestoreFailedFmt", AppDiagnosticsLogger.SanitizeText(ex.Message)));
         }
         finally
         {

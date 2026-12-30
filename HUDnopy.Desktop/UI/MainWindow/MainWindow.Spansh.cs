@@ -78,6 +78,9 @@ public partial class MainWindow
             if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string serviceKey)
                 return;
 
+            if (ViewNavigation.NavSpanshDeckTabs is not null && ViewNavigation.TabNavSpanshServices is not null)
+                ViewNavigation.NavSpanshDeckTabs.SelectedItem = ViewNavigation.TabNavSpanshServices;
+
             long seq = Interlocked.Increment(ref _spanshServicesSeq);
             var ct = ResetSpanshQueryToken(ref _spanshServicesCts);
             var flight = FlightTranslations.ForLanguage(_uiLanguage);
@@ -112,6 +115,7 @@ public partial class MainWindow
                     ViewNavigation.GridSpanshServices.Visibility = Visibility.Collapsed;
                     ViewNavigation.TxtSpanshServicesStatus.Text = success ? flight["spanshServicesEmpty"] : message;
                 }
+                RefreshNavigationDeckBadges();
             }
             catch (OperationCanceledException)
             {
@@ -182,6 +186,9 @@ public partial class MainWindow
             if (string.IsNullOrWhiteSpace(query))
                 return;
 
+            if (ViewNavigation.NavSpanshDeckTabs is not null && ViewNavigation.TabNavSpanshServices is not null)
+                ViewNavigation.NavSpanshDeckTabs.SelectedItem = ViewNavigation.TabNavSpanshServices;
+
             long seq = Interlocked.Increment(ref _spanshServicesSeq);
             var ct = ResetSpanshQueryToken(ref _spanshServicesCts);
             bool isShip = (ViewNavigation.CmbSpanshItemType.SelectedItem as ComboBoxItem)?.Tag as string == "ship";
@@ -216,6 +223,7 @@ public partial class MainWindow
                     ViewNavigation.GridSpanshServices.Visibility = Visibility.Collapsed;
                     ViewNavigation.TxtSpanshServicesStatus.Text = success ? flight["spanshServicesEmpty"] : message;
                 }
+                RefreshNavigationDeckBadges();
             }
             catch (OperationCanceledException)
             {
@@ -226,6 +234,8 @@ public partial class MainWindow
     internal async void BtnPlotSpanshRoute_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Route", async () =>
         {
+            if (ViewNavigation.NavRouteDeckTabs is not null && ViewNavigation.TabNavSpanshRoute is not null)
+                ViewNavigation.NavRouteDeckTabs.SelectedItem = ViewNavigation.TabNavSpanshRoute;
             long seq = Interlocked.Increment(ref _spanshRouteSeq);
             var ct = ResetSpanshQueryToken(ref _spanshRouteCts);
             if (GetDesktopPrivacyFlags().HideLocation)
@@ -301,6 +311,8 @@ public partial class MainWindow
                     ApplySpanshRouteWaypoints(waypoints);
                 else
                     ViewNavigation.TxtSpanshRouteStatus.Text = FlightTranslations.ForLanguage(_uiLanguage)["spanshServicesEmpty"];
+                if (ViewNavigation.NavRouteDeckTabs is not null && ViewNavigation.TabNavSpanshRoute is not null)
+                    ViewNavigation.NavRouteDeckTabs.SelectedItem = ViewNavigation.TabNavSpanshRoute;
             }
             catch (OperationCanceledException)
             {
@@ -309,7 +321,7 @@ public partial class MainWindow
             catch (Exception ex)
             {
                 AppDiagnosticsLogger.Warn("Spansh", $"CSV route import failed: {ex.Message}");
-                SetStatusBarMessage($"⚠️ {ex.Message}");
+                SetStatusBarMessage($"⚠️ {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
             }
             finally
             {
@@ -376,6 +388,7 @@ public partial class MainWindow
 
         _webServer.SetActiveSpanshRoute(_spanshRouteWaypoints);
         UpdateRouteStarMapUi(GetDesktopSanitizedState());
+        RefreshNavigationDeckBadges();
     }
 
     private void HandleRouteFeederClipboardCopy(string systemName)
@@ -400,10 +413,12 @@ public partial class MainWindow
         {
             if (!TryGetClipboardText(out string raw) || string.IsNullOrWhiteSpace(raw))
             {
-                SetStatusBarMessage("⚠ Clipboard does not contain route text or CSV.");
+                SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["statusClipboardNoRoute"]}");
                 return;
             }
             var (ok, msg, _) = _routeFeeder.ImportRouteText(raw, "Clipboard Route");
+            if (ok && ViewNavigation.NavRouteDeckTabs is not null && ViewNavigation.TabNavSpanshRoute is not null)
+                ViewNavigation.NavRouteDeckTabs.SelectedItem = ViewNavigation.TabNavSpanshRoute;
             SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
         });
 
@@ -469,12 +484,15 @@ public partial class MainWindow
             var ct = ResetSpanshQueryToken(ref _spanshTradeCts);
             var state = _fileWatcher.State;
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+            if (ViewInventory.InvMarketDeckTabs is not null)
+                ViewInventory.InvMarketDeckTabs.SelectedIndex = 2;
             var tradePrivacy = GetDesktopPrivacyFlags();
             if (tradePrivacy.HideLocation || tradePrivacy.HideCredits)
             {
                 ViewInventory.GridSpanshTrade.ItemsSource = null;
                 ViewInventory.GridSpanshTrade.Visibility = Visibility.Collapsed;
                 ViewInventory.TxtSpanshTradeStatus.Text = StreamerPrivacyService.RedactedTag;
+                RefreshInventoryDeckBadges();
                 return;
             }
             ViewInventory.TxtSpanshTradeStatus.Text = ops["spanshTradeSearching"];
@@ -504,6 +522,7 @@ public partial class MainWindow
                     ViewInventory.GridSpanshTrade.Visibility = Visibility.Collapsed;
                     ViewInventory.TxtSpanshTradeStatus.Text = success ? ops["spanshTradeEmpty"] : message;
                 }
+                RefreshInventoryDeckBadges();
             }
             catch (OperationCanceledException)
             {
@@ -523,6 +542,8 @@ public partial class MainWindow
         {
             long seq = Interlocked.Increment(ref _miningRingsSeq);
             var ct = ResetSpanshQueryToken(ref _miningRingsCts);
+            if (ViewOperations.OpsMiningDeckTabs is not null)
+                ViewOperations.OpsMiningDeckTabs.SelectedIndex = 1;
             string mineral = (ViewOperations.CmbSpanshMiningMineral.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Platinum";
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
             if (GetDesktopPrivacyFlags().HideLocation)
@@ -530,6 +551,7 @@ public partial class MainWindow
                 ViewOperations.GridSpanshMiningRings.ItemsSource = null;
                 ViewOperations.GridSpanshMiningRings.Visibility = Visibility.Collapsed;
                 ViewOperations.TxtSpanshMiningStatus.Text = StreamerPrivacyService.RedactedTag;
+                RefreshOperationsAndActivityDeckBadges();
                 return;
             }
             ViewOperations.TxtSpanshMiningStatus.Text = ops["spanshMiningSearching"];
@@ -554,6 +576,7 @@ public partial class MainWindow
                     ViewOperations.GridSpanshMiningRings.Visibility = Visibility.Collapsed;
                     ViewOperations.TxtSpanshMiningStatus.Text = success ? ops["spanshMiningEmpty"] : message;
                 }
+                RefreshOperationsAndActivityDeckBadges();
             }
             catch (OperationCanceledException)
             {
@@ -573,6 +596,8 @@ public partial class MainWindow
         {
             long seq = Interlocked.Increment(ref _colonisationSeq);
             var ct = ResetSpanshQueryToken(ref _colonisationCts);
+            if (ViewOperations.OpsColonisationDeckTabs is not null)
+                ViewOperations.OpsColonisationDeckTabs.SelectedIndex = 1;
             var state = _fileWatcher.State;
             var selected = ViewOperations.GridColonisationResources.SelectedItem as ColonisationResourceItem
                 ?? state.Colonisation.Resources.FirstOrDefault(static r => r.RequiredAmount > r.ProvidedAmount);
@@ -621,6 +646,7 @@ public partial class MainWindow
                     ViewOperations.GridColonisationSuppliers.Visibility = Visibility.Collapsed;
                     ViewOperations.TxtColonisationSupplierStatus.Text = success ? ops["spanshTradeEmpty"] : message;
                 }
+                RefreshOperationsAndActivityDeckBadges();
             }
             catch (OperationCanceledException)
             {
@@ -871,8 +897,13 @@ public partial class MainWindow
         if (!BoxelSurveyService.TryParseProceduralSystem(s.CurrentSystem, out var info) || info is null)
         {
             Interlocked.Increment(ref _boxelUiSeq);
-            ViewNavigation.BoxelSurveyCard.Visibility = Visibility.Collapsed;
+            ViewNavigation.BoxelSurveyCard.Visibility = Visibility.Visible;
+            if (ViewNavigation.TxtBoxelSummary is not null) ViewNavigation.TxtBoxelSummary.Text = "";
+            if (ViewNavigation.TxtBoxelProfile is not null) ViewNavigation.TxtBoxelProfile.Text = "";
+            if (ViewNavigation.TxtBoxelHeliumBadge is not null) ViewNavigation.TxtBoxelHeliumBadge.Visibility = Visibility.Collapsed;
+            if (ViewNavigation.GridBoxelCandidates is not null) ViewNavigation.GridBoxelCandidates.ItemsSource = null;
             _lastNextBoxelCandidate = null;
+            RefreshNavigationDeckBadges();
             return;
         }
 
@@ -929,6 +960,7 @@ public partial class MainWindow
                 ? candidates.Select(static c => c with { SystemName = StreamerPrivacyService.RedactedTag }).ToList()
                 : candidates;
             ViewNavigation.BoxelSurveyCard.Visibility = Visibility.Visible;
+            RefreshNavigationDeckBadges();
         });
     }
 
@@ -993,7 +1025,7 @@ public partial class MainWindow
                 if (!string.IsNullOrWhiteSpace(next) && TrySetClipboardText(next))
                 {
                     string display = hideLocation ? StreamerPrivacyService.RedactedTag : next;
-                    SetStatusBarMessage($"✓ Next unvisited: {display}");
+                    SetStatusBarMessage($"✓ {string.Format(UiCulture, SettingsTranslations.ForLanguage(_uiLanguage)["statusNextUnvisitedFmt"], display)}");
                 }
             }
             catch (OperationCanceledException)

@@ -229,7 +229,7 @@ public static class PlatformServices
             catch (Exception ex)
             {
                 AppDiagnosticsLogger.Warn("WebHttpsCertificate", $"Failed to trust cert: {ex.Message}");
-                message = $"Could not trust certificate: {ex.Message}";
+                message = $"Could not trust certificate: {AppDiagnosticsLogger.SanitizeText(ex.Message)}";
                 return false;
             }
         }
@@ -275,7 +275,7 @@ public static class PlatformServices
             catch (Exception ex)
             {
                 AppDiagnosticsLogger.Warn("WebHttpsCertificate", $"Failed to remove cert: {ex.Message}");
-                message = $"Could not remove certificate: {ex.Message}";
+                message = $"Could not remove certificate: {AppDiagnosticsLogger.SanitizeText(ex.Message)}";
                 return false;
             }
         }

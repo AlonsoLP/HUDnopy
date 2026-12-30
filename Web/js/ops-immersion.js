@@ -8,10 +8,11 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { copyWebQuickText, downloadWebApiFile, fetchWithTimeout, formatCount, postWebJson, renderTableRows, safeReadJson, showToast } from './utils.js';
+import { copyWebQuickText, downloadWebApiFile, fetchWithTimeout, formatCount, postWebJson, renderTableRows, safeReadJson, showToast, syncWebQuickToolsBadge } from './utils.js';
 import { renderWebGalaxyHeatmap } from './avionics-maps.js';
 
 import { confirmTwoTapReset } from './ops-tactical.js';
+import { countTableBodyRows, getActiveSubTab, selectSubTab, setSubTabBadge } from './subtabs.js';
 
 const _opsInFlight = new Set();
 let _cheatsheetTimer = null;
@@ -110,7 +111,7 @@ export async function deleteWebLogbookEntry() {
   if (!entry) return;
   try {
     const data = await postWebJson('/api/logbook/delete', { id: entry.id ?? entry.Id });
-    if (data?.success) showToast('🗑 Logbook entry removed');
+    if (data?.success) showToast(state.operationsTranslations?.webLogbookRemovedToast || '🗑 Logbook entry removed');
   } catch { /* ignore */ }
 }
 
@@ -136,7 +137,7 @@ export async function runWebTimedMacroSteps(steps) {
 export async function cancelWebTimedMacro() {
   try {
     const data = await postWebJson('/api/macro/cancel', {});
-    if ((data?.success || data?.ok) && data?.cancelled !== false) showToast('⏹ Macro stopped');
+    if ((data?.success || data?.ok) && data?.cancelled !== false) showToast(state.operationsTranslations?.webMacroStoppedToast || '⏹ Macro stopped');
   } catch { /* ignore */ }
 }
 
@@ -179,7 +180,7 @@ export async function saveWebTimedMacro() {
   const steps = (document.getElementById('webMacroStepsInput')?.value || '').trim();
   const spokenConfirmation = (document.getElementById('webMacroConfirmInput')?.value || '').trim();
   if (!triggerPhrase || !steps) {
-    showToast('⚠ Trigger & steps required');
+    showToast(state.operationsTranslations?.webMacroTriggerStepsRequiredToast || '⚠ Trigger & steps required');
     return;
   }
   try {
@@ -190,7 +191,7 @@ export async function saveWebTimedMacro() {
       document.getElementById('webMacroConfirmInput').value = '';
       showToast(`✓ ${state.operationsTranslations?.webMacroSavedMsg || 'Saved'}`);
     } else {
-      showToast(`⚠ ${data?.message || 'Error saving macro'}`);
+      showToast(`⚠ ${data?.message || state.operationsTranslations?.webMacroSaveError || 'Error saving macro'}`);
     }
   } catch (err) {
     showToast(`⚠ ${err?.message || err}`);
@@ -200,7 +201,7 @@ export async function saveWebTimedMacro() {
 export async function deleteWebTimedMacro(index) {
   try {
     const data = await postWebJson('/api/voice-macros', { action: 'delete', index: Number(index) }, { silent: true });
-    showToast(data?.success ? '🗑 Macro removed' : `⚠ ${data?.message || 'Error deleting macro'}`);
+    showToast(data?.success ? (state.operationsTranslations?.webMacroRemoved || '🗑 Macro removed') : `⚠ ${data?.message || state.operationsTranslations?.webMacroDeleteError || 'Error deleting macro'}`);
   } catch { /* ignore */ }
 }
 
@@ -208,20 +209,21 @@ export async function resetWebTimedMacros() {
   if (!confirmTwoTapReset('web-macros', state.dashboardTranslations?.sessionResetConfirm)) return;
   try {
     const data = await postWebJson('/api/voice-macros', { action: 'reset' });
-    if (data?.success) showToast('↺ Macros reset');
+    if (data?.success) showToast(state.operationsTranslations?.webMacrosResetToast || '↺ Macros reset');
   } catch { /* ignore */ }
 }
 
 export async function scanWebMissionBoard() {
+  selectSubTab('act-ai', 'vision');
   const btn = document.getElementById('btnWebScanMissionBoard');
   if (btn) btn.disabled = true;
   try {
     const data = await postWebJson('/api/vision/mission-board', {}, { silent: true });
     if (data?.ok) {
       renderWebVisionCards(data.result || null, state.lastPayload?.pioneerFinds || null);
-      showToast(`🎯 ${data.summary || 'Mission Board scanned'}`);
+      showToast(`🎯 ${data.summary || state.operationsTranslations?.webMissionBoardScanned || 'Mission Board scanned'}`);
     } else {
-      showToast(`⚠ ${data?.summary || 'Scan failed'}`);
+      showToast(`⚠ ${data?.summary || state.operationsTranslations?.webScanFailed || 'Scan failed'}`);
     }
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
@@ -231,6 +233,7 @@ export async function scanWebMissionBoard() {
 }
 
 export async function scanWebPioneerShop() {
+  selectSubTab('act-ai', 'vision');
   const btn = document.getElementById('btnWebScanPioneer');
   if (btn) btn.disabled = true;
   try {
@@ -239,9 +242,9 @@ export async function scanWebPioneerShop() {
       const latest = data.result || null;
       const items = latest?.items || latest?.Items || state.lastPayload?.pioneerFinds?.items || [];
       renderWebVisionCards(state.lastPayload?.missionBoardScan || null, { lastScan: latest, items });
-      showToast(`🛒 ${data.summary || 'Pioneer / Bartender scanned'}`);
+      showToast(`🛒 ${data.summary || state.operationsTranslations?.webPioneerBartenderScanned || 'Pioneer / Bartender scanned'}`);
     } else {
-      showToast(`⚠ ${data?.summary || 'Scan failed'}`);
+      showToast(`⚠ ${data?.summary || state.operationsTranslations?.webScanFailed || 'Scan failed'}`);
     }
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
@@ -261,7 +264,7 @@ export async function shareWebPioneerDiscord(el) {
   if (!itemId) return;
   try {
     const data = await postWebJson('/api/vision/pioneer-share', { itemId }, { silent: true });
-    showToast(data?.ok ? `📣 ${data.message || 'Sent to Discord'}` : `⚠ ${data?.message || 'Discord disabled'}`);
+    showToast(data?.ok ? `📣 ${data.message || state.operationsTranslations?.webSentToDiscord || 'Sent to Discord'}` : `⚠ ${data?.message || state.operationsTranslations?.webDiscordDisabled || 'Discord disabled'}`);
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
   }
@@ -288,7 +291,9 @@ export function renderWebVisionCards(missionScan, pioneerFinds) {
     const summary = missionScan?.Summary || missionScan?.summary || '';
     if (!missionScan || (!summary && missions.length === 0)) {
       delete missionBody.dataset.sig;
-      missionCard.hidden = true;
+      missionCard.hidden = false;
+      missionSummaryEl.textContent = '';
+      missionBody.replaceChildren();
     } else {
       missionCard.hidden = false;
       const mSig = `${summary}|` + missions.map(m => `${m.Faction || m.faction || ''}:${m.Title || m.title || ''}:${m.RewardCredits ?? m.rewardCredits ?? 0}:${m.IsWishlistMaterialMatch ?? m.isWishlistMaterialMatch ? 1 : 0}:${m.IsValidMassacreStack ?? m.isValidMassacreStack ? 1 : 0}:${m.OverlapsActiveMassacre ?? m.overlapsActiveMassacre ? 1 : 0}`).join('|');
@@ -343,7 +348,9 @@ export function renderWebVisionCards(missionScan, pioneerFinds) {
     const lastScan = pioneerFinds?.lastScan || pioneerFinds?.LastScan || null;
     if (!lastScan && items.length === 0) {
       delete pioneerBody.dataset.sig;
-      pioneerCard.hidden = true;
+      pioneerCard.hidden = false;
+      pioneerSummaryEl.textContent = '';
+      pioneerBody.replaceChildren();
     } else {
       pioneerCard.hidden = false;
       const sumTxt = lastScan?.Summary || lastScan?.summary || `${items.length} item(s)`;
@@ -400,12 +407,15 @@ export function renderWebVisionCards(missionScan, pioneerFinds) {
       }
     }
   }
+  setSubTabBadge('act-ai', 'vision',
+    countTableBodyRows('webMissionBoardBody') + countTableBodyRows('webPioneerFindsBody'));
 }
 
 let _trophiesBusy = false;
 
 export async function analyzeWebTrophies() {
   if (_trophiesBusy) return;
+  selectSubTab('act-journal', 'trophies');
   const btn = document.getElementById('btnWebAnalyzeTrophies');
   const card = document.getElementById('webCareerTrophiesCard');
   _trophiesBusy = true;
@@ -426,6 +436,7 @@ export async function analyzeWebTrophies() {
         t => t.dateDisplay || t.DateDisplay || '—'
       ], '—');
       renderWebGalaxyHeatmap(snap);
+      setSubTabBadge('act-journal', 'trophies', countTableBodyRows('webCareerTrophiesBody'));
       showToast(`🏆 ${list.length} records · ${(snap.heatmapCells || snap.HeatmapCells || []).length} sectors`);
     }
   } catch (err) {
@@ -536,6 +547,7 @@ export function refreshWebMaterialCheatsheet(debounceMs = 0) {
         tr.append(tdName, tdCat, tdMeth, tdSys, tdTip);
         body.appendChild(tr);
       }
+      setSubTabBadge('inv-materials', 'farming', countTableBodyRows('webCheatsheetBody'));
     } catch (err) {
       if (seq === _cheatsheetSeq && err?.name !== 'AbortError')
         showToast(`⚠ ${err?.message || err}`);
@@ -565,6 +577,7 @@ export async function toggleWebStreamerPrivacy() {
       btn.classList.toggle('privacy-active', !!res.enabled);
       btn.setAttribute('aria-pressed', res.enabled ? 'true' : 'false');
     }
+    syncWebQuickToolsBadge();
     const onMsg = (state.operationsTranslations && state.operationsTranslations.streamerPrivacyOnToast) || 'Streamer Privacy: ON';
     const offMsg = (state.operationsTranslations && state.operationsTranslations.streamerPrivacyOffToast) || 'Streamer Privacy: OFF';
     showToast(res.enabled ? `${onMsg} (${res.scope || 'global'})` : offMsg);
@@ -577,7 +590,7 @@ export async function sendWebCommsPreset(el) {
   const res = await postWebJson('/api/comms/quick-reply', { presetId }, { silent: true });
   if (res) {
     if (res.commsHub && state.lastPayload) state.lastPayload.commsHub = res.commsHub;
-    showToast(res.success ? `💬 ${res.message || presetId}` : `⚠ ${res.message || 'Send failed'}`);
+    showToast(res.success ? `💬 ${res.message || presetId}` : `⚠ ${res.message || state.operationsTranslations?.webSendFailed || 'Send failed'}`);
   }
 }
 
@@ -593,7 +606,7 @@ export async function sendWebCommsCustom() {
   if (res) {
     if (res.success && msgEl) msgEl.value = '';
     if (res.commsHub && state.lastPayload) state.lastPayload.commsHub = res.commsHub;
-    showToast(res.success ? `💬 ${res.message || message}` : `⚠ ${res.message || 'Send failed'}`);
+    showToast(res.success ? `💬 ${res.message || message}` : `⚠ ${res.message || state.operationsTranslations?.webSendFailed || 'Send failed'}`);
   }
 }
 
@@ -637,11 +650,11 @@ export async function generateWebDiscoveryCard() {
       if (state.lastPayload) state.lastPayload.hasLatestDiscoveryCard = true;
       const openBtn = document.getElementById('btnWebOpenDiscoveryCard');
       if (openBtn) openBtn.hidden = false;
-      showToast(card?.message || card?.Message || 'Discovery Card generated!');
+      showToast(card?.message || card?.Message || state.operationsTranslations?.webDiscoveryCardGenerated || 'Discovery Card generated!');
       return true;
     }
     if (res) {
-      showToast(`⚠ ${card?.message || card?.Message || res.message || 'Discovery Card failed'}`);
+      showToast(`⚠ ${card?.message || card?.Message || res.message || state.operationsTranslations?.webDiscoveryCardFailed || 'Discovery Card failed'}`);
     }
     return false;
   } finally {
@@ -665,10 +678,9 @@ export async function controlWebCadetTutor(patch) {
 }
 
 export function toggleWebBindsTrainer() {
-  const card = document.getElementById('webBindsTrainerCard');
-  if (!card) return;
-  card.hidden = !card.hidden;
-  if (!card.hidden) {
+  const open = getActiveSubTab('controls-deck') !== 'trainer';
+  selectSubTab('controls-deck', open ? 'trainer' : 'deck');
+  if (open) {
     void refreshWebBindsTrainer(0);
   } else {
     if (_bindsTrainerTimer) { clearTimeout(_bindsTrainerTimer); _bindsTrainerTimer = null; }
@@ -737,6 +749,7 @@ export function refreshWebBindsTrainer(debounceMs = 0) {
         const preset = data.presetName || '';
         countEl.textContent = `${preset} · ${data.returnedCount ?? entries.length}/${data.totalCount ?? entries.length}`;
       }
+      setSubTabBadge('controls-deck', 'trainer', countTableBodyRows('webBindsTrainerBody'));
     } catch (err) {
       if (seq === _bindsTrainerSeq && err?.name !== 'AbortError' && countEl)
         countEl.textContent = `⚠ ${err?.message || err}`;

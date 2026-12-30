@@ -16,6 +16,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -29,6 +30,17 @@ public sealed class CommanderProfileService : IDisposable
 {
     private const long MaxProfileFileBytes = 2L * 1024 * 1024;
     private readonly ConfigService _configService;
+
+    private string Loc(string key)
+    {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        return SettingsTranslations.ForLanguage(lang)[key];
+    }
+
+    private string LocFmt(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, Loc(key), args);
     private readonly EliteFileWatcherService _watcher;
     private readonly IGameEventSource _eventHub;
     private readonly string _vaultRoot;
@@ -235,7 +247,7 @@ public sealed class CommanderProfileService : IDisposable
 
         string safeTarget = SanitizeFid(targetFid);
         if (string.IsNullOrEmpty(safeTarget))
-            return (false, "Invalid Frontier FID.");
+            return (false, Loc("cmdrInvalidFidMsg"));
 
         string targetDir = GetCommanderDirectory(safeTarget);
         bool isInitialAdoption;
@@ -266,7 +278,7 @@ public sealed class CommanderProfileService : IDisposable
                     snap = BuildSnapshotLocked(autoSwitch);
                     Volatile.Write(ref _currentSnapshot, snap);
                     if (!shouldPersistAndPublishEarly)
-                        return (true, $"Commander {safeTarget} is already active.");
+                        return (true, LocFmt("cmdrAlreadyActiveFmt", safeTarget));
                 }
                 else
                 {
@@ -279,7 +291,7 @@ public sealed class CommanderProfileService : IDisposable
             {
                 SaveRegistry(regDto);
                 PublishSnapshot(snap);
-                return (true, $"Commander {safeTarget} is already active.");
+                return (true, LocFmt("cmdrAlreadyActiveFmt", safeTarget));
             }
 
             // Perform file I/O and config capture/apply outside _sync to avoid lock contention or lock-order inversion.
@@ -336,7 +348,7 @@ public sealed class CommanderProfileService : IDisposable
         PublishActiveCommanderChanged(safeTarget, targetDir, isInitialAdoption);
 
         string display = string.IsNullOrWhiteSpace(snap.ActiveCommanderName) ? safeTarget : $"{snap.ActiveCommanderName} ({safeTarget})";
-        return (true, $"Switched active profile to {display}.");
+        return (true, LocFmt("cmdrSwitchedProfileFmt", display));
     }
 
     /// <summary>Builds a concise status summary for COVAS zero-LLM voice queries.</summary>

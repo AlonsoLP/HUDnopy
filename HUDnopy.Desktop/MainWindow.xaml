@@ -83,15 +83,68 @@
                     </DataTemplate></ItemsControl.ItemTemplate>
                 </ItemsControl>
 
-                <!-- Quick Actions and Window Controls -->
+                <!-- Quick Actions Popover and Contextual Fullscreen Exit -->
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="BtnNightMode" Content="🌙" ToolTip="Cockpit Red Shift (Night Mode)" AutomationProperties.Name="Night Mode" Style="{StaticResource HudButtonStyle}" MinWidth="42" MinHeight="38" Padding="0" Margin="0,0,8,0" Click="BtnNightMode_Click" />
-                    <Button x:Name="BtnDesktopLayoutEditor" Content="⊞" ToolTip="Visual Panel Layout Editor" AutomationProperties.Name="Layout Editor" Style="{StaticResource HudButtonStyle}" MinWidth="42" MinHeight="38" Padding="0" Margin="0,0,8,0" Click="BtnDesktopLayoutEditor_Click" />
-                    <Button x:Name="BtnStreamerPrivacy" Content="🕶" ToolTip="Streamer Privacy Mode" AutomationProperties.Name="Streamer Privacy" Style="{StaticResource HudButtonStyle}" MinWidth="42" MinHeight="38" Padding="0" Margin="0,0,8,0" Click="BtnStreamerPrivacy_Click" />
-                    <Button x:Name="BtnOpenWebHeader" Content="🌐" ToolTip="Abrir Web" AutomationProperties.Name="Abrir Web" Style="{StaticResource HudButtonStyle}" MinWidth="42" MinHeight="38" Padding="0" Click="BtnOpenWeb_Click" />
-                    <Button x:Name="BtnToggleOverlay" Content="🪟" ToolTip="Overlay Click-Through sobre el juego (Ctrl+Alt+O bloquear/mover)" AutomationProperties.Name="Overlay Click-Through" Style="{StaticResource HudButtonStyle}" MinWidth="42" MinHeight="38" Padding="0" Margin="8,0,0,0" Click="BtnToggleOverlay_Click" />
-                    <Button x:Name="BtnToggleFullscreen" Content="⛶" ToolTip="Activar pantalla completa [F11]" AutomationProperties.Name="Pantalla completa" Style="{StaticResource HudButtonStyle}" MinWidth="42" MinHeight="38" Padding="0" Margin="8,0,0,0" Click="BtnToggleFullscreen_Click" />
-                    <Button x:Name="BtnExitHeader" Content="⏻" ToolTip="Salir de la aplicación" AutomationProperties.Name="Salir" Style="{StaticResource HudButtonStyle}" MinWidth="42" MinHeight="38" Padding="0" Margin="8,0,0,0" BorderBrush="{DynamicResource HudDangerBrush}" Foreground="{DynamicResource HudDangerBrush}" Click="BtnExitApp_Click" />
+                    <Button x:Name="BtnQuickToolsMenu" ToolTip="Quick Tools" AutomationProperties.Name="Quick Tools" Style="{StaticResource HudButtonStyle}" MinWidth="42" MinHeight="38" Padding="0" Click="BtnQuickToolsMenu_Click">
+                        <Grid Width="38" Height="34">
+                            <TextBlock Text="☰" FontSize="16" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Ellipse x:Name="QuickToolsActiveDot" Width="8" Height="8" Fill="{DynamicResource HudAccentBrush}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,2,0" Visibility="Collapsed" />
+                        </Grid>
+                    </Button>
+                    <Button x:Name="BtnExitHeader" Content="⏻" ToolTip="Salir de la aplicación" AutomationProperties.Name="Salir" Style="{StaticResource HudButtonStyle}" MinWidth="42" MinHeight="38" Padding="0" Margin="8,0,0,0" BorderBrush="{DynamicResource HudDangerBrush}" Foreground="{DynamicResource HudDangerBrush}" Visibility="Collapsed" Click="BtnExitApp_Click" />
+                    <Popup x:Name="PopupQuickTools" Placement="Bottom" PlacementTarget="{Binding ElementName=BtnQuickToolsMenu}" AllowsTransparency="True" StaysOpen="False" PopupAnimation="Fade" Closed="PopupQuickTools_Closed" Opened="PopupQuickTools_Opened" PreviewKeyDown="PopupQuickTools_PreviewKeyDown">
+                        <Border Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudAccentBrush}" BorderThickness="1" CornerRadius="4" Padding="8" MinWidth="280" Margin="0,4,12,12">
+                            <Border.Effect>
+                                <DropShadowEffect Color="#000000" Opacity="0.7" BlurRadius="16" ShadowDepth="4" />
+                            </Border.Effect>
+                            <StackPanel>
+                                <Button x:Name="BtnNightMode" Style="{StaticResource HudQuickToolButtonStyle}" Margin="0,0,0,6" Click="BtnNightMode_Click">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="🌙" FontSize="14" Width="28" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="TxtQuickNightModeLabel" Text="Night Mode (Red Shift)" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="BtnStreamerPrivacy" Style="{StaticResource HudQuickToolButtonStyle}" Margin="0,0,0,6" Click="BtnStreamerPrivacy_Click">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="🕶" FontSize="14" Width="28" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="TxtQuickPrivacyLabel" Text="Streamer Privacy" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="BtnToggleOverlay" Style="{StaticResource HudQuickToolButtonStyle}" Margin="0,0,0,6" Click="BtnToggleOverlay_Click">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="🪟" FontSize="14" Width="28" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="TxtQuickOverlayLabel" Text="Click-Through Overlay" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                                <Border Height="1" Background="{DynamicResource HudBorderBrush}" Margin="2,2,2,8" />
+                                <Button x:Name="BtnDesktopLayoutEditor" Style="{StaticResource HudQuickToolButtonStyle}" Margin="0,0,0,6" Click="BtnDesktopLayoutEditor_Click">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="⊞" FontSize="14" Width="28" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="TxtQuickLayoutLabel" Text="Edit Dashboard Panels" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="BtnOpenWebHeader" Style="{StaticResource HudQuickToolButtonStyle}" Margin="0,0,0,6" Click="BtnOpenWeb_Click">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="🌐" FontSize="14" Width="28" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="TxtQuickOpenWebLabel" Text="Open Web HUD" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="BtnToggleFullscreen" Style="{StaticResource HudQuickToolButtonStyle}" Margin="0,0,0,6" Click="BtnToggleFullscreen_Click">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="⛶" FontSize="14" Width="28" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="TxtQuickFullscreenLabel" Text="Full Screen" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                                <Border Height="1" Background="{DynamicResource HudBorderBrush}" Margin="2,2,2,8" />
+                                <Button x:Name="BtnExitMenu" Style="{StaticResource HudQuickToolButtonStyle}" Margin="0" BorderBrush="{DynamicResource HudDangerBrush}" Foreground="{DynamicResource HudDangerBrush}" Click="BtnExitApp_Click">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="⏻" FontSize="14" Width="28" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="TxtQuickExitLabel" Text="Exit Application" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
+                        </Border>
+                    </Popup>
                 </StackPanel>
             </Grid>
         </Border>
@@ -187,14 +240,14 @@
             </Border>
 
             <!-- VIEW CONTAINER -->
-            <Grid x:Name="MainContentGrid" Grid.Column="1" Margin="16">
+            <Grid x:Name="MainContentGrid" Grid.Column="1" Margin="10,8,10,8">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
                 <Border x:Name="SectionNavigationPanel" Grid.Row="0" Visibility="Collapsed"
                         Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}"
-                        BorderThickness="1" Padding="6,4" Margin="0,0,0,10">
+                        BorderThickness="1" Padding="6,4" Margin="0,0,0,8">
                     <DockPanel LastChildFill="True">
                         <TextBlock x:Name="TxtActiveSectionTitle" DockPanel.Dock="Right"
                                    Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12"
@@ -205,14 +258,14 @@
 
                 <ScrollViewer x:Name="ViewDashboard" Grid.Row="1" Visibility="Visible" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
                     <StackPanel>
-                        <Border x:Name="LandingPadCard" Visibility="Collapsed" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudAccentBrush}" BorderThickness="2" Padding="14" Margin="0,0,0,14">
+                        <Border x:Name="LandingPadCard" Visibility="Collapsed" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudAccentBrush}" BorderThickness="2" Padding="11,9" Margin="0,0,0,8">
                             <StackPanel>
                                 <TextBlock x:Name="TxtLandingPadStation" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,4" />
                                 <TextBlock x:Name="TxtLandingPadGuidance" Foreground="{DynamicResource HudTextBrush}" FontWeight="SemiBold" FontSize="13" TextWrapping="Wrap" Margin="0,0,0,6" />
                                 <TextBlock x:Name="TxtLandingPadDiagram" Foreground="{DynamicResource HudSecondaryBrush}" FontFamily="Consolas" FontWeight="Bold" FontSize="12" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
-                        <Border x:Name="DesktopLayoutEditorBar" Visibility="Collapsed" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudAccentBrush}" BorderThickness="1" Padding="10" Margin="0,0,0,12">
+                        <Border x:Name="DesktopLayoutEditorBar" Visibility="Collapsed" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudAccentBrush}" BorderThickness="1" Padding="8" Margin="0,0,0,8">
                             <StackPanel>
                                 <WrapPanel VerticalAlignment="Center">
                                     <TextBlock x:Name="TxtDesktopLayoutTitle" Text="MFD PANEL EDITOR" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,4" />
@@ -227,40 +280,40 @@
                             </StackPanel>
                         </Border>
                         <Grid x:Name="DashboardCardsGrid" SizeChanged="DashboardCardsGrid_SizeChanged">
-                            <Border x:Name="DashCardCommander" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16" Margin="0,0,0,12" Cursor="Hand" Tag="commander" MouseLeftButtonUp="DashboardCard_MouseLeftButtonUp">
+                            <Border x:Name="DashCardCommander" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="11,9" Margin="0,0,0,8" Cursor="Hand" Tag="commander" MouseLeftButtonUp="DashboardCard_MouseLeftButtonUp">
                                 <StackPanel>
                                     <TextBlock x:Name="LblDashboardCommander" Text="COMANDANTE Y NAVE" Foreground="{DynamicResource HudMutedBrush}" FontSize="10" />
-                                    <TextBlock x:Name="TxtDashboardCommander" Text="CMDR DESCONOCIDO" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="16" Margin="0,5,0,2" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="TxtDashboardCommander" Text="CMDR DESCONOCIDO" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="16" Margin="0,4,0,2" TextWrapping="Wrap" />
                                     <TextBlock x:Name="TxtDashboardShip" Text="---" Foreground="{DynamicResource HudTextBrush}" TextWrapping="Wrap" />
                                 </StackPanel>
                             </Border>
-                            <Border x:Name="DashCardLocation" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16" Margin="0,0,0,12" Cursor="Hand" Tag="location" MouseLeftButtonUp="DashboardCard_MouseLeftButtonUp">
+                            <Border x:Name="DashCardLocation" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="11,9" Margin="0,0,0,8" Cursor="Hand" Tag="location" MouseLeftButtonUp="DashboardCard_MouseLeftButtonUp">
                                 <StackPanel>
                                     <TextBlock x:Name="LblDashboardLocation" Text="UBICACIÓN ACTUAL" Foreground="{DynamicResource HudMutedBrush}" FontSize="10" />
-                                    <TextBlock x:Name="TxtDashboardSystem" Text="---" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="16" Margin="0,5,0,2" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="TxtDashboardSystem" Text="---" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="16" Margin="0,4,0,2" TextWrapping="Wrap" />
                                     <TextBlock x:Name="TxtDashboardLocation" Text="---" Foreground="{DynamicResource HudTextBrush}" TextWrapping="Wrap" />
                                 </StackPanel>
                             </Border>
-                            <Border x:Name="DashCardVitals" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="10,8" Margin="0,0,0,12" Cursor="Hand" Tag="vitals" MouseLeftButtonUp="DashboardCard_MouseLeftButtonUp">
+                            <Border x:Name="DashCardVitals" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="10,6" Margin="0,0,0,8" Cursor="Hand" Tag="vitals" MouseLeftButtonUp="DashboardCard_MouseLeftButtonUp">
                                 <StackPanel>
-                                    <Viewbox Stretch="Uniform" MaxWidth="640" MaxHeight="232" HorizontalAlignment="Center">
+                                    <Viewbox Stretch="Uniform" MaxWidth="640" MaxHeight="185" HorizontalAlignment="Center">
                                         <controls:ShipVitalsGaugeControl x:Name="DashVitalsGauge" />
                                     </Viewbox>
                                 </StackPanel>
                             </Border>
-                            <Border x:Name="SessionStatsCard" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14" Margin="0,0,0,12" Cursor="Hand" Tag="session" MouseLeftButtonUp="DashboardCard_MouseLeftButtonUp">
+                            <Border x:Name="SessionStatsCard" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="11,9" Margin="0,0,0,8" Cursor="Hand" Tag="session" MouseLeftButtonUp="DashboardCard_MouseLeftButtonUp">
                                 <StackPanel>
-                                    <DockPanel Margin="0,0,0,6">
+                                    <DockPanel Margin="0,0,0,5">
                                         <Button x:Name="BtnResetSessionStats" DockPanel.Dock="Right" Content="🔄" ToolTip="Reiniciar sesión" Style="{StaticResource HudButtonStyle}" MinHeight="38" MinWidth="38" Padding="8,4" Margin="6,0,0,0" Click="BtnResetSessionStats_Click" />
                                         <Button x:Name="BtnExportSessionLedgerCsv" DockPanel.Dock="Right" Content="⬇ CSV" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="6,0,0,0" Click="BtnExportSessionLedgerCsv_Click" />
                                         <Button x:Name="BtnArchiveSessionLedger" DockPanel.Dock="Right" Content="💾 Archivar" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="6,0,0,0" Click="BtnArchiveSessionLedger_Click" />
                                         <TextBlock x:Name="LblSessionStatsTitle" Text="RESUMEN FINANCIERO Y ESTADÍSTICO DE LA SESIÓN" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
                                     </DockPanel>
                                     <TextBlock x:Name="TxtSessionStatsSummary" Text="Esperando actividad de la sesión actual..." Foreground="{DynamicResource HudTextBrush}" TextWrapping="Wrap" />
-                                    <TextBlock x:Name="LblSessionLedgerTitle" Text="LIBRO MAYOR DE RENTABILIDAD POR SESIÓN" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="11.5" Margin="0,10,0,4" />
-                                    <TextBlock x:Name="TxtSessionLedgerComparison" Foreground="{DynamicResource HudMutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,4" />
-                                    <TextBlock x:Name="TxtSessionLedgerRareMats" Foreground="{DynamicResource HudAccentBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" Visibility="Collapsed" />
-                                    <DataGrid x:Name="GridSessionLedger" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="210"
+                                    <TextBlock x:Name="LblSessionLedgerTitle" Text="LIBRO MAYOR DE RENTABILIDAD POR SESIÓN" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="11.5" Margin="0,8,0,3" />
+                                    <TextBlock x:Name="TxtSessionLedgerComparison" Foreground="{DynamicResource HudMutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,3" />
+                                    <TextBlock x:Name="TxtSessionLedgerRareMats" Foreground="{DynamicResource HudAccentBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,5" Visibility="Collapsed" />
+                                    <DataGrid x:Name="GridSessionLedger" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="165"
                                               Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
                                               AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
                                               ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
@@ -277,9 +330,9 @@
                                     </DockPanel>
                                 </StackPanel>
                             </Border>
-                            <Border x:Name="PluginWidgetsCard" Visibility="Collapsed" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14" Margin="0,0,0,12" Tag="plugins">
+                            <Border x:Name="PluginWidgetsCard" Visibility="Collapsed" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="11,9" Margin="0,0,0,8" Tag="plugins">
                                 <StackPanel>
-                                    <TextBlock x:Name="LblPluginWidgetsTitle" Text="TARJETAS DE PLUGINS ACTIVOS" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
+                                    <TextBlock x:Name="LblPluginWidgetsTitle" Text="TARJETAS DE PLUGINS ACTIVOS" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,5" />
                                     <ItemsControl x:Name="ItemsPluginWidgets">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
@@ -294,500 +347,710 @@
                                     </ItemsControl>
                                 </StackPanel>
                             </Border>
-                            <Border x:Name="DashCardAlerts" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14" Margin="0,0,0,12" Cursor="Hand" Tag="alerts" MouseLeftButtonUp="DashboardCard_MouseLeftButtonUp">
+                            <Border x:Name="DashCardAlerts" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="11,9" Margin="0,0,0,8" Cursor="Hand" Tag="alerts" MouseLeftButtonUp="DashboardCard_MouseLeftButtonUp">
                                 <StackPanel>
                                     <TextBlock x:Name="LblDashboardAlerts" Text="CENTRO DE ALERTAS VISUALES" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" />
-                                    <TextBlock x:Name="TxtDashboardAlerts" Text="Sin alertas visuales." Foreground="{DynamicResource HudTextBrush}" TextWrapping="Wrap" Margin="0,8,0,0" />
+                                    <TextBlock x:Name="TxtDashboardAlerts" Text="Sin alertas visuales." Foreground="{DynamicResource HudTextBrush}" TextWrapping="Wrap" Margin="0,5,0,0" />
                                 </StackPanel>
                             </Border>
-                            <Border x:Name="DashCardRoute" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14" Margin="0,0,0,12" Cursor="Hand" Tag="route" MouseLeftButtonUp="DashboardCard_MouseLeftButtonUp">
+                            <Border x:Name="DashCardRoute" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="11,9" Margin="0,0,0,8" Cursor="Hand" Tag="route" MouseLeftButtonUp="DashboardCard_MouseLeftButtonUp">
                                 <StackPanel>
                                     <TextBlock x:Name="LblDashboardRoute" Text="SIGUIENTE ETAPA DE RUTA" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" />
-                                    <TextBlock x:Name="TxtDashboardRoute" Text="No hay ruta activa" Foreground="{DynamicResource HudTextBrush}" TextWrapping="Wrap" Margin="0,8,0,0" />
+                                    <TextBlock x:Name="TxtDashboardRoute" Text="No hay ruta activa" Foreground="{DynamicResource HudTextBrush}" TextWrapping="Wrap" Margin="0,5,0,0" />
                                 </StackPanel>
                             </Border>
-                            <Border x:Name="DashCardActivity" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16" Margin="0,0,0,12" Cursor="Hand" Tag="activity" MouseLeftButtonUp="DashboardCard_MouseLeftButtonUp">
+                            <Border x:Name="DashCardActivity" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="11,9" Margin="0,0,0,8" Cursor="Hand" Tag="activity" MouseLeftButtonUp="DashboardCard_MouseLeftButtonUp">
                                 <StackPanel>
                                     <TextBlock x:Name="LblDashboardActivity" Text="ACTIVIDAD RECIENTE" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" />
-                                    <TextBlock x:Name="TxtDashboardActivity" Text="Esperando eventos del diario." Foreground="{DynamicResource HudTextBrush}" TextWrapping="Wrap" Margin="0,8,0,0" />
+                                    <TextBlock x:Name="TxtDashboardActivity" Text="Esperando eventos del diario." Foreground="{DynamicResource HudTextBrush}" TextWrapping="Wrap" Margin="0,5,0,0" />
                                 </StackPanel>
                             </Border>
                         </Grid>
                         </StackPanel>
                 </ScrollViewer>
 
-                <!-- FLIGHT STATUS AND CONTROLS -->
-                <ScrollViewer x:Name="ViewCockpit" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
-                    <StackPanel>
-                        <StackPanel>
-                            <!-- Integrity, Fuel, Cargo (left) and Pips + Tactical Copilot (right) -->
-                            <Grid x:Name="CockpitResourcesSection" Tag="460" SizeChanged="ResponsiveSplit_SizeChanged">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="12" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                </Grid.RowDefinitions>
-                                <Border Grid.Row="0" Grid.Column="0" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14" VerticalAlignment="Top">
-                                    <StackPanel>
-                                        <TextBlock Text="INTEGRIDAD Y RECURSOS DE NAVE" local:UiText.Key="resources" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,8" />
-                                        <Viewbox Stretch="Uniform" MaxWidth="640" MaxHeight="232" HorizontalAlignment="Center" Margin="0,0,0,10">
-                                            <controls:ShipVitalsGaugeControl x:Name="FlightVitalsGauge" />
-                                        </Viewbox>
-                                        <controls:AnnunciatorPanelControl x:Name="FlightAnnunciatorPanel" />
-                                        <Border x:Name="ShipAutonomyRebuyPanel" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,10,0,0">
-                                            <StackPanel>
-                                                <TextBlock Text="AUTONOMÍA Y AUDITORÍA DE RECOMPRA" local:UiText.Key="autonomyRebuyTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11.5" Margin="0,0,0,4" />
-                                                <TextBlock x:Name="TxtAutonomySummary" Foreground="{DynamicResource HudTextBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,4" />
-                                                <TextBlock x:Name="TxtRebuyAuditBadge" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" FontSize="11.5" TextWrapping="Wrap" />
-                                                <TextBlock x:Name="TxtAtRiskCapitalBanner" Foreground="{DynamicResource HudDangerBrush}" FontWeight="SemiBold" FontSize="11.5" TextWrapping="Wrap" Margin="0,3,0,0" Visibility="Collapsed" />
+                <!-- FLIGHT STATUS AND CONTROLS (VIEWPORT-LOCKED) -->
+                <Grid x:Name="ViewCockpit" Grid.Row="1" Visibility="Collapsed">
+                    <!-- Integrity, Fuel, Cargo (left) and Pips + Deck Sub-Tabs (right) -->
+                    <Grid x:Name="CockpitResourcesSection" Tag="420|fill" SizeChanged="ResponsiveSplit_SizeChanged" VerticalAlignment="Stretch">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Border Grid.Row="0" Grid.Column="0" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="11,9">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+                                <StackPanel>
+                                    <TextBlock Text="INTEGRIDAD Y RECURSOS DE NAVE" local:UiText.Key="resources" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,6" />
+                                    <Viewbox Stretch="Uniform" MaxWidth="640" MaxHeight="195" HorizontalAlignment="Center" Margin="0,0,0,8">
+                                        <controls:ShipVitalsGaugeControl x:Name="FlightVitalsGauge" />
+                                    </Viewbox>
+                                    <controls:AnnunciatorPanelControl x:Name="FlightAnnunciatorPanel" />
+                                    <Border x:Name="ShipAutonomyRebuyPanel" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,8,0,0">
+                                        <StackPanel>
+                                            <TextBlock Text="AUTONOMÍA Y AUDITORÍA DE RECOMPRA" local:UiText.Key="autonomyRebuyTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11.5" Margin="0,0,0,4" />
+                                            <TextBlock x:Name="TxtAutonomySummary" Foreground="{DynamicResource HudTextBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,4" />
+                                            <TextBlock x:Name="TxtRebuyAuditBadge" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" FontSize="11.5" TextWrapping="Wrap" />
+                                            <TextBlock x:Name="TxtAtRiskCapitalBanner" Foreground="{DynamicResource HudDangerBrush}" FontWeight="SemiBold" FontSize="11.5" TextWrapping="Wrap" Margin="0,3,0,0" Visibility="Collapsed" />
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Border>
+
+                        <Grid Grid.Row="0" Grid.Column="2">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <!-- Power Distributor (Pips) -->
+                            <Border Grid.Row="0" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="10,8" Margin="0,0,0,8">
+                                <StackPanel>
+                                    <TextBlock Text="DISTRIBUIDOR DE ENERGÍA (PULSAR PARA AJUSTAR)" local:UiText.Key="power" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" Margin="0,0,0,6" />
+                                    <UniformGrid Columns="4">
+                                        <Button Style="{StaticResource HudButtonStyle}" Margin="3" Focusable="False" Click="BtnAction_Click" Tag="IncreaseSystemsPower">
+                                            <StackPanel HorizontalAlignment="Center">
+                                                <TextBlock Text="SIS" local:UiText.Key="pipSystems" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" HorizontalAlignment="Center" />
+                                                <TextBlock x:Name="TxtPipSys" Text="---" Foreground="{DynamicResource HudAccentBrush}" FontSize="20" FontWeight="Black" HorizontalAlignment="Center" Margin="0,2" />
                                             </StackPanel>
-                                        </Border>
-                                        <Border x:Name="ShipIntegrityPanel" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,8,0,0">
+                                        </Button>
+                                        <Button Style="{StaticResource HudButtonStyle}" Margin="3" Focusable="False" Click="BtnAction_Click" Tag="IncreaseEnginesPower">
+                                            <StackPanel HorizontalAlignment="Center">
+                                                <TextBlock Text="MOT" local:UiText.Key="pipEngines" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" HorizontalAlignment="Center" />
+                                                <TextBlock x:Name="TxtPipEng" Text="---" Foreground="{DynamicResource HudAccentBrush}" FontSize="20" FontWeight="Black" HorizontalAlignment="Center" Margin="0,2" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Button Style="{StaticResource HudButtonStyle}" Margin="3" Focusable="False" Click="BtnAction_Click" Tag="IncreaseWeaponsPower">
+                                            <StackPanel HorizontalAlignment="Center">
+                                                <TextBlock Text="ARM" local:UiText.Key="pipWeapons" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" HorizontalAlignment="Center" />
+                                                <TextBlock x:Name="TxtPipWep" Text="---" Foreground="{DynamicResource HudAccentBrush}" FontSize="20" FontWeight="Black" HorizontalAlignment="Center" Margin="0,2" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Button Style="{StaticResource HudButtonStyle}" Margin="3" Focusable="False" Click="BtnAction_Click" Tag="ResetPowerDistribution">
+                                            <StackPanel HorizontalAlignment="Center">
+                                                <TextBlock Text="RST" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" HorizontalAlignment="Center" />
+                                                <TextBlock Text="⚖" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="20" FontWeight="Black" HorizontalAlignment="Center" Margin="0,2" />
+                                            </StackPanel>
+                                        </Button>
+                                    </UniformGrid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Right Deck Sub-Tabs -->
+                            <TabControl x:Name="FlightResourcesDeckTabs" Grid.Row="1" Style="{StaticResource HudDeckTabControlStyle}">
+                                <TabItem x:Name="TabFlightTactical">
+                                    <TabItem.Header>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="🎯" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                            <TextBlock Text="Táctico" local:UiText.Key="subTabTactical" VerticalAlignment="Center" />
+                                            <Border x:Name="BadgeFlightTactical" Style="{StaticResource HudDeckBadgeBorderStyle}" Visibility="Collapsed">
+                                                <TextBlock x:Name="TxtBadgeFlightTactical" Text="0" FontSize="11" FontWeight="Bold" />
+                                            </Border>
+                                        </StackPanel>
+                                    </TabItem.Header>
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+                                        <StackPanel>
+                                            <Border x:Name="CopilotTacticalCard" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="11,9">
+                                                <StackPanel>
+                                                    <TextBlock Text="COPILOTO TÁCTICO Y SEGURIDAD" local:UiText.Key="copilotTacticalTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,6" />
+                                                    <TextBlock x:Name="TxtCopilotTacticalStatus" Text="Sin avisos tácticos activos." Foreground="{DynamicResource HudTextBrush}" TextWrapping="Wrap" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border x:Name="TargetShipCard" Visibility="Collapsed" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudDangerBrush}" BorderThickness="1,2,1,1" Padding="11,9" Margin="0,8,0,0">
+                                                <StackPanel>
+                                                    <TextBlock Text="OBJETIVO FIJADO" local:UiText.Key="targetTitle" Foreground="{DynamicResource HudDangerBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,6" />
+                                                    <TextBlock x:Name="TxtTargetHeader" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="14" TextWrapping="Wrap" />
+                                                    <TextBlock x:Name="TxtTargetStatus" Foreground="{DynamicResource HudTextBrush}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                                    <TextBlock x:Name="TxtTargetVitals" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                                    <TextBlock x:Name="TxtTargetTacticalBadge" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed" />
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel>
+                                    </ScrollViewer>
+                                </TabItem>
+
+                                <TabItem x:Name="TabFlightChecklist">
+                                    <TabItem.Header>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="✈" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                            <TextBlock Text="Checklist" local:UiText.Key="subTabChecklist" VerticalAlignment="Center" />
+                                            <Border x:Name="BadgeFlightChecklist" Style="{StaticResource HudDeckBadgeBorderStyle}" Visibility="Collapsed">
+                                                <TextBlock x:Name="TxtBadgeFlightChecklist" Text="0" FontSize="11" FontWeight="Bold" />
+                                            </Border>
+                                        </StackPanel>
+                                    </TabItem.Header>
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+                                        <Border x:Name="FlightChecklistCard" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="11,9">
                                             <StackPanel>
-                                                <DockPanel Margin="0,0,0,4">
+                                                <DockPanel Margin="0,0,0,6">
                                                     <WrapPanel DockPanel.Dock="Right">
-                                                        <Button x:Name="BtnTogglePaintGuard" Content="🛡 Proteger Pintura 0%" local:UiText.Key="paintGuardToggleBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,0" Click="BtnTogglePaintGuard_Click" />
-                                                        <Button x:Name="BtnShipIntegrityReset" Content="🔧 Reparado (100%)" local:UiText.Key="shipIntegrityResetBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Click="BtnShipIntegrityReset_Click" />
+                                                        <Button x:Name="BtnChecklistCheckNext" Content="✓ Check" local:UiText.Key="checklistCheckNextBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnChecklistCheckNext_Click" />
+                                                        <Button x:Name="BtnChecklistReset" Content="🔄" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="6,4" Margin="0,0,0,4" Click="BtnChecklistReset_Click" />
                                                     </WrapPanel>
-                                                    <TextBlock Text="INTEGRIDAD ESTRUCTURAL (SUPERCRUCERO)" local:UiText.Key="shipIntegrityTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" />
+                                                    <TextBlock Text="✈ CHECKLIST PRE-VUELO" local:UiText.Key="checklistTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" VerticalAlignment="Center" />
                                                 </DockPanel>
-                                                <TextBlock x:Name="TxtShipIntegritySummary" Text="100% (Nominal)" Foreground="{DynamicResource HudTextBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,3" />
-                                                <TextBlock x:Name="TxtShipIntegrityBadge" Foreground="{DynamicResource HudAccentBrush}" FontWeight="SemiBold" FontSize="11.5" TextWrapping="Wrap" />
-                                                <TextBlock x:Name="TxtPaintGuardWarning" Foreground="{DynamicResource HudDangerBrush}" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap" Margin="0,3,0,0" Visibility="Collapsed" />
-                                            </StackPanel>
-                                        </Border>
-                                        <Border x:Name="EmergencyRescuePanel" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,8,0,0">
-                                            <StackPanel>
-                                                <TextBlock Text="🆘 RESCATE Y PROTOCOLO CANOPY" local:UiText.Key="emergencyRescueTitle" Foreground="{DynamicResource HudDangerBrush}" FontWeight="Bold" FontSize="11.5" Margin="0,0,0,4" />
-                                                <TextBlock x:Name="TxtEmergencyStatus" Text="Standby" Foreground="{DynamicResource HudMutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,4" />
-                                                <TextBlock x:Name="TxtCanopyProtocol" Text="" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" />
-                                                <WrapPanel>
-                                                    <Button x:Name="BtnCopyFuelRats" Content="🐀 Copiar Fuel Rats" local:UiText.Key="copyFuelRatsBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Click="BtnCopyFuelRats_Click" />
-                                                    <Button x:Name="BtnCopyHullSeals" Content="🦭 Copiar Hull Seals" local:UiText.Key="copyHullSealsBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Click="BtnCopyHullSeals_Click" />
-                                                    <Button x:Name="BtnOpenFuelRats" Content="🌐 Fuel Rats" local:UiText.Key="openFuelRatsBtn" Tag="https://fuelrats.com/i-need-fuel" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Click="BtnOpenExternalUrl_Click" />
-                                                    <Button x:Name="BtnOpenHullSeals" Content="🌐 Hull Seals" local:UiText.Key="openHullSealsBtn" Tag="https://hullseals.space/repair-requests/" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Click="BtnOpenExternalUrl_Click" />
-                                                    <Button x:Name="BtnFindRepairStation" Content="🔧 Buscar Repair" local:UiText.Key="findRepairBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Click="BtnFindRepairStation_Click" />
-                                                    <Button x:Name="BtnCopyRepairStation" Content="📋 Copiar Sistema" local:UiText.Key="copyRepairBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,6" Visibility="Collapsed" Click="BtnCopyRepairStation_Click" />
+                                                <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
+                                                    <ComboBox x:Name="CmbChecklistProfile" Width="195" MinHeight="38" SelectedValuePath="Tag" SelectionChanged="CmbChecklistProfile_SelectionChanged" Margin="0,0,8,4">
+                                                        <ComboBoxItem Content="Salida estándar" local:UiText.Key="checklistProfileStandard" Tag="standard" />
+                                                        <ComboBoxItem Content="Minería" local:UiText.Key="checklistProfileMining" Tag="mining" />
+                                                        <ComboBoxItem Content="Exploración" local:UiText.Key="checklistProfileExploration" Tag="exploration" />
+                                                        <ComboBoxItem Content="Combate" local:UiText.Key="checklistProfileCombat" Tag="combat" />
+                                                    </ComboBox>
+                                                    <TextBox x:Name="TxtChecklistCustomItem" Width="150" MinHeight="38" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="6,4" VerticalContentAlignment="Center" Margin="0,0,6,4" />
+                                                    <Button x:Name="BtnChecklistAddCustom" Content="＋" local:UiText.TooltipKey="checklistAddBtn" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="6,4" Margin="0,0,0,4" Click="BtnChecklistAddCustom_Click" />
                                                 </WrapPanel>
+                                                <TextBlock x:Name="TxtChecklistSummary" Text="Ready" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                                <ItemsControl x:Name="LstFlightChecklist">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <CheckBox IsChecked="{Binding IsComplete, Mode=OneWay}" Tag="{Binding Id}" MinHeight="38" Margin="0,0,0,2" Foreground="{DynamicResource HudTextBrush}" Click="ChecklistItem_Click">
+                                                                <StackPanel Orientation="Horizontal">
+                                                                    <TextBlock Text="{Binding Label}" FontWeight="SemiBold" Margin="0,0,8,0" />
+                                                                    <TextBlock Text="{Binding StatusDetail}" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" VerticalAlignment="Center" />
+                                                                </StackPanel>
+                                                            </CheckBox>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
                                             </StackPanel>
                                         </Border>
+                                    </ScrollViewer>
+                                </TabItem>
+
+                                <TabItem x:Name="TabFlightIntegrityRescue">
+                                    <TabItem.Header>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="🆘" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                            <TextBlock Text="Integridad y Rescate" local:UiText.Key="subTabIntegrityRescue" VerticalAlignment="Center" />
+                                            <Border x:Name="BadgeFlightRescue" Style="{StaticResource HudDeckBadgeBorderStyle}" Visibility="Collapsed">
+                                                <TextBlock x:Name="TxtBadgeFlightRescue" Text="!" FontSize="11" FontWeight="Bold" />
+                                            </Border>
+                                        </StackPanel>
+                                    </TabItem.Header>
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+                                        <StackPanel>
+                                            <Border x:Name="ShipIntegrityPanel" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="11,9">
+                                                <StackPanel>
+                                                    <DockPanel Margin="0,0,0,4">
+                                                        <WrapPanel DockPanel.Dock="Right">
+                                                            <Button x:Name="BtnTogglePaintGuard" Content="🛡 Proteger Pintura 0%" local:UiText.Key="paintGuardToggleBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,0" Click="BtnTogglePaintGuard_Click" />
+                                                            <Button x:Name="BtnShipIntegrityReset" Content="🔧 Reparado (100%)" local:UiText.Key="shipIntegrityResetBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Click="BtnShipIntegrityReset_Click" />
+                                                        </WrapPanel>
+                                                        <TextBlock Text="INTEGRIDAD ESTRUCTURAL (SUPERCRUCERO)" local:UiText.Key="shipIntegrityTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" />
+                                                    </DockPanel>
+                                                    <TextBlock x:Name="TxtShipIntegritySummary" Text="100% (Nominal)" Foreground="{DynamicResource HudTextBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,3" />
+                                                    <TextBlock x:Name="TxtShipIntegrityBadge" Foreground="{DynamicResource HudAccentBrush}" FontWeight="SemiBold" FontSize="11.5" TextWrapping="Wrap" />
+                                                    <TextBlock x:Name="TxtPaintGuardWarning" Foreground="{DynamicResource HudDangerBrush}" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap" Margin="0,3,0,0" Visibility="Collapsed" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border x:Name="EmergencyRescuePanel" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="11,9" Margin="0,8,0,0">
+                                                <StackPanel>
+                                                    <TextBlock Text="🆘 RESCATE Y PROTOCOLO CANOPY" local:UiText.Key="emergencyRescueTitle" Foreground="{DynamicResource HudDangerBrush}" FontWeight="Bold" FontSize="11.5" Margin="0,0,0,4" />
+                                                    <TextBlock x:Name="TxtEmergencyStatus" Text="Standby" Foreground="{DynamicResource HudMutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,4" />
+                                                    <TextBlock x:Name="TxtCanopyProtocol" Text="" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                                    <WrapPanel>
+                                                        <Button x:Name="BtnCopyFuelRats" Content="🐀 Copiar Fuel Rats" local:UiText.Key="copyFuelRatsBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Click="BtnCopyFuelRats_Click" />
+                                                        <Button x:Name="BtnCopyHullSeals" Content="🦭 Copiar Hull Seals" local:UiText.Key="copyHullSealsBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Click="BtnCopyHullSeals_Click" />
+                                                        <Button x:Name="BtnOpenFuelRats" Content="🌐 Fuel Rats" local:UiText.Key="openFuelRatsBtn" Tag="https://fuelrats.com/i-need-fuel" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Click="BtnOpenExternalUrl_Click" />
+                                                        <Button x:Name="BtnOpenHullSeals" Content="🌐 Hull Seals" local:UiText.Key="openHullSealsBtn" Tag="https://hullseals.space/repair-requests/" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Click="BtnOpenExternalUrl_Click" />
+                                                        <Button x:Name="BtnFindRepairStation" Content="🔧 Buscar Repair" local:UiText.Key="findRepairBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Click="BtnFindRepairStation_Click" />
+                                                        <Button x:Name="BtnCopyRepairStation" Content="📋 Copiar Sistema" local:UiText.Key="copyRepairBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,6" Visibility="Collapsed" Click="BtnCopyRepairStation_Click" />
+                                                    </WrapPanel>
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel>
+                                    </ScrollViewer>
+                                </TabItem>
+                            </TabControl>
+                        </Grid>
+                    </Grid>
+
+                    <!-- Interactive Ship Systems Matrix -->
+                    <Border x:Name="CockpitSystemsSection" Visibility="Collapsed" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="12,10">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+                            <StackPanel>
+                                <StackPanel Margin="0,0,0,8">
+                                    <TextBlock Text="ESTADO DE LOS SISTEMAS DE LA NAVE" local:UiText.Key="systemsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" TextWrapping="Wrap" />
+                                    <TextBlock Text="Indicadores de telemetría · solo lectura" local:UiText.Key="readOnly" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" />
+                                </StackPanel>
+
+                                <UniformGrid x:Name="CockpitSystemsGrid" Columns="3" Tag="150" SizeChanged="ResponsiveGrid_SizeChanged" />
+
+                                <Separator Background="{DynamicResource HudBorderBrush}" Margin="0,10" />
+
+                                <TextBlock Text="ACCIONES RÁPIDAS DE VUELO Y DEFENSA" local:UiText.Key="quickActions" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
+                                <UniformGrid Columns="3" Tag="158" SizeChanged="ResponsiveGrid_SizeChanged">
+                                    <Button MinHeight="46" Style="{StaticResource HudButtonStyle}" Margin="3" Padding="7,6" Focusable="False" Click="BtnAction_Click" Tag="Supercruise"><TextBlock Text="🚀 Supercrucero" local:UiText.Key="supercruise" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                    <Button MinHeight="46" Style="{StaticResource HudButtonStyle}" Margin="3" Padding="7,6" Focusable="False" Click="BtnAction_Click" Tag="HyperSuperCombination"><TextBlock Text="✦ Salto FSD" local:UiText.Key="fsdJump" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                    <Button MinHeight="46" Style="{StaticResource HudButtonStyle}" Margin="3" Padding="7,6" Focusable="False" Click="BtnAction_Click" Tag="TargetNextRouteSystem"><TextBlock Text="🧭 Siguiente Sistema" local:UiText.Key="nextSystem" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                    <Button MinHeight="46" Style="{StaticResource HudButtonStyle}" Margin="3" Padding="7,6" Focusable="False" Click="BtnAction_Click" Tag="DeployHeatSink"><TextBlock Text="❄ Eyector Térmico" local:UiText.Key="heatSink" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                    <Button MinHeight="46" Style="{StaticResource HudButtonStyle}" Margin="3" Padding="7,6" Focusable="False" Click="BtnAction_Click" Tag="FireChaffLauncher"><TextBlock Text="✨ Lanzar Chaff" local:UiText.Key="chaff" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                    <Button MinHeight="46" Style="{StaticResource HudButtonStyle}" Margin="3" Padding="7,6" Focusable="False" Click="BtnAction_Click" Tag="UseShieldCell"><TextBlock Text="🛡 Célula Escudo" local:UiText.Key="shieldCell" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                    <Button MinHeight="46" Style="{StaticResource HudButtonStyle}" Margin="3" Padding="7,6" Focusable="False" Click="BtnAction_Click" Tag="SetSpeedZero"><TextBlock Text="⏹ Parada 0%" local:UiText.Key="stop" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                    <Button MinHeight="46" Style="{StaticResource HudButtonStyle}" Margin="3" Padding="7,6" Focusable="False" Click="BtnAction_Click" Tag="SetSpeed75"><TextBlock Text="⏩ Crucero 75%" local:UiText.Key="cruise" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                    <Button MinHeight="46" Style="{StaticResource HudButtonStyle}" Margin="3" Padding="7,6" Focusable="False" Click="BtnAction_Click" Tag="GalaxyMapOpen"><TextBlock Text="🌌 Mapa Galáctico" local:UiText.Key="galaxyMap" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                    <Button MinHeight="46" Style="{StaticResource HudButtonStyle}" Margin="3" Padding="7,6" Focusable="False" Click="BtnAction_Click" Tag="SystemMapOpen"><TextBlock Text="🪐 Mapa del Sistema" local:UiText.Key="systemMap" TextWrapping="Wrap" TextAlignment="Center" /></Button>
+                                </UniformGrid>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Border>
+
+                    <!-- On-Foot Telemetry -->
+                    <Border x:Name="CockpitOnFootSection" Visibility="Collapsed" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="12,10">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+                            <StackPanel>
+                                <TextBlock Text="Telemetría a pie" local:UiText.Key="onFootTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,8" />
+                                <TextBlock x:Name="TxtOnFootStatus" Text="Sin estado a pie" Foreground="{DynamicResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,8" />
+                                <UniformGrid Columns="5" Tag="150" SizeChanged="ResponsiveGrid_SizeChanged" Margin="0,0,0,8">
+                                    <StackPanel Margin="0,0,12,8">
+                                        <TextBlock Text="Oxígeno: " local:UiText.Key="oxygen" Foreground="{DynamicResource HudMutedBrush}" FontSize="10" />
+                                        <TextBlock x:Name="TxtOnFootOxygen" Text="---" FontWeight="Bold" FontSize="14" Margin="0,3,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Margin="0,0,12,8">
+                                        <TextBlock Text="Salud: " local:UiText.Key="health" Foreground="{DynamicResource HudMutedBrush}" FontSize="10" />
+                                        <TextBlock x:Name="TxtOnFootHealth" Text="---" FontWeight="Bold" FontSize="14" Margin="0,3,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Margin="0,0,12,8">
+                                        <TextBlock Text="Temperatura: " local:UiText.Key="temperature" Foreground="{DynamicResource HudMutedBrush}" FontSize="10" />
+                                        <TextBlock x:Name="TxtOnFootTemperature" Text="---" FontWeight="Bold" FontSize="14" Margin="0,3,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Margin="0,0,12,8">
+                                        <TextBlock Text="Gravedad: " local:UiText.Key="gravity" Foreground="{DynamicResource HudMutedBrush}" FontSize="10" />
+                                        <TextBlock x:Name="TxtOnFootGravity" Text="---" FontWeight="Bold" FontSize="14" Margin="0,3,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Margin="0,0,12,8">
+                                        <TextBlock Text="Arma seleccionada: " local:UiText.Key="weapon" Foreground="{DynamicResource HudMutedBrush}" FontSize="10" />
+                                        <TextBlock x:Name="TxtOnFootWeapon" Text="---" FontWeight="Bold" FontSize="14" Margin="0,3,0,0" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </UniformGrid>
+                                <TextBlock x:Name="TxtActiveSuit" Text="Traje: --- · Equipamiento: ---" Foreground="{DynamicResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,6,0,0" />
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Border>
+
+                    <!-- Installed Ship Modules -->
+                    <Border x:Name="CockpitModulesSection" Visibility="Collapsed" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="11,9">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <StackPanel Grid.Row="0">
+                                <TextBlock Text="MÓDULOS INSTALADOS, ENERGÍA Y VEHÍCULOS" local:UiText.Key="modulesTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,6" />
+                                <Border x:Name="VehicleTelemetryCard" Visibility="Collapsed" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudSecondaryBrush}" BorderThickness="1" Padding="10,7" Margin="0,0,0,8">
+                                    <StackPanel>
+                                        <TextBlock Text="TELEMETRÍA DE VEHÍCULO (SRV / CAZA)" local:UiText.Key="vehicleTitle" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="11" Margin="0,0,0,3" />
+                                        <TextBlock x:Name="TxtVehicleStatus" Foreground="{DynamicResource HudTextBrush}" TextWrapping="Wrap" />
                                     </StackPanel>
                                 </Border>
-
-                                <StackPanel Grid.Row="0" Grid.Column="2">
-                                    <!-- Power Distributor (Pips) -->
-                                    <Border Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14">
-                                        <StackPanel>
-                                            <TextBlock Text="DISTRIBUIDOR DE ENERGÍA (PULSAR PARA AJUSTAR)" local:UiText.Key="power" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,10" />
-                                            <UniformGrid Columns="4">
-                                                <Button Style="{StaticResource HudButtonStyle}" Margin="3" Focusable="False" Click="BtnAction_Click" Tag="IncreaseSystemsPower">
-                                                    <StackPanel HorizontalAlignment="Center">
-                                                        <TextBlock Text="SIS" local:UiText.Key="pipSystems" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" HorizontalAlignment="Center" />
-                                                        <TextBlock x:Name="TxtPipSys" Text="---" Foreground="{DynamicResource HudAccentBrush}" FontSize="20" FontWeight="Black" HorizontalAlignment="Center" Margin="0,4" />
-                                                    </StackPanel>
-                                                </Button>
-                                                <Button Style="{StaticResource HudButtonStyle}" Margin="3" Focusable="False" Click="BtnAction_Click" Tag="IncreaseEnginesPower">
-                                                    <StackPanel HorizontalAlignment="Center">
-                                                        <TextBlock Text="MOT" local:UiText.Key="pipEngines" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" HorizontalAlignment="Center" />
-                                                        <TextBlock x:Name="TxtPipEng" Text="---" Foreground="{DynamicResource HudAccentBrush}" FontSize="20" FontWeight="Black" HorizontalAlignment="Center" Margin="0,4" />
-                                                    </StackPanel>
-                                                </Button>
-                                                <Button Style="{StaticResource HudButtonStyle}" Margin="3" Focusable="False" Click="BtnAction_Click" Tag="IncreaseWeaponsPower">
-                                                    <StackPanel HorizontalAlignment="Center">
-                                                        <TextBlock Text="ARM" local:UiText.Key="pipWeapons" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" HorizontalAlignment="Center" />
-                                                        <TextBlock x:Name="TxtPipWep" Text="---" Foreground="{DynamicResource HudAccentBrush}" FontSize="20" FontWeight="Black" HorizontalAlignment="Center" Margin="0,4" />
-                                                    </StackPanel>
-                                                </Button>
-                                                <Button Style="{StaticResource HudButtonStyle}" Margin="3" Focusable="False" Click="BtnAction_Click" Tag="ResetPowerDistribution">
-                                                    <StackPanel HorizontalAlignment="Center">
-                                                        <TextBlock Text="RST" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" HorizontalAlignment="Center" />
-                                                        <TextBlock Text="⚖" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="20" FontWeight="Black" HorizontalAlignment="Center" Margin="0,4" />
-                                                    </StackPanel>
-                                                </Button>
-                                            </UniformGrid>
-                                        </StackPanel>
-                                    </Border>
-
-                                    <!-- Flight & Safety Tactical Copilot -->
-                                    <Border x:Name="CopilotTacticalCard" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14" Margin="0,12,0,0">
-                                        <StackPanel>
-                                            <TextBlock Text="COPILOTO TÁCTICO Y SEGURIDAD" local:UiText.Key="copilotTacticalTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,6" />
-                                            <TextBlock x:Name="TxtCopilotTacticalStatus" Text="Sin avisos tácticos activos." Foreground="{DynamicResource HudTextBrush}" TextWrapping="Wrap" />
-                                        </StackPanel>
-                                    </Border>
-                                    <Border x:Name="FlightChecklistCard" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14" Margin="0,12,0,0">
-                                        <StackPanel>
-                                            <DockPanel Margin="0,0,0,6">
-                                                <WrapPanel DockPanel.Dock="Right">
-                                                    <Button x:Name="BtnChecklistCheckNext" Content="✓ Check" local:UiText.Key="checklistCheckNextBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnChecklistCheckNext_Click" />
-                                                    <Button x:Name="BtnChecklistReset" Content="🔄" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="6,4" Margin="0,0,0,4" Click="BtnChecklistReset_Click" />
-                                                </WrapPanel>
-                                                <TextBlock Text="✈ CHECKLIST PRE-VUELO" local:UiText.Key="checklistTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" VerticalAlignment="Center" />
-                                            </DockPanel>
-                                            <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
-                                                <ComboBox x:Name="CmbChecklistProfile" Width="195" MinHeight="38" SelectedValuePath="Tag" SelectionChanged="CmbChecklistProfile_SelectionChanged" Margin="0,0,8,4">
-                                                    <ComboBoxItem Content="Salida estándar" local:UiText.Key="checklistProfileStandard" Tag="standard" />
-                                                    <ComboBoxItem Content="Minería" local:UiText.Key="checklistProfileMining" Tag="mining" />
-                                                    <ComboBoxItem Content="Exploración" local:UiText.Key="checklistProfileExploration" Tag="exploration" />
-                                                    <ComboBoxItem Content="Combate" local:UiText.Key="checklistProfileCombat" Tag="combat" />
-                                                </ComboBox>
-                                                <TextBox x:Name="TxtChecklistCustomItem" Width="150" MinHeight="38" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="6,4" VerticalContentAlignment="Center" Margin="0,0,6,4" />
-                                                <Button x:Name="BtnChecklistAddCustom" Content="＋" local:UiText.TooltipKey="checklistAddBtn" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="6,4" Margin="0,0,0,4" Click="BtnChecklistAddCustom_Click" />
-                                            </WrapPanel>
-                                            <TextBlock x:Name="TxtChecklistSummary" Text="Ready" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" />
-                                            <ItemsControl x:Name="LstFlightChecklist">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate>
-                                                        <CheckBox IsChecked="{Binding IsComplete, Mode=OneWay}" Tag="{Binding Id}" MinHeight="38" Margin="0,0,0,2" Foreground="{DynamicResource HudTextBrush}" Click="ChecklistItem_Click">
-                                                            <StackPanel Orientation="Horizontal">
-                                                                <TextBlock Text="{Binding Label}" FontWeight="SemiBold" Margin="0,0,8,0" />
-                                                                <TextBlock Text="{Binding StatusDetail}" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" VerticalAlignment="Center" />
-                                                            </StackPanel>
-                                                        </CheckBox>
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                        </StackPanel>
-                                    </Border>
-                                    <Border x:Name="TargetShipCard" Visibility="Collapsed" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudDangerBrush}" BorderThickness="1,2,1,1" Padding="14" Margin="0,12,0,0">
-                                        <StackPanel>
-                                            <TextBlock Text="OBJETIVO FIJADO" local:UiText.Key="targetTitle" Foreground="{DynamicResource HudDangerBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,6" />
-                                            <TextBlock x:Name="TxtTargetHeader" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="14" TextWrapping="Wrap" />
-                                            <TextBlock x:Name="TxtTargetStatus" Foreground="{DynamicResource HudTextBrush}" TextWrapping="Wrap" Margin="0,4,0,0" />
-                                            <TextBlock x:Name="TxtTargetVitals" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0" />
-                                            <TextBlock x:Name="TxtTargetTacticalBadge" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed" />
-                                        </StackPanel>
-                                    </Border>
-                                </StackPanel>
-                            </Grid>
-
-                            <!-- Right Column: Interactive Ship Systems Matrix -->
-                            <Border x:Name="CockpitSystemsSection" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16">
-                                <StackPanel>
-                                    <StackPanel Margin="0,0,0,12">
-                                        <TextBlock Text="ESTADO DE LOS SISTEMAS DE LA NAVE" local:UiText.Key="systemsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" TextWrapping="Wrap" />
-                                        <TextBlock Text="Indicadores de telemetría · solo lectura" local:UiText.Key="readOnly" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" />
-                                    </StackPanel>
-
-                                    <UniformGrid x:Name="CockpitSystemsGrid" Columns="3" Tag="150" SizeChanged="ResponsiveGrid_SizeChanged" />
-
-                                    <Separator Background="{DynamicResource HudBorderBrush}" Margin="0,16" />
-
-                                    <TextBlock Text="ACCIONES RÁPIDAS DE VUELO Y DEFENSA" local:UiText.Key="quickActions" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,10" />
-                                    <UniformGrid Columns="3" Tag="158" SizeChanged="ResponsiveGrid_SizeChanged">
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="Supercruise"><TextBlock Text="🚀 Supercrucero" local:UiText.Key="supercruise" TextWrapping="Wrap" TextAlignment="Center" /></Button>
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="HyperSuperCombination"><TextBlock Text="✦ Salto FSD" local:UiText.Key="fsdJump" TextWrapping="Wrap" TextAlignment="Center" /></Button>
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="TargetNextRouteSystem"><TextBlock Text="🧭 Siguiente Sistema" local:UiText.Key="nextSystem" TextWrapping="Wrap" TextAlignment="Center" /></Button>
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="DeployHeatSink"><TextBlock Text="❄ Eyector Térmico" local:UiText.Key="heatSink" TextWrapping="Wrap" TextAlignment="Center" /></Button>
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="FireChaffLauncher"><TextBlock Text="✨ Lanzar Chaff" local:UiText.Key="chaff" TextWrapping="Wrap" TextAlignment="Center" /></Button>
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="UseShieldCell"><TextBlock Text="🛡 Célula Escudo" local:UiText.Key="shieldCell" TextWrapping="Wrap" TextAlignment="Center" /></Button>
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="SetSpeedZero"><TextBlock Text="⏹ Parada 0%" local:UiText.Key="stop" TextWrapping="Wrap" TextAlignment="Center" /></Button>
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="SetSpeed75"><TextBlock Text="⏩ Crucero 75%" local:UiText.Key="cruise" TextWrapping="Wrap" TextAlignment="Center" /></Button>
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="GalaxyMapOpen"><TextBlock Text="🌌 Mapa Galáctico" local:UiText.Key="galaxyMap" TextWrapping="Wrap" TextAlignment="Center" /></Button>
-                                        <Button MinHeight="52" Style="{StaticResource HudButtonStyle}" Margin="4" Padding="7,8" Focusable="False" Click="BtnAction_Click" Tag="SystemMapOpen"><TextBlock Text="🪐 Mapa del Sistema" local:UiText.Key="systemMap" TextWrapping="Wrap" TextAlignment="Center" /></Button>
-                                    </UniformGrid>
-                                </StackPanel>
-                            </Border>
-                            <Border x:Name="CockpitOnFootSection" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16" Margin="0,14,0,0">
-                                <StackPanel>
-                                    <TextBlock Text="Telemetría a pie" local:UiText.Key="onFootTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,10" />
-                                    <TextBlock x:Name="TxtOnFootStatus" Text="Sin estado a pie" Foreground="{DynamicResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,10" />
-                                    <UniformGrid Columns="5" Tag="150" SizeChanged="ResponsiveGrid_SizeChanged" Margin="0,0,0,8">
-                                        <StackPanel Margin="0,0,12,8">
-                                            <TextBlock Text="Oxígeno: " local:UiText.Key="oxygen" Foreground="{DynamicResource HudMutedBrush}" FontSize="10" />
-                                            <TextBlock x:Name="TxtOnFootOxygen" Text="---" FontWeight="Bold" FontSize="14" Margin="0,3,0,0" />
-                                        </StackPanel>
-                                        <StackPanel Margin="0,0,12,8">
-                                            <TextBlock Text="Salud: " local:UiText.Key="health" Foreground="{DynamicResource HudMutedBrush}" FontSize="10" />
-                                            <TextBlock x:Name="TxtOnFootHealth" Text="---" FontWeight="Bold" FontSize="14" Margin="0,3,0,0" />
-                                        </StackPanel>
-                                        <StackPanel Margin="0,0,12,8">
-                                            <TextBlock Text="Temperatura: " local:UiText.Key="temperature" Foreground="{DynamicResource HudMutedBrush}" FontSize="10" />
-                                            <TextBlock x:Name="TxtOnFootTemperature" Text="---" FontWeight="Bold" FontSize="14" Margin="0,3,0,0" />
-                                        </StackPanel>
-                                        <StackPanel Margin="0,0,12,8">
-                                            <TextBlock Text="Gravedad: " local:UiText.Key="gravity" Foreground="{DynamicResource HudMutedBrush}" FontSize="10" />
-                                            <TextBlock x:Name="TxtOnFootGravity" Text="---" FontWeight="Bold" FontSize="14" Margin="0,3,0,0" />
-                                        </StackPanel>
-                                        <StackPanel Margin="0,0,12,8">
-                                            <TextBlock Text="Arma seleccionada: " local:UiText.Key="weapon" Foreground="{DynamicResource HudMutedBrush}" FontSize="10" />
-                                            <TextBlock x:Name="TxtOnFootWeapon" Text="---" FontWeight="Bold" FontSize="14" Margin="0,3,0,0" TextWrapping="Wrap" />
-                                        </StackPanel>
-                                    </UniformGrid>
-                                    <TextBlock x:Name="TxtActiveSuit" Text="Traje: --- · Equipamiento: ---" Foreground="{DynamicResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,8,0,0" />
-                                </StackPanel>
-                            </Border>
-                            <Border x:Name="CockpitModulesSection" Visibility="Collapsed" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16" Margin="0,14,0,0">
-                                <StackPanel>
-                                    <TextBlock Text="MÓDULOS INSTALADOS, ENERGÍA Y VEHÍCULOS" local:UiText.Key="modulesTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,8" />
-                                    <Border x:Name="VehicleTelemetryCard" Visibility="Collapsed" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudSecondaryBrush}" BorderThickness="1" Padding="10" Margin="0,0,0,10">
-                                        <StackPanel>
-                                            <TextBlock Text="TELEMETRÍA DE VEHÍCULO (SRV / CAZA)" local:UiText.Key="vehicleTitle" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="11" Margin="0,0,0,4" />
-                                            <TextBlock x:Name="TxtVehicleStatus" Foreground="{DynamicResource HudTextBrush}" TextWrapping="Wrap" />
-                                        </StackPanel>
-                                    </Border>
-                                    <TextBlock x:Name="TxtModulesPowerSummary" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,4" />
-                                    <TextBlock x:Name="TxtModulesAmmoSummary" Foreground="{DynamicResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,8" />
-                                    <WrapPanel Margin="0,0,0,10">
-                                        <Button x:Name="BtnExportEdsy" Content="🔗 Abrir en EDSY" local:UiText.Key="exportEdsy" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,8,4" IsEnabled="False" Click="BtnExportEdsy_Click" />
-                                        <Button x:Name="BtnExportCoriolis" Content="🔗 Abrir en Coriolis" local:UiText.Key="exportCoriolis" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,0,4" IsEnabled="False" Click="BtnExportCoriolis_Click" />
-                                    </WrapPanel>
-                                    <DataGrid x:Name="GridShipModules" AutoGenerateColumns="False" IsReadOnly="True"
-                                              Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
-                                              AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
-                                              ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
-                                        <DataGrid.Columns>
-                                            <DataGridTextColumn Header="Ranura" local:TableHeader.Key="slot" Binding="{Binding Slot}" Width="140" MinWidth="120" Visibility="Collapsed" />
-                                            <DataGridTextColumn Header="Módulo" local:TableHeader.Key="module" Binding="{Binding DisplayName}" Width="2*" MinWidth="160" />
-                                            <DataGridTextColumn Header="Salud" local:TableHeader.Key="healthCol" Binding="{Binding HealthDisplay}" Width="90" MinWidth="75" />
-                                            <DataGridTextColumn Header="Prioridad" local:TableHeader.Key="priority" Binding="{Binding PriorityDisplay}" Width="95" MinWidth="80" />
-                                            <DataGridTextColumn Header="Energía" local:TableHeader.Key="powerDraw" Binding="{Binding PowerDisplay}" Width="110" MinWidth="90" />
-                                            <DataGridTextColumn Header="Munición" local:TableHeader.Key="ammo" Binding="{Binding AmmoDisplay}" Width="95" MinWidth="85" Visibility="Collapsed" />
-                                            <DataGridTextColumn Header="Ingeniería" local:TableHeader.Key="engineering" Binding="{Binding Engineering}" Width="2*" MinWidth="160" Visibility="Collapsed" />
-                                        </DataGrid.Columns>
-                                    </DataGrid>
-                                </StackPanel>
-                            </Border>
-                        </StackPanel>
-                    <Border x:Name="OperationsCombatSection" Visibility="Collapsed" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14">
-                        <StackPanel>
-                            <DockPanel Margin="0,0,0,8">
-                                <Button x:Name="BtnResetCombatSession" DockPanel.Dock="Right" Content="🔄" local:UiText.TooltipKey="combatResetSession" Style="{StaticResource HudButtonStyle}" MinWidth="38" Padding="8,4" Margin="8,0,0,0" Click="BtnResetCombatSession_Click" />
-                                <TextBlock Text="SESIÓN DE COMBATE, RECOMPENSAS Y MASACRES" local:UiText.Key="combatTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" VerticalAlignment="Center" />
-                            </DockPanel>
-                            <TextBlock x:Name="TxtCombatSessionStats" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,8" />
-                            <WrapPanel Margin="0,0,0,10" VerticalAlignment="Center">
-                                <TextBlock Text="PIPs rápidos:" local:UiText.Key="pipPresetsLabel" Foreground="{DynamicResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,8,6" />
-                                <Button x:Name="BtnPipCombat" Tag="combat" Content="⚔ Combate (WEP 4)" local:UiText.Key="pipPresetCombat" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Focusable="False" Click="BtnPipPreset_Click" />
-                                <Button x:Name="BtnPipTank" Tag="tank" Content="🛡 Tanque (SYS 4)" local:UiText.Key="pipPresetTank" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Focusable="False" Click="BtnPipPreset_Click" />
-                                <Button x:Name="BtnPipEscape" Tag="escape" Content="🚀 Huida (SYS/ENG)" local:UiText.Key="pipPresetEscape" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Focusable="False" Click="BtnPipPreset_Click" />
-                                <Button x:Name="BtnPipBalanced" Tag="balanced" Content="⚖ Equilibrado (2/2/2)" local:UiText.Key="pipPresetBalanced" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,6" Focusable="False" Click="BtnPipPreset_Click" />
-                            </WrapPanel>
-                            <Grid Tag="460" SizeChanged="ResponsiveSplit_SizeChanged">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="12" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                </Grid.RowDefinitions>
-                                <DataGrid x:Name="GridCombatFactions" Grid.Row="0" Grid.Column="0" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="380"
-                                          Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
-                                          AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
-                                          ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
-                                    <DataGrid.Columns>
-                                        <DataGridTextColumn Header="Facción" local:TableHeader.Key="faction" Binding="{Binding Faction}" Width="*" MinWidth="140" />
-                                        <DataGridTextColumn Header="Bajas" local:TableHeader.Key="kills" Binding="{Binding Kills}" Width="80" MinWidth="70" />
-                                        <DataGridTextColumn Header="Pendiente" local:TableHeader.Key="pendingCredits" Binding="{Binding CreditsDisplay}" Width="130" MinWidth="110" />
-                                    </DataGrid.Columns>
-                                </DataGrid>
-                                <StackPanel Grid.Row="0" Grid.Column="2">
-                                    <TextBlock Text="APILAMIENTO DE MISIONES DE MASACRE (MASSACRE STACKING)" local:UiText.Key="massacreTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
-                                    <TextBlock x:Name="TxtMassacreSummary" Foreground="{DynamicResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,8" />
-                                    <DataGrid x:Name="GridMassacreStacks" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="340"
-                                              Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
-                                              AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
-                                              ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
-                                        <DataGrid.Columns>
-                                            <DataGridTextColumn Header="Facción emisora" local:TableHeader.Key="issuingFaction" Binding="{Binding IssuingFaction}" Width="*" MinWidth="130" Visibility="Collapsed" />
-                                            <DataGridTextColumn Header="Facción objetivo" local:TableHeader.Key="targetFaction" Binding="{Binding TargetFaction}" Width="*" MinWidth="130" />
-                                            <DataGridTextColumn Header="Misiones" local:TableHeader.Key="missionsCol" Binding="{Binding MissionCount}" Width="80" MinWidth="70" Visibility="Collapsed" />
-                                            <DataGridTextColumn Header="Bajas" local:TableHeader.Key="kills" Binding="{Binding RequiredKills}" Width="90" MinWidth="75" />
-                                            <DataGridTextColumn Header="Recompensa" local:TableHeader.Key="reward" Binding="{Binding RewardDisplay}" Width="130" MinWidth="105" />
-                                        </DataGrid.Columns>
-                                    </DataGrid>
-                                </StackPanel>
-                            </Grid>
-                            <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
-                                <StackPanel>
-                                    <TextBlock Text="HISTORIAL TÁCTICO Y WATCHLIST" local:UiText.Key="tacticalEncountersTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,8" />
-                                    <WrapPanel Margin="0,0,0,8">
-                                        <TextBox x:Name="TxtWatchlistPilot" Width="180" MinHeight="38" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="6,4" VerticalContentAlignment="Center" Margin="0,0,6,6" />
-                                        <ComboBox x:Name="CmbWatchlistTag" Width="125" MinHeight="38" SelectedIndex="1" Margin="0,0,6,6">
-                                            <ComboBoxItem Content="" />
-                                            <ComboBoxItem Content="Hostile" />
-                                            <ComboBoxItem Content="Ganker" />
-                                            <ComboBoxItem Content="Ally" />
-                                        </ComboBox>
-                                        <TextBox x:Name="TxtWatchlistNotes" Width="190" MinHeight="38" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="6,4" VerticalContentAlignment="Center" Margin="0,0,6,6" />
-                                        <Button x:Name="BtnSaveWatchlistTag" Content="🏷 Etiquetar" local:UiText.Key="watchlistTagBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Click="BtnSaveWatchlistTag_Click" />
-                                        <Button x:Name="BtnExportEncountersCsv" Content="⬇ CSV" local:UiText.Key="watchlistExportBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,6" Click="BtnExportEncountersCsv_Click" />
-                                    </WrapPanel>
-                                    <DataGrid x:Name="GridTacticalEncounters" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="230"
-                                              Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
-                                              AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
-                                              ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}"
-                                              SelectionChanged="GridTacticalEncounters_SelectionChanged">
-                                        <DataGrid.Columns>
-                                            <DataGridTextColumn Header="Piloto" local:TableHeader.Key="pilotCol" Binding="{Binding PilotName}" Width="160" MinWidth="120" />
-                                            <DataGridTextColumn Header="Nave" local:TableHeader.Key="ship" Binding="{Binding LastShip}" Width="130" MinWidth="100" />
-                                            <DataGridTextColumn Header="Visto" local:TableHeader.Key="timesSeenCol" Binding="{Binding TimesSeen}" Width="75" MinWidth="65" />
-                                            <DataGridTextColumn Header="Etiqueta" local:TableHeader.Key="watchlistTagCol" Binding="{Binding WatchlistTag}" Width="95" MinWidth="80" />
-                                            <DataGridTextColumn Header="Notas" local:TableHeader.Key="notesCol" Binding="{Binding WatchlistNotes}" Width="*" MinWidth="130" />
-                                        </DataGrid.Columns>
-                                    </DataGrid>
-                                </StackPanel>
-                            </Border>
-                            <Border x:Name="GroundCzPanel" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
-                                <StackPanel>
-                                    <DockPanel Margin="0,0,0,6">
-                                        <WrapPanel DockPanel.Dock="Right">
-                                            <Button x:Name="BtnGczWin" Content="✓ Victoria" local:UiText.Key="gczWinBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnGczWin_Click" />
-                                            <Button x:Name="BtnGczLoss" Content="✕ Derrota" local:UiText.Key="gczLossBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnGczLoss_Click" />
-                                            <Button x:Name="BtnGczReset" Content="🔄" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="6,4" Margin="0,0,0,4" Click="BtnGczReset_Click" />
-                                        </WrapPanel>
-                                        <TextBlock Text="🪖 FRONTLINE SOLUTIONS · ZONAS DE CONFLICTO TERRESTRES (GCZ)" local:UiText.Key="gczTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
-                                    </DockPanel>
-                                    <TextBlock x:Name="TxtGczStatus" Text="Standby" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,4" />
-                                    <TextBlock x:Name="TxtGczStats" Text="" Foreground="{DynamicResource HudMutedBrush}" TextWrapping="Wrap" />
-                                </StackPanel>
-                            </Border>
-                            <Border x:Name="AntiXenoTacticalCard" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
-                                <StackPanel>
-                                    <DockPanel Margin="0,0,0,6">
-                                        <WrapPanel DockPanel.Dock="Right">
-                                            <Button x:Name="BtnAxClearCaustic" Content="✓ Limpiar Cáustico" local:UiText.Key="axClearCaustic" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnAxClearCaustic_Click" />
-                                            <Button x:Name="BtnAxReset" Content="🔄" local:UiText.TooltipKey="axResetSession" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="6,4" Margin="0,0,0,4" Click="BtnAxReset_Click" />
-                                        </WrapPanel>
-                                        <TextBlock Text="☣ ASISTENTE TÁCTICO ANTI-XENO (AX)" local:UiText.Key="axTacticalTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
-                                    </DockPanel>
-                                    <TextBlock x:Name="TxtAxAlertBanner" Visibility="Collapsed" Foreground="{DynamicResource HudDangerBrush}" FontWeight="Bold" TextWrapping="Wrap" Margin="0,0,0,4" />
-                                    <TextBlock x:Name="TxtAxSummary" Text="AX Standing By · 0 kills · 0 Cr" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,8" />
-                                    <DataGrid x:Name="GridAxKills" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="200" Visibility="Collapsed"
-                                              Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
-                                              AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
-                                              ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
-                                        <DataGrid.Columns>
-                                            <DataGridTextColumn Header="Variante Thargoid" local:TableHeader.Key="axVariant" Binding="{Binding Variant}" Width="*" MinWidth="140" />
-                                            <DataGridTextColumn Header="Bajas" local:TableHeader.Key="axKills" Binding="{Binding Kills}" Width="80" MinWidth="70" />
-                                            <DataGridTextColumn Header="Bonos AX" local:TableHeader.Key="axBonds" Binding="{Binding CreditsDisplay}" Width="140" MinWidth="115" />
-                                        </DataGrid.Columns>
-                                    </DataGrid>
-                                </StackPanel>
-                            </Border>
-                            <Border x:Name="NotorietyTrackerCard" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
-                                <StackPanel>
-                                    <DockPanel Margin="0,0,0,6">
-                                        <WrapPanel DockPanel.Dock="Right">
-                                            <Button x:Name="BtnNotorietyDec" Content="-1" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="8,4" Margin="0,0,6,4" Click="BtnNotorietyDec_Click" />
-                                            <Button x:Name="BtnNotorietyInc" Content="+1" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="8,4" Margin="0,0,6,4" Click="BtnNotorietyInc_Click" />
-                                            <Button x:Name="BtnNotorietyReset" Content="↺ Reset" local:UiText.Key="notorietyResetBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnNotorietyReset_Click" />
-                                            <Button x:Name="BtnFindInterstellarFactors" Content="⚖ Interstellar Factors" local:UiText.Key="notorietyFindIfBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,4" Click="BtnFindInterstellarFactors_Click" />
-                                        </WrapPanel>
-                                        <TextBlock x:Name="LblNotorietyTitle" Text="⚖ CONTADOR DE NOTORIETY Y ENFRIAMIENTO ACTIVO (2H/PT)" local:UiText.Key="notorietyTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
-                                    </DockPanel>
-                                    <TextBlock x:Name="TxtNotorietySummary" Foreground="{DynamicResource HudTextBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,2" />
-                                    <TextBlock x:Name="TxtNotorietyBadge" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="12" TextWrapping="Wrap" />
-                                </StackPanel>
-                            </Border>
-                            <Border x:Name="SlfCrewCard" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
-                                <StackPanel>
-                                    <DockPanel Margin="0,0,0,6">
-                                        <Button x:Name="BtnAuditSlfCrewHistory" DockPanel.Dock="Right" Content="🔍 Auditar historial (incl. ZIP)" local:UiText.Key="slfCrewAuditBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Click="BtnAuditSlfCrewHistory_Click" />
-                                        <TextBlock x:Name="LblSlfCrewTitle" Text="✈ AUDITOR DE PILOTO NPC Y CAZAS (SLF)" local:UiText.Key="slfCrewTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
-                                    </DockPanel>
-                                    <TextBlock x:Name="TxtSlfCrewWarning" Visibility="Collapsed" Foreground="{DynamicResource HudDangerBrush}" FontWeight="Bold" TextWrapping="Wrap" Margin="0,0,0,4" />
-                                    <TextBlock x:Name="TxtSlfCrewSummary" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,8" />
-                                    <DataGrid x:Name="GridSlfCrew" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="190"
-                                              Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
-                                              AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
-                                              ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
-                                        <DataGrid.Columns>
-                                            <DataGridTextColumn Header="Piloto NPC" local:TableHeader.Key="crewNameCol" Binding="{Binding Name}" Width="*" MinWidth="140" />
-                                            <DataGridTextColumn Header="Rango" local:TableHeader.Key="crewRankCol" Binding="{Binding RankName}" Width="125" MinWidth="105" />
-                                            <DataGridTextColumn Header="Estado" local:TableHeader.Key="status" Binding="{Binding StatusBadge}" Width="90" MinWidth="80" />
-                                            <DataGridTextColumn Header="Salarios" local:TableHeader.Key="crewWagesCol" Binding="{Binding TotalWagesDisplay}" Width="135" MinWidth="115" />
-                                            <DataGridTextColumn Header="Despegues" local:TableHeader.Key="crewLaunchesCol" Binding="{Binding FighterLaunches}" Width="85" MinWidth="75" />
-                                            <DataGridTextColumn Header="Bajas" local:TableHeader.Key="crewLossesCol" Binding="{Binding FighterLosses}" Width="75" MinWidth="65" />
-                                        </DataGrid.Columns>
-                                    </DataGrid>
-                                </StackPanel>
-                            </Border>
-                            <Border x:Name="CombatPostMortemCard" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
-                                <StackPanel>
-                                    <DockPanel Margin="0,0,0,6">
-                                        <Button x:Name="BtnClearCombatPostMortem" DockPanel.Dock="Right" Content="🗑 Limpiar" local:UiText.Key="postMortemClearBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Click="BtnClearCombatPostMortem_Click" />
-                                        <TextBlock x:Name="LblPostMortemTitle" Text="💀 INFORME POST-MORTEM DE COMBATE" local:UiText.Key="postMortemTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
-                                    </DockPanel>
-                                    <TextBlock x:Name="TxtPostMortemSummary" Foreground="{DynamicResource HudTextBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,3" />
-                                    <TextBlock x:Name="TxtPostMortemDetails" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,3" />
-                                    <TextBlock x:Name="TxtPostMortemModules" Foreground="{DynamicResource HudDangerBrush}" FontWeight="SemiBold" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,8" />
-                                    <DataGrid x:Name="GridPostMortemTimeline" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="170"
-                                              Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
-                                              AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
-                                              ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
-                                        <DataGrid.Columns>
-                                            <DataGridTextColumn Header="Hora" local:TableHeader.Key="postMortemTimeCol" Binding="{Binding TimeDisplay}" Width="85" MinWidth="75" />
-                                            <DataGridTextColumn Header="Evento" local:TableHeader.Key="postMortemEventCol" Binding="{Binding EventType}" Width="125" MinWidth="105" />
-                                            <DataGridTextColumn Header="Detalles" local:TableHeader.Key="details" Binding="{Binding Summary}" Width="*" MinWidth="180" />
-                                            <DataGridTextColumn Header="Valor" local:TableHeader.Key="postMortemValueCol" Binding="{Binding ValueDisplay}" Width="75" MinWidth="65" />
-                                        </DataGrid.Columns>
-                                    </DataGrid>
-                                </StackPanel>
-                            </Border>
-                            <Border x:Name="AfkGuardianCard" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
-                                <StackPanel>
-                                    <DockPanel Margin="0,0,0,6">
-                                        <WrapPanel DockPanel.Dock="Right">
-                                            <Button x:Name="BtnToggleAfkGuardian" Content="🛡 Armar AFK" local:UiText.Key="afkGuardianToggleBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,0" Click="BtnToggleAfkGuardian_Click" />
-                                            <Button x:Name="BtnAcknowledgeAfkAlarm" Content="🔕 Silenciar alarma" local:UiText.Key="afkGuardianAckBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Visibility="Collapsed" Click="BtnAcknowledgeAfkAlarm_Click" />
-                                        </WrapPanel>
-                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                            <TextBlock x:Name="LblAfkGuardianTitle" Text="🚨 MODO VIGILANCIA AFK (AFK GUARDIAN)" local:UiText.Key="afkGuardianTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                            <TextBlock x:Name="TxtAfkGuardianBadge" Text="STANDBY" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                    </DockPanel>
-                                    <TextBlock x:Name="TxtAfkGuardianSummary" Foreground="{DynamicResource HudTextBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,3" />
-                                    <TextBlock x:Name="TxtAfkGuardianReasons" Foreground="{DynamicResource HudDangerBrush}" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap" Visibility="Collapsed" />
-                                </StackPanel>
-                            </Border>
-                            <Border x:Name="CqcTrackerCard" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
-                                <StackPanel>
-                                    <DockPanel Margin="0,0,0,6">
-                                        <Button x:Name="BtnAuditCqcHistory" DockPanel.Dock="Right" Content="🔍 Auditar CQC (incl. ZIP)" local:UiText.Key="cqcAuditBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Click="BtnAuditCqcHistory_Click" />
-                                        <TextBlock x:Name="LblCqcTrackerTitle" Text="⚔ RASTREADOR DEDICADO CQC / ARENA" local:UiText.Key="cqcTrackerTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
-                                    </DockPanel>
-                                    <TextBlock x:Name="TxtCqcSummary" Foreground="{DynamicResource HudTextBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,2" />
-                                    <TextBlock x:Name="TxtCqcDetails" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,8" />
-                                    <WrapPanel Margin="0,0,0,8" VerticalAlignment="Center">
-                                        <TextBox x:Name="TxtCqcMapInput" Width="150" MinHeight="38" Margin="0,0,6,4" Padding="6,4" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" ToolTip="Map / Mode" />
-                                        <TextBox x:Name="TxtCqcKillsInput" Width="54" MinHeight="38" Text="0" MaxLength="4" local:InputConstraint.Mode="Int" local:InputConstraint.Min="0" Margin="0,0,6,4" Padding="6,4" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" ToolTip="Kills" />
-                                        <TextBox x:Name="TxtCqcDeathsInput" Width="54" MinHeight="38" Text="0" MaxLength="4" local:InputConstraint.Mode="Int" local:InputConstraint.Min="0" Margin="0,0,6,4" Padding="6,4" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" ToolTip="Deaths" />
-                                        <CheckBox x:Name="ChkCqcWon" Content="WIN" MinHeight="38" VerticalContentAlignment="Center" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,8,4" />
-                                        <Button x:Name="BtnLogCqcMatch" Content="➕ Registrar" local:UiText.Key="cqcLogMatchBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,4" Click="BtnLogCqcMatch_Click" />
-                                    </WrapPanel>
-                                    <DataGrid x:Name="GridCqcMatches" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="155"
-                                              Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
-                                              AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
-                                              ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
-                                        <DataGrid.Columns>
-                                            <DataGridTextColumn Header="Hora" local:TableHeader.Key="time" Binding="{Binding TimeDisplay}" Width="125" MinWidth="105" />
-                                            <DataGridTextColumn Header="Modo" local:TableHeader.Key="modeCol" Binding="{Binding ModeName}" Width="115" MinWidth="95" />
-                                            <DataGridTextColumn Header="Arena" local:TableHeader.Key="cqcMapCol" Binding="{Binding MapName}" Width="*" MinWidth="130" />
-                                            <DataGridTextColumn Header="K/D" local:TableHeader.Key="cqcScoreCol" Binding="{Binding ScoreDisplay}" Width="90" MinWidth="80" />
-                                            <DataGridTextColumn Header="Resultado" local:TableHeader.Key="cqcOutcomeCol" Binding="{Binding OutcomeDisplay}" Width="85" MinWidth="75" />
-                                        </DataGrid.Columns>
-                                    </DataGrid>
-                                </StackPanel>
-                            </Border>
-                        </StackPanel>
+                                <TextBlock x:Name="TxtModulesPowerSummary" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,3" />
+                                <TextBlock x:Name="TxtModulesAmmoSummary" Foreground="{DynamicResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                <WrapPanel Margin="0,0,0,8">
+                                    <Button x:Name="BtnExportEdsy" Content="🔗 Abrir en EDSY" local:UiText.Key="exportEdsy" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,8,4" IsEnabled="False" Click="BtnExportEdsy_Click" />
+                                    <Button x:Name="BtnExportCoriolis" Content="🔗 Abrir en Coriolis" local:UiText.Key="exportCoriolis" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,0,4" IsEnabled="False" Click="BtnExportCoriolis_Click" />
+                                </WrapPanel>
+                            </StackPanel>
+                            <DataGrid x:Name="GridShipModules" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" VerticalAlignment="Stretch"
+                                      Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                      AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
+                                      ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Ranura" local:TableHeader.Key="slot" Binding="{Binding Slot}" Width="140" MinWidth="120" Visibility="Collapsed" />
+                                    <DataGridTextColumn Header="Módulo" local:TableHeader.Key="module" Binding="{Binding DisplayName}" Width="2*" MinWidth="160" />
+                                    <DataGridTextColumn Header="Salud" local:TableHeader.Key="healthCol" Binding="{Binding HealthDisplay}" Width="90" MinWidth="75" />
+                                    <DataGridTextColumn Header="Prioridad" local:TableHeader.Key="priority" Binding="{Binding PriorityDisplay}" Width="95" MinWidth="80" />
+                                    <DataGridTextColumn Header="Energía" local:TableHeader.Key="powerDraw" Binding="{Binding PowerDisplay}" Width="110" MinWidth="90" />
+                                    <DataGridTextColumn Header="Munición" local:TableHeader.Key="ammo" Binding="{Binding AmmoDisplay}" Width="95" MinWidth="85" Visibility="Collapsed" />
+                                    <DataGridTextColumn Header="Ingeniería" local:TableHeader.Key="engineering" Binding="{Binding Engineering}" Width="2*" MinWidth="160" Visibility="Collapsed" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </Grid>
                     </Border>
-                    </StackPanel>
-                </ScrollViewer>
+
+                    <!-- Combat, Massacre Stacking, Watchlist, AX/GCZ, SLF/Security, Post-Mortem/CQC -->
+                    <Border x:Name="OperationsCombatSection" Visibility="Collapsed" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="11,9">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <StackPanel Grid.Row="0">
+                                <DockPanel Margin="0,0,0,5">
+                                    <Button x:Name="BtnResetCombatSession" DockPanel.Dock="Right" Content="🔄" local:UiText.TooltipKey="combatResetSession" Style="{StaticResource HudButtonStyle}" MinWidth="38" Padding="8,4" Margin="8,0,0,0" Click="BtnResetCombatSession_Click" />
+                                    <TextBlock Text="SESIÓN DE COMBATE, RECOMPENSAS Y MASACRES" local:UiText.Key="combatTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" VerticalAlignment="Center" />
+                                </DockPanel>
+                                <TextBlock x:Name="TxtCombatSessionStats" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
+                                    <TextBlock Text="PIPs rápidos:" local:UiText.Key="pipPresetsLabel" Foreground="{DynamicResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,8,4" />
+                                    <Button x:Name="BtnPipCombat" Tag="combat" Content="⚔ Combate (WEP 4)" local:UiText.Key="pipPresetCombat" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Focusable="False" Click="BtnPipPreset_Click" />
+                                    <Button x:Name="BtnPipTank" Tag="tank" Content="🛡 Tanque (SYS 4)" local:UiText.Key="pipPresetTank" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Focusable="False" Click="BtnPipPreset_Click" />
+                                    <Button x:Name="BtnPipEscape" Tag="escape" Content="🚀 Huida (SYS/ENG)" local:UiText.Key="pipPresetEscape" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Focusable="False" Click="BtnPipPreset_Click" />
+                                    <Button x:Name="BtnPipBalanced" Tag="balanced" Content="⚖ Equilibrado (2/2/2)" local:UiText.Key="pipPresetBalanced" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,4" Focusable="False" Click="BtnPipPreset_Click" />
+                                </WrapPanel>
+                            </StackPanel>
+
+                            <TabControl x:Name="CombatDeckTabs" Grid.Row="1" Style="{StaticResource HudDeckTabControlStyle}">
+                                <TabItem x:Name="TabCombatFactions">
+                                    <TabItem.Header>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="⚔" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                            <TextBlock Text="Facciones y Masacres" local:UiText.Key="subTabCombatFactions" VerticalAlignment="Center" />
+                                            <Border x:Name="BadgeCombatFactions" Style="{StaticResource HudDeckBadgeBorderStyle}" Visibility="Collapsed">
+                                                <TextBlock x:Name="TxtBadgeCombatFactions" Text="0" FontSize="11" FontWeight="Bold" />
+                                            </Border>
+                                        </StackPanel>
+                                    </TabItem.Header>
+                                    <Grid Tag="400|fill" SizeChanged="ResponsiveSplit_SizeChanged">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="12" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="*" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <DataGrid x:Name="GridCombatFactions" Grid.Row="0" Grid.Column="0" AutoGenerateColumns="False" IsReadOnly="True" VerticalAlignment="Stretch"
+                                                  Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                                  AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
+                                                  ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                            <DataGrid.Columns>
+                                                <DataGridTextColumn Header="Facción" local:TableHeader.Key="faction" Binding="{Binding Faction}" Width="*" MinWidth="140" />
+                                                <DataGridTextColumn Header="Bajas" local:TableHeader.Key="kills" Binding="{Binding Kills}" Width="80" MinWidth="70" />
+                                                <DataGridTextColumn Header="Pendiente" local:TableHeader.Key="pendingCredits" Binding="{Binding CreditsDisplay}" Width="130" MinWidth="110" />
+                                            </DataGrid.Columns>
+                                        </DataGrid>
+                                        <Grid Grid.Row="0" Grid.Column="2">
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="*" />
+                                            </Grid.RowDefinitions>
+                                            <StackPanel Grid.Row="0">
+                                                <TextBlock Text="APILAMIENTO DE MISIONES DE MASACRE (MASSACRE STACKING)" local:UiText.Key="massacreTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,4" />
+                                                <TextBlock x:Name="TxtMassacreSummary" Foreground="{DynamicResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                            </StackPanel>
+                                            <DataGrid x:Name="GridMassacreStacks" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" VerticalAlignment="Stretch"
+                                                      Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                                      AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
+                                                      ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                                <DataGrid.Columns>
+                                                    <DataGridTextColumn Header="Facción emisora" local:TableHeader.Key="issuingFaction" Binding="{Binding IssuingFaction}" Width="*" MinWidth="130" Visibility="Collapsed" />
+                                                    <DataGridTextColumn Header="Facción objetivo" local:TableHeader.Key="targetFaction" Binding="{Binding TargetFaction}" Width="*" MinWidth="130" />
+                                                    <DataGridTextColumn Header="Misiones" local:TableHeader.Key="missionsCol" Binding="{Binding MissionCount}" Width="80" MinWidth="70" Visibility="Collapsed" />
+                                                    <DataGridTextColumn Header="Bajas" local:TableHeader.Key="kills" Binding="{Binding RequiredKills}" Width="90" MinWidth="75" />
+                                                    <DataGridTextColumn Header="Recompensa" local:TableHeader.Key="reward" Binding="{Binding RewardDisplay}" Width="130" MinWidth="105" />
+                                                </DataGrid.Columns>
+                                            </DataGrid>
+                                        </Grid>
+                                    </Grid>
+                                </TabItem>
+
+                                <TabItem x:Name="TabCombatWatchlist">
+                                    <TabItem.Header>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="👁" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                            <TextBlock Text="Watchlist" local:UiText.Key="subTabCombatWatchlist" VerticalAlignment="Center" />
+                                            <Border x:Name="BadgeCombatWatchlist" Style="{StaticResource HudDeckBadgeBorderStyle}" Visibility="Collapsed">
+                                                <TextBlock x:Name="TxtBadgeCombatWatchlist" Text="0" FontSize="11" FontWeight="Bold" />
+                                            </Border>
+                                        </StackPanel>
+                                    </TabItem.Header>
+                                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10">
+                                        <Grid>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="*" />
+                                            </Grid.RowDefinitions>
+                                            <StackPanel Grid.Row="0">
+                                                <TextBlock Text="HISTORIAL TÁCTICO Y WATCHLIST" local:UiText.Key="tacticalEncountersTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
+                                                <WrapPanel Margin="0,0,0,6">
+                                                    <TextBox x:Name="TxtWatchlistPilot" Width="180" MinHeight="38" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="6,4" VerticalContentAlignment="Center" Margin="0,0,6,6" />
+                                                    <ComboBox x:Name="CmbWatchlistTag" Width="125" MinHeight="38" SelectedIndex="1" Margin="0,0,6,6">
+                                                        <ComboBoxItem Content="" Tag="" />
+                                                        <ComboBoxItem Content="Hostile" Tag="Hostile" />
+                                                        <ComboBoxItem Content="Ganker" Tag="Ganker" />
+                                                        <ComboBoxItem Content="Ally" Tag="Ally" />
+                                                    </ComboBox>
+                                                    <TextBox x:Name="TxtWatchlistNotes" Width="190" MinHeight="38" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="6,4" VerticalContentAlignment="Center" Margin="0,0,6,6" />
+                                                    <Button x:Name="BtnSaveWatchlistTag" Content="🏷 Etiquetar" local:UiText.Key="watchlistTagBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,6" Click="BtnSaveWatchlistTag_Click" />
+                                                    <Button x:Name="BtnExportEncountersCsv" Content="⬇ CSV" local:UiText.Key="watchlistExportBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,6" Click="BtnExportEncountersCsv_Click" />
+                                                </WrapPanel>
+                                            </StackPanel>
+                                            <DataGrid x:Name="GridTacticalEncounters" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" VerticalAlignment="Stretch"
+                                                      Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                                      AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
+                                                      ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}"
+                                                      SelectionChanged="GridTacticalEncounters_SelectionChanged">
+                                                <DataGrid.Columns>
+                                                    <DataGridTextColumn Header="Piloto" local:TableHeader.Key="pilotCol" Binding="{Binding PilotName}" Width="160" MinWidth="120" />
+                                                    <DataGridTextColumn Header="Nave" local:TableHeader.Key="ship" Binding="{Binding LastShip}" Width="130" MinWidth="100" />
+                                                    <DataGridTextColumn Header="Visto" local:TableHeader.Key="timesSeenCol" Binding="{Binding TimesSeen}" Width="75" MinWidth="65" />
+                                                    <DataGridTextColumn Header="Etiqueta" local:TableHeader.Key="watchlistTagCol" Binding="{Binding WatchlistTag}" Width="95" MinWidth="80" />
+                                                    <DataGridTextColumn Header="Notas" local:TableHeader.Key="notesCol" Binding="{Binding WatchlistNotes}" Width="*" MinWidth="130" />
+                                                </DataGrid.Columns>
+                                            </DataGrid>
+                                        </Grid>
+                                    </Border>
+                                </TabItem>
+
+                                <TabItem x:Name="TabCombatAxGcz">
+                                    <TabItem.Header>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="☣" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                            <TextBlock Text="AX y GCZ" local:UiText.Key="subTabCombatAxGcz" VerticalAlignment="Center" />
+                                            <Border x:Name="BadgeCombatAxGcz" Style="{StaticResource HudDeckBadgeBorderStyle}" Visibility="Collapsed">
+                                                <TextBlock x:Name="TxtBadgeCombatAxGcz" Text="0" FontSize="11" FontWeight="Bold" />
+                                            </Border>
+                                        </StackPanel>
+                                    </TabItem.Header>
+                                    <Grid Tag="400|fill" SizeChanged="ResponsiveSplit_SizeChanged">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="12" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="*" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <Border x:Name="AntiXenoTacticalCard" Grid.Row="0" Grid.Column="0" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10">
+                                            <Grid>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="*" />
+                                                </Grid.RowDefinitions>
+                                                <StackPanel Grid.Row="0">
+                                                    <DockPanel Margin="0,0,0,6">
+                                                        <WrapPanel DockPanel.Dock="Right">
+                                                            <Button x:Name="BtnAxClearCaustic" Content="✓ Limpiar Cáustico" local:UiText.Key="axClearCaustic" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnAxClearCaustic_Click" />
+                                                            <Button x:Name="BtnAxReset" Content="🔄" local:UiText.TooltipKey="axResetSession" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="6,4" Margin="0,0,0,4" Click="BtnAxReset_Click" />
+                                                        </WrapPanel>
+                                                        <TextBlock Text="☣ ASISTENTE TÁCTICO ANTI-XENO (AX)" local:UiText.Key="axTacticalTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
+                                                    </DockPanel>
+                                                    <TextBlock x:Name="TxtAxAlertBanner" Visibility="Collapsed" Foreground="{DynamicResource HudDangerBrush}" FontWeight="Bold" TextWrapping="Wrap" Margin="0,0,0,4" />
+                                                    <TextBlock x:Name="TxtAxSummary" Text="AX Standing By · 0 kills · 0 Cr" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,8" />
+                                                </StackPanel>
+                                                <DataGrid x:Name="GridAxKills" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" VerticalAlignment="Stretch" Visibility="Collapsed"
+                                                          Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                                          AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
+                                                          ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                                    <DataGrid.Columns>
+                                                        <DataGridTextColumn Header="Variante Thargoid" local:TableHeader.Key="axVariant" Binding="{Binding Variant}" Width="*" MinWidth="140" />
+                                                        <DataGridTextColumn Header="Bajas" local:TableHeader.Key="axKills" Binding="{Binding Kills}" Width="80" MinWidth="70" />
+                                                        <DataGridTextColumn Header="Bonos AX" local:TableHeader.Key="axBonds" Binding="{Binding CreditsDisplay}" Width="140" MinWidth="115" />
+                                                    </DataGrid.Columns>
+                                                </DataGrid>
+                                            </Grid>
+                                        </Border>
+                                        <Border x:Name="GroundCzPanel" Grid.Row="0" Grid.Column="2" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10" VerticalAlignment="Top">
+                                            <StackPanel>
+                                                <DockPanel Margin="0,0,0,6">
+                                                    <WrapPanel DockPanel.Dock="Right">
+                                                        <Button x:Name="BtnGczWin" Content="✓ Victoria" local:UiText.Key="gczWinBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnGczWin_Click" />
+                                                        <Button x:Name="BtnGczLoss" Content="✕ Derrota" local:UiText.Key="gczLossBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnGczLoss_Click" />
+                                                        <Button x:Name="BtnGczReset" Content="🔄" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="6,4" Margin="0,0,0,4" Click="BtnGczReset_Click" />
+                                                    </WrapPanel>
+                                                    <TextBlock Text="🪖 FRONTLINE SOLUTIONS · ZONAS DE CONFLICTO TERRESTRES (GCZ)" local:UiText.Key="gczTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
+                                                </DockPanel>
+                                                <TextBlock x:Name="TxtGczStatus" Text="Standby" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,4" />
+                                                <TextBlock x:Name="TxtGczStats" Text="" Foreground="{DynamicResource HudMutedBrush}" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                        </Border>
+                                    </Grid>
+                                </TabItem>
+
+                                <TabItem x:Name="TabCombatSlfSecurity">
+                                    <TabItem.Header>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="✈" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                            <TextBlock Text="SLF y Seguridad" local:UiText.Key="subTabCombatSlfSecurity" VerticalAlignment="Center" />
+                                            <Border x:Name="BadgeCombatSlfSecurity" Style="{StaticResource HudDeckBadgeBorderStyle}" Visibility="Collapsed">
+                                                <TextBlock x:Name="TxtBadgeCombatSlfSecurity" Text="0" FontSize="11" FontWeight="Bold" />
+                                            </Border>
+                                        </StackPanel>
+                                    </TabItem.Header>
+                                    <Grid Tag="400|fill" SizeChanged="ResponsiveSplit_SizeChanged">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="12" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="*" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <Border x:Name="SlfCrewCard" Grid.Row="0" Grid.Column="0" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10">
+                                            <Grid>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="*" />
+                                                </Grid.RowDefinitions>
+                                                <StackPanel Grid.Row="0">
+                                                    <DockPanel Margin="0,0,0,6">
+                                                        <Button x:Name="BtnAuditSlfCrewHistory" DockPanel.Dock="Right" Content="🔍 Auditar historial (incl. ZIP)" local:UiText.Key="slfCrewAuditBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Click="BtnAuditSlfCrewHistory_Click" />
+                                                        <TextBlock x:Name="LblSlfCrewTitle" Text="✈ AUDITOR DE PILOTO NPC Y CAZAS (SLF)" local:UiText.Key="slfCrewTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
+                                                    </DockPanel>
+                                                    <TextBlock x:Name="TxtSlfCrewWarning" Visibility="Collapsed" Foreground="{DynamicResource HudDangerBrush}" FontWeight="Bold" TextWrapping="Wrap" Margin="0,0,0,4" />
+                                                    <TextBlock x:Name="TxtSlfCrewSummary" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                                </StackPanel>
+                                                <DataGrid x:Name="GridSlfCrew" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" VerticalAlignment="Stretch"
+                                                          Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                                          AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
+                                                          ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                                    <DataGrid.Columns>
+                                                        <DataGridTextColumn Header="Piloto NPC" local:TableHeader.Key="crewNameCol" Binding="{Binding Name}" Width="*" MinWidth="140" />
+                                                        <DataGridTextColumn Header="Rango" local:TableHeader.Key="crewRankCol" Binding="{Binding RankName}" Width="125" MinWidth="105" />
+                                                        <DataGridTextColumn Header="Estado" local:TableHeader.Key="status" Binding="{Binding StatusBadge}" Width="90" MinWidth="80" />
+                                                        <DataGridTextColumn Header="Salarios" local:TableHeader.Key="crewWagesCol" Binding="{Binding TotalWagesDisplay}" Width="135" MinWidth="115" />
+                                                        <DataGridTextColumn Header="Despegues" local:TableHeader.Key="crewLaunchesCol" Binding="{Binding FighterLaunches}" Width="85" MinWidth="75" />
+                                                        <DataGridTextColumn Header="Bajas" local:TableHeader.Key="crewLossesCol" Binding="{Binding FighterLosses}" Width="75" MinWidth="65" />
+                                                    </DataGrid.Columns>
+                                                </DataGrid>
+                                            </Grid>
+                                        </Border>
+                                        <ScrollViewer Grid.Row="0" Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+                                            <StackPanel>
+                                                <Border x:Name="NotorietyTrackerCard" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10">
+                                                    <StackPanel>
+                                                        <DockPanel Margin="0,0,0,6">
+                                                            <WrapPanel DockPanel.Dock="Right">
+                                                                <Button x:Name="BtnNotorietyDec" Content="-1" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="8,4" Margin="0,0,6,4" Click="BtnNotorietyDec_Click" />
+                                                                <Button x:Name="BtnNotorietyInc" Content="+1" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="8,4" Margin="0,0,6,4" Click="BtnNotorietyInc_Click" />
+                                                                <Button x:Name="BtnNotorietyReset" Content="↺ Reset" local:UiText.Key="notorietyResetBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnNotorietyReset_Click" />
+                                                                <Button x:Name="BtnFindInterstellarFactors" Content="⚖ Interstellar Factors" local:UiText.Key="notorietyFindIfBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,4" Click="BtnFindInterstellarFactors_Click" />
+                                                            </WrapPanel>
+                                                            <TextBlock x:Name="LblNotorietyTitle" Text="⚖ CONTADOR DE NOTORIETY Y ENFRIAMIENTO ACTIVO (2H/PT)" local:UiText.Key="notorietyTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
+                                                        </DockPanel>
+                                                        <TextBlock x:Name="TxtNotorietySummary" Foreground="{DynamicResource HudTextBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,2" />
+                                                        <TextBlock x:Name="TxtNotorietyBadge" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="12" TextWrapping="Wrap" />
+                                                    </StackPanel>
+                                                </Border>
+                                                <Border x:Name="AfkGuardianCard" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10" Margin="0,8,0,0">
+                                                    <StackPanel>
+                                                        <DockPanel Margin="0,0,0,6">
+                                                            <WrapPanel DockPanel.Dock="Right">
+                                                                <Button x:Name="BtnToggleAfkGuardian" Content="🛡 Armar AFK" local:UiText.Key="afkGuardianToggleBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,0" Click="BtnToggleAfkGuardian_Click" />
+                                                                <Button x:Name="BtnAcknowledgeAfkAlarm" Content="🔕 Silenciar alarma" local:UiText.Key="afkGuardianAckBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Visibility="Collapsed" Click="BtnAcknowledgeAfkAlarm_Click" />
+                                                            </WrapPanel>
+                                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                                <TextBlock x:Name="LblAfkGuardianTitle" Text="🚨 MODO VIGILANCIA AFK (AFK GUARDIAN)" local:UiText.Key="afkGuardianTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                                                <TextBlock x:Name="TxtAfkGuardianBadge" Text="STANDBY" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" />
+                                                            </StackPanel>
+                                                        </DockPanel>
+                                                        <TextBlock x:Name="TxtAfkGuardianSummary" Foreground="{DynamicResource HudTextBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,3" />
+                                                        <TextBlock x:Name="TxtAfkGuardianReasons" Foreground="{DynamicResource HudDangerBrush}" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap" Visibility="Collapsed" />
+                                                    </StackPanel>
+                                                </Border>
+                                            </StackPanel>
+                                        </ScrollViewer>
+                                    </Grid>
+                                </TabItem>
+
+                                <TabItem x:Name="TabCombatPostMortemCqc">
+                                    <TabItem.Header>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="💀" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                            <TextBlock Text="Post-Mortem y CQC" local:UiText.Key="subTabCombatPostMortemCqc" VerticalAlignment="Center" />
+                                            <Border x:Name="BadgeCombatPostMortemCqc" Style="{StaticResource HudDeckBadgeBorderStyle}" Visibility="Collapsed">
+                                                <TextBlock x:Name="TxtBadgeCombatPostMortemCqc" Text="0" FontSize="11" FontWeight="Bold" />
+                                            </Border>
+                                        </StackPanel>
+                                    </TabItem.Header>
+                                    <Grid Tag="400|fill" SizeChanged="ResponsiveSplit_SizeChanged">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="12" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="*" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <Border x:Name="CombatPostMortemCard" Grid.Row="0" Grid.Column="0" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10">
+                                            <Grid>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="*" />
+                                                </Grid.RowDefinitions>
+                                                <StackPanel Grid.Row="0">
+                                                    <DockPanel Margin="0,0,0,6">
+                                                        <Button x:Name="BtnClearCombatPostMortem" DockPanel.Dock="Right" Content="🗑 Limpiar" local:UiText.Key="postMortemClearBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Click="BtnClearCombatPostMortem_Click" />
+                                                        <TextBlock x:Name="LblPostMortemTitle" Text="💀 INFORME POST-MORTEM DE COMBATE" local:UiText.Key="postMortemTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
+                                                    </DockPanel>
+                                                    <TextBlock x:Name="TxtPostMortemSummary" Foreground="{DynamicResource HudTextBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,3" />
+                                                    <TextBlock x:Name="TxtPostMortemDetails" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,3" />
+                                                    <TextBlock x:Name="TxtPostMortemModules" Foreground="{DynamicResource HudDangerBrush}" FontWeight="SemiBold" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                                </StackPanel>
+                                                <DataGrid x:Name="GridPostMortemTimeline" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" VerticalAlignment="Stretch"
+                                                          Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                                          AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
+                                                          ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                                    <DataGrid.Columns>
+                                                        <DataGridTextColumn Header="Hora" local:TableHeader.Key="postMortemTimeCol" Binding="{Binding TimeDisplay}" Width="85" MinWidth="75" />
+                                                        <DataGridTextColumn Header="Evento" local:TableHeader.Key="postMortemEventCol" Binding="{Binding EventType}" Width="125" MinWidth="105" />
+                                                        <DataGridTextColumn Header="Detalles" local:TableHeader.Key="details" Binding="{Binding Summary}" Width="*" MinWidth="180" />
+                                                        <DataGridTextColumn Header="Valor" local:TableHeader.Key="postMortemValueCol" Binding="{Binding ValueDisplay}" Width="75" MinWidth="65" />
+                                                    </DataGrid.Columns>
+                                                </DataGrid>
+                                            </Grid>
+                                        </Border>
+                                        <Border x:Name="CqcTrackerCard" Grid.Row="0" Grid.Column="2" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10">
+                                            <Grid>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="*" />
+                                                </Grid.RowDefinitions>
+                                                <StackPanel Grid.Row="0">
+                                                    <DockPanel Margin="0,0,0,6">
+                                                        <Button x:Name="BtnAuditCqcHistory" DockPanel.Dock="Right" Content="🔍 Auditar CQC (incl. ZIP)" local:UiText.Key="cqcAuditBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Click="BtnAuditCqcHistory_Click" />
+                                                        <TextBlock x:Name="LblCqcTrackerTitle" Text="⚔ RASTREADOR DEDICADO CQC / ARENA" local:UiText.Key="cqcTrackerTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
+                                                    </DockPanel>
+                                                    <TextBlock x:Name="TxtCqcSummary" Foreground="{DynamicResource HudTextBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,2" />
+                                                    <TextBlock x:Name="TxtCqcDetails" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                                    <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
+                                                        <TextBox x:Name="TxtCqcMapInput" Width="150" MinHeight="38" Margin="0,0,6,4" Padding="6,4" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" ToolTip="Map / Mode" local:UiText.TooltipKey="cqcMapPlaceholder" />
+                                                        <TextBox x:Name="TxtCqcKillsInput" Width="54" MinHeight="38" Text="0" MaxLength="4" local:InputConstraint.Mode="Int" local:InputConstraint.Min="0" Margin="0,0,6,4" Padding="6,4" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" ToolTip="Kills" local:UiText.TooltipKey="cqcKillsTip" />
+                                                        <TextBox x:Name="TxtCqcDeathsInput" Width="54" MinHeight="38" Text="0" MaxLength="4" local:InputConstraint.Mode="Int" local:InputConstraint.Min="0" Margin="0,0,6,4" Padding="6,4" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" ToolTip="Deaths" local:UiText.TooltipKey="cqcDeathsTip" />
+                                                        <CheckBox x:Name="ChkCqcWon" Content="WIN" local:UiText.Key="cqcWinCheck" MinHeight="38" VerticalContentAlignment="Center" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,8,4" />
+                                                        <Button x:Name="BtnLogCqcMatch" Content="➕ Registrar" local:UiText.Key="cqcLogMatchBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,4" Click="BtnLogCqcMatch_Click" />
+                                                    </WrapPanel>
+                                                </StackPanel>
+                                                <DataGrid x:Name="GridCqcMatches" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" VerticalAlignment="Stretch"
+                                                          Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                                          AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
+                                                          ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                                    <DataGrid.Columns>
+                                                        <DataGridTextColumn Header="Hora" local:TableHeader.Key="time" Binding="{Binding TimeDisplay}" Width="125" MinWidth="105" />
+                                                        <DataGridTextColumn Header="Modo" local:TableHeader.Key="modeCol" Binding="{Binding ModeName}" Width="115" MinWidth="95" />
+                                                        <DataGridTextColumn Header="Arena" local:TableHeader.Key="cqcMapCol" Binding="{Binding MapName}" Width="*" MinWidth="130" />
+                                                        <DataGridTextColumn Header="K/D" local:TableHeader.Key="cqcScoreCol" Binding="{Binding ScoreDisplay}" Width="90" MinWidth="80" />
+                                                        <DataGridTextColumn Header="Resultado" local:TableHeader.Key="cqcOutcomeCol" Binding="{Binding OutcomeDisplay}" Width="85" MinWidth="75" />
+                                                    </DataGrid.Columns>
+                                                </DataGrid>
+                                            </Grid>
+                                        </Border>
+                                    </Grid>
+                                </TabItem>
+                            </TabControl>
+                        </Grid>
+                    </Border>
+                </Grid>
 
                 <!-- NAVIGATION AND STAR ROUTE -->
                 <views:NavigationView x:Name="ViewNavigation" Grid.Row="1" Visibility="Collapsed" />
 
                 <!-- VIEW 2: CONTROLS AND CONTROL DECK (.BINDS) -->
-                <Border x:Name="ViewControls" Grid.Row="1" Visibility="Collapsed" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16">
-                    <DockPanel>
-                        <Grid DockPanel.Dock="Top" Margin="0,0,0,10">
+                <Border x:Name="ViewControls" Grid.Row="1" Visibility="Collapsed" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="0" Margin="0,0,0,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
@@ -800,50 +1063,72 @@
                             <TextBox x:Name="TxtSearchBinds" Grid.Column="3" MinHeight="38" Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" Padding="8,5" Margin="6,0,0,0" TextChanged="TxtSearchBinds_TextChanged" ToolTip="Buscar control por nombre o tecla..." local:UiText.TooltipKey="search" />
                         </Grid>
 
-                        <Border x:Name="BindsTrainerPanel" DockPanel.Dock="Top" Visibility="Collapsed" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10" Margin="0,0,0,10">
-                            <StackPanel>
-                                <DockPanel Margin="0,0,0,8">
-                                    <TextBlock x:Name="TxtBindsTrainerTitle" DockPanel.Dock="Left" Text="Interactive .binds Controls Trainer" local:UiText.Key="bindsTrainerTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" Margin="0,0,12,0" />
-                                    <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Center">
-                                        <ComboBox x:Name="CmbBindsTrainerContext" Width="165" MinHeight="38" Margin="0,0,8,0" SelectedValuePath="Tag" SelectedIndex="0" SelectionChanged="BindsTrainerFilter_Changed">
-                                            <ComboBoxItem Content="All contexts" Tag="all" />
-                                            <ComboBoxItem Content="Flight" Tag="flight" />
-                                            <ComboBoxItem Content="Combat" Tag="combat" />
-                                            <ComboBoxItem Content="SRV" Tag="srv" />
-                                            <ComboBoxItem Content="On foot" Tag="onfoot" />
-                                            <ComboBoxItem Content="FSS / DSS" Tag="fss" />
-                                            <ComboBoxItem Content="Camera" Tag="camera" />
-                                        </ComboBox>
-                                        <ComboBox x:Name="CmbBindsTrainerDevice" Width="165" MinHeight="38" SelectedValuePath="Tag" SelectedIndex="0" SelectionChanged="BindsTrainerFilter_Changed">
-                                            <ComboBoxItem Content="All devices" Tag="all" />
-                                            <ComboBoxItem Content="HOTAS / Joy" Tag="hotas" />
-                                            <ComboBoxItem Content="Keyboard" Tag="keyboard" />
-                                            <ComboBoxItem Content="Mouse" Tag="mouse" />
-                                            <ComboBoxItem Content="Gamepad" Tag="gamepad" />
-                                        </ComboBox>
-                                    </WrapPanel>
-                                </DockPanel>
-                                <TextBlock x:Name="TxtBindsTrainerCount" Foreground="{DynamicResource HudMutedBrush}" FontSize="11.5" Margin="0,0,0,6" />
-                                <DataGrid x:Name="GridBindsTrainer" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" MaxHeight="280"
-                                          Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
-                                          AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
-                                          ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
-                                    <DataGrid.Columns>
-                                        <DataGridTextColumn Header="Action" local:TableHeader.Key="controlActionCol" Binding="{Binding DisplayName}" Width="*" MinWidth="180" />
-                                        <DataGridTextColumn Header="Context" local:TableHeader.Key="controlContextCol" Binding="{Binding ContextKey}" Width="105" MinWidth="85" />
-                                        <DataGridTextColumn Header="Primary" local:TableHeader.Key="controlPrimaryCol" Binding="{Binding PrimaryBind}" Width="180" MinWidth="120" />
-                                        <DataGridTextColumn Header="Secondary" local:TableHeader.Key="controlSecondaryCol" Binding="{Binding SecondaryBind}" Width="180" MinWidth="120" />
-                                    </DataGrid.Columns>
-                                </DataGrid>
-                            </StackPanel>
-                        </Border>
-
-                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                            <StackPanel>
-                                <WrapPanel x:Name="DeckButtonsWrapPanel" Orientation="Horizontal" />
-                            </StackPanel>
-                        </ScrollViewer>
-                    </DockPanel>
+                        <TabControl x:Name="ControlsDeckTabs" Grid.Row="1" Style="{StaticResource HudDeckTabControlStyle}" SelectedIndex="0" SelectionChanged="ControlsDeckTabs_SelectionChanged">
+                            <TabItem x:Name="TabControlsDeck" Style="{StaticResource HudDeckTabItemStyle}">
+                                <TabItem.Header>
+                                    <TextBlock Text="🎛 Botonera" local:UiText.Key="subTabControlsDeck" VerticalAlignment="Center" />
+                                </TabItem.Header>
+                                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+                                    <StackPanel>
+                                        <WrapPanel x:Name="DeckButtonsWrapPanel" Orientation="Horizontal" />
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </TabItem>
+                            <TabItem x:Name="TabControlsTrainer" Style="{StaticResource HudDeckTabItemStyle}">
+                                <TabItem.Header>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="⌨ Entrenador Controles" local:UiText.Key="subTabControlsTrainer" VerticalAlignment="Center" />
+                                        <Border x:Name="BadgeControlsTrainer" Style="{StaticResource HudDeckBadgeBorderStyle}">
+                                            <TextBlock x:Name="TxtBadgeControlsTrainer" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource HudAccentBrush}" />
+                                        </Border>
+                                    </StackPanel>
+                                </TabItem.Header>
+                                <Border x:Name="BindsTrainerPanel" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10" Margin="0">
+                                    <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="*" />
+                                        </Grid.RowDefinitions>
+                                        <StackPanel Grid.Row="0" Margin="0,0,0,6">
+                                            <DockPanel Margin="0,0,0,6">
+                                                <TextBlock x:Name="TxtBindsTrainerTitle" DockPanel.Dock="Left" Text="Interactive .binds Controls Trainer" local:UiText.Key="bindsTrainerTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" Margin="0,0,12,0" />
+                                                <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                    <ComboBox x:Name="CmbBindsTrainerContext" Width="165" MinHeight="38" Margin="0,0,8,0" SelectedValuePath="Tag" SelectedIndex="0" SelectionChanged="BindsTrainerFilter_Changed">
+                                                        <ComboBoxItem Content="All contexts" Tag="all" />
+                                                        <ComboBoxItem Content="Flight" Tag="flight" />
+                                                        <ComboBoxItem Content="Combat" Tag="combat" />
+                                                        <ComboBoxItem Content="SRV" Tag="srv" />
+                                                        <ComboBoxItem Content="On foot" Tag="onfoot" />
+                                                        <ComboBoxItem Content="FSS / DSS" Tag="fss" />
+                                                        <ComboBoxItem Content="Camera" Tag="camera" />
+                                                    </ComboBox>
+                                                    <ComboBox x:Name="CmbBindsTrainerDevice" Width="165" MinHeight="38" SelectedValuePath="Tag" SelectedIndex="0" SelectionChanged="BindsTrainerFilter_Changed">
+                                                        <ComboBoxItem Content="All devices" Tag="all" />
+                                                        <ComboBoxItem Content="HOTAS / Joy" Tag="hotas" />
+                                                        <ComboBoxItem Content="Keyboard" Tag="keyboard" />
+                                                        <ComboBoxItem Content="Mouse" Tag="mouse" />
+                                                        <ComboBoxItem Content="Gamepad" Tag="gamepad" />
+                                                    </ComboBox>
+                                                </WrapPanel>
+                                            </DockPanel>
+                                            <TextBlock x:Name="TxtBindsTrainerCount" Foreground="{DynamicResource HudMutedBrush}" FontSize="11.5" />
+                                        </StackPanel>
+                                        <DataGrid x:Name="GridBindsTrainer" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False"
+                                                  Background="{DynamicResource HudBgBrush}" Foreground="{DynamicResource HudTextBrush}" RowBackground="{DynamicResource HudPanelBrush}"
+                                                  AlternatingRowBackground="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" HeadersVisibility="Column"
+                                                  ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                            <DataGrid.Columns>
+                                                <DataGridTextColumn Header="Action" local:TableHeader.Key="controlActionCol" Binding="{Binding DisplayName}" Width="*" MinWidth="180" />
+                                                <DataGridTextColumn Header="Context" local:TableHeader.Key="controlContextCol" Binding="{Binding ContextKey}" Width="105" MinWidth="85" />
+                                                <DataGridTextColumn Header="Primary" local:TableHeader.Key="controlPrimaryCol" Binding="{Binding PrimaryBind}" Width="180" MinWidth="120" />
+                                                <DataGridTextColumn Header="Secondary" local:TableHeader.Key="controlSecondaryCol" Binding="{Binding SecondaryBind}" Width="180" MinWidth="120" />
+                                            </DataGrid.Columns>
+                                        </DataGrid>
+                                    </Grid>
+                                </Border>
+                            </TabItem>
+                        </TabControl>
+                    </Grid>
                 </Border>
 
                 <!-- OPERATIONS: CARGO, MATERIALS AND MISSIONS -->

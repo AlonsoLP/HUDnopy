@@ -143,7 +143,7 @@ public sealed class ApplicationServices : IDisposable
             TacticalEncounters = new TacticalEncounterService(GameEvents, ShipState);
             Alerts.TacticalEncounters = TacticalEncounters;
             SessionLedger = new SessionLedgerService(GameEvents);
-            FlightRecorder = new FlightRecorderService(ShipState, GameEvents);
+            FlightRecorder = new FlightRecorderService(ShipState, GameEvents, getLanguage: GetInterfaceLanguage);
             DeclarativePlugins = new DeclarativePluginService(Configuration, ShipState, GameEvents);
             DeclarativePlugins.StreamerPrivacy = StreamerPrivacy;
             _onPluginAlertRaised = (title, msg) => Alerts?.NotifyPluginAlert(title, msg);
@@ -153,13 +153,13 @@ public sealed class ApplicationServices : IDisposable
             HardwareBridge.StreamerPrivacy = StreamerPrivacy;
             HeadTracking = new HeadTrackingService(Configuration, ShipState);
             SystemHealth = new SystemHealthMonitorService(Configuration);
-            PowerplayTactical = new PowerplayTacticalService(GameEvents, ShipState);
+            PowerplayTactical = new PowerplayTacticalService(GameEvents, ShipState, GetInterfaceLanguage);
             WingSync = new WingSyncService(Configuration, ShipState, GameEvents);
             OutfittingComparator = new OutfittingBuildComparatorService(Configuration, ShipState);
             _onOutfittingMatches = snap => Alerts?.NotifyOutfittingMatch(snap);
             OutfittingComparator.MatchesFound += _onOutfittingMatches;
             ShipAutonomy = new ShipAutonomyService(ShipState);
-            ShipIntegrity = new ShipIntegrityService(ShipState, GameEvents);
+            ShipIntegrity = new ShipIntegrityService(ShipState, GameEvents) { UiLanguage = GetInterfaceLanguage() };
             Alerts.ShipIntegrity = ShipIntegrity;
             AsteroidRespawns = new AsteroidRespawnService(null, () => ShipState.State, GameEvents, GetInterfaceLanguage);
             NotorietyTracker = new NotorietyTrackerService(null, ShipState, GameEvents, GetInterfaceLanguage);
@@ -175,8 +175,8 @@ public sealed class ApplicationServices : IDisposable
             _onRebuyRisk = snap => Alerts?.NotifyRebuyRisk(snap);
             RebuyAudit.RiskDetected += _onRebuyRisk;
             AlertSounds = new AlertSoundService(Alerts, Configuration);
-            PiperTts = new PiperTtsService();
-            WhisperStt = new WhisperSttService();
+            PiperTts = new PiperTtsService { UiLanguage = GetInterfaceLanguage() };
+            WhisperStt = new WhisperSttService(getLanguage: GetInterfaceLanguage);
             CockpitRadio = new CockpitRadioService(Configuration);
             AlertSpeech = new AlertSpeechService(Alerts, Configuration, PiperTts);
             AlertSpeech.EffectivePiperVoiceProvider = () => ShipCovasProfileResolver.ResolveActiveProfile(Configuration.Current, ShipState.State).PiperVoiceId;
@@ -237,8 +237,8 @@ public sealed class ApplicationServices : IDisposable
             CanopyBreach = new CanopyBreachProtocolService(Configuration, ShipState, GameEvents, SpanshSystemData, ShipAutonomy);
             _onCanopyBreach = snap => Alerts?.NotifyCanopyBreachProtocol(snap);
             CanopyBreach.BreachActivated += _onCanopyBreach;
-            GroundCz = new GroundConflictZoneService(ShipState, GameEvents);
-            FlightChecklist = new FlightChecklistService(ShipState, GameEvents);
+            GroundCz = new GroundConflictZoneService(ShipState, GameEvents, GetInterfaceLanguage);
+            FlightChecklist = new FlightChecklistService(ShipState, GameEvents, getLanguage: GetInterfaceLanguage);
             _onChecklistUndockWarning = msg => NotifyRedactedPluginAlert("Pre-Flight Checklist", msg);
             FlightChecklist.UndockWarningRaised += _onChecklistUndockWarning;
             PlanetaryNav = new PlanetaryNavigationAssistService(Configuration, ShipState);
@@ -320,6 +320,7 @@ public sealed class ApplicationServices : IDisposable
                     svc.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
                 SpecializedVision?.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
                 CommanderLogbook?.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
+                AiCopilot?.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
                 if (!isInitialAdoption)
                 {
                     ScreenshotManager?.ResetForCommanderSwitch();
@@ -335,7 +336,7 @@ public sealed class ApplicationServices : IDisposable
                 }
             };
             CommanderProfiles.ActiveCommanderChanged += _onActiveCommanderChanged;
-            GalnetPlayer = new GalnetVoiceReaderService(Galnet, AlertSpeech);
+            GalnetPlayer = new GalnetVoiceReaderService(Galnet, AlertSpeech, GetInterfaceLanguage);
             CockpitSoundboard = new TelemetrySoundboardService(Configuration, ShipState, GameEvents, AlertSounds);
             EdastroCanonn = new EdastroCanonnService(Configuration, ShipState, GameEvents);
             Discord = new DiscordIntegrationService(Configuration, ShipState, GameEvents, EliteBgsWatchlist);
@@ -369,8 +370,24 @@ public sealed class ApplicationServices : IDisposable
                 CadetTutor = CadetTutor,
                 CqcTracker = CqcTracker,
                 CodexTracker = CodexTracker,
-                LoreRadar = LoreRadar
+                LoreRadar = LoreRadar,
+                FlightSafety = Alerts.FlightSafetyCopilot,
+                CanopyBreach = CanopyBreach,
+                GroundCz = GroundCz,
+                SessionLedger = SessionLedger,
+                TacticalEncounters = TacticalEncounters,
+                OutfittingComparator = OutfittingComparator,
+                WingSync = WingSync,
+                BindsLauncher = BindsLauncher,
+                ScreenshotManager = ScreenshotManager,
+                FlightRecorder = FlightRecorder,
+                SystemHealth = SystemHealth,
+                ShipAutonomy = ShipAutonomy,
+                JournalArchiver = JournalArchiver,
+                HeadTracking = HeadTracking
             };
+            if (!string.IsNullOrEmpty(CommanderProfiles.ActiveFid))
+                AiCopilot.SwitchCommanderDirectory(CommanderProfiles.GetCommanderDirectory(CommanderProfiles.ActiveFid), isInitialAdoption: true);
             CommanderLogbook = new CommanderLogbookService(Configuration, ShipState, AiCopilot, ScreenshotManager);
             AiCopilot.Logbook = CommanderLogbook;
             CommsHub = new CommsHubService(Configuration, GameEvents, AiCopilot, InputSimulator, AlertSpeech, () => ShipState.State);
@@ -383,7 +400,9 @@ public sealed class ApplicationServices : IDisposable
                 SpecializedVision.SwitchCommanderDirectory(CommanderProfiles.GetCommanderDirectory(CommanderProfiles.ActiveFid), isInitialAdoption: true);
             AiCopilot.SpecializedVision = SpecializedVision;
             RavenColonial = new RavenColonialService(Configuration, ShipState, GameEvents);
+            AiCopilot.RavenColonial = RavenColonial;
             MobilePush = new MobilePushNotificationService(Configuration, ShipState, GameEvents, EliteBgsWatchlist, AiCopilot, Discord);
+            AiCopilot.MobilePush = MobilePush;
             WebServer = new WebServerService(Configuration, ShipState, Bindings, InputSimulator, Alerts, SpanshSystemData, AiCopilot, GalaxyStatus, Galnet, EliteBgsWatchlist, ArdentMarket, EdastroCanonn, CommunitySync, AlertSpeech, FrontierCapi, Discord)
             {
                 CockpitRadio = CockpitRadio,
@@ -432,6 +451,7 @@ public sealed class ApplicationServices : IDisposable
                 CodexTracker = CodexTracker,
                 LoreRadar = LoreRadar
             };
+            HardwareBridge.LiveContextProvider = WebServer.BuildHardwareLiveContextSnapshot;
             AiCopilot.StreamerPrivacy = StreamerPrivacy;
             AiCopilot.WebHudStatusProvider = () => WebServer.IsRunning
                 ? $"Web HUD active on port {WebServer.CurrentPort}. URLs: {string.Join(", ", WebServer.GetAccessUrls())}."
@@ -500,6 +520,8 @@ public sealed class ApplicationServices : IDisposable
             CommanderProfiles.ActiveCommanderChanged -= _onActiveCommanderChanged;
 
         // Strict reverse-dependency shutdown order: external surface -> consumers -> integrations -> telemetry -> audio/input
+        if (HardwareBridge is not null)
+            HardwareBridge.LiveContextProvider = null;
         SafeDispose(WebServer);
         WebHttpsCertificate.DisposeCachedCertificateIfIdle();
         SafeDispose(JournalArchiver);

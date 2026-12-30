@@ -8,8 +8,9 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { copyWebQuickText, fetchWithTimeout, formatCount, formatText, isRedactedValue, navigateToTabSection, parseCsvRow, postWebJson, renderTableRows, runWebTableQuery, safeCsvCell, safeHttpsUrl, safeReadJson, showToast } from './utils.js';
+import { copyWebQuickText, fetchWithTimeout, formatCount, formatText, isRedactedValue, navigateToTabSection, parseCsvRow, postWebJson, renderTableRows, runWebTableQuery, safeCsvCell, safeHttpsUrl, safeReadJson, showToast, syncWebQuickToolsBadge } from './utils.js';
 import { confirmTwoTapReset } from './ops-tactical.js';
+import { countTableBodyRows, selectSubTab, setSubTabBadge } from './subtabs.js';
 
 const _opsInFlight = new Set();
 
@@ -119,23 +120,28 @@ export async function refreshWebGalaxyStatus() {
 }
 
 export async function searchWebSpanshService(serviceKey) {
+  selectSubTab('nav-spansh', 'services');
   await runWebTableQuery(
     `/api/spansh/nearest?service=${encodeURIComponent(serviceKey)}`,
     'webSpanshServiceStatus', 'webSpanshServiceTableBody', 'Spansh...', 'results',
     [r => r.systemName || '', r => r.stationName || '', r => r.distanceDisplay || '', r => r.landingPad || '']
   );
+  setSubTabBadge('nav-spansh', 'services', countTableBodyRows('webSpanshServiceTableBody'));
 }
 
 export async function searchWebSpanshBodies() {
+  selectSubTab('nav-spansh', 'deep');
   const q = (document.getElementById('webSpanshBodyQuery')?.value || '').trim();
   await runWebTableQuery(
     `/api/spansh/bodies?query=${encodeURIComponent(q)}`,
     'webDeepSearchStatus', 'webDeepSearchTableBody', 'Spansh Bodies...', 'results',
     [r => r.bodyName || '', r => r.systemName || '', r => r.distanceDisplay || '', r => r.materialsSummary || r.subType || '']
   );
+  setSubTabBadge('nav-spansh', 'deep', countTableBodyRows('webDeepSearchTableBody'));
 }
 
 export async function searchWebSpanshCarriers(service) {
+  selectSubTab('nav-spansh', 'deep');
   const sel = document.getElementById('webSpanshCarrierService');
   const chosen = service || (sel ? sel.value : 'Vista Genomics');
   await runWebTableQuery(
@@ -143,9 +149,11 @@ export async function searchWebSpanshCarriers(service) {
     'webDeepSearchStatus', 'webDeepSearchTableBody', 'Spansh Carriers...', 'results',
     [r => r.callsign || '', r => r.systemName || '', r => r.distanceDisplay || '', r => r.servicesSummary || '']
   );
+  setSubTabBadge('nav-spansh', 'deep', countTableBodyRows('webDeepSearchTableBody'));
 }
 
 export async function searchWebSpanshItem() {
+  selectSubTab('nav-spansh', 'services');
   const query = (document.getElementById('webSpanshItemQuery')?.value || '').trim();
   const isShip = document.getElementById('webSpanshItemType')?.value === 'ship';
   const lyr = !!document.getElementById('webSpanshItemLyr')?.checked;
@@ -154,9 +162,11 @@ export async function searchWebSpanshItem() {
     'webSpanshServiceStatus', 'webSpanshServiceTableBody', 'Spansh...', 'results',
     [r => r.systemName || '', r => r.stationName || '', r => r.distanceDisplay || '', r => r.landingPad || '']
   );
+  setSubTabBadge('nav-spansh', 'services', countTableBodyRows('webSpanshServiceTableBody'));
 }
 
 export async function plotWebSpanshRoute() {
+  selectSubTab('nav-route', 'spansh-route');
   const mode = document.getElementById('webSpanshRouteMode')?.value || 'neutron';
   const dest = (document.getElementById('webSpanshRouteDest')?.value || '').trim();
   const range = document.getElementById('webSpanshRouteRange')?.value || '50';
@@ -165,6 +175,7 @@ export async function plotWebSpanshRoute() {
     'webSpanshRouteStatus', 'webSpanshRouteTableBody', 'Spansh Route...', 'waypoints',
     [w => String(w.index || ''), w => w.systemName || '', w => w.distanceDisplay || '', w => w.details || '']
   );
+  setSubTabBadge('nav-route', 'spansh-route', countTableBodyRows('webSpanshRouteTableBody'));
   if (data && Array.isArray(data.waypoints) && data.waypoints.length > 0 &&
       document.getElementById('webSpanshAutoCopy')?.checked) {
     const firstSys = data.waypoints[0]?.systemName;
@@ -173,29 +184,35 @@ export async function plotWebSpanshRoute() {
 }
 
 export async function plotWebSpanshTrade() {
+  selectSubTab('inv-market', 'spansh-trade');
   await runWebTableQuery(
     '/api/spansh/trade',
     'webSpanshTradeStatus', 'webSpanshTradeTableBody', 'Spansh Trade...', 'hops',
     [h => String(h.hop || ''), h => h.routeDisplay || '', h => h.commodity || '', h => h.profitDisplay || '', h => h.distanceDisplay || '']
   );
+  setSubTabBadge('inv-market', 'spansh-trade', countTableBodyRows('webSpanshTradeTableBody'));
 }
 
 export async function searchWebSpanshMining() {
+  selectSubTab('ops-mining', 'rings');
   const mineral = document.getElementById('webSpanshMiningMineral')?.value || 'Platinum';
   await runWebTableQuery(
     `/api/spansh/mining?mineral=${encodeURIComponent(mineral)}`,
     'webSpanshMiningStatus', 'webSpanshMiningTableBody', 'Spansh Mining...', 'results',
     [r => r.systemName || '', r => r.ringName || '', r => r.ringType || '', r => r.distanceDisplay || '', r => r.signals || '']
   );
+  setSubTabBadge('ops-mining', 'rings', countTableBodyRows('webSpanshMiningTableBody'));
 }
 
 export async function searchWebColonisationSupplier() {
+  selectSubTab('ops-colonisation', 'suppliers');
   await runWebTableQuery(
     '/api/spansh/colonisation',
     'webColonisationSupplierStatus', 'webColonisationSupplierTableBody', 'Spansh Colonisation...', 'results',
     [r => r.systemName || '', r => r.stationName || '', r => r.distanceDisplay || '', r => r.landingPad || ''],
     data => `${data.commodity ? data.commodity + ' — ' : ''}${data.message || ''}`
   );
+  setSubTabBadge('ops-colonisation', 'suppliers', countTableBodyRows('webColonisationSupplierTableBody'));
 }
 
 export async function fetchWebEdsmIntel() {
@@ -216,13 +233,16 @@ export async function fetchWebEdsmIntel() {
     if (data.success && data.intel) {
       const i = data.intel;
       const notePart = i.remoteComment ? ` · 📝 ${i.remoteComment}` : '';
-      el.textContent = `EDSM ${i.systemName}: Traffic ${i.trafficDay}/24h (${i.trafficWeek}/7d) · Deaths ${i.deathsDay}/24h (${i.deathsWeek}/7d)${notePart}`;
+      const opsT = state.operationsTranslations || {};
+      el.textContent = formatText(
+        opsT.edsmIntelSummaryFmt || 'EDSM {0}: Traffic {1}/24h ({2}/7d) · Deaths {3}/24h ({4}/7d)',
+        i.systemName, i.trafficDay, i.trafficWeek, i.deathsDay, i.deathsWeek) + notePart;
       const noteInput = document.getElementById('webSystemNoteInput');
       if (noteInput && !noteInput.value.trim() && i.remoteComment) {
         noteInput.value = i.remoteComment;
       }
     } else {
-      el.textContent = data.message || 'EDSM unavailable';
+      el.textContent = data.message || state.operationsTranslations?.edsmUnavailableMsg || 'EDSM unavailable';
     }
   } catch (err) {
     el.textContent = String(err);
@@ -350,23 +370,23 @@ export function importWebSpanshCsv(input) {
   const file = input?.files?.[0];
   if (!file) return;
   if (file.size > 2 * 1024 * 1024) {
-    showToast('⚠ CSV too large (max 2 MB)');
+    showToast(state.operationsTranslations?.webCsvTooLargeToast || '⚠ CSV too large (max 2 MB)');
     input.value = '';
     return;
   }
   const reader = new FileReader();
   reader.onerror = () => {
-    showToast('⚠ Error reading CSV file');
+    showToast(state.operationsTranslations?.webCsvReadErrorToast || '⚠ Error reading CSV file');
   };
   reader.onload = () => {
     const lines = String(reader.result || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     const tbody = document.getElementById('webSpanshRouteTableBody');
     const status = document.getElementById('webSpanshRouteStatus');
-    if (lines.length < 2) showToast('⚠ CSV is empty or has no data rows');
+    if (lines.length < 2) showToast(state.operationsTranslations?.webCsvEmptyToast || '⚠ CSV is empty or has no data rows');
     const rawCsv = String(reader.result || '');
     if (rawCsv.trim()) {
       if (rawCsv.length > 1.4 * 1024 * 1024) {
-        showToast('⚠ CSV too large for route feeder import (max 1.4 MB)');
+        showToast(state.operationsTranslations?.webCsvTooLargeFeederToast || '⚠ CSV too large for route feeder import (max 1.4 MB)');
       } else {
         void postWebJson('/api/route-feeder/import', { text: rawCsv, sourceName: file.name || 'CSV Route' });
       }
@@ -413,7 +433,7 @@ export async function importWebPastedRoute() {
   const ta = document.getElementById('webRoutePasteInput');
   const raw = (ta?.value || '').trim();
   if (!raw) {
-    showToast('⚠ Paste a route list or CSV first');
+    showToast(state.operationsTranslations?.webPasteRouteFirstToast || '⚠ Paste a route list or CSV first');
     return;
   }
   try {
@@ -575,13 +595,18 @@ export async function analyzeWebExpedition() {
     }
     if (data.success && data.stats) {
       const st = data.stats;
-      el.textContent = `Journals: ${st.journalsScanned} · Jumps: ${st.totalJumps} (${Number(st.totalDistanceLy || 0).toFixed(1)} LY) · Systems: ${st.uniqueSystems} · ELW/WW/AW: ${st.earthLikeWorlds}/${st.waterWorlds}/${st.ammoniaWorlds} · Exo: ${st.organicsAnalysed} · Missions: ${st.missionsCompleted}`;
+      const opsT = state.operationsTranslations || {};
+      el.textContent = formatText(
+        opsT.expeditionStatsFmt || 'Journals: {0} · Jumps: {1} ({2} LY) · Systems: {3} · ELW/WW/AW: {4}/{5}/{6} · Exo: {7} · Missions: {8}',
+        st.journalsScanned, st.totalJumps, Number(st.totalDistanceLy || 0).toFixed(1),
+        st.uniqueSystems, st.earthLikeWorlds, st.waterWorlds, st.ammoniaWorlds,
+        st.organicsAnalysed, st.missionsCompleted);
       const md = typeof data.markdown === 'string' ? data.markdown : '';
       const isRedacted = md === '[HIDDEN]' || md === '[REDACTED]';
       state.webLastExpeditionMarkdown = isRedacted ? '' : md;
       if (mdBtn) mdBtn.disabled = !state.webLastExpeditionMarkdown;
     } else {
-      el.textContent = `⚠ ${data.message || 'Analysis failed'}`;
+      el.textContent = `⚠ ${data.message || state.operationsTranslations?.expeditionAnalysisFailed || 'Analysis failed'}`;
       state.webLastExpeditionMarkdown = '';
       if (mdBtn) mdBtn.disabled = true;
     }
@@ -650,6 +675,8 @@ export function renderWebShipLockerFilter() {
 }
 
 export async function searchWebArdentMarket(minDemandOverride = 0) {
+  const ardentBtn = document.getElementById('tabBtnInvMarketArdent');
+  if (ardentBtn && !ardentBtn.hidden) selectSubTab('inv-market', 'ardent');
   const commodity = (document.getElementById('webArdentCommodity')?.value || '').trim();
   const mode = document.getElementById('webArdentMode')?.value || 'sell';
   const parsedMin = Number(minDemandOverride);
@@ -659,6 +686,7 @@ export async function searchWebArdentMarket(minDemandOverride = 0) {
     'webArdentStatus', 'webArdentTableBody', 'Ardent Insight...', 'offers',
     [o => o.systemName || '', o => o.stationName || '', o => o.priceDisplay || '', o => o.quantityDisplay || '', o => o.maxLandingPad || '', o => o.distanceDisplay || '']
   );
+  setSubTabBadge('inv-market', 'ardent', countTableBodyRows('webArdentTableBody'));
 }
 
 export async function resetWebShipIntegrity() {
@@ -732,7 +760,8 @@ export async function searchArdentNoBulkTax(el) {
   if (input) input.value = commodity;
   const modeSel = document.getElementById('webArdentMode');
   if (modeSel) modeSel.value = 'sell';
-  document.getElementById('webArdentMarketSection')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const ardentBtn = document.getElementById('tabBtnInvMarketArdent');
+  if (ardentBtn && !ardentBtn.hidden) selectSubTab('inv-market', 'ardent');
   await searchWebArdentMarket(minDemand);
 }
 
@@ -789,6 +818,7 @@ export async function searchWebSpanshFactions() {
 export async function planWebShoppingTrip(loadRoute = false) {
   if (_opsInFlight.has('shopping-trip')) return;
   _opsInFlight.add('shopping-trip');
+  selectSubTab('inv-engineers', 'wishlist');
   const sumEl = document.getElementById('webShoppingTripSummary');
   const wrapEl = document.getElementById('webShoppingTripWrap');
   const loadBtn = document.getElementById('btnWebLoadShoppingTripRoute');
@@ -824,6 +854,8 @@ export async function planWebShoppingTrip(loadRoute = false) {
     showToast(`⚠ ${String(err)}`);
   } finally {
     _opsInFlight.delete('shopping-trip');
+    setSubTabBadge('inv-engineers', 'wishlist',
+      countTableBodyRows('webWishlistTableBody') + countTableBodyRows('webShoppingTripBody'));
   }
 }
 
@@ -849,6 +881,7 @@ export async function toggleWebNightMode() {
       btn.classList.toggle('night-active', isOn);
       btn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
     }
+    syncWebQuickToolsBadge();
     if (state.lastPayload && nm) state.lastPayload.nightMode = nm;
     const msg = isOn
       ? ((state.flightTranslations && state.flightTranslations.webNightModeOnToast) || 'Cockpit Red Shift: ON')
@@ -878,6 +911,7 @@ export async function findWebQuickFlipBuyer() {
   const modeSel = document.getElementById('webArdentMode');
   if (input) input.value = top.DisplayName || top.displayName || top.CommodityKey || '';
   if (modeSel) modeSel.value = 'sell';
-  document.getElementById('webArdentMarketSection')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const ardentBtn = document.getElementById('tabBtnInvMarketArdent');
+  if (ardentBtn && !ardentBtn.hidden) selectSubTab('inv-market', 'ardent');
   await searchWebArdentMarket(Number(top.RecommendedMinDemand ?? top.recommendedMinDemand ?? 0));
 }

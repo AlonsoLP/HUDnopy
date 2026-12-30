@@ -18,6 +18,17 @@ internal static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        TaskScheduler.UnobservedTaskException += (_, e) => e.SetObserved();
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            try
+            {
+                string name = e.ExceptionObject?.GetType().Name ?? "UnknownError";
+                Console.Error.WriteLine($"OpenDeckBridge unhandled error: {name}");
+            }
+            catch { }
+        };
+
         if (!BridgeConfigLoader.TryParseLaunchArgs(args, out var launchArgs, out _) || launchArgs is null)
             return 2;
 
@@ -51,8 +62,9 @@ internal static class Program
         {
             return 0;
         }
-        catch
+        catch (Exception ex)
         {
+            try { Console.Error.WriteLine($"OpenDeckBridge fatal error: {ex.GetType().Name}"); } catch { }
             return 1;
         }
         finally

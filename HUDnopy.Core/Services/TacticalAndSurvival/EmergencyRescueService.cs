@@ -10,6 +10,7 @@
 
 using System;
 using System.Globalization;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -22,9 +23,11 @@ public static class EmergencyRescueService
 {
     public static EmergencyRescueSnapshot BuildSnapshot(
         ShipState state,
-        CanopyBreachSnapshot? canopy = null)
+        CanopyBreachSnapshot? canopy = null,
+        string? language = null)
     {
         ArgumentNullException.ThrowIfNull(state);
+        var ops = OperationsTranslations.ForLanguage(string.IsNullOrWhiteSpace(language) ? "en-GB" : language);
 
         string cmdr = string.IsNullOrWhiteSpace(state.CommanderName) ? "Unknown CMDR" : state.CommanderName.Trim();
         string system = string.IsNullOrWhiteSpace(state.CurrentSystem) || state.CurrentSystem == "---"
@@ -54,13 +57,14 @@ public static class EmergencyRescueService
         bool isCodeRed = state.CockpitBreached || fuelEmpty;
         bool isDistress = isCodeRed || fuelLow || hullCrit;
 
+        var fmtCulture = string.IsNullOrWhiteSpace(language) ? CultureInfo.InvariantCulture : LanguageCatalog.GetCulture(language);
         string reason = isCodeRed
-            ? (state.CockpitBreached ? "CODE RED · CANOPY BREACH" : "CODE RED · NO FUEL / EMERGENCY O2")
+            ? (state.CockpitBreached ? ops["rescueCodeRedCanopy"] : ops["rescueCodeRedFuelO2"])
             : (hullCrit
-                ? string.Create(CultureInfo.InvariantCulture, $"CRITICAL HULL ({hullPct:0.#}%)")
+                ? string.Format(fmtCulture, ops["rescueCritHullFmt"], hullPct.ToString("0.#", fmtCulture))
                 : (fuelLow
-                    ? string.Create(CultureInfo.InvariantCulture, $"CRITICAL FUEL ({fuelPct:0.#}%)")
-                    : "Standby"));
+                    ? string.Format(fmtCulture, ops["rescueCritFuelFmt"], fuelPct.ToString("0.#", fmtCulture))
+                    : ops["webSurvivalStandby"]));
 
         string o2Display = state.CockpitBreached
             ? (canopy is { Active: true }

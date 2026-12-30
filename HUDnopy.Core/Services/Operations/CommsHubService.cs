@@ -11,6 +11,7 @@
 using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -298,7 +299,7 @@ public sealed class CommsHubService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return (false, "CommsHub service disposed.");
         if (string.IsNullOrWhiteSpace(presetId))
-            return (false, "Missing quick-reply preset ID.");
+            return (false, SettingsLoc("commsMissingPresetIdMsg"));
 
         CommsQuickReplyPreset? found;
         lock (ConfigService.StateSyncRoot)
@@ -307,10 +308,21 @@ public sealed class CommsHubService : IDisposable
                 .FirstOrDefault(p => string.Equals(p.Id, presetId.Trim(), StringComparison.OrdinalIgnoreCase));
         }
         if (found is null)
-            return (false, $"Quick-reply preset '{presetId}' not found.");
+            return (false, SettingsLocFmt("commsPresetNotFoundFmt", presetId));
 
         return await _inputSimulator.SendCommsChatAsync(found.Channel, found.Message, ct).ConfigureAwait(false);
     }
+
+    private string SettingsLoc(string key)
+    {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        return SettingsTranslations.ForLanguage(lang)[key];
+    }
+
+    private string SettingsLocFmt(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, SettingsLoc(key), args);
 
     public Task<(bool Ok, string Status)> SendCustomChatAsync(string? channel, string message, CancellationToken ct = default) =>
         Volatile.Read(ref _disposed) != 0

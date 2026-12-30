@@ -16,6 +16,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -42,6 +43,13 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
     private readonly Lock _ioLock = new();
     private readonly Dictionary<string, ShipIntegrityRecord> _records = new(StringComparer.OrdinalIgnoreCase);
     private readonly Timer _saveTimer;
+    private string _uiLanguage = "en-GB";
+
+    public string UiLanguage
+    {
+        get => Volatile.Read(ref _uiLanguage);
+        set => Volatile.Write(ref _uiLanguage, string.IsNullOrWhiteSpace(value) ? "en-GB" : value);
+    }
 
     private string _storagePath;
     private ShipIntegritySnapshot _current = ShipIntegritySnapshot.Empty;
@@ -68,7 +76,7 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
         _storagePath = string.IsNullOrWhiteSpace(storageFilePath)
             ? HttpClientHeaderDefaults.GetRoamingDataPath("ship-integrity.json")
             : storageFilePath;
-        _saveTimer = new Timer(_ => FlushPendingSave(), null, Timeout.Infinite, Timeout.Infinite);
+        _saveTimer = new Timer(_ => AppDiagnosticsLogger.RunSafeTimerCallback("ShipIntegrity", "FlushPendingSave", FlushPendingSave), null, Timeout.Infinite, Timeout.Infinite);
 
         LoadFromDisk();
         _fileWatcher.StateUpdated += OnShipStateUpdated;
@@ -343,7 +351,14 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
                 }
                 PublishSnapshotUpdated(RebuildCurrentSnapshot(state));
                 if (wasProtected)
-                    PublishPaintWarning($"Paintjob repaired on {ResolveShipLabel(state)} while 0% Paint Trophy Guard was active!");
+                {
+                    string lang = UiLanguage;
+                    string msg = string.Format(
+                        LanguageCatalog.GetCulture(lang),
+                        OperationsTranslations.ForLanguage(lang)["paintGuardRepairedWarningFmt"],
+                        ResolveShipLabel(state));
+                    PublishPaintWarning(msg);
+                }
             }
         }
     }

@@ -18,6 +18,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -66,9 +67,12 @@ public sealed partial class RouteFeederService : ICommanderScopedService, IDispo
     private readonly List<RouteFeederItem> _items = new();
     private string _sourceName = "";
     private string _lastCopiedSystem = "";
-    private string _statusMessage = "No active route loaded.";
+    private string _statusMessage = "";
     private int _disposed;
     private volatile RouteFeederSnapshot _current = RouteFeederSnapshot.Empty;
+
+    private IReadOnlyDictionary<string, string> Fl() =>
+        FlightTranslations.ForLanguage(_configService.Current.InterfaceLanguage);
 
     public RouteFeederSnapshot Current => _current;
 
@@ -146,7 +150,7 @@ public sealed partial class RouteFeederService : ICommanderScopedService, IDispo
                     _sourceName = "";
                     _lastCopiedSystem = "";
                     _items.Clear();
-                    _statusMessage = "No active route loaded.";
+                    _statusMessage = Fl()["rfNoActiveRoute"];
                     _current = BuildSnapshotLocked(autoCopy, voiceAnnounce);
                 }
                 snap = _current;
@@ -294,7 +298,7 @@ public sealed partial class RouteFeederService : ICommanderScopedService, IDispo
 
         var parsed = ParseRouteText(rawText);
         if (parsed.Count == 0)
-            return (false, "No valid star systems found in pasted route text.", _current);
+            return (false, Fl()["rfNoValidSystems"], _current);
 
         return LoadItemsCore(parsed, string.IsNullOrWhiteSpace(sourceName) ? "Clipboard Route" : sourceName.Trim());
     }
@@ -386,32 +390,33 @@ public sealed partial class RouteFeederService : ICommanderScopedService, IDispo
                 }
 
                 var next = _items.FirstOrDefault(static item => !item.Completed);
+                var fl = Fl();
                 if (next is not null && autoCopy &&
                     !string.Equals(_lastCopiedSystem, next.SystemName, StringComparison.OrdinalIgnoreCase))
                 {
                     _lastCopiedSystem = next.SystemName;
                     toCopy = next.SystemName;
                     changed = true;
-                    _statusMessage = $"Next hop copied: {next.SystemName}";
+                    _statusMessage = string.Format(CultureInfo.InvariantCulture, fl["rfNextHopCopiedFmt"], next.SystemName);
                     if (voiceEnabled)
                     {
                         if (hideTtsLocation)
                         {
-                            toSpeak = "Next route system copied.";
+                            toSpeak = fl["rfVoiceNextCopiedRedacted"];
                         }
                         else
                         {
                             toSpeak = string.IsNullOrWhiteSpace(next.TargetBodies)
-                                ? $"Next route system copied: {next.SystemName}."
-                                : $"Next route system copied: {next.SystemName}. Targets: {next.TargetBodies}.";
+                                ? string.Format(CultureInfo.InvariantCulture, fl["rfVoiceNextCopiedFmt"], next.SystemName)
+                                : string.Format(CultureInfo.InvariantCulture, fl["rfVoiceNextCopiedTargetsFmt"], next.SystemName, next.TargetBodies);
                         }
                     }
                 }
                 else if (next is null && changed)
                 {
-                    _statusMessage = $"Route complete ({_items.Count}/{_items.Count}).";
+                    _statusMessage = string.Format(CultureInfo.InvariantCulture, fl["rfRouteCompleteFmt"], _items.Count, _items.Count);
                     if (voiceEnabled)
-                        toSpeak = "External navigation route complete.";
+                        toSpeak = fl["rfVoiceRouteComplete"];
                 }
 
                 if (!changed)
@@ -456,9 +461,10 @@ public sealed partial class RouteFeederService : ICommanderScopedService, IDispo
                     _items[idx] = _items[idx] with { Completed = true };
 
                 var next = _items.FirstOrDefault(static i => !i.Completed);
+                var fl = Fl();
                 if (next is not null)
                 {
-                    _statusMessage = $"Stepped to {next.SystemName}";
+                    _statusMessage = string.Format(CultureInfo.InvariantCulture, fl["rfSteppedToFmt"], next.SystemName);
                     if (autoCopy)
                     {
                         _lastCopiedSystem = next.SystemName;
@@ -467,7 +473,7 @@ public sealed partial class RouteFeederService : ICommanderScopedService, IDispo
                 }
                 else
                 {
-                    _statusMessage = $"Route complete ({_items.Count}/{_items.Count}).";
+                    _statusMessage = string.Format(CultureInfo.InvariantCulture, fl["rfRouteCompleteFmt"], _items.Count, _items.Count);
                 }
 
                 published = BuildSnapshotLocked(autoCopy, voiceAnnounce);
@@ -517,7 +523,7 @@ public sealed partial class RouteFeederService : ICommanderScopedService, IDispo
                 var next = _items.FirstOrDefault(static i => !i.Completed);
                 if (next is not null)
                 {
-                    _statusMessage = $"Rewound to {next.SystemName}";
+                    _statusMessage = string.Format(CultureInfo.InvariantCulture, Fl()["rfRewoundToFmt"], next.SystemName);
                     if (autoCopy)
                     {
                         _lastCopiedSystem = next.SystemName;
@@ -559,7 +565,7 @@ public sealed partial class RouteFeederService : ICommanderScopedService, IDispo
                     return (false, "");
 
                 _lastCopiedSystem = target;
-                _statusMessage = $"Copied next system: {target}";
+                _statusMessage = string.Format(CultureInfo.InvariantCulture, Fl()["rfCopiedNextFmt"], target);
                 published = BuildSnapshotLocked(autoCopy, voiceAnnounce);
                 _current = published;
                 persistenceJson = SerializePersistedStateLocked();
@@ -588,7 +594,7 @@ public sealed partial class RouteFeederService : ICommanderScopedService, IDispo
                 _items.Clear();
                 _sourceName = "";
                 _lastCopiedSystem = "";
-                _statusMessage = "No active route loaded.";
+                _statusMessage = Fl()["rfNoActiveRoute"];
                 published = BuildSnapshotLocked(autoCopy, voiceAnnounce);
                 _current = published;
                 persistenceJson = SerializePersistedStateLocked();
@@ -609,6 +615,8 @@ public sealed partial class RouteFeederService : ICommanderScopedService, IDispo
         RouteFeederSnapshot published;
         lock (_sync)
         {
+            if (_items.Count == 0)
+                _statusMessage = Fl()["rfNoActiveRoute"];
             published = BuildSnapshotLocked(autoCopy, voiceAnnounce);
             _current = published;
         }
@@ -635,7 +643,7 @@ public sealed partial class RouteFeederService : ICommanderScopedService, IDispo
                 _items.AddRange(parsed);
                 _sourceName = sourceName;
                 _lastCopiedSystem = "";
-                _statusMessage = $"Loaded {_items.Count} waypoint(s) from {sourceName}.";
+                _statusMessage = string.Format(CultureInfo.InvariantCulture, Fl()["rfLoadedWaypointsFmt"], _items.Count, sourceName);
 
                 if (hasLiveSystem)
                 {
@@ -664,15 +672,16 @@ public sealed partial class RouteFeederService : ICommanderScopedService, IDispo
                     }
 
                     var next = _items.FirstOrDefault(static item => !item.Completed);
+                    var fl = Fl();
                     if (next is not null && autoCopy)
                     {
                         _lastCopiedSystem = next.SystemName;
                         toCopy = next.SystemName;
-                        _statusMessage = $"Next hop copied: {next.SystemName}";
+                        _statusMessage = string.Format(CultureInfo.InvariantCulture, fl["rfNextHopCopiedFmt"], next.SystemName);
                     }
                     else if (next is null && advanced)
                     {
-                        _statusMessage = $"Route complete ({_items.Count}/{_items.Count}).";
+                        _statusMessage = string.Format(CultureInfo.InvariantCulture, fl["rfRouteCompleteFmt"], _items.Count, _items.Count);
                     }
                 }
                 else if (autoCopy)
@@ -682,7 +691,7 @@ public sealed partial class RouteFeederService : ICommanderScopedService, IDispo
                     {
                         _lastCopiedSystem = next.SystemName;
                         toCopy = next.SystemName;
-                        _statusMessage = $"Copied next system: {next.SystemName}";
+                        _statusMessage = string.Format(CultureInfo.InvariantCulture, Fl()["rfCopiedNextFmt"], next.SystemName);
                     }
                 }
 
@@ -746,7 +755,7 @@ public sealed partial class RouteFeederService : ICommanderScopedService, IDispo
             nextItem?.SystemName ?? "",
             nextItem?.Details ?? "",
             _lastCopiedSystem,
-            _statusMessage,
+            string.IsNullOrWhiteSpace(_statusMessage) ? Fl()["routeFeederNoActiveRouteMsg"] : _statusMessage,
             _items.ToArray());
     }
 
@@ -838,8 +847,8 @@ public sealed partial class RouteFeederService : ICommanderScopedService, IDispo
             }
         }
         _statusMessage = _items.Count > 0
-            ? $"Restored {_items.Count} waypoint(s) ({_items.Count(static x => !x.Completed)} left)."
-            : "No active route loaded.";
+            ? string.Format(CultureInfo.InvariantCulture, Fl()["routeFeederRestoredFmt"], _items.Count, _items.Count(static x => !x.Completed))
+            : Fl()["routeFeederNoActiveRouteMsg"];
         _current = BuildSnapshotLocked(autoCopy, voiceAnnounce);
     }
 

@@ -96,7 +96,7 @@ public partial class WebServerService
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or ObjectDisposedException)
         {
-            message = ex.Message;
+            message = AppDiagnosticsLogger.SanitizeText(ex.Message);
             return false;
         }
     }
@@ -170,6 +170,8 @@ public partial class WebServerService
             await Task.WhenAll(closeTasks).ConfigureAwait(false);
         if (_sockets.IsEmpty)
             PauseRadioSpectrumTimerIfIdle();
+        if (_hardwareSockets.IsEmpty)
+            Volatile.Write(ref _lastHardwareBroadcastBytes, null);
 
         RaiseServerStatusChanged();
         return true;
@@ -286,6 +288,8 @@ public partial class WebServerService
         await Task.WhenAll(closeTasks).ConfigureAwait(false);
         if (_sockets.IsEmpty)
             PauseRadioSpectrumTimerIfIdle();
+        if (_hardwareSockets.IsEmpty)
+            Volatile.Write(ref _lastHardwareBroadcastBytes, null);
         RaiseServerStatusChanged();
         return true;
     }
@@ -311,6 +315,8 @@ public partial class WebServerService
             await Task.WhenAll(closeTasks).ConfigureAwait(false);
         if (_sockets.IsEmpty)
             PauseRadioSpectrumTimerIfIdle();
+        if (_hardwareSockets.IsEmpty)
+            Volatile.Write(ref _lastHardwareBroadcastBytes, null);
         RaiseServerStatusChanged();
         return closeTasks.Count;
     }

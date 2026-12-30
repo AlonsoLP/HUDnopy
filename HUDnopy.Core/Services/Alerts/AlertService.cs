@@ -65,6 +65,7 @@ public sealed partial class AlertService : IDisposable
     private DateTimeOffset _lastScoReserveWarnUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastScoHeatWarnUtc = DateTimeOffset.MinValue;
     private readonly FlightSafetyCopilotService _flightSafetyCopilot = new();
+    internal FlightSafetyCopilotService FlightSafetyCopilot => _flightSafetyCopilot;
     private int _srvDistStage;
     private bool _wasSrvLowFuelActive;
     private bool _srvCargoReminderArmed;

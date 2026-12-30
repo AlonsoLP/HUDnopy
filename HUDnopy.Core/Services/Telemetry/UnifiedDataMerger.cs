@@ -12,6 +12,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -429,8 +430,11 @@ public static class UnifiedDataMerger
         string systemName,
         ShipState state,
         AppConfig config,
-        IReadOnlyList<SpanshRouteWaypoint>? spanshRoute = null)
+        IReadOnlyList<SpanshRouteWaypoint>? spanshRoute = null,
+        string? language = null)
     {
+        string lang = string.IsNullOrWhiteSpace(language) ? config?.InterfaceLanguage ?? "en-GB" : language;
+        var expT = ExplorationTranslations.ForLanguage(lang);
         var fields = new List<(string Label, string Value)>();
         var sources = new List<string> { "NavRoute.json" };
         string sys = (systemName ?? "").Trim();
@@ -446,7 +450,7 @@ public static class UnifiedDataMerger
             string summary = totalReward > 0
                 ? $"{missions.Count} ({totalReward:N0} CR)"
                 : missions.Count.ToString(CultureInfo.InvariantCulture);
-            fields.Add(("Misiones activas", summary));
+            fields.Add((expT["routeFieldActiveMissions"], summary));
             if (!sources.Contains("Journal")) sources.Add("Journal");
         }
 
@@ -464,7 +468,7 @@ public static class UnifiedDataMerger
             .ToList();
         if (ships.Count > 0)
         {
-            fields.Add(("Naves almacenadas", string.Join(", ", ships.Take(4).Select(static s => string.IsNullOrWhiteSpace(s.ShipName) ? s.ShipType : $"{s.ShipType} ({s.ShipName})"))));
+            fields.Add((expT["routeFieldStoredShips"], string.Join(", ", ships.Take(4).Select(static s => string.IsNullOrWhiteSpace(s.ShipName) ? s.ShipType : $"{s.ShipType} ({s.ShipName})"))));
             if (!sources.Contains("Journal/cAPI")) sources.Add("Journal/cAPI");
         }
 
@@ -473,7 +477,7 @@ public static class UnifiedDataMerger
             .ToList();
         if (mods.Count > 0)
         {
-            fields.Add(("Módulos almacenados", $"{mods.Count}"));
+            fields.Add((expT["routeFieldStoredModules"], $"{mods.Count}"));
             if (!sources.Contains("Journal/cAPI")) sources.Add("Journal/cAPI");
         }
 
@@ -481,23 +485,25 @@ public static class UnifiedDataMerger
         List<SurfaceBookmarkItem> bookmarks;
         lock (ConfigService.StateSyncRoot)
         {
-            if (config.SystemNotes is not null)
+            if (config?.SystemNotes is not null)
                 config.SystemNotes.TryGetValue(sys, out note);
-            bookmarks = (config.SurfaceBookmarks ?? (IReadOnlyList<SurfaceBookmarkItem>)Array.Empty<SurfaceBookmarkItem>())
+            bookmarks = (config?.SurfaceBookmarks ?? (IReadOnlyList<SurfaceBookmarkItem>)Array.Empty<SurfaceBookmarkItem>())
                 .Where(b => string.Equals((b.SystemName ?? "").Trim(), sys, StringComparison.OrdinalIgnoreCase))
                 .ToList();
         }
 
         if (!string.IsNullOrWhiteSpace(note))
         {
-            fields.Add(("Nota personal", note.Trim()));
-            if (!sources.Contains("Notas")) sources.Add("Notas");
+            fields.Add((expT["routeFieldPersonalNote"], note.Trim()));
+            string notesSrc = expT["routeSourceNotes"];
+            if (!sources.Contains(notesSrc)) sources.Add(notesSrc);
         }
 
         if (bookmarks.Count > 0)
         {
-            fields.Add(("Marcadores superficie", string.Join(", ", bookmarks.Take(4).Select(static b => $"{b.Label} ({b.BodyName})"))));
-            if (!sources.Contains("Marcadores")) sources.Add("Marcadores");
+            fields.Add((expT["routeFieldSurfaceBookmarks"], string.Join(", ", bookmarks.Take(4).Select(static b => $"{b.Label} ({b.BodyName})"))));
+            string bmSrc = expT["routeSourceBookmarks"];
+            if (!sources.Contains(bmSrc)) sources.Add(bmSrc);
         }
 
         if (spanshRoute is not null)
@@ -505,7 +511,7 @@ public static class UnifiedDataMerger
             var wp = spanshRoute.FirstOrDefault(w => string.Equals(w.SystemName, sys, StringComparison.OrdinalIgnoreCase));
             if (wp is not null && !string.IsNullOrWhiteSpace(wp.Details))
             {
-                fields.Add(("Ruta Spansh", wp.Details));
+                fields.Add((expT["routeFieldSpanshRoute"], wp.Details));
                 if (!sources.Contains("Spansh Route")) sources.Add("Spansh Route");
             }
         }
@@ -518,8 +524,12 @@ public static class UnifiedDataMerger
     /// </summary>
     public static (List<(string Label, string Value)> Fields, List<string> Sources) MergeRouteSystemRemoteFields(
         RouteSystemSpanshSummary? spansh,
-        RouteSystemEdsmSummary? edsm)
+        RouteSystemEdsmSummary? edsm,
+        string? language = null)
     {
+        string lang = string.IsNullOrWhiteSpace(language) ? "en-GB" : language;
+        var expT = ExplorationTranslations.ForLanguage(lang);
+        var cult = LanguageCatalog.GetCulture(lang);
         var fields = new List<(string Label, string Value)>();
         var sources = new List<string>();
         if (spansh is not null) sources.Add("Spansh");
@@ -527,7 +537,7 @@ public static class UnifiedDataMerger
 
         if (edsm is not null)
         {
-            fields.Add(("Descubrimiento EDSM", edsm.IsKnown ? "✓ Conocido en EDSM" : "★ ¡SIN DESCUBRIR en EDSM!"));
+            fields.Add((expT["edsmDiscoveryLabel"], edsm.IsKnown ? expT["edsmKnownValue"] : expT["edsmUndiscoveredValue"]));
         }
 
         string Pick(string? primary, string? fallback) =>
@@ -539,17 +549,17 @@ public static class UnifiedDataMerger
         string security = Pick(spansh?.Security, edsm?.Security);
         long population = (spansh is not null && spansh.Population > 0) ? spansh.Population : (edsm?.Population ?? 0);
 
-        if (!string.IsNullOrWhiteSpace(allegiance)) fields.Add(("Lealtad", allegiance));
-        if (!string.IsNullOrWhiteSpace(government)) fields.Add(("Gobierno", government));
-        if (!string.IsNullOrWhiteSpace(economy)) fields.Add(("Economía", economy));
-        if (!string.IsNullOrWhiteSpace(security)) fields.Add(("Seguridad", security));
-        if (population > 0) fields.Add(("Población", population.ToString("N0", ShipState.EsCulture)));
-        if (!string.IsNullOrWhiteSpace(edsm?.ControllingFaction)) fields.Add(("Facción controladora", edsm.ControllingFaction));
+        if (!string.IsNullOrWhiteSpace(allegiance)) fields.Add((expT["routeFieldAllegiance"], allegiance));
+        if (!string.IsNullOrWhiteSpace(government)) fields.Add((expT["routeFieldGovernment"], government));
+        if (!string.IsNullOrWhiteSpace(economy)) fields.Add((expT["routeFieldEconomy"], economy));
+        if (!string.IsNullOrWhiteSpace(security)) fields.Add((expT["routeFieldSecurity"], security));
+        if (population > 0) fields.Add((expT["routeFieldPopulation"], population.ToString("N0", cult)));
+        if (!string.IsNullOrWhiteSpace(edsm?.ControllingFaction)) fields.Add((expT["routeFieldControllingFaction"], edsm.ControllingFaction));
         if (!string.IsNullOrWhiteSpace(spansh?.PowerInfo)) fields.Add(("Powerplay", spansh.PowerInfo));
 
         int bodies = Math.Max(spansh?.BodyCount ?? 0, edsm?.KnownBodiesCount ?? 0);
-        if (bodies > 0) fields.Add(("Cuerpos conocidos", bodies.ToString("N0", ShipState.EsCulture)));
-        if (!string.IsNullOrWhiteSpace(edsm?.NotableBodies)) fields.Add(("Cuerpos destacados", edsm.NotableBodies));
+        if (bodies > 0) fields.Add((expT["routeFieldKnownBodies"], bodies.ToString("N0", cult)));
+        if (!string.IsNullOrWhiteSpace(edsm?.NotableBodies)) fields.Add((expT["routeFieldNotableBodies"], edsm.NotableBodies));
 
         int stations = (spansh is not null && spansh.StationCount > 0) ? spansh.StationCount : (edsm?.StationCount ?? 0);
         string topStations = Pick(spansh?.TopStations, edsm?.TopStations);

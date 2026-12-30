@@ -700,7 +700,7 @@ public partial class MainWindow
             try { selector.SelectedValue = previous; }
             finally { _suppressEvents = prevSuppress; }
             AppDiagnosticsLogger.Warn("AlertSound", $"Failed to save alert sound profile: {ex.Message}");
-            string err = string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["soundDirError"], ex.Message);
+            string err = string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["soundDirError"], AppDiagnosticsLogger.SanitizeText(ex.Message));
             SetStatusBarMessage($"⚠ {err}");
         }
     }
@@ -773,7 +773,7 @@ public partial class MainWindow
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException or ArgumentException or NotSupportedException)
         {
             AppDiagnosticsLogger.Warn("AlertSound", $"Failed to save alert sound directories: {ex.Message}");
-            string err = string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["soundDirError"], ex.Message);
+            string err = string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["soundDirError"], AppDiagnosticsLogger.SanitizeText(ex.Message));
             SetStatusBarMessage($"⚠ {err}");
         }
     }
@@ -1416,7 +1416,10 @@ public partial class MainWindow
         if (grid.ColumnDefinitions.Count < 3 || grid.RowDefinitions.Count < 2 || grid.Children.Count < 2)
             return;
 
-        double minColWidth = double.TryParse(grid.Tag?.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsed) && parsed > 0 ? parsed : 460;
+        string rawTag = grid.Tag?.ToString() ?? "";
+        string[] tagParts = rawTag.Split('|');
+        double minColWidth = double.TryParse(tagParts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsed) && parsed > 0 ? parsed : 460;
+        bool fillHeight = tagParts.Length > 1 && string.Equals(tagParts[1], "fill", StringComparison.OrdinalIgnoreCase);
         double available = grid.ActualWidth;
         double required = (minColWidth * 2 + 12) * Math.Max(1.0, _desktopFontScale);
         bool twoCols = available <= 0 || available >= required;
@@ -1426,8 +1429,49 @@ public partial class MainWindow
         if (first is null || second is null)
             return;
 
+        bool firstVisible = first.Visibility != Visibility.Collapsed;
+        bool secondVisible = second.Visibility != Visibility.Collapsed;
+        if (firstVisible && !secondVisible)
+        {
+            if (fillHeight)
+            {
+                grid.RowDefinitions[0].Height = new GridLength(1, GridUnitType.Star);
+                grid.RowDefinitions[1].Height = GridLength.Auto;
+            }
+            grid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
+            grid.ColumnDefinitions[1].Width = new GridLength(0);
+            grid.ColumnDefinitions[2].Width = new GridLength(0);
+            Grid.SetRow(first, 0);
+            Grid.SetColumn(first, 0);
+            Grid.SetColumnSpan(first, 3);
+            second.Margin = new Thickness(0);
+            return;
+        }
+        if (!firstVisible && secondVisible)
+        {
+            if (fillHeight)
+            {
+                grid.RowDefinitions[0].Height = new GridLength(1, GridUnitType.Star);
+                grid.RowDefinitions[1].Height = GridLength.Auto;
+            }
+            grid.ColumnDefinitions[0].Width = new GridLength(0);
+            grid.ColumnDefinitions[1].Width = new GridLength(0);
+            grid.ColumnDefinitions[2].Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(second, 0);
+            Grid.SetColumn(second, 0);
+            Grid.SetColumnSpan(second, 3);
+            second.Margin = new Thickness(0);
+            return;
+        }
+
+        grid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
         if (twoCols)
         {
+            if (fillHeight)
+            {
+                grid.RowDefinitions[0].Height = new GridLength(1, GridUnitType.Star);
+                grid.RowDefinitions[1].Height = GridLength.Auto;
+            }
             grid.ColumnDefinitions[1].Width = new GridLength(12);
             grid.ColumnDefinitions[2].Width = new GridLength(1, GridUnitType.Star);
             Grid.SetRow(first, 0);
@@ -1440,6 +1484,11 @@ public partial class MainWindow
         }
         else
         {
+            if (fillHeight)
+            {
+                grid.RowDefinitions[0].Height = new GridLength(1, GridUnitType.Star);
+                grid.RowDefinitions[1].Height = new GridLength(1, GridUnitType.Star);
+            }
             grid.ColumnDefinitions[1].Width = new GridLength(0);
             grid.ColumnDefinitions[2].Width = new GridLength(0);
             Grid.SetRow(first, 0);
@@ -1464,7 +1513,8 @@ public partial class MainWindow
         foreach (FrameworkElement el in EnumerateVisualElements(root))
         {
             if (el is Grid { ColumnDefinitions.Count: >= 3, RowDefinitions.Count: >= 2, Children.Count: >= 2 } splitGrid &&
-                splitGrid.Tag is string tagStr && double.TryParse(tagStr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))
+                splitGrid.Tag is string tagStr &&
+                double.TryParse(tagStr.Split('|')[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))
             {
                 UpdateResponsiveSplit(splitGrid);
             }
@@ -1718,7 +1768,7 @@ public partial class MainWindow
         {
             RefreshHeaderOptions();
             AppDiagnosticsLogger.Warn("HeaderModules", $"Failed to save header module preferences: {ex.Message}");
-            SetStatusBarMessage($"⚠ {string.Format(DashboardTranslations.ForLanguage(_uiLanguage)["headerSaveError"], ex.Message)}");
+            SetStatusBarMessage($"⚠ {string.Format(DashboardTranslations.ForLanguage(_uiLanguage)["headerSaveError"], AppDiagnosticsLogger.SanitizeText(ex.Message))}");
         }
     }
 
@@ -2178,7 +2228,7 @@ public partial class MainWindow
                 if (_isExplicitExit || Dispatcher.HasShutdownStarted)
                     return;
                 AppDiagnosticsLogger.Warn("PiperTts", $"Failed to play Piper voice sample: {ex.Message}");
-                SetStatusBarMessage($"⚠ {string.Format(st["piperPlayError"], ex.Message)}");
+                SetStatusBarMessage($"⚠ {string.Format(st["piperPlayError"], AppDiagnosticsLogger.SanitizeText(ex.Message))}");
             }
             finally
             {
@@ -2484,7 +2534,7 @@ public partial class MainWindow
             _declarativePlugins.ReloadPlugins();
             RefreshDeclarativePluginsUi();
             RefreshPluginWidgetsUi(GetDesktopSanitizedState());
-            SetStatusBarMessage("🔄 Declarative plugins reloaded.");
+            SetStatusBarMessage($"🔄 {SettingsTranslations.ForLanguage(_uiLanguage)["statusPluginsReloaded"]}");
         });
 
     internal void BtnOpenPluginsFolder_Click(object sender, RoutedEventArgs e)
@@ -2500,7 +2550,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            SetStatusBarMessage($"⚠ {ex.Message}");
+            SetStatusBarMessage($"⚠ {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 
@@ -2509,7 +2559,7 @@ public partial class MainWindow
         {
             string path = _declarativePlugins.CreateSamplePlugin();
             RefreshDeclarativePluginsUi();
-            SetStatusBarMessage($"✨ Created sample plugin (disabled by default): {Path.GetFileName(path)}");
+            SetStatusBarMessage($"✨ {string.Format(UiCulture, SettingsTranslations.ForLanguage(_uiLanguage)["statusSamplePluginCreatedFmt"], Path.GetFileName(path))}");
         });
 
     internal void ChkEnableHaptics_Click(object sender, RoutedEventArgs e)
@@ -2538,7 +2588,7 @@ public partial class MainWindow
     internal void BtnTestHaptics_Click(object sender, RoutedEventArgs e)
     {
         _haptics.TriggerTestPulse(HapticEffectKind.Impact);
-        SetStatusBarMessage("🔊 Sent sub-bass test pulse.");
+        SetStatusBarMessage($"🔊 {SettingsTranslations.ForLanguage(_uiLanguage)["statusSubBassPulseSent"]}");
     }
 
     internal void HardwareSetting_Click(object sender, RoutedEventArgs e)
@@ -2568,6 +2618,7 @@ public partial class MainWindow
         }
         TrySaveConfig("Hardware Bridge Toggles");
         RefreshHardwareStatusUi(GetDesktopSanitizedState());
+        RefreshWebServerUi();
     }
 
     private string _lastOpenDeckStatusKey = "";
@@ -2588,6 +2639,26 @@ public partial class MainWindow
 
     internal void BtnInstallElgatoPlugin_Click(object sender, RoutedEventArgs e) =>
         InstallDeckPluginTarget(OpenDeckPluginPackager.GetElgatoPluginsDirectory());
+
+    internal void BtnInstallStreamDockPlugin_Click(object sender, RoutedEventArgs e) =>
+        InstallDeckPluginTarget(OpenDeckPluginPackager.GetStreamDockPluginsDirectory());
+
+    internal void BtnInstallCustomDeckPlugin_Click(object sender, RoutedEventArgs e)
+    {
+        var t = SettingsTranslations.ForLanguage(_uiLanguage);
+        var dialog = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = t["openDeckCustomFolderTitle"]
+        };
+        if (dialog.ShowDialog(this) != true || string.IsNullOrWhiteSpace(dialog.FolderName))
+            return;
+
+        string chosen = dialog.FolderName.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string targetDir = Path.GetFileName(chosen).EndsWith(".sdPlugin", StringComparison.OrdinalIgnoreCase)
+            ? chosen
+            : Path.Combine(chosen, OpenDeckPluginPackager.PluginFolderName);
+        InstallDeckPluginTarget(targetDir);
+    }
 
     private void InstallDeckPluginTarget(string targetDir)
     {
@@ -2643,8 +2714,8 @@ public partial class MainWindow
         var dialog = new Microsoft.Win32.SaveFileDialog
         {
             Title = t["openDeckExportZipBtn"],
-            FileName = $"{OpenDeckPluginPackager.PluginUuid}.sdPlugin.zip",
-            Filter = "ZIP Archive (*.zip)|*.zip",
+            FileName = $"{OpenDeckPluginPackager.PluginUuid}.streamDeckPlugin",
+            Filter = t["openDeckExportFilter"],
             OverwritePrompt = true
         };
         if (dialog.ShowDialog(this) != true)
@@ -2718,7 +2789,7 @@ public partial class MainWindow
         string host = sv.TxtHardwareUdpHost.Text.Trim();
         if (!HardwareTelemetryBridgeService.IsAllowedLocalOrLanHost(host, out _))
         {
-            SetStatusBarMessage("⚠ UDP Host must be localhost, loopback, or private LAN IPv4 (10.x / 172.16-31.x / 192.168.x).");
+            SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["statusUdpHostPrivateOnly"]}");
             return;
         }
         bool hasPort = int.TryParse(sv.TxtHardwareUdpPort.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int udpPort);
@@ -2733,14 +2804,15 @@ public partial class MainWindow
         sv.TxtHardwareUdpPort.Text = savedPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
         TrySaveConfig("Hardware Bridge Settings");
         RefreshHardwareStatusUi(GetDesktopSanitizedState());
-        SetStatusBarMessage("💾 Hardware bridge settings saved.");
+        SetStatusBarMessage($"💾 {SettingsTranslations.ForLanguage(_uiLanguage)["statusHardwareBridgeSaved"]}");
     }
 
     internal void BtnTestHardwareUdp_Click(object sender, RoutedEventArgs e)
     {
         bool ok = _hardwareBridge.SendTestPacket();
         RefreshHardwareStatusUi(GetDesktopSanitizedState(), force: true);
-        SetStatusBarMessage(ok ? "📡 Sent UDP LED test packet." : "⚠ Invalid local/LAN UDP host.");
+        var st = SettingsTranslations.ForLanguage(_uiLanguage);
+        SetStatusBarMessage(ok ? $"📡 {st["statusUdpLedSent"]}" : $"⚠ {st["statusUdpLedInvalidHost"]}");
     }
 
     internal void RefreshHardwareStatusUi(ShipState s, bool force = false)

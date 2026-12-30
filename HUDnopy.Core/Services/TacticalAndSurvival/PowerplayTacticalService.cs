@@ -16,6 +16,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -33,6 +34,7 @@ public sealed class PowerplayTacticalService : IDisposable
 
     private readonly GameEventHub _gameEvents;
     private readonly EliteFileWatcherService? _fileWatcher;
+    private readonly Func<string>? _getLanguage;
     private readonly Lock _syncLock = new();
 
     private PowerplayTacticalSnapshot _current = PowerplayTacticalSnapshot.Empty;
@@ -56,12 +58,39 @@ public sealed class PowerplayTacticalService : IDisposable
     /// </summary>
     public event Action<PowerplayTacticalSnapshot>? SnapshotUpdated;
 
-    public PowerplayTacticalService(GameEventHub gameEvents, EliteFileWatcherService? fileWatcher = null)
+    public PowerplayTacticalService(GameEventHub gameEvents, EliteFileWatcherService? fileWatcher = null, Func<string>? getLanguage = null)
     {
         _gameEvents = gameEvents ?? throw new ArgumentNullException(nameof(gameEvents));
         _fileWatcher = fileWatcher;
+        _getLanguage = getLanguage;
         (_activeCycleStartUtc, _activeCycleEndUtc) = GetWeeklyCycleBoundsUtc(DateTimeOffset.UtcNow);
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
+    }
+
+    private string GetLanguage()
+    {
+        try
+        {
+            string? val = _getLanguage?.Invoke();
+            return string.IsNullOrWhiteSpace(val) ? "en-GB" : val;
+        }
+        catch
+        {
+            return "en-GB";
+        }
+    }
+
+    public void RefreshForLanguage()
+    {
+        PowerplayTacticalSnapshot snap;
+        lock (_syncLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+            snap = BuildSnapshotLocked(DateTimeOffset.UtcNow);
+            Volatile.Write(ref _current, snap);
+        }
+        PublishSnapshot(snap);
     }
 
     /// <summary>
@@ -172,17 +201,19 @@ public sealed class PowerplayTacticalService : IDisposable
     public static IReadOnlyList<PowerplayActivitySuggestion> BuildActivitySuggestions(
         PowerplaySystemStatus sys,
         string? pledgedPower,
-        string? economy = null)
+        string? economy = null,
+        string? language = null)
     {
+        var ops = OperationsTranslations.ForLanguage(string.IsNullOrWhiteSpace(language) ? "en-GB" : language);
         if (string.IsNullOrWhiteSpace(pledgedPower))
         {
             return
             [
                 new PowerplayActivitySuggestion(
-                    "Pledge to a Galactic Power",
-                    "Setup",
-                    "High",
-                    "Select a Power in the Galactic Powers panel to track merits, rank progress, and system objectives.")
+                    ops["ppSugPledgeTitle"],
+                    ops["ppCatSetup"],
+                    ops["ppPriorityHigh"],
+                    ops["ppSugPledgeDesc"])
             ];
         }
 
@@ -197,86 +228,84 @@ public sealed class PowerplayTacticalService : IDisposable
             "reinforce" =>
             [
                 new PowerplayActivitySuggestion(
-                    "Sell Mined Minerals Locally",
-                    "Mining / Economy",
-                    isMiningEconomy ? "High" : "Medium",
-                    isMiningEconomy
-                        ? "Extraction/Refinery market yields strong reinforcement merits when mining and selling within the same system."
-                        : "Deliver locally mined ores to reinforcement stations in this allied system."),
+                    ops["ppSugMineTitle"],
+                    ops["ppCatMiningEconomy"],
+                    isMiningEconomy ? ops["ppPriorityHigh"] : ops["ppPriorityMedium"],
+                    isMiningEconomy ? ops["ppSugMineDescHigh"] : ops["ppSugMineDescStd"]),
                 new PowerplayActivitySuggestion(
-                    "Deliver Exploration & Exobiology Data",
-                    "Science",
-                    "High",
-                    "Sell high-value Universal Cartographics and Vista Genomics scans at allied reinforcement stations."),
+                    ops["ppSugExploreTitle"],
+                    ops["ppCatScience"],
+                    ops["ppPriorityHigh"],
+                    ops["ppSugExploreDesc"]),
                 new PowerplayActivitySuggestion(
-                    "Recover Escape Pods & Power Salvage",
-                    "Salvage",
-                    "Medium",
-                    "Collect Black Boxes and Escape Pods from Power Wreckage signals and hand them in to the Power Contact."),
+                    ops["ppSugPodsTitle"],
+                    ops["ppCatSalvage"],
+                    ops["ppPriorityMedium"],
+                    ops["ppSugPodsDesc"]),
                 new PowerplayActivitySuggestion(
-                    "Haul Power Commodities",
-                    "Logistics",
-                    "Medium",
-                    "Transport fortified Powerplay allocations from allied Stronghold hubs to stabilize control progress.")
+                    ops["ppSugHaulTitle"],
+                    ops["ppCatLogistics"],
+                    ops["ppPriorityMedium"],
+                    ops["ppSugHaulDesc"])
             ],
             "undermine" =>
             [
                 new PowerplayActivitySuggestion(
-                    "Hack Holoscreens at Rival Stations",
-                    "Covert Ops",
-                    "High",
-                    "Deploy Recon Limpets on station holoscreens to undermine enemy control with steady merit bursts."),
+                    ops["ppSugHoloTitle"],
+                    ops["ppCatCovertOps"],
+                    ops["ppPriorityHigh"],
+                    ops["ppSugHoloDesc"]),
                 new PowerplayActivitySuggestion(
-                    "Scan Megaship & Settlement Data Links",
-                    "Recon / Odyssey",
-                    "High",
-                    "Download classified power data at rival settlements and megaships and return to an allied Contact."),
+                    ops["ppSugDataLinksTitle"],
+                    ops["ppCatReconOdyssey"],
+                    ops["ppPriorityHigh"],
+                    ops["ppSugDataLinksDesc"]),
                 new PowerplayActivitySuggestion(
-                    "Hunt Rival Power Agents & Ships",
-                    "Combat",
-                    "High",
-                    $"Destroy pledged {sys.ControllingPower} vessels in Power Combat Zones or nav beacons."),
+                    ops["ppSugHuntAgentsTitle"],
+                    ops["ppCatCombat"],
+                    ops["ppPriorityHigh"],
+                    string.Format(CultureInfo.InvariantCulture, ops["ppSugHuntAgentsDescFmt"], sys.ControllingPower)),
                 new PowerplayActivitySuggestion(
-                    "Intercept Enemy Power Convoys",
-                    "Sabotage",
-                    "Medium",
-                    "Clear rival Powerplay salvage and disrupt enemy supply convoys in shipping lanes.")
+                    ops["ppSugConvoysTitle"],
+                    ops["ppCatSabotage"],
+                    ops["ppPriorityMedium"],
+                    ops["ppSugConvoysDesc"])
             ],
             "acquire" =>
             [
                 new PowerplayActivitySuggestion(
-                    "High-Margin Trade & Rare Goods",
-                    "Trade",
-                    "High",
-                    "Trade profitable goods and rare commodities into this unoccupied/contested system to push acquisition."),
+                    ops["ppSugTradeTitle"],
+                    ops["ppCatTrade"],
+                    ops["ppPriorityHigh"],
+                    ops["ppSugTradeDesc"]),
                 new PowerplayActivitySuggestion(
-                    "Power Signals & Escape Pods",
-                    "Salvage",
-                    "High",
-                    "Farm Power Wreckage signals and turn in rescue pods at the nearest allied Stronghold/Fortified system."),
+                    ops["ppSugSignalsTitle"],
+                    ops["ppCatSalvage"],
+                    ops["ppPriorityHigh"],
+                    ops["ppSugSignalsDesc"]),
                 new PowerplayActivitySuggestion(
-                    "Bounty Hunting & Scanned Ship Kills",
-                    "Combat",
-                    "Medium",
-                    "Eliminate wanted targets and rival power pledges inside contested acquisition systems."),
+                    ops["ppSugBountyTitle"],
+                    ops["ppCatCombat"],
+                    ops["ppPriorityMedium"],
+                    ops["ppSugBountyDesc"]),
                 new PowerplayActivitySuggestion(
-                    "Cartographic & Biological Scans",
-                    "Science",
-                    "Medium",
-                    "Turn in exploration/exobiology scans supporting friendly acquisition push thresholds.")
+                    ops["ppSugScansTitle"],
+                    ops["ppCatScience"],
+                    ops["ppPriorityMedium"],
+                    ops["ppSugScansDesc"])
             ],
             _ =>
             [
                 new PowerplayActivitySuggestion(
-                    "Move to a Powerplay Sphere System",
-                    "Navigation",
-                    "Medium",
-                    "Jump to an allied (Reinforce), rival (Undermine), or contested (Acquire) system for targeted tactics."),
+                    ops["ppSugMoveSphereTitle"],
+                    ops["ppCatNavigation"],
+                    ops["ppPriorityMedium"],
+                    ops["ppSugMoveSphereDesc"]),
                 new PowerplayActivitySuggestion(
-                    "Collect Salvage & Cartographic Data",
-                    "Preparation",
-                    "Low",
-                    "Bank Universal Cartographics, Vista Genomics, and Power Salvage to redeem at allied Power Contacts.")
+                    ops["ppSugPrepSalvageTitle"],
+                    ops["ppCatPreparation"],
+                    ops["ppPriorityLow"],
+                    ops["ppSugPrepSalvageDesc"])
             ]
         };
     }
@@ -516,7 +545,7 @@ public sealed class PowerplayTacticalService : IDisposable
             meritsPerHour = Math.Round(_sessionMerits / elapsedHours, 1);
         }
 
-        var suggestions = BuildActivitySuggestions(_currentSystem, _pledgedPower, _currentEconomy);
+        var suggestions = BuildActivitySuggestions(_currentSystem, _pledgedPower, _currentEconomy, GetLanguage());
         return new PowerplayTacticalSnapshot(
             _pledgedPower,
             effRank,

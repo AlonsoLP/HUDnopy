@@ -16,6 +16,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 using HUDnopy.Services.Integrations;
 
@@ -73,6 +74,17 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
 
     public CarrierUpkeepForecastSnapshot UpkeepForecast => _upkeepForecast;
     public CarrierMarketMonitorSnapshot MarketMonitor => _marketMonitor;
+
+    private string SettingsLoc(string key)
+    {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        return SettingsTranslations.ForLanguage(lang)[key];
+    }
+
+    private string SettingsLocFmt(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, SettingsLoc(key), args);
 
     public CarrierUpkeepForecastSnapshot GetUpkeepForecast(bool hideCredits, bool hideCarrier)
     {
@@ -300,14 +312,14 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
         if (_ardentMarket is null || !ardentEnabled)
         {
             EvaluateNow();
-            return (false, "Ardent Insight Market API is disabled (opt-in). Local docked market still checked.");
+            return (false, SettingsLoc("carrierArdentDisabledMsg"));
         }
 
         var (hideLoc, hideCarrier, _, _) = CommunitySyncHelpers.CaptureGlobalPrivacyFlags(_configService);
         if (hideLoc || hideCarrier)
         {
             EvaluateNow();
-            return (false, "Carrier arbitrage lookup paused by Streamer Privacy mode.");
+            return (false, SettingsLoc("carrierArbitragePrivacyPausedMsg"));
         }
 
         List<(string Key, string Commodity, string OrderType)> activeList;
@@ -323,7 +335,7 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
         }
 
         if (activeList.Count == 0)
-            return (false, "No active carrier orders to check.");
+            return (false, SettingsLoc("carrierNoActiveOrdersMsg"));
 
         string? refSys = _fileWatcher.State.Carrier?.System;
         if (string.IsNullOrWhiteSpace(refSys))
@@ -363,7 +375,7 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
                     lock (_sync)
                     {
                         if (gen != _generation || Volatile.Read(ref _disposed) != 0)
-                            return (false, "Commander switched during arbitrage refresh.");
+                            return (false, SettingsLoc("carrierCmdrSwitchedMsg"));
                         if (_orders.TryGetValue(key, out var entry))
                         {
                             entry.NearbyReferencePrice = best.Price;
@@ -380,7 +392,7 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
             }
 
             EvaluateNow();
-            return (true, $"Checked Ardent spreads for {updatedCount}/{activeList.Count} carrier order(s).");
+            return (true, SettingsLocFmt("carrierCheckedSpreadsFmt", updatedCount, activeList.Count));
         }
     }
 

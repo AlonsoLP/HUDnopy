@@ -53,6 +53,9 @@ public sealed class AfkGuardianService : IDisposable
     private int _disposed;
 
     /// <summary>Raised outside locks whenever armed state, triggers, or threshold change.</summary>
+    private IReadOnlyDictionary<string, string> Fl() =>
+        FlightTranslations.ForLanguage(_getLanguage?.Invoke() ?? "en-GB");
+
     public event Action? Changed;
 
     /// <summary>Raised immediately on trigger and periodically while unacknowledged.</summary>
@@ -66,7 +69,7 @@ public sealed class AfkGuardianService : IDisposable
         _fileWatcher = fileWatcher ?? throw new ArgumentNullException(nameof(fileWatcher));
         _gameEvents = gameEvents ?? throw new ArgumentNullException(nameof(gameEvents));
         _getLanguage = getLanguage;
-        _pulseTimer = new Timer(_ => OnPulseTimer(), null, Timeout.Infinite, Timeout.Infinite);
+        _pulseTimer = new Timer(_ => AppDiagnosticsLogger.RunSafeTimerCallback("AfkGuardian", "OnPulseTimer", OnPulseTimer), null, Timeout.Infinite, Timeout.Infinite);
 
         _fileWatcher.StateUpdated += OnShipStateUpdated;
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
@@ -296,13 +299,14 @@ public sealed class AfkGuardianService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || !_enabled || ev.IsHistorical || ev.IsReplay || _fileWatcher.IsReplayMode || ev.Data.ValueKind != JsonValueKind.Object)
             return;
 
+        var fl = Fl();
         string? triggerReason = null;
         switch (ev.EventType)
         {
             case "ShieldState":
             {
                 if (ev.Data.TryGetProperty("ShieldsUp", out var su) && su.ValueKind == JsonValueKind.False)
-                    triggerReason = "Shields offline (ShieldState)";
+                    triggerReason = fl["afkReasonShieldsOffline"];
                 break;
             }
             case "HullDamage":
@@ -310,14 +314,14 @@ public sealed class AfkGuardianService : IDisposable
                 bool isFighter = ev.Data.TryGetProperty("Fighter", out var fProp) && fProp.ValueKind == JsonValueKind.True;
                 bool playerPilot = !ev.Data.TryGetProperty("PlayerPilot", out var ppProp) || ppProp.ValueKind != JsonValueKind.False;
                 if (!isFighter && playerPilot)
-                    triggerReason = "Hull taking damage";
+                    triggerReason = fl["afkReasonHullDamage"];
                 break;
             }
             case "FighterDestroyed":
-                triggerReason = "SLF fighter destroyed";
+                triggerReason = fl["afkReasonSlfDestroyed"];
                 break;
             case "Interdicted":
-                triggerReason = "Hostile interdiction";
+                triggerReason = fl["afkReasonInterdicted"];
                 break;
             default:
                 return;
@@ -376,9 +380,10 @@ public sealed class AfkGuardianService : IDisposable
         if (!state.InMainShip || !state.HasStatusTelemetry)
             return reasons;
 
+        var fl = Fl();
         // 1. Shields collapsed transition (True -> False) while AFK armed
         if (_lastShieldsUp == true && !state.ShieldsUp)
-            reasons.Add("Shields dropped below safety");
+            reasons.Add(fl["afkReasonShieldsDropped"]);
         _lastShieldsUp = state.ShieldsUp;
 
         // 2. Fuel threshold / reserve tank warning with recovery hysteresis so Acknowledge silences re-triggers
@@ -391,7 +396,7 @@ public sealed class AfkGuardianService : IDisposable
             if (isLowFuel && !_fuelLowLatched)
             {
                 _fuelLowLatched = true;
-                reasons.Add(string.Create(CultureInfo.InvariantCulture, $"Fuel critical ({pct:0.0}% remaining)"));
+                reasons.Add(string.Format(CultureInfo.InvariantCulture, fl["afkReasonFuelCriticalFmt"], pct.ToString("0.0", CultureInfo.InvariantCulture)));
             }
             else if (!isLowFuel && pct > _fuelThresholdPercent + 2.0 && state.FuelMain > 0.2)
             {
@@ -427,7 +432,7 @@ public sealed class AfkGuardianService : IDisposable
             if (depleted)
             {
                 string modName = string.IsNullOrWhiteSpace(mod.DisplayName) ? key : mod.DisplayName;
-                reasons.Add($"Turret/weapon ammo depleted ({modName})");
+                reasons.Add(string.Format(CultureInfo.InvariantCulture, fl["afkReasonAmmoDepletedFmt"], modName));
             }
         }
 
@@ -437,7 +442,7 @@ public sealed class AfkGuardianService : IDisposable
             bool limpetsEmpty = _lastLimpetCount > 0 && state.LimpetCount == 0;
             _lastLimpetCount = state.LimpetCount;
             if (limpetsEmpty)
-                reasons.Add("Collector/limpet supply depleted");
+                reasons.Add(fl["afkReasonLimpetsDepleted"]);
         }
 
         return reasons;

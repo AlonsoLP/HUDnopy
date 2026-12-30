@@ -67,13 +67,16 @@ public partial class MainWindow
 
         var snap = AstrophotographyService.Evaluate(state, language: _uiLanguage, hideLocation: privacyHide);
         bool visible = snap.OpportunityCount > 0;
-        ViewNavigation.AstrophotographyCard.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        ViewNavigation.AstrophotographyCard.Visibility = Visibility.Visible;
         if (!visible)
         {
             if (_lastAstroUiSig.Length > 0)
             {
                 _lastAstroUiSig = "";
+                if (ViewNavigation.TxtAstrophotographySummary is not null)
+                    ViewNavigation.TxtAstrophotographySummary.Text = "";
                 ViewNavigation.GridAstrophotography.ItemsSource = null;
+                RefreshNavigationDeckBadges();
             }
             return;
         }
@@ -106,6 +109,7 @@ public partial class MainWindow
         _lastCodexUiSig = sig;
         ViewNavigation.TxtCodexSummary.Text = snap.Summary;
         ViewNavigation.GridCodexRegions.ItemsSource = snap.Regions;
+        RefreshNavigationDeckBadges();
     }
 
     private void UpdateLoreRadarUi()
@@ -134,46 +138,37 @@ public partial class MainWindow
             ViewNavigation.TxtLoreAlertBanner.Visibility = hasAlert ? Visibility.Visible : Visibility.Collapsed;
         }
         ViewNavigation.GridLoreRadar.ItemsSource = snap.NearestLandmarks;
+        RefreshNavigationDeckBadges();
     }
 
-    internal async void BtnScanCodexHistory_Click(object sender, RoutedEventArgs e)
-    {
-        if (ViewNavigation.BtnScanCodexHistory is not null)
-            ViewNavigation.BtnScanCodexHistory.IsEnabled = false;
-        try
+    internal async void BtnScanCodexHistory_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Scan Codex History", async () =>
         {
-            string startFid = _commanderProfiles.ActiveFid;
-            await _codexTracker.ScanHistoricalCodexAsync(
-                _configService.Current.JournalFolderPath,
-                startFid,
-                _windowLifetimeCts.Token);
-            if (_isExplicitExit || Dispatcher.HasShutdownStarted ||
-                !string.Equals(startFid, _commanderProfiles.ActiveFid, StringComparison.OrdinalIgnoreCase))
+            if (ViewNavigation.BtnScanCodexHistory is not null)
+                ViewNavigation.BtnScanCodexHistory.IsEnabled = false;
+            try
             {
-                return;
+                string startFid = _commanderProfiles.ActiveFid;
+                await _codexTracker.ScanHistoricalCodexAsync(
+                    _configService.Current.JournalFolderPath,
+                    startFid,
+                    _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted ||
+                    !string.Equals(startFid, _commanderProfiles.ActiveFid, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+                _lastCodexSnap = null;
+                _lastCodexUiSig = "";
+                UpdateCodexTrackerUi();
+                SetStatusBarMessage(FlightTranslations.ForLanguage(_uiLanguage)["codexScanDoneToast"]);
             }
-            _lastCodexSnap = null;
-            _lastCodexUiSig = "";
-            UpdateCodexTrackerUi();
-            SetStatusBarMessage(FlightTranslations.ForLanguage(_uiLanguage)["codexScanDoneToast"]);
-        }
-        catch (OperationCanceledException)
-        {
-            // Cancelled on shutdown
-        }
-        catch (Exception ex)
-        {
-            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
-                return;
-            AppDiagnosticsLogger.Warn("CodexTracker", $"Codex history scan failed: {ex.Message}");
-            SetStatusBarMessage($"⚠ {ex.Message}");
-        }
-        finally
-        {
-            if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && ViewNavigation.BtnScanCodexHistory is not null)
-                ViewNavigation.BtnScanCodexHistory.IsEnabled = true;
-        }
-    }
+            finally
+            {
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && ViewNavigation.BtnScanCodexHistory is not null)
+                    ViewNavigation.BtnScanCodexHistory.IsEnabled = true;
+            }
+        });
 
     internal void BtnMarkLoreVisited_Click(object sender, RoutedEventArgs e)
     {
@@ -210,9 +205,15 @@ public partial class MainWindow
             ViewNavigation.TxtBuckyballBadge.Text = snap.RunStatusBadge;
         ViewNavigation.TxtBuckyballSummary.Text = snap.Summary;
         if (ViewNavigation.TxtBuckyballDockingInfo is not null)
-            ViewNavigation.TxtBuckyballDockingInfo.Text = $"{snap.CurrentShipType} · {snap.ActiveStationTarget} · Dock: {snap.CurrentDockingDisplay}";
+            ViewNavigation.TxtBuckyballDockingInfo.Text = string.Format(
+                UiCulture,
+                FlightTranslations.ForLanguage(_uiLanguage)["buckyballDockMetaFmt"],
+                snap.CurrentShipType,
+                snap.ActiveStationTarget,
+                snap.CurrentDockingDisplay);
         if (ViewNavigation.GridBuckyballSplits is not null)
             ViewNavigation.GridBuckyballSplits.ItemsSource = snap.CurrentSplits;
+        RefreshNavigationDeckBadges();
         if (ViewNavigation.GridDockingPbs is not null)
             ViewNavigation.GridDockingPbs.ItemsSource = snap.PersonalBests;
     }
@@ -247,7 +248,7 @@ public partial class MainWindow
 
             if (JournalEventHelpers.HasReparsePointInPath(dlg.FileName))
             {
-                SetStatusBarMessage("⚠ Refusing to write to a symlink or reparse point.");
+                SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["statusSymlinkWriteBlocked"]}");
                 return;
             }
             bool hideLocation = GetDesktopPrivacyFlags().HideLocation;
@@ -430,44 +431,34 @@ public partial class MainWindow
         }
     }
 
-    internal async void BtnGenerateDiscoveryCard_Click(object sender, RoutedEventArgs e)
-    {
-        if (_screenshotManager is null)
-            return;
-        if (ViewActivity.BtnGenerateDiscoveryCard is not null)
-            ViewActivity.BtnGenerateDiscoveryCard.IsEnabled = false;
-        try
+    internal async void BtnGenerateDiscoveryCard_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Generate Discovery Card", async () =>
         {
-            bool hideInfo = _streamerPrivacy.IsActiveForSurface("desktop");
-            var res = await _screenshotManager.GenerateDiscoveryCardAsync(
-                sourceImagePath: null,
-                hideSensitiveInfo: hideInfo,
-                accentHex: _configService.ResolveActiveColorPalette().AccentHex,
-                shareToDiscord: false,
-                ct: _windowLifetimeCts.Token);
-            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+            if (_screenshotManager is null)
                 return;
-            if (ViewActivity.BtnOpenLastDiscoveryCard is not null)
-                ViewActivity.BtnOpenLastDiscoveryCard.Visibility = res.Success ? Visibility.Visible : Visibility.Collapsed;
-            SetStatusBarMessage(res.Message);
-        }
-        catch (OperationCanceledException)
-        {
-            // Cancelled on shutdown
-        }
-        catch (Exception ex)
-        {
-            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
-                return;
-            AppDiagnosticsLogger.Warn("ScreenshotManager", $"Discovery Card generation failed: {ex.Message}");
-            SetStatusBarMessage($"⚠ {ex.Message}");
-        }
-        finally
-        {
-            if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && ViewActivity.BtnGenerateDiscoveryCard is not null)
-                ViewActivity.BtnGenerateDiscoveryCard.IsEnabled = true;
-        }
-    }
+            if (ViewActivity.BtnGenerateDiscoveryCard is not null)
+                ViewActivity.BtnGenerateDiscoveryCard.IsEnabled = false;
+            try
+            {
+                bool hideInfo = _streamerPrivacy.IsActiveForSurface("desktop");
+                var res = await _screenshotManager.GenerateDiscoveryCardAsync(
+                    sourceImagePath: null,
+                    hideSensitiveInfo: hideInfo,
+                    accentHex: _configService.ResolveActiveColorPalette().AccentHex,
+                    shareToDiscord: false,
+                    ct: _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                if (ViewActivity.BtnOpenLastDiscoveryCard is not null)
+                    ViewActivity.BtnOpenLastDiscoveryCard.Visibility = res.Success ? Visibility.Visible : Visibility.Collapsed;
+                SetStatusBarMessage(res.Message);
+            }
+            finally
+            {
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && ViewActivity.BtnGenerateDiscoveryCard is not null)
+                    ViewActivity.BtnGenerateDiscoveryCard.IsEnabled = true;
+            }
+        });
 
     internal void BtnOpenLastDiscoveryCard_Click(object sender, RoutedEventArgs e)
     {
@@ -476,7 +467,7 @@ public partial class MainWindow
             ((priv.HideLocation && _screenshotManager?.LastDiscoveryCardHiddenLocation != true) ||
              (priv.HideTargetsAndCmdr && _screenshotManager?.LastDiscoveryCardHiddenCmdr != true)))
         {
-            SetStatusBarMessage("⚠ Discovery Card hidden under Streamer Privacy.");
+            SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["statusDiscoveryCardHidden"]}");
             return;
         }
         string path = _screenshotManager?.LastDiscoveryCardPath ?? "";
@@ -492,7 +483,7 @@ public partial class MainWindow
             catch (Exception ex)
             {
                 AppDiagnosticsLogger.Warn("ScreenshotManager", $"Failed to open Discovery Card: {ex.Message}");
-                SetStatusBarMessage($"⚠ {ex.Message}");
+                SetStatusBarMessage($"⚠ {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
             }
         }
     }

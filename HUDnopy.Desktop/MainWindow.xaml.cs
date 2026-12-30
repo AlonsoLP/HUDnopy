@@ -238,7 +238,7 @@ public partial class MainWindow : Window
         {
             AppDiagnosticsLogger.Warn("Config", $"Failed to save configuration ({context}): {ex.Message}");
             if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
-                SetStatusBarMessage($"⚠ {ex.Message}");
+                SetStatusBarMessage($"⚠ {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
             return false;
         }
     }
@@ -251,7 +251,19 @@ public partial class MainWindow : Window
         {
             if (_isExplicitExit || Dispatcher.HasShutdownStarted)
                 return;
-            action();
+            try
+            {
+                action();
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex) when (!AppDiagnosticsLogger.IsCorruptedStateException(ex))
+            {
+                AppDiagnosticsLogger.Error("UI.Dispatch", "Unhandled error in dispatched UI callback.", ex);
+                try { SetStatusBarMessage($"⚠ UI Error ({ex.GetType().Name}): {AppDiagnosticsLogger.SanitizeText(ex.Message)}"); }
+                catch { }
+            }
         });
     }
     private int _fontZoomWheelDelta;
@@ -297,12 +309,13 @@ public partial class MainWindow : Window
                 Interval = TimeSpan.FromMilliseconds(delayMs)
             };
             _searchDebounceTimer.Tick += (_, _) =>
-            {
-                _searchDebounceTimer.Stop();
-                var run = _pendingSearchAction;
-                _pendingSearchAction = null;
-                run?.Invoke();
-            };
+                RunUi("Search Debounce", () =>
+                {
+                    _searchDebounceTimer.Stop();
+                    var run = _pendingSearchAction;
+                    _pendingSearchAction = null;
+                    run?.Invoke();
+                });
         }
         _searchDebounceTimer.Stop();
         _searchDebounceTimer.Interval = TimeSpan.FromMilliseconds(delayMs);
@@ -330,7 +343,7 @@ public partial class MainWindow : Window
     private readonly ConditionalWeakTable<FrameworkElement, FontSizeBaseline> _desktopFontBaseSizes = new();
     private double _desktopFontScale = 1;
     private string _uiLanguage = "en-GB";
-    private System.Globalization.CultureInfo UiCulture => System.Globalization.CultureInfo.GetCultureInfo(_uiLanguage);
+    private System.Globalization.CultureInfo UiCulture => LanguageCatalog.GetCulture(_uiLanguage);
     private string _readyStatusText = "";
     private string? _displayedBindsFile;
     private IReadOnlyList<string>? _installedVoiceNames;
@@ -470,6 +483,7 @@ public partial class MainWindow : Window
         InitializeTableHeaderKeys();
         AddHandler(System.Windows.Controls.Expander.ExpandedEvent, new RoutedEventHandler(OnExpanderExpanded));
         AddHandler(System.Windows.Controls.Expander.CollapsedEvent, new RoutedEventHandler(OnExpanderCollapsed));
+        AddHandler(System.Windows.Controls.Primitives.Selector.SelectionChangedEvent, new SelectionChangedEventHandler(OnDeckTabControlSelectionChanged));
         if (ViewNavigation.CmbSurfaceSiteLayout is not null)
         {
             ViewNavigation.CmbSurfaceSiteLayout.ItemsSource = SurfaceSiteTacticalCatalog.All;
@@ -744,33 +758,34 @@ public partial class MainWindow : Window
         int headerClockTickCount = 0;
         _headerClockTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         _headerClockTimer.Tick += (_, _) =>
-        {
-            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
-                return;
-            headerClockTickCount++;
-            bool nightActive;
-            lock (ConfigService.StateSyncRoot)
-                nightActive = NightModeEvaluator.IsActive(_configService.Current);
-            if (nightActive != _lastNightModeActive)
+            RunUi("Header Clock Tick", () =>
             {
-                _lastNightModeActive = nightActive;
-                _configService.ApplyThemeToApplication();
-                RefreshNightModeHeaderButton();
-                RenderCockpitSystemCards(GetDesktopSanitizedState());
-                RefreshServiceHealthUi();
-                ObserveBackgroundTask("Auto Night Mode Broadcast", _webServer.BroadcastStateAsync());
-            }
-            if (_configService.Current.HeaderModules.Contains("utcClock", StringComparer.Ordinal))
-                RefreshHeaderModules(GetDesktopSanitizedState());
-            if (CovasProposalPopup?.Visibility == Visibility.Visible)
-                RefreshCovasProposalPopup();
-            if (headerClockTickCount % 2 == 0 &&
-                ViewNavigation.Visibility == Visibility.Visible &&
-                _fileWatcher.State.ExplorationBodies.Count > 0)
-            {
-                UpdateAstrophotographyUi(GetDesktopSanitizedState());
-            }
-        };
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                headerClockTickCount++;
+                bool nightActive;
+                lock (ConfigService.StateSyncRoot)
+                    nightActive = NightModeEvaluator.IsActive(_configService.Current);
+                if (nightActive != _lastNightModeActive)
+                {
+                    _lastNightModeActive = nightActive;
+                    _configService.ApplyThemeToApplication();
+                    RefreshNightModeHeaderButton();
+                    RenderCockpitSystemCards(GetDesktopSanitizedState());
+                    RefreshServiceHealthUi();
+                    ObserveBackgroundTask("Auto Night Mode Broadcast", _webServer.BroadcastStateAsync());
+                }
+                if (_configService.Current.HeaderModules.Contains("utcClock", StringComparer.Ordinal))
+                    RefreshHeaderModules(GetDesktopSanitizedState());
+                if (CovasProposalPopup?.Visibility == Visibility.Visible)
+                    RefreshCovasProposalPopup();
+                if (headerClockTickCount % 2 == 0 &&
+                    ViewNavigation.Visibility == Visibility.Visible &&
+                    _fileWatcher.State.ExplorationBodies.Count > 0)
+                {
+                    UpdateAstrophotographyUi(GetDesktopSanitizedState());
+                }
+            });
         _headerClockTimer.Start();
         Closed += (_, _) => _headerClockTimer?.Stop();
         SourceInitialized += (_, _) => RegisterGlobalPttHotkey();
@@ -1024,6 +1039,9 @@ public partial class MainWindow : Window
             RefreshSpecializedVisionUi();
             RefreshFlightRecorderUi();
             RefreshServiceHealthUi(forceOverlay: ServiceHealthOverlay?.Visibility == Visibility.Visible);
+            RefreshNavigationDeckBadges();
+            RefreshInventoryDeckBadges();
+            RefreshOperationsAndActivityDeckBadges();
         });
         _streamerPrivacy.PrivacyChanged += streamerPrivacyHandler;
         TrackUnsubscribe(() => _streamerPrivacy.PrivacyChanged -= streamerPrivacyHandler);
@@ -1099,7 +1117,7 @@ public partial class MainWindow : Window
                 {
                     AppDiagnosticsLogger.Error("WebServer", "Failed to auto-start Kestrel web server on startup.", webEx);
                     if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
-                        SetStatusBarMessage($"⚠ Web HUD: {webEx.Message}");
+                        SetStatusBarMessage($"⚠ Web HUD: {AppDiagnosticsLogger.SanitizeText(webEx.Message)}");
                 }
             }
 
@@ -1420,7 +1438,7 @@ public partial class MainWindow : Window
                 {
                     lock (ConfigService.StateSyncRoot)
                         cfg.SpeechRate = speechRate;
-                    warning += " " + string.Format(text["voiceRateSaveError"], ex.Message);
+                    warning += " " + string.Format(text["voiceRateSaveError"], AppDiagnosticsLogger.SanitizeText(ex.Message));
                 }
                 SetStatusBarMessage($"⚠ {warning}");
             }
@@ -1873,6 +1891,12 @@ public partial class MainWindow : Window
     private bool _collapsingSettingsAccordion;
     private bool _restoringSettingsAccordion;
 
+    private void OnDeckTabControlSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (e.OriginalSource is System.Windows.Controls.TabControl tab)
+            ScheduleDesktopFontScale(tab);
+    }
+
     private void OnExpanderExpanded(object sender, RoutedEventArgs e)
     {
         if (e.OriginalSource is not System.Windows.Controls.Expander expanded)
@@ -2030,6 +2054,8 @@ public partial class MainWindow : Window
 
             _desktopFontScale = newScale;
             UpdateNavigationActionsColumns();
+            if (PopupQuickTools?.Child is DependencyObject popupChild)
+                ApplyDesktopFontScale(newScale, popupChild);
         }
         UpdateAllResponsiveSplits(root);
     }
@@ -2391,6 +2417,9 @@ public partial class MainWindow : Window
         RefreshPluginWidgetsUi(s);
         RefreshHardwareStatusUi(s);
         UpdateSurfaceNavigationUi(s);
+        RefreshNavigationDeckBadges();
+        RefreshInventoryDeckBadges();
+        RefreshOperationsAndActivityDeckBadges();
         UpdateAvionicsVisuals(s);
         _cockpitRadio.SetCombatDucked(s.IsInDanger || s.BeingInterdicted);
         if (s.FsdJump && !_wasInFsdJump)

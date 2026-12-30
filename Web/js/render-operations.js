@@ -8,9 +8,10 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { formatCount, renderTableRows } from './utils.js';
+import { formatCount, formatText, renderTableRows } from './utils.js';
 import { playWebAfkSirenBeep, triggerWebHaptic } from './audio-radio.js';
 import { renderMemoized } from './render-helpers.js';
+import { countTableBodyRows, setSubTabBadge } from './subtabs.js';
 
 function formatUtcDateTime(iso) {
   if (!iso) return '—';
@@ -200,6 +201,7 @@ export function renderWebStoredModulesRows(payload = state.lastPayload) {
       m => m.PriceDisplay || m.priceDisplay || '—'
     ], '');
   });
+  setSubTabBadge('inv-outfitting', 'stored', countTableBodyRows('webStoredModulesTableBody'));
 }
 
 export function renderWebCombatPostMortem(pm, langKey, operations) {
@@ -232,7 +234,9 @@ export function renderWebCombatPostMortem(pm, langKey, operations) {
     const exo = formatCount(latest.LostExobiologyCredits ?? latest.lostExobiologyCredits ?? 0);
     const bounties = formatCount(latest.LostBountiesCredits ?? latest.lostBountiesCredits ?? 0);
     if (detEl) {
-      detEl.textContent = `${ts} · ${loc} · Rebuy: ${rebuy} CR · Carto: ${carto} CR · Exo: ${exo} CR · Bounties: ${bounties} CR`;
+      detEl.textContent = formatText(
+        (operations && operations.postMortemDetailsFmt) || '{0} · {1} · Rebuy: {2} CR · Carto: {3} CR · Exo: {4} CR · Bounties: {5} CR',
+        ts, loc, rebuy, carto, exo, bounties);
       detEl.hidden = false;
     }
     const failedMods = latest.FailedModulesOrder || latest.failedModulesOrder || [];
@@ -308,7 +312,7 @@ export function renderWebAfkGuardian(afk) {
   if (!sum || !badge) return;
   if (!afk) {
     sum.textContent = '';
-    badge.textContent = 'STANDBY';
+    badge.textContent = (state.flightTranslations && state.flightTranslations.afkStandbyBadge) || 'STANDBY';
     if (ackBtn) ackBtn.hidden = true;
     if (reasons) { reasons.textContent = ''; reasons.hidden = true; }
     _webAfkPrevAlarmActive = false;
@@ -317,7 +321,7 @@ export function renderWebAfkGuardian(afk) {
 
   const enabled = !!(afk.Enabled ?? afk.enabled);
   const alarm = !!(afk.AlarmActive ?? afk.alarmActive);
-  badge.textContent = afk.StatusBadge || afk.statusBadge || 'STANDBY';
+  badge.textContent = afk.StatusBadge || afk.statusBadge || (state.flightTranslations && state.flightTranslations.afkStandbyBadge) || 'STANDBY';
   badge.style.color = alarm ? 'var(--hud-danger)' : (enabled ? 'var(--hud-ok)' : 'var(--hud-secondary)');
   sum.textContent = afk.Summary || afk.summary || '';
   if (toggleBtn) toggleBtn.style.opacity = enabled ? '1' : '0.78';
@@ -411,8 +415,14 @@ export function renderWebCqcTracker(cqc, langKey, operations) {
   const tm = cqc.TimePlayedDisplay || cqc.timePlayedDisplay || '0h 00m';
   const sk = cqc.SessionKills ?? cqc.sessionKills ?? 0;
   const sd = cqc.SessionDeaths ?? cqc.sessionDeaths ?? 0;
-  const live = (cqc.InCqcSessionNow ?? cqc.inCqcSessionNow) ? ' · LIVE ARENA' : '';
-  if (det) det.textContent = `Credits: ${cr} CR · Time: ${tm} · Session: ${sk}K/${sd}D${live}`;
+  const live = (cqc.InCqcSessionNow ?? cqc.inCqcSessionNow)
+    ? ((operations && operations.cqcLiveArenaSuffix) || ' · LIVE ARENA')
+    : '';
+  if (det) {
+    det.textContent = formatText(
+      (operations && operations.cqcDetailsFmt) || 'Credits: {0} CR · Time: {1} · Session: {2}K/{3}D',
+      cr, tm, sk, sd) + live;
+  }
   const rows = cqc.RecentMatches || cqc.recentMatches || [];
   const matchTimeOf = m => m.TimeDisplay || m.timeDisplay || formatLocalDateTime(m.TimestampUtc || m.timestampUtc);
   const matchScoreOf = m => m.ScoreDisplay || m.scoreDisplay || `${m.Kills ?? m.kills ?? 0}K / ${m.Deaths ?? m.deaths ?? 0}D`;

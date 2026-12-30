@@ -12,6 +12,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net.WebSockets;
 using System.Text;
@@ -20,22 +21,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
 
 public partial class WebServerService
 {
-    private static readonly HardwareCatalogItem[] DefaultPipPresets =
-    [
-        new("balanced", "Balanced (2/2/2)", "PIP"),
-        new("combat", "Combat (WEP+)", "PIP"),
-        new("tank", "Tank / Shields (SYS+)", "PIP"),
-        new("escape", "Escape (SYS/ENG)", "PIP"),
-        new("explore", "Explore (ENG+)", "PIP"),
-        new("mining", "Mining (WEP/ENG)", "PIP")
-    ];
-
     private readonly Lock _radioVolumeSaveLock = new();
     private System.Threading.Timer? _radioVolumeSaveTimer;
     private bool _radioVolumeSavePending;
@@ -49,7 +41,7 @@ public partial class WebServerService
             _radioVolumeSavePending = true;
             if (_radioVolumeSaveTimer is null)
             {
-                _radioVolumeSaveTimer = new System.Threading.Timer(_ => FlushRadioVolumeConfigSave(), null, 500, Timeout.Infinite);
+                _radioVolumeSaveTimer = new System.Threading.Timer(_ => AppDiagnosticsLogger.RunSafeTimerCallback("WebServer.Hardware", "FlushRadioVolumeConfigSave", FlushRadioVolumeConfigSave), null, 500, Timeout.Infinite);
             }
             else
             {
@@ -87,6 +79,11 @@ public partial class WebServerService
     }
 
     /// <summary>
+    /// Number of currently connected <c>/ws/hardware</c> bridge clients.
+    /// </summary>
+    public int ConnectedHardwareClientCount => _hardwareSockets.Count;
+
+    /// <summary>
     /// Closes and removes all connected <c>/ws/hardware</c> clients (e.g. when Hardware API is disabled).
     /// </summary>
     public void CloseHardwareSockets()
@@ -94,12 +91,21 @@ public partial class WebServerService
         Volatile.Write(ref _lastHardwareBroadcastBytes, null);
         if (_hardwareSockets.IsEmpty)
             return;
+        bool removedAny = false;
         foreach (var (id, _) in _hardwareSockets)
         {
             if (_hardwareSockets.TryRemove(id, out var removed))
+            {
+                removedAny = true;
                 _ = CloseClientSafelyAsync(removed, WebSocketCloseStatus.NormalClosure, "Hardware API disabled");
+            }
         }
+        if (removedAny)
+            RaiseServerStatusChanged();
     }
+
+    private sealed record SarPodsCache(List<CargoItem>? CargoRef, int ItemCount, int CargoUsed, int SarTons);
+    private SarPodsCache? _sarPodsCache;
 
     private readonly Lock _discoveryMemoLock = new();
     private (int Port, string CertFp, bool ApiEnabled, bool ActionsEnabled)? _lastDiscoveryWritten;
@@ -170,10 +176,13 @@ public partial class WebServerService
         }
     }
 
+    internal HardwareLiveContext BuildHardwareLiveContextSnapshot(ShipState state) => BuildHardwareLiveContext(state);
+
     private HardwareLiveContext BuildHardwareLiveContext(ShipState state)
     {
         bool radioPlaying = false;
         int radioVolume = 80;
+        string radioStationName = "";
         if (CockpitRadio is { } radio)
         {
             try
@@ -181,6 +190,41 @@ public partial class WebServerService
                 var rs = radio.GetStatus();
                 radioPlaying = rs.IsPlaying;
                 radioVolume = rs.VolumePercent;
+                radioStationName = rs.StationName ?? "";
+            }
+            catch { }
+        }
+
+        int masterVolume = 100;
+        bool masterMuted = false;
+        int voiceVolume = 100;
+        bool voiceMuted = false;
+        bool enableAiCopilot = false;
+        bool nightMode = false;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            masterVolume = cfg.AudioMasterVolumePercent;
+            masterMuted = cfg.AudioMasterMuted;
+            voiceVolume = cfg.AudioVoiceVolumePercent;
+            voiceMuted = cfg.AudioVoiceMuted;
+            enableAiCopilot = cfg.EnableAiCopilot;
+            nightMode = NightModeEvaluator.Evaluate(cfg).IsActiveNow;
+        }
+
+        var (_, _, hideLocation, _, _, hideCredits, _) = GetWebPrivacyFlags();
+
+        string routeNextSystem = "";
+        int routeRemaining = 0;
+        if (RouteFeeder is { } rf)
+        {
+            try
+            {
+                var rfSnap = rf.Current;
+                routeRemaining = Math.Max(0, rfSnap.RemainingCount);
+                routeNextSystem = hideLocation
+                    ? (routeRemaining > 0 ? StreamerPrivacyService.RedactedTag : "")
+                    : (rfSnap.NextSystemName ?? "");
             }
             catch { }
         }
@@ -188,9 +232,65 @@ public partial class WebServerService
         int sarPods = 0;
         try
         {
-            sarPods = SearchAndRescueService.AnalyzeCargo(state).TotalSarTons;
+            var cargoRef = state.CargoInventory;
+            int cargoCount = cargoRef?.Count ?? 0;
+            var cached = Volatile.Read(ref _sarPodsCache);
+            if (cached is not null &&
+                ReferenceEquals(cached.CargoRef, cargoRef) &&
+                cached.ItemCount == cargoCount &&
+                cached.CargoUsed == state.CargoUsed)
+            {
+                sarPods = cached.SarTons;
+            }
+            else
+            {
+                sarPods = SearchAndRescueService.AnalyzeCargo(state).TotalSarTons;
+                Volatile.Write(ref _sarPodsCache, new SarPodsCache(cargoRef, cargoCount, state.CargoUsed, sarPods));
+            }
         }
         catch { }
+
+        bool canopyBreached = state.LowOxygen;
+        int canopyOxygenSec = 0;
+        if (CanopyBreach is { } cb)
+        {
+            try
+            {
+                var cbSnap = cb.Current;
+                canopyBreached = cbSnap.Active || state.LowOxygen;
+                canopyOxygenSec = Math.Max(0, cbSnap.RemainingSeconds);
+            }
+            catch { }
+        }
+
+        string covasState = !enableAiCopilot
+            ? "off"
+            : (_alertSpeech?.IsSpeaking == true ? "speaking" : (_aiCopilot.IsThinking ? "thinking" : "ready"));
+
+        string rebuyRisk = "unknown";
+        int rebuyCount = -1;
+        if (hideCredits)
+        {
+            rebuyRisk = "hidden";
+        }
+        else if (RebuyAudit is { } ra)
+        {
+            try
+            {
+                var raSnap = ra.Current;
+                rebuyRisk = string.IsNullOrWhiteSpace(raSnap.RiskLevel) ? "unknown" : raSnap.RiskLevel;
+                rebuyCount = raSnap.RebuyCost > 0 && double.IsFinite(raSnap.CoverageRatio)
+                    ? Math.Clamp((int)Math.Floor(raSnap.CoverageRatio), 0, 999)
+                    : -1;
+            }
+            catch { }
+        }
+        else if (state.ShipRebuyCost > 0)
+        {
+            double ratio = state.Credits / (double)state.ShipRebuyCost;
+            rebuyCount = double.IsFinite(ratio) ? Math.Clamp((int)Math.Floor(ratio), 0, 999) : -1;
+            rebuyRisk = ratio >= 2.0 ? "safe" : (ratio >= 1.0 ? "warning" : "critical");
+        }
 
         var (alertsCount, _, warningCount, criticalCount) = _alertService.GetActiveBannerSeverityCounts();
         string highestSeverity = alertsCount == 0
@@ -202,13 +302,26 @@ public partial class WebServerService
             RadioVolume: radioVolume,
             SarPodsCount: sarPods,
             ActiveAlertsCount: alertsCount,
-            HighestAlertSeverity: highestSeverity);
+            HighestAlertSeverity: highestSeverity,
+            MasterVolume: masterVolume,
+            MasterMuted: masterMuted,
+            VoiceVolume: voiceVolume,
+            VoiceMuted: voiceMuted,
+            RadioStationName: radioStationName,
+            RouteNextSystem: routeNextSystem,
+            RouteRemaining: routeRemaining,
+            CanopyBreached: canopyBreached,
+            CanopyOxygenSec: canopyOxygenSec,
+            CovasState: covasState,
+            RebuyRisk: rebuyRisk,
+            RebuyCount: rebuyCount,
+            NightMode: nightMode);
     }
 
     private async Task<(bool Success, string Message)> ExecutePipPresetSequenceAsync(string preset, CancellationToken ct)
     {
         if (!await _pipPresetLock.WaitAsync(TimeSpan.FromMilliseconds(250), ct).ConfigureAwait(false))
-            return (false, "PIP sequence already in progress.");
+            return (false, SettingsTranslations.ForLanguage(GetConfigInterfaceLanguage())["hardwarePipSequenceBusyMsg"]);
 
         try
         {
@@ -349,6 +462,190 @@ public partial class WebServerService
                 result = new HardwareActionResult(true, cancelled ? "Active macro cancelled." : "No active macro.");
                 break;
 
+            case "tts_stop":
+                GalnetPlayer?.Stop();
+                _alertSpeech?.StopSpeaking();
+                result = new HardwareActionResult(true, "Speech stopped.");
+                break;
+
+            case "route_copy_next":
+                if (RouteFeeder is not { } copyRf)
+                    return new HardwareActionResult(false, "Route Feeder unavailable.");
+                var (copied, copiedSys) = copyRf.RequestCopyCurrent();
+                var (_, _, hideLocCopy, _, _, _, _) = GetWebPrivacyFlags();
+                result = copied
+                    ? new HardwareActionResult(true, hideLocCopy ? "Copied next waypoint." : $"Copied {copiedSys}")
+                    : new HardwareActionResult(false, "No active route.");
+                break;
+
+            case "route_step":
+                if (RouteFeeder is not { } stepRf)
+                    return new HardwareActionResult(false, "Route Feeder unavailable.");
+                if (stepRf.Current.TotalCount == 0)
+                    return new HardwareActionResult(false, "No active route.");
+                bool goPrev = request.Delta.HasValue
+                    ? request.Delta.Value < 0
+                    : id.Equals("prev", StringComparison.OrdinalIgnoreCase) || id.Equals("previous", StringComparison.OrdinalIgnoreCase);
+                var stepSnap = goPrev ? stepRf.StepPrevious() : stepRf.StepNext();
+                var (_, _, hideLocStep, _, _, _, _) = GetWebPrivacyFlags();
+                string stepMsg = hideLocStep
+                    ? $"Route {stepSnap.CompletedCount}/{stepSnap.TotalCount}"
+                    : (string.IsNullOrWhiteSpace(stepSnap.NextSystemName) ? "Route complete." : $"Next: {stepSnap.NextSystemName}");
+                result = new HardwareActionResult(true, stepMsg);
+                break;
+
+            case "comms_preset":
+                if (CommsHub is not { } comms)
+                    return new HardwareActionResult(false, "Comms Hub unavailable.");
+                if (string.IsNullOrWhiteSpace(id))
+                    return new HardwareActionResult(false, "Missing comms preset id.");
+                var (commsOk, commsStatus) = await comms.SendQuickReplyByIdAsync(id, ct).ConfigureAwait(false);
+                result = new HardwareActionResult(commsOk, commsStatus);
+                break;
+
+            case "covas_quick":
+                bool aiEnabled;
+                lock (ConfigService.StateSyncRoot)
+                    aiEnabled = _configService.Current.EnableAiCopilot;
+                if (!aiEnabled)
+                    return new HardwareActionResult(false, "COVAS AI Copilot is disabled in Settings.");
+                string covasMode = string.IsNullOrWhiteSpace(id) ? "status" : id.ToLowerInvariant();
+                if (covasMode == "clear")
+                {
+                    _aiCopilot.ClearHistory();
+                    result = new HardwareActionResult(true, "COVAS history cleared.");
+                    break;
+                }
+                Task<(bool Success, string Reply)> covasTask = covasMode switch
+                {
+                    "preflight" => _aiCopilot.RunPreFlightCheckAsync(streamToUi: false, externalCt: CancellationToken.None),
+                    "galnet" => _aiCopilot.SummarizeGalnetAsync(streamToUi: false, externalCt: CancellationToken.None),
+                    "session" => _aiCopilot.SummarizeSessionAsync(streamToUi: false, externalCt: CancellationToken.None),
+                    _ => _aiCopilot.AskAsync(
+                        OperationsTranslations.ForLanguage(GetConfigInterfaceLanguage())["aiQuickStatusPrompt"],
+                        streamToUi: false,
+                        externalCt: CancellationToken.None)
+                };
+                using (var covasDelayCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    var covasDone = await Task.WhenAny(covasTask, Task.Delay(2500, covasDelayCts.Token)).ConfigureAwait(false);
+                    if (covasDone == covasTask)
+                    {
+                        covasDelayCts.Cancel();
+                        var (aiOk, aiReply) = await covasTask.ConfigureAwait(false);
+                        result = new HardwareActionResult(aiOk, aiReply);
+                    }
+                    else
+                    {
+                        _ = covasTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                        result = new HardwareActionResult(true, "COVAS processing...");
+                    }
+                }
+                break;
+
+            case "flight_recorder_toggle":
+                if (_flightRecorder is null)
+                    return new HardwareActionResult(false, "Flight recorder unavailable.");
+                var (_, _, hideLocRec, _, _, _, _) = GetWebPrivacyFlags();
+                var recCur = _flightRecorder.GetStatus();
+                if (recCur.IsRecording)
+                {
+                    var (stopped, path, frames) = _flightRecorder.StopRecording();
+                    string fileLabel = hideLocRec ? StreamerPrivacyService.RedactedTag : Path.GetFileName(path);
+                    result = new HardwareActionResult(stopped, stopped ? $"Saved {fileLabel} ({frames} frames)." : "Not recording.");
+                }
+                else
+                {
+                    var (started, startMsg, startedPath) = _flightRecorder.StartRecording();
+                    if (hideLocRec && !string.IsNullOrWhiteSpace(startedPath))
+                    {
+                        string startedFile = Path.GetFileName(startedPath);
+                        if (!string.IsNullOrWhiteSpace(startedFile))
+                            startMsg = startMsg.Replace(startedFile, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+                    }
+                    result = new HardwareActionResult(started, startMsg);
+                }
+                break;
+
+            case "checklist_reset":
+                if (FlightChecklist is null)
+                    return new HardwareActionResult(false, "Flight checklist unavailable.");
+                FlightChecklist.ResetChecks();
+                result = new HardwareActionResult(true, "Checklist reset.");
+                break;
+
+            case "audio_volume":
+                string volChannel = string.IsNullOrWhiteSpace(id) ? "master" : id.ToLowerInvariant();
+                if (volChannel is not ("master" or "voice"))
+                    return new HardwareActionResult(false, $"Unsupported audio channel '{volChannel}'.");
+                if (!request.Value.HasValue && !request.Delta.HasValue)
+                    return new HardwareActionResult(false, "Missing 'delta' or 'value' for audio_volume.");
+                int targetAudioVol;
+                lock (ConfigService.StateSyncRoot)
+                {
+                    var cfg = _configService.Current;
+                    int current = volChannel == "voice" ? cfg.AudioVoiceVolumePercent : cfg.AudioMasterVolumePercent;
+                    targetAudioVol = request.Value.HasValue
+                        ? Math.Clamp(request.Value.Value, 0, 100)
+                        : Math.Clamp(current + Math.Clamp(request.Delta!.Value, -50, 50), 0, 100);
+                    if (volChannel == "voice")
+                        cfg.AudioVoiceVolumePercent = targetAudioVol;
+                    else
+                        cfg.AudioMasterVolumePercent = targetAudioVol;
+                }
+                CockpitRadio?.RefreshMixerGain();
+                ScheduleRadioVolumeConfigSave();
+                result = new HardwareActionResult(true, $"{(volChannel == "voice" ? "Voice" : "Master")} {targetAudioVol}%");
+                break;
+
+            case "audio_mute_toggle":
+                string muteChannel = string.IsNullOrWhiteSpace(id) ? "master" : id.ToLowerInvariant();
+                if (muteChannel is not ("master" or "voice"))
+                    return new HardwareActionResult(false, $"Unsupported audio channel '{muteChannel}'.");
+                bool isNowMuted;
+                lock (ConfigService.StateSyncRoot)
+                {
+                    var cfg = _configService.Current;
+                    if (muteChannel == "voice")
+                    {
+                        cfg.AudioVoiceMuted = !cfg.AudioVoiceMuted;
+                        isNowMuted = cfg.AudioVoiceMuted;
+                    }
+                    else
+                    {
+                        cfg.AudioMasterMuted = !cfg.AudioMasterMuted;
+                        isNowMuted = cfg.AudioMasterMuted;
+                    }
+                }
+                CockpitRadio?.RefreshMixerGain();
+                ScheduleRadioVolumeConfigSave();
+                result = new HardwareActionResult(true, $"{(muteChannel == "voice" ? "Voice" : "Master")} {(isNowMuted ? "muted" : "unmuted")}.");
+                break;
+
+            case "radio_station_step":
+                if (CockpitRadio is not { } stepRadio)
+                    return new HardwareActionResult(false, "Cockpit Radio unavailable.");
+                bool stepPrev = request.Delta.HasValue
+                    ? request.Delta.Value < 0
+                    : id.Equals("prev", StringComparison.OrdinalIgnoreCase) || id.Equals("previous", StringComparison.OrdinalIgnoreCase);
+                var stepRadioTask = stepPrev ? stepRadio.PlayPreviousAsync() : stepRadio.PlayNextAsync();
+                using (var stepDelayCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    var stepDone = await Task.WhenAny(stepRadioTask, Task.Delay(1800, stepDelayCts.Token)).ConfigureAwait(false);
+                    if (stepDone == stepRadioTask)
+                    {
+                        stepDelayCts.Cancel();
+                        var (srOk, srMsg) = await stepRadioTask.ConfigureAwait(false);
+                        result = new HardwareActionResult(srOk, srMsg);
+                    }
+                    else
+                    {
+                        _ = stepRadioTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                        result = new HardwareActionResult(true, "Tuning radio...");
+                    }
+                }
+                break;
+
             default:
                 return new HardwareActionResult(false, $"Unsupported hardware action type '{type}'.");
         }
@@ -407,13 +704,65 @@ public partial class WebServerService
                 .ToList()
             : [];
 
+        var st = SettingsTranslations.ForLanguage(language);
+        HardwareCatalogItem[] pipPresets =
+        [
+            new("balanced", st["pipPresetBalanced"], "PIP"),
+            new("combat", st["pipPresetCombat"], "PIP"),
+            new("tank", st["pipPresetTank"], "PIP"),
+            new("escape", st["pipPresetEscape"], "PIP"),
+            new("explore", st["pipPresetExplore"], "PIP"),
+            new("mining", st["pipPresetMining"], "PIP")
+        ];
+
+        var defaultPresets = CommsQuickReplyPreset.CreateDefaults();
+        var defaultCommsIds = new HashSet<string>(defaultPresets.Select(static p => p.Id), StringComparer.OrdinalIgnoreCase);
+        IReadOnlyList<CommsQuickReplyPreset> rawComms;
+        if (CommsHub is not null)
+        {
+            rawComms = CommsHub.GetSnapshot(maskTargetsAndCmdr: privacyActive, rawState: _fileWatcher.State, maskBody: privacyActive).QuickReplies;
+        }
+        else
+        {
+            lock (ConfigService.StateSyncRoot)
+            {
+                rawComms = _configService.Current.CommsQuickReplies is { Count: > 0 } cfgComms
+                    ? cfgComms.Where(static p => p is not null).ToList()
+                    : defaultPresets;
+            }
+        }
+        var commsPresets = new List<HardwareCatalogItem>(rawComms.Count);
+        for (int i = 0; i < rawComms.Count; i++)
+        {
+            var p = rawComms[i];
+            if (string.IsNullOrWhiteSpace(p.Id))
+                continue;
+            bool isDefault = defaultCommsIds.Contains(p.Id);
+            string label = privacyActive && !isDefault
+                ? $"Comms #{i + 1}"
+                : (string.IsNullOrWhiteSpace(p.Label) ? p.Id : p.Label);
+            commsPresets.Add(new HardwareCatalogItem(p.Id, label, "Comms"));
+        }
+
+        HardwareCatalogItem[] covasPresets =
+        [
+            new("status", st["hardwareCovasStatus"], "COVAS"),
+            new("preflight", st["hardwareCovasPreflight"], "COVAS"),
+            new("galnet", st["hardwareCovasGalnet"], "COVAS"),
+            new("session", st["hardwareCovasSession"], "COVAS"),
+            new("clear", st["hardwareCovasClear"], "COVAS")
+        ];
+
         return new HardwareCatalogResponse(
             Actions: actions,
             Macros: macros,
-            PipPresets: DefaultPipPresets,
+            PipPresets: pipPresets,
             RadioStations: stations,
             IconKeys: HardwareTelemetrySvgRenderer.SupportedIconKeys,
-            ActionsEnabled: actionsEnabled);
+            ActionsEnabled: actionsEnabled,
+            Language: language,
+            CommsPresets: commsPresets,
+            CovasPresets: covasPresets);
     }
 
     private void MapHardwareAndMetricsEndpoints(WebApplication app)
@@ -474,6 +823,17 @@ public partial class WebServerService
                 ? _streamerPrivacy.CreateSanitizedSnapshot(rawState, privacySettings, "web")
                 : rawState;
             var dto = HardwareTelemetrySnapshotBuilder.Build(safeState, accentHex, BuildHardwareLiveContext(safeState));
+            bool wantsPng = key.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(context.Request.Query["format"], "png", StringComparison.OrdinalIgnoreCase);
+            if (wantsPng)
+            {
+                string cleanKey = key.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? key[..^4] : key;
+                byte[] png = HardwareTelemetrySnapshotBuilder.BuildPngIcon(cleanKey, dto);
+                context.Response.ContentType = "image/png";
+                context.Response.Headers.CacheControl = "no-store";
+                await context.Response.Body.WriteAsync(png, context.RequestAborted).ConfigureAwait(false);
+                return;
+            }
             string svg = HardwareTelemetrySnapshotBuilder.BuildSvgIcon(key, dto);
             context.Response.ContentType = "image/svg+xml; charset=utf-8";
             context.Response.Headers.CacheControl = "no-store";

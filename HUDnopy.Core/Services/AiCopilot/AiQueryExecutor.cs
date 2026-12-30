@@ -22,6 +22,49 @@ using HUDnopy.Services.Integrations;
 namespace HUDnopy.Services.AiCopilot;
 
 /// <summary>
+/// Optional read-only service accessors supplied by <see cref="AiCopilotService"/> to <see cref="AiQueryExecutor"/>.
+/// </summary>
+internal sealed record AiQueryDependencies(
+    BindingsService? Bindings = null,
+    Func<FlightSafetyCopilotService?>? GetFlightSafety = null,
+    Func<CanopyBreachProtocolService?>? GetCanopyBreach = null,
+    Func<GroundConflictZoneService?>? GetGroundCz = null,
+    Func<SessionLedgerService?>? GetSessionLedger = null,
+    Func<TacticalEncounterService?>? GetTacticalEncounters = null,
+    Func<OutfittingBuildComparatorService?>? GetOutfittingComparator = null,
+    Func<RebuyAuditService?>? GetRebuyAudit = null,
+    Func<ShipAutonomyService?>? GetShipAutonomy = null,
+    Func<RavenColonialService?>? GetRavenColonial = null,
+    Func<WingSyncService?>? GetWingSync = null,
+    Func<BindsProfileLauncherService?>? GetBindsLauncher = null,
+    Func<ScreenshotManagerService?>? GetScreenshotManager = null,
+    Func<FlightRecorderService?>? GetFlightRecorder = null,
+    Func<SystemHealthMonitorService?>? GetSystemHealth = null,
+    Func<FlightChecklistService?>? GetFlightChecklist = null,
+    Func<PlanetaryNavigationAssistService?>? GetPlanetaryNav = null,
+    Func<RouteFeederService?>? GetRouteFeeder = null,
+    Func<BuckyballTimerService?>? GetBuckyballTimer = null,
+    Func<CarrierOperationsAnalyticsService?>? GetCarrierAnalytics = null,
+    Func<ShipIntegrityService?>? GetShipIntegrity = null,
+    Func<AsteroidRespawnService?>? GetAsteroidRespawns = null,
+    Func<SmugglingAndRareGoodsService?>? GetSmugglingAndRareGoods = null,
+    Func<FieldNotesService?>? GetFieldNotes = null,
+    Func<AntiXenoTacticalService?>? GetAntiXenoTactical = null,
+    Func<NotorietyTrackerService?>? GetNotorietyTracker = null,
+    Func<SlfCrewTrackerService?>? GetSlfCrewTracker = null,
+    Func<CombatPostMortemService?>? GetCombatPostMortem = null,
+    Func<AfkGuardianService?>? GetAfkGuardian = null,
+    Func<CqcTrackerService?>? GetCqcTracker = null,
+    Func<CommsHubService?>? GetCommsHub = null,
+    Func<CodexTrackerService?>? GetCodexTracker = null,
+    Func<LoreRadarService?>? GetLoreRadar = null,
+    Func<CadetTutorService?>? GetCadetTutor = null,
+    Func<CommanderProfileService?>? GetCommanderProfiles = null,
+    Func<SpecializedVisionService?>? GetSpecializedVision = null,
+    Func<JournalArchiverService?>? GetJournalArchiver = null,
+    Func<HeadTrackingService?>? GetHeadTracking = null);
+
+/// <summary>
 /// Executes read-only [[QUERY:...]] directives emitted by COVAS, caches remote query results for 60s,
 /// and produces structured telemetry/inventory/fleet/integration reports without owning any <c>HttpClient</c>.
 /// </summary>
@@ -46,6 +89,7 @@ internal sealed class AiQueryExecutor
     private readonly Func<SpanshFactionsDumpService?>? _getSpanshFactionsDump;
     private readonly Action? _onLlmTurn;
     private readonly Func<StreamerPrivacyService?>? _getStreamerPrivacy;
+    private readonly AiQueryDependencies _deps;
 
     private readonly Lock _queryCacheLock = new();
     private readonly Dictionary<string, (DateTimeOffset ExpiresUtc, string Result)> _queryCache = new(StringComparer.OrdinalIgnoreCase);
@@ -79,7 +123,8 @@ internal sealed class AiQueryExecutor
         Action<string> onCopySystem,
         Func<SpanshFactionsDumpService?>? getSpanshFactionsDump = null,
         Action? onLlmTurn = null,
-        Func<StreamerPrivacyService?>? getStreamerPrivacy = null)
+        Func<StreamerPrivacyService?>? getStreamerPrivacy = null,
+        AiQueryDependencies? deps = null)
     {
         _configService = configService;
         _fileWatcher = fileWatcher;
@@ -100,6 +145,7 @@ internal sealed class AiQueryExecutor
         _getSpanshFactionsDump = getSpanshFactionsDump;
         _onLlmTurn = onLlmTurn;
         _getStreamerPrivacy = getStreamerPrivacy;
+        _deps = deps ?? new AiQueryDependencies();
     }
 
     private StreamerPrivacySettings? GetPrivacySettingsSnapshot() =>
@@ -328,9 +374,9 @@ internal sealed class AiQueryExecutor
                     ? (false, "Bitácora ocultada por Modo Streamer Privacy.")
                     : (false, privacyActive
                         ? StreamerPrivacyService.RedactFreeText(
-                            SanitizeExternalText(await ExpeditionAnalyticsService.QueryLogbookAsync(_configService.Current.JournalFolderPath, param, commanderFidFilter: rawState.CommanderFid, ct: ct).ConfigureAwait(false)),
+                            SanitizeExternalText(await ExpeditionAnalyticsService.QueryLogbookAsync(_configService.Current.JournalFolderPath, param, commanderFidFilter: rawState.CommanderFid, ct: ct, language: _configService.Current.InterfaceLanguage).ConfigureAwait(false)),
                             rawState, privacy, "desktop")
-                        : SanitizeExternalText(await ExpeditionAnalyticsService.QueryLogbookAsync(_configService.Current.JournalFolderPath, param, commanderFidFilter: rawState.CommanderFid, ct: ct).ConfigureAwait(false))),
+                        : SanitizeExternalText(await ExpeditionAnalyticsService.QueryLogbookAsync(_configService.Current.JournalFolderPath, param, commanderFidFilter: rawState.CommanderFid, ct: ct, language: _configService.Current.InterfaceLanguage).ConfigureAwait(false))),
                 "CAPI_JOURNAL" => (hideLocation || hideCredits)
                     ? (false, "Historial cAPI ocultado por Modo Streamer Privacy.")
                     : (false, privacyActive
@@ -349,6 +395,30 @@ internal sealed class AiQueryExecutor
                 "SERVICES_HEALTH" => (false, QueryServicesHealthReport(stSnap)),
                 "RADIO" => (false, QueryRadioStatusReport()),
                 "BOOKMARKS" => (false, QueryBookmarksAndNotesReport(stSnap)),
+                "FLIGHT_SAFETY" => (false, QueryFlightSafetyAndSar(rawState, stSnap, hideLocation)),
+                "EMERGENCY" => (false, QueryEmergencyRescue(stSnap, hideLocation)),
+                "GROUND_CZ" => (false, QueryGroundCz(hideLocation, hideCredits)),
+                "TACTICAL_ENCOUNTERS" => (false, QueryTacticalEncounters(param, hideLocation, hideCmdr)),
+                "BUILD_COMPARE" => (false, QueryBuildComparator(hideLocation)),
+                "AT_RISK" => (false, QueryAtRiskCapital(stSnap, hideCredits)),
+                "JUMP_SANDBOX" => (false, QueryJumpSandbox(param, stSnap)),
+                "WING_SYNC" => (false, QueryWingSync(hideLocation, hideCmdr)),
+                "CONTROLS" => (false, QueryControlsTrainer(param)),
+                "RAVEN_COLONIAL" => (false, QueryRavenColonial(stSnap, hideLocation)),
+                "SURFACE_GUIDE" => (false, QuerySurfaceGuide(param, stSnap)),
+                "SYSTEM_HEALTH" => (false, QuerySystemHealthAndRecorder(hideLocation)),
+                "AUTONOMY" => (false, QueryShipAutonomy(stSnap)),
+                "QUICK_FLIP" => (false, QueryStationQuickFlip(stSnap, hideLocation, hideCredits)),
+                "PAD_GUARD" => (false, QueryPadSizeGuard(stSnap, hideLocation)),
+                "BULK_TAX" => (false, QueryBulkSalesTax(stSnap, hideLocation, hideCredits)),
+                "STORED_MODULES" => (false, QueryStoredModulesOptimizer(stSnap, hideLocation)),
+                "ASTROPHOTOGRAPHY" => (false, QueryAstrophotography(stSnap, hideLocation)),
+                "UNLOCK_ROADMAP" => (false, QueryUnlockRoadmap(stSnap)),
+                "RARE_GOODS" => (false, QueryRareGoods(stSnap, hideLocation)),
+                "FLIGHT_OPS" => (false, QueryFlightOps(param, hideLocation)),
+                "SHIP_CARE" => (false, QueryShipCare(param, hideLocation, privacyActive && privacy.HideCarrier, hideCmdr, hideCredits)),
+                "COMBAT_EXT" => (false, QueryCombatExtended(param, rawState, hideLocation, hideCmdr, hideCredits)),
+                "LORE_CODEX" => (false, QueryLoreAndCodex(param, hideLocation, hideCmdr, hideCredits)),
                 _ => (false, $"Consulta no soportada: {kind}")
             };
 
@@ -1352,7 +1422,27 @@ internal sealed class AiQueryExecutor
 
         // Default: session report
         var st = s.SessionStats;
-        return $"Informe de sesión: balance neto {st.NetCredits:+#,0;-#,0;0} CR ({st.CreditsPerHour:N0} CR/h), {st.SystemsVisited} sistemas visitados ({st.TotalDistanceLy:0.0} AL), {st.BodiesScanned} cuerpos escaneados, {st.OrganicsAnalysed} especies exobiológicas, {st.MissionsCompleted} misiones completadas. Sin vender: Cartografía ~{s.UnsoldCartographyCredits:N0} CR, Exobiología ~{s.UnsoldExobiologyCredits:N0} CR.";
+        bool hideSessionCredits = IsPrivacyDesktopActive(out var sps) && sps.HideCredits;
+        string ledgerPart = "";
+        if (_deps.GetSessionLedger?.Invoke() is { } ledgerSvc)
+        {
+            var lSnap = ledgerSvc.GetSnapshot(hideSessionCredits);
+            string deltaStr = lSnap.DeltaVsAveragePercent.HasValue
+                ? $" (delta vs media: {lSnap.DeltaVsAveragePercent.Value:+0.0;-0.0;0.0}%)"
+                : "";
+            var topActs = lSnap.Activities
+                .Where(static a => a.NetCredits != 0 || a.EventCount > 0)
+                .OrderByDescending(static a => Math.Abs(a.NetCredits))
+                .Take(4)
+                .Select(a => hideSessionCredits ? $"{a.ActivityLabel}: {a.EventCount} ev" : $"{a.ActivityLabel}: {a.NetCredits:+#,0;-#,0;0} CR");
+            string actsList = string.Join(" | ", topActs);
+            ledgerPart = hideSessionCredits
+                ? $" | Ledger ({lSnap.ElapsedMinutes:0.#} min):{(string.IsNullOrEmpty(actsList) ? "" : $" {actsList}")}"
+                : $" | Ledger ({lSnap.ElapsedMinutes:0.#} min): {lSnap.TotalNetCredits:+#,0;-#,0;0} CR ({lSnap.TotalCreditsPerHour:N0} CR/h){deltaStr}{(string.IsNullOrEmpty(actsList) ? "" : $" [{actsList}]")}";
+        }
+        if (hideSessionCredits)
+            return $"Informe de sesión: créditos ocultos por privacidad, {st.SystemsVisited} sistemas visitados ({st.TotalDistanceLy:0.0} AL), {st.BodiesScanned} cuerpos escaneados, {st.OrganicsAnalysed} especies exobiológicas, {st.MissionsCompleted} misiones completadas.{ledgerPart}";
+        return $"Informe de sesión: balance neto {st.NetCredits:+#,0;-#,0;0} CR ({st.CreditsPerHour:N0} CR/h), {st.SystemsVisited} sistemas visitados ({st.TotalDistanceLy:0.0} AL), {st.BodiesScanned} cuerpos escaneados, {st.OrganicsAnalysed} especies exobiológicas, {st.MissionsCompleted} misiones completadas. Sin vender: Cartografía ~{s.UnsoldCartographyCredits:N0} CR, Exobiología ~{s.UnsoldExobiologyCredits:N0} CR.{ledgerPart}";
     }
 
     internal string QueryProfileReport(string param, ShipState? stateOverride = null)
@@ -1815,5 +1905,407 @@ internal sealed class AiQueryExecutor
         }
 
         return $"Tipo de consulta de estación desconocido: {kind}";
+    }
+
+    internal string QueryFlightSafetyAndSar(ShipState rawState, ShipState safeState, bool hideLocation)
+    {
+        var sb = new StringBuilder();
+        var now = DateTimeOffset.UtcNow;
+        var safety = _deps.GetFlightSafety?.Invoke();
+        if (safety is not null)
+        {
+            var sco = safety.CurrentSco;
+            var srv = safety.CurrentSrv;
+            sb.Append($"SCO: {(sco.Active ? $"ACTIVE ({sco.BurnRateTonsPerSec:0.00} T/s, empty in {sco.SecondsToEmpty?.ToString("0") ?? "?"}s, reserve warn={sco.ReserveWarningActive})" : "inactive")}. ");
+            if (srv.Active)
+            {
+                string dist = srv.DistanceToShipMeters.HasValue ? $"{srv.DistanceToShipMeters.Value:0}m" : "n/a";
+                sb.Append($"SRV: fuel {srv.SrvFuelPercent:0}%, cargo {srv.SrvCargoTons}t, ship dist {dist}, dismissed={srv.ShipDismissedInOrbit}, warn={srv.NearAutoDismissWarning}, crit={srv.ImminentAutoDismissCritical}. ");
+            }
+        }
+        var sar = SearchAndRescueService.AnalyzeCargo(safeState);
+        sb.Append(sar.HasSarCargo
+            ? $"SAR cargo: {sar.TotalSarTons}t (occupied pods={sar.OccupiedEscapePods}, damaged={sar.DamagedEscapePods}, black boxes={sar.BlackBoxes}, other={sar.OtherSarTons}, stolen={sar.StolenSarTons}). "
+            : "SAR cargo: none. ");
+        var mega = SearchAndRescueService.EvaluateMegashipMaintenance(safeState.DockedStationType, safeState.StationName, now);
+        if (mega.IsMegaship)
+        {
+            string stationLabel = hideLocation ? "Megaship" : (safeState.StationName ?? "Megaship");
+            sb.Append($"Megaship {stationLabel}: maintenance in {Math.Max(0, mega.HoursUntilMaintenanceUtc):0.1}h (warning={mega.WithinWarningWindow}, {mega.NextMaintenanceUtc:ddd HH:mm} UTC).");
+        }
+        return sb.ToString().Trim();
+    }
+
+    internal string QueryEmergencyRescue(ShipState safeState, bool hideLocation)
+    {
+        var canopy = _deps.GetCanopyBreach?.Invoke()?.GetSnapshot(hideLocation);
+        var rescue = EmergencyRescueService.BuildSnapshot(safeState, canopy);
+        string repair = canopy is not null && !string.IsNullOrWhiteSpace(canopy.NearestRepairStation)
+            ? $" Nearest repair: {(hideLocation ? StreamerPrivacyService.RedactedTag : $"{canopy.NearestRepairStation} ({canopy.NearestRepairSystem}, {canopy.NearestRepairDistanceLy?.ToString("0.0") ?? "?"} LY)")}."
+            : "";
+        return $"Emergency: distress={rescue.IsDistress} ({rescue.DistressReason}), codeRed={rescue.IsCodeRed}, canopyBreached={rescue.CanopyBreached} (O2={rescue.OxygenRemainingDisplay}, synth={canopy?.SynthesisChargesAvailable ?? 0}), hull={rescue.HullPercent:0}%, fuel={rescue.FuelPercent:0}%.{repair}";
+    }
+
+    internal string QueryGroundCz(bool hideLocation, bool hideCredits)
+    {
+        var gcz = _deps.GetGroundCz?.Invoke();
+        if (gcz is null) return "Ground Conflict Zone tracker unavailable.";
+        var snap = gcz.GetSnapshot(hideLocation, hideCredits);
+        string bonds = hideCredits ? StreamerPrivacyService.RedactedTag : $"{snap.SessionBondCredits:N0} CR ({snap.CreditsPerHour:N0} CR/h)";
+        return $"GCZ: active={snap.Active}, settlement={(hideLocation ? StreamerPrivacyService.RedactedTag : snap.SettlementName)}, roundKills={snap.RoundKills}, session={snap.Wins}W/{snap.Losses}L ({snap.SessionRounds} rounds, {snap.SessionKills} kills), bonds={bonds}, relogReminder={snap.RelogReminderActive}.";
+    }
+
+    internal string QueryTacticalEncounters(string param, bool hideLocation, bool hideCmdr)
+    {
+        var enc = _deps.GetTacticalEncounters?.Invoke();
+        if (enc is null) return "Tactical Encounters service unavailable.";
+        string q = (param ?? "").Trim();
+        if (!string.IsNullOrEmpty(q) && !q.Equals("now", StringComparison.OrdinalIgnoreCase) && !q.Equals("recent", StringComparison.OrdinalIgnoreCase))
+        {
+            var r = enc.Lookup(q, hideLocation, hideCmdr);
+            if (r is null) return $"No encounter record found for '{(hideCmdr ? StreamerPrivacyService.RedactedTag : q)}'.";
+            return $"Encounter {r.PilotName} (tag={r.WatchlistTag}, ship={r.LastShip}, seen={r.TimesSeen}, interdictions={r.InterdictionsByPilot}, kills={r.KillsOfPilot}, system={r.LastSystem}).";
+        }
+        var recent = enc.GetRecent(8, hideLocation, hideCmdr);
+        if (recent.Count == 0) return "No recent tactical encounters recorded.";
+        return "Recent encounters: " + string.Join(" | ", recent.Select(static r => $"{r.PilotName} [{(string.IsNullOrEmpty(r.WatchlistTag) ? "none" : r.WatchlistTag)}] {r.LastShip} x{r.TimesSeen}"));
+    }
+
+    internal string QueryBuildComparator(bool hideLocation)
+    {
+        var cmp = _deps.GetOutfittingComparator?.Invoke();
+        if (cmp is null) return "Outfitting Build Comparator unavailable.";
+        var snap = cmp.GetSnapshot(hideLocation);
+        if (string.IsNullOrWhiteSpace(snap.TargetBuildName) && snap.TargetModuleCount == 0)
+            return "No target outfitting build loaded.";
+        return $"Build Comparator '{snap.TargetBuildName}' ({snap.TargetShipType}): {snap.TargetModuleCount} modules, {snap.MissingTargetCount} missing, {snap.StationMatches.Count} available at current station{(hideLocation ? "" : $" ({snap.StationName})")}.";
+    }
+
+    internal string QueryAtRiskCapital(ShipState safeState, bool hideCredits)
+    {
+        var audit = _deps.GetRebuyAudit?.Invoke();
+        if (audit is not null)
+        {
+            var snap = audit.GetSnapshot(hideCredits);
+            return hideCredits
+                ? $"At-Risk Capital: {StreamerPrivacyService.RedactedTag} (risk={snap.RiskLevel}, highG={snap.HighGravityRiskWarning})."
+                : $"At-Risk Capital: {snap.TotalAtRiskCredits:N0} CR (Carto={snap.CartographyAtRisk:N0}, Exo={snap.ExobiologyAtRisk:N0}, Bounties={snap.BountiesAtRisk:N0}, Cargo={snap.CargoValueAtRisk:N0}, Rebuy={snap.RebuyCost:N0}), coverage={snap.CoverageRatio:0.0}x, risk={snap.RiskLevel}, highG={snap.HighGravityRiskWarning}.";
+        }
+        if (hideCredits) return $"At-Risk Capital: {StreamerPrivacyService.RedactedTag}.";
+        return $"At-Risk Capital: Carto={safeState.UnsoldCartographyCredits:N0} CR, Exo={safeState.UnsoldExobiologyCredits:N0} CR, Cargo={safeState.CargoValueAtRiskCredits:N0} CR, Rebuy={safeState.ShipRebuyCost:N0} CR.";
+    }
+
+    internal string QueryJumpSandbox(string param, ShipState safeState)
+    {
+        var tel = ShipAutonomyService.BuildJumpSandboxTelemetry(safeState);
+        string p = (param ?? "").Trim().ToLowerInvariant();
+        int simCargo = tel.CurrentCargoTons;
+        if (p is "empty" or "unladen" or "0")
+            simCargo = 0;
+        else if (int.TryParse(p, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedCargo))
+            simCargo = Math.Clamp(parsedCargo, 0, Math.Max(1000, tel.CargoCapacityTons));
+        var res = ShipAutonomyService.SimulateJumpSandbox(tel, simCargo, tel.FuelMainTons);
+        return $"Jump Sandbox (cargo={simCargo}/{tel.CargoCapacityTons}t, fuel={tel.FuelMainTons:0.0}/{tel.FuelMaxTons:0.0}t): singleJump={res.SingleJumpLy:0.00} LY, maxJumps={res.MaxJumpsRemaining}, totalRange={res.TotalRangeLy:0.0} LY, reachesNextRoute={res.ReachesNextRouteJump}.";
+    }
+
+    internal string QueryWingSync(bool hideLocation, bool hideCmdr)
+    {
+        var wing = _deps.GetWingSync?.Invoke();
+        if (wing is null) return "Wingman Sync service unavailable.";
+        var snap = wing.GetSnapshot(hideLocation, hideCmdr);
+        if (!snap.Enabled) return "Wingman Sync is disabled (opt-in).";
+        return $"Wing Sync ({snap.Mode}, connected={snap.IsConnected}, peers={snap.PeerCount}): {snap.StatusText}";
+    }
+
+    internal string QueryControlsTrainer(string param)
+    {
+        if (_deps.Bindings is null) return "Bindings service unavailable.";
+        string[] parts = (param ?? "").Split('|', 2, StringSplitOptions.TrimEntries);
+        string ctx = ControlsTrainerService.ContextAll;
+        string query = "";
+        if (parts.Length == 2)
+        {
+            ctx = parts[0].ToLowerInvariant();
+            query = parts[1];
+        }
+        else if (parts.Length == 1 && !string.IsNullOrWhiteSpace(parts[0]))
+        {
+            string lower = parts[0].ToLowerInvariant();
+            if (lower is "all" or "flight" or "combat" or "srv" or "onfoot" or "fss" or "camera")
+                ctx = lower;
+            else
+                query = parts[0];
+        }
+        string lang = ReadInterfaceLanguage();
+        var snap = ControlsTrainerService.Build(_deps.Bindings, ctx, query: query, language: lang);
+        if (snap.Entries.Count == 0)
+            return $"Controls ({snap.PresetName}): no matching bindings for context='{ctx}', query='{query}'.";
+        var top = snap.Entries.Take(10).Select(static e => $"{e.DisplayName}: {e.PrimaryBind}{(string.IsNullOrWhiteSpace(e.SecondaryBind) ? "" : $" / {e.SecondaryBind}")}");
+        return $"Controls ({snap.PresetName}, {snap.ReturnedCount}/{snap.TotalCount}): " + string.Join(" | ", top);
+    }
+
+    internal string QueryRavenColonial(ShipState safeState, bool hideLocation)
+    {
+        bool enabled;
+        string buildId;
+        lock (ConfigService.StateSyncRoot)
+        {
+            enabled = _configService.Current.EnableRavenColonial;
+            buildId = _configService.Current.RavenColonialBuildId ?? "";
+        }
+        string status = _deps.GetRavenColonial?.Invoke()?.LastStatus ?? "unavailable";
+        if (!enabled) return "Raven Colonial integration is disabled (opt-in).";
+        return $"Raven Colonial: enabled=true, buildId={(hideLocation ? StreamerPrivacyService.RedactedTag : buildId)}, status={(hideLocation ? StreamerPrivacyService.RedactedTag : status)}, activeColonisationResources={safeState.Colonisation.Resources.Count}.";
+    }
+
+    internal string QuerySurfaceGuide(string param, ShipState safeState)
+    {
+        string q = (param ?? "").Trim();
+        if (!string.IsNullOrEmpty(q))
+        {
+            var exo = ExobiologyVisualGuideCatalog.Resolve(q);
+            if (exo is not null)
+                return $"Exobiology Guide '{exo.DisplayName}': minSampleDistance={exo.MinDistanceMeters}m, terrain={exo.TerrainKey}, tip={exo.SearchTipKey}.";
+            var site = SurfaceSiteTacticalCatalog.GetById(q);
+            if (site is not null)
+                return $"Surface Site '{site.Name}' ({site.Category}): {site.Summary} ({site.Nodes.Count} nodes, {site.ChecklistSteps.Count} checklist steps).";
+        }
+        string recId = SurfaceSiteTacticalCatalog.RecommendSiteId(safeState);
+        var rec = SurfaceSiteTacticalCatalog.GetById(recId);
+        return rec is not null
+            ? $"Recommended Surface Site '{rec.Name}' ({rec.Category}): {rec.Summary}"
+            : "Surface guide: specify a genus/species or tactical site id.";
+    }
+
+    internal string QuerySystemHealthAndRecorder(bool hideLocation)
+    {
+        var sb = new StringBuilder();
+        var health = _deps.GetSystemHealth?.Invoke()?.Current;
+        if (health is not null)
+            sb.Append($"Health: gameRunning={health.GameRunning}, cpu={health.CpuPercent:0.0}%, ram={health.WorkingSetMb:0}MB, net={health.NetworkStatus}, frontierMs={health.FrontierLatencyMs?.ToString() ?? "n/a"}. ");
+        var rec = _deps.GetFlightRecorder?.Invoke()?.GetStatus();
+        if (rec is not null)
+            sb.Append($"FlightRecorder: recording={rec.IsRecording}, replaying={rec.IsReplaying}, frames={rec.FramesRecorded}. ");
+        var shots = _deps.GetScreenshotManager?.Invoke();
+        if (shots is not null)
+            sb.Append($"Screenshots: recent={shots.GetRecentScreenshots().Count}, hasDiscoveryCard={shots.HasLatestDiscoveryCard}. ");
+        var binds = _deps.GetBindsLauncher?.Invoke();
+        if (binds is not null && !hideLocation)
+            sb.Append("BindsVault: ready. ");
+        var ht = _deps.GetHeadTracking?.Invoke()?.CurrentState;
+        if (ht is not null)
+            sb.Append($"HeadTracking: enabled={ht.Enabled}, signal={ht.SignalActive}, lookingAway={ht.IsLookingAtSidePanel}, guiPanelOpen={ht.GuiPanelOpen}. ");
+        var arch = _deps.GetJournalArchiver?.Invoke();
+        if (arch is not null && !hideLocation)
+        {
+            var prev = arch.PreviewArchive();
+            sb.Append($"JournalArchiver: candidates={prev.CandidateFileCount}, archives={prev.ExistingArchiveCount}, retained={prev.RetainedRecentFiles}.");
+        }
+        return sb.Length > 0 ? sb.ToString().Trim() : "System health/recorder services unavailable.";
+    }
+
+    internal string QueryFlightOps(string param, bool hideLocation)
+    {
+        string sub = string.IsNullOrWhiteSpace(param) ? "all" : param.Trim().ToLowerInvariant();
+        string lang = ReadInterfaceLanguage();
+        var parts = new List<string>();
+        if (sub is "all" or "checklist" && _deps.GetFlightChecklist?.Invoke() is { } fc)
+        {
+            var s = fc.Current;
+            parts.Add($"Checklist ({s.ProfileName}): {s.CompletedCount}/{s.TotalCount}, warnings={s.AutoWarningCount}, next='{s.NextPendingLabel}'.");
+        }
+        if (sub is "all" or "glide" && _deps.GetPlanetaryNav?.Invoke() is { } pn)
+        {
+            var s = pn.Current;
+            string tgt = hideLocation ? StreamerPrivacyService.RedactedTag : s.TargetLabel;
+            parts.Add($"PlanetaryNav: hasTarget={s.HasTarget} ({tgt}), voice={s.VoiceGuidanceEnabled}, glideAudio={s.GlideAudioEnabled}, bearing={s.BearingDegrees?.ToString("0") ?? "n/a"}°.");
+        }
+        if (sub is "all" or "route" && _deps.GetRouteFeeder?.Invoke() is { } rf)
+        {
+            var s = rf.Current;
+            string nextSys = hideLocation ? StreamerPrivacyService.RedactedTag : s.NextSystemName;
+            parts.Add($"RouteFeeder ({s.SourceName}): {s.CompletedCount}/{s.TotalCount} done, remaining={s.RemainingCount}, next='{nextSys}'.");
+        }
+        if (sub is "all" or "buckyball" && _deps.GetBuckyballTimer?.Invoke() is { } bb)
+        {
+            var s = bb.GetSnapshot(hideLocation, lang);
+            parts.Add($"Buckyball: runActive={s.IsRunActive} ({s.ElapsedRunDisplay}), dockingActive={s.IsDockingTimerActive} ({s.CurrentDockingDisplay}), lastPb={s.LastDockingWasNewPb}.");
+        }
+        return parts.Count > 0 ? string.Join(" | ", parts) : $"FlightOps ({sub}): no matching service available.";
+    }
+
+    internal string QueryShipCare(string param, bool hideLocation, bool hideCarrier, bool hideCmdr, bool hideCredits)
+    {
+        string sub = string.IsNullOrWhiteSpace(param) ? "all" : param.Trim().ToLowerInvariant();
+        string lang = ReadInterfaceLanguage();
+        var parts = new List<string>();
+        if (sub is "all" or "integrity" && _deps.GetShipIntegrity?.Invoke() is { } si)
+        {
+            var s = si.Current;
+            string shipLabel = hideCmdr ? StreamerPrivacyService.RedactedTag : s.ShipLabel;
+            parts.Add($"ShipIntegrity ({shipLabel}): {s.EstimatedIntegrityPercent:0.0}%, hullResist={s.EffectiveHullResistancePercent:0.0}%, needsMaint={s.NeedsAdvancedMaintenance}.");
+        }
+        if (sub is "all" or "carrier" && _deps.GetCarrierAnalytics?.Invoke() is { } ca)
+        {
+            var u = ca.GetUpkeepForecast(hideCredits, hideCarrier);
+            var m = ca.GetMarketMonitor(hideLocation, hideCredits, hideCarrier);
+            parts.Add(u.HasCarrier
+                ? $"CarrierAnalytics: runway={u.RunwayWeeks:0.0}w, orders={m.ActiveBuyOrders}B/{m.ActiveSellOrders}S, lowStock={m.LowStockAlertCount}, arb={m.ArbitrageOpportunityCount}."
+                : "CarrierAnalytics: no carrier.");
+        }
+        if (sub is "all" or "asteroids" && _deps.GetAsteroidRespawns?.Invoke() is { } ar)
+        {
+            var s = ar.GetSnapshot(language: lang, hideSensitiveLocation: hideLocation);
+            parts.Add($"AsteroidRespawns: cooldown={s.ActiveCooldownCount}, ready={s.ReadyCount} (laser={s.LaserCooldownHours}h, core={s.CoreCooldownDays}d).");
+        }
+        if (sub is "all" or "smuggling" && _deps.GetSmugglingAndRareGoods?.Invoke() is { } sr)
+        {
+            var sm = sr.GetSmugglingSnapshot(hideLocation);
+            var rg = sr.GetRareGoodsSnapshot(hideLocation);
+            parts.Add($"Smuggling: illicit={sm.HasIllicitCargo}, stolen={sm.StolenTons}t, wantedPax={sm.WantedPassengerCount}, risk={sm.RiskLevel}. RareGoods: lots={rg.ActiveLots}, tons={rg.TotalTons}, optimalReady={rg.OptimalReadyCount}.");
+        }
+        if (sub is "all" or "notes" && _deps.GetFieldNotes?.Invoke() is { } fn)
+        {
+            parts.Add(fn.BuildVoiceSummary(hideSensitiveLocation: hideLocation || hideCarrier));
+        }
+        return parts.Count > 0 ? string.Join(" | ", parts) : $"ShipCare ({sub}): no matching service available.";
+    }
+
+    internal string QueryCombatExtended(string param, ShipState rawState, bool hideLocation, bool hideCmdr, bool hideCredits)
+    {
+        string sub = string.IsNullOrWhiteSpace(param) ? "all" : param.Trim().ToLowerInvariant();
+        string lang = ReadInterfaceLanguage();
+        var parts = new List<string>();
+        if (sub is "all" or "ax" && _deps.GetAntiXenoTactical?.Invoke() is { } ax)
+            parts.Add(ax.BuildVoiceSummary(forceHideCredits: hideCredits));
+        if (sub is "all" or "notoriety" && _deps.GetNotorietyTracker?.Invoke() is { } nt)
+        {
+            var s = nt.GetSnapshot(lang);
+            parts.Add($"Notoriety: {s.NotorietyLevel}/{s.MaxNotoriety}, canUseIF={s.CanUseInterstellarFactors}, cooldown={s.TotalCooldownDisplay}.");
+        }
+        if (sub is "all" or "slf" && _deps.GetSlfCrewTracker?.Invoke() is { } slf)
+        {
+            var s = slf.GetSnapshot(lang, hideCredits);
+            parts.Add($"SLF Crew: hangar={s.HasFighterHangarInstalled}, activePilot={s.HasActivePilot}, warning={s.UndockWithoutPilotWarning}, count={s.CrewCount}{(hideCredits ? "" : $", wages={s.TotalWagesDisplay}")}.");
+        }
+        if (sub is "all" or "postmortem" && _deps.GetCombatPostMortem?.Invoke() is { } pm)
+        {
+            var s = pm.GetSnapshot(hideLocation, lang, hideCmdr, hideCredits);
+            parts.Add($"CombatPostMortem: hasReport={s.HasReport}, active={s.HasActiveIncident}, events={s.RecentEventsCount}. {s.Summary}");
+        }
+        if (sub is "all" or "afk" && _deps.GetAfkGuardian?.Invoke() is { } afk)
+        {
+            var s = afk.GetSnapshot(lang);
+            parts.Add($"AfkGuardian: enabled={s.Enabled}, alarm={s.AlarmActive}, reason='{s.ActiveReason}'.");
+        }
+        if (sub is "all" or "cqc" && _deps.GetCqcTracker?.Invoke() is { } cqc)
+        {
+            var s = cqc.GetSnapshot(lang, hideCredits);
+            parts.Add($"CQC: rank={s.RankName} ({s.RankProgressPercent}%), kills={s.TotalKills}, KD={s.KdRatio:0.00}, inSession={s.InCqcSessionNow}.");
+        }
+        if (sub is "all" or "comms" && _deps.GetCommsHub?.Invoke() is { } ch)
+        {
+            var s = ch.GetSnapshot(maskTargetsAndCmdr: hideCmdr, rawState: rawState, maskBody: hideLocation || hideCmdr);
+            parts.Add($"CommsHub: translator={s.TranslatorEnabled}, msgs={s.MessageCount}, translated={s.TranslatedCount}, presets={s.QuickReplies.Count}.");
+        }
+        return parts.Count > 0 ? string.Join(" | ", parts) : $"CombatExt ({sub}): no matching service available.";
+    }
+
+    internal string QueryLoreAndCodex(string param, bool hideLocation, bool hideCmdr, bool hideCredits)
+    {
+        string sub = string.IsNullOrWhiteSpace(param) ? "all" : param.Trim().ToLowerInvariant();
+        string lang = ReadInterfaceLanguage();
+        var parts = new List<string>();
+        if (sub is "all" or "codex" && _deps.GetCodexTracker?.Invoke() is { } cx)
+        {
+            var s = cx.GetSnapshot(hideLocation, lang);
+            parts.Add($"Codex: region={(hideLocation ? StreamerPrivacyService.RedactedTag : s.CurrentRegion)}, discovered={s.TotalDiscoveredEntries}, regions={s.RegionsVisitedCount}/{s.TotalRegions}.");
+        }
+        if (sub is "all" or "lore" && _deps.GetLoreRadar?.Invoke() is { } lr)
+        {
+            var s = lr.GetSnapshot(hideLocation, lang);
+            parts.Add($"LoreRadar: nearbyUnvisited={s.NearbyUnvisitedCount}, visited={s.TotalVisitedCount}/{s.TotalCatalogCount}.");
+        }
+        if (sub is "all" or "cadet" && _deps.GetCadetTutor?.Invoke() is { } ct)
+        {
+            var s = ct.GetSnapshot(lang);
+            parts.Add($"CadetTutor: enabled={s.Enabled}, completed={s.CompletedCount}/{s.TotalMilestones}, latest='{s.LatestTipTitle}'.");
+        }
+        if (sub is "all" or "profiles" && _deps.GetCommanderProfiles?.Invoke() is { } cp)
+        {
+            var s = cp.CurrentSnapshot;
+            parts.Add($"CommanderProfiles: count={s.DiscoveredCount}, active={(hideCmdr ? StreamerPrivacyService.RedactedTag : s.ActiveCommanderName)}, autoSwitch={s.AutoSwitchOnJournal}.");
+        }
+        if (sub is "all" or "vision" && _deps.GetSpecializedVision?.Invoke() is { } sv)
+        {
+            string missionInfo = sv.LastMissionScan is null ? "none" : (hideCredits || hideLocation ? "redacted" : $"{sv.LastMissionScan.Missions.Count} missions");
+            string pioneerInfo = sv.LastPioneerScan is null ? "none" : (hideCredits || hideLocation ? "redacted" : $"{sv.LastPioneerScan.Items.Count} items");
+            parts.Add($"SpecializedVision: missionBoard={missionInfo}, pioneerShop={pioneerInfo}.");
+        }
+        return parts.Count > 0 ? string.Join(" | ", parts) : $"LoreCodex ({sub}): no matching service available.";
+    }
+
+    internal string QueryShipAutonomy(ShipState safeState)
+    {
+        var snap = _deps.GetShipAutonomy?.Invoke()?.Current;
+        if (snap is null)
+            return $"Fuel: {safeState.FuelMain:0.0}/{safeState.FuelMax:0.0} t, maxJump={safeState.MaxJumpRangeLy:0.0} LY.";
+        return $"Autonomy: fuel={snap.TotalFuelTons:0.0}t, burn={snap.BurnRateTonsPerHour:0.00}t/h, remaining={snap.AutonomyDisplay}, jumpRange={snap.CurrentJumpRangeLy:0.0} LY, maxJumps={snap.MaxJumpsRemaining}, totalRange={snap.TotalRangeRemainingLy:0.0} LY, power={snap.ActivePowerMw:0.00} MW, thermal={snap.ThermalState}.";
+    }
+
+    internal string QueryStationQuickFlip(ShipState safeState, bool hideLocation, bool hideCredits)
+    {
+        var snap = StationQuickFlipEvaluator.Evaluate(safeState, ReadInterfaceLanguage(), hideLocation);
+        if (!snap.HasMarket) return "Station Quick-Flip: no local market data loaded.";
+        if (hideCredits) return $"Station Quick-Flip: {snap.BargainCount} bargains (profits hidden by privacy).";
+        return $"Station Quick-Flip ({snap.StationName}): {snap.BargainCount} bargains, bestProfit={snap.BestPotentialProfitCredits:N0} CR. {snap.Summary}";
+    }
+
+    internal string QueryPadSizeGuard(ShipState safeState, bool hideLocation)
+    {
+        var snap = PadSizeGuardEvaluator.Evaluate(safeState, ReadInterfaceLanguage(), hideLocation ? null : _spanshService.State.Snapshot, hideLocation);
+        return $"Pad Size Guard ({snap.ShipType}, pad {snap.ShipPadSize}): conflicts={snap.ConflictCount}, badge={snap.StatusBadge}. {snap.Summary}";
+    }
+
+    internal string QueryBulkSalesTax(ShipState safeState, bool hideLocation, bool hideCredits)
+    {
+        var snap = BulkSalesTaxEvaluator.Evaluate(safeState, hideLocation);
+        if (!snap.HasWarnings) return "Bulk Sales Tax: no warnings for current cargo/market.";
+        return hideCredits
+            ? $"Bulk Sales Tax: {snap.AffectedCount} affected commodities (critical={snap.HasCritical})."
+            : $"Bulk Sales Tax ({snap.StationName}): {snap.AffectedCount} affected (critical={snap.HasCritical}). {snap.Summary}";
+    }
+
+    internal string QueryStoredModulesOptimizer(ShipState safeState, bool hideLocation)
+    {
+        var snap = StoredModulesOptimizerService.Analyze(safeState);
+        return hideLocation
+            ? $"Stored Modules: {snap.TotalCount}/{snap.MaxSlots} ({snap.UsagePercent:0}%), engineered={snap.EngineeredCount}, duplicates={snap.UnengineeredDuplicateCount}, hot={snap.HotCount}."
+            : $"Stored Modules: {snap.Summary}";
+    }
+
+    internal string QueryAstrophotography(ShipState safeState, bool hideLocation)
+    {
+        var snap = AstrophotographyService.Evaluate(safeState, language: ReadInterfaceLanguage(), hideLocation: hideLocation);
+        return $"Astrophotography: {snap.OpportunityCount} opportunities (eclipse={snap.HasImminentEclipse}). {snap.Summary}";
+    }
+
+    internal string QueryUnlockRoadmap(ShipState safeState)
+    {
+        var snap = UnlockRoadmapService.Evaluate(safeState, ReadInterfaceLanguage());
+        return $"Unlock Roadmap: unlocked={snap.UnlockedCount}/{snap.TotalTracked}, ready={snap.ReadyToUnlockCount}, near={snap.NearCompletionCount}. Next: {snap.NextRecommendedAction}";
+    }
+
+    internal string QueryRareGoods(ShipState safeState, bool hideLocation)
+    {
+        if (hideLocation)
+            return "Nearby Rare Goods hidden by Streamer Privacy (location protected).";
+        return RareGoodsFinderCatalog.BuildNearbySummary(safeState.StarPos, safeState.CurrentSystem);
+    }
+
+    private string ReadInterfaceLanguage()
+    {
+        lock (ConfigService.StateSyncRoot)
+            return _configService.Current.InterfaceLanguage;
     }
 }

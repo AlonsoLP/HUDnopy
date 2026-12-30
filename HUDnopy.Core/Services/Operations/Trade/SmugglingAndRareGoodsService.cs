@@ -15,6 +15,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -26,6 +27,35 @@ namespace HUDnopy.Services;
 public sealed class SmugglingAndRareGoodsService : ICommanderScopedService, IDisposable
 {
     private readonly EliteFileWatcherService _watcher;
+
+    private string OpsLoc(string key)
+    {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        return OperationsTranslations.ForLanguage(lang)[key];
+    }
+
+    private string OpsLocFmt(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, OpsLoc(key), args);
+
+    public void RefreshForLanguage()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        SmugglingProtocolSnapshot smuggleSnap;
+        RareGoodsSnapshot rareSnap;
+        double targetLy = ReadOptimalDistanceLy();
+        lock (_sync)
+        {
+            smuggleSnap = BuildSmugglingSnapshotLocked();
+            Volatile.Write(ref _currentSmuggling, smuggleSnap);
+            rareSnap = BuildRareGoodsSnapshotLocked(targetLy);
+            Volatile.Write(ref _currentRareGoods, rareSnap);
+        }
+        PublishSmugglingSnapshot(smuggleSnap);
+        PublishRareGoodsSnapshot(rareSnap);
+    }
     private readonly IGameEventSource _eventHub;
     private readonly ConfigService _configService;
     private string _persistencePath;
@@ -268,10 +298,10 @@ public sealed class SmugglingAndRareGoodsService : ICommanderScopedService, IDis
         var snap = CurrentSmugglingSnapshot;
         if (!snap.HasIllicitCargo && !snap.HasWantedPassengers)
         {
-            return $"Smuggling protocol clear. No stolen cargo or wanted passengers aboard. Heatsink ammo remaining: {snap.HeatsinkAmmoRemaining}.";
+            return OpsLocFmt("smuggleVoiceClearFmt", snap.HeatsinkAmmoRemaining);
         }
 
-        return $"Smuggling risk {snap.RiskLevel}: {snap.StolenTons} tons illicit cargo, {snap.WantedPassengerCount} wanted passengers, heatsink ammo {snap.HeatsinkAmmoRemaining}. {snap.ProtocolAdvice}";
+        return OpsLocFmt("smuggleVoiceRiskFmt", snap.RiskLevel, snap.StolenTons, snap.WantedPassengerCount, snap.HeatsinkAmmoRemaining, snap.ProtocolAdvice);
     }
 
     /// <summary>
@@ -458,8 +488,8 @@ public sealed class SmugglingAndRareGoodsService : ICommanderScopedService, IDis
                         alerts ??= new();
                         string visibleDest = redactAlertLocation ? StreamerPrivacyService.RedactedTag : _destinationSystem;
                         alerts.Add((
-                            "Smuggling Security Warning",
-                            $"Warning: jumping to {visibleDest} ({_destinationSecurity} security) with {_stolenTons} tons illicit cargo and {_wantedPassengers} wanted passengers. Prepare Silent Running and Heatsinks.",
+                            OpsLoc("smuggleJumpAlertTitle"),
+                            OpsLocFmt("smuggleJumpAlertBodyFmt", visibleDest, _destinationSecurity, _stolenTons, _wantedPassengers),
                             true));
                     }
                     break;
@@ -480,8 +510,8 @@ public sealed class SmugglingAndRareGoodsService : ICommanderScopedService, IDis
                             _stationAlertFiredForCurrentApproach = true;
                             alerts ??= new();
                             alerts.Add((
-                                "Smuggling Station Approach",
-                                $"Dropping at station with {_stolenTons} tons illicit cargo and {_wantedPassengers} wanted passengers. Activate Silent Running or ready Heatsinks ({_heatsinkAmmoRemaining} ammo remaining) before security scan.",
+                                OpsLoc("smuggleStationAlertTitle"),
+                                OpsLocFmt("smuggleStationAlertBodyFmt", _stolenTons, _wantedPassengers, _heatsinkAmmoRemaining),
                                 true));
                         }
                     }
@@ -813,8 +843,8 @@ public sealed class SmugglingAndRareGoodsService : ICommanderScopedService, IDis
                 alerts ??= new();
                 string visibleOrigin = redactAlertLocation ? StreamerPrivacyService.RedactedTag : lot.OriginSystem;
                 alerts.Add((
-                    "Rare Goods Optimal Range",
-                    string.Create(CultureInfo.InvariantCulture, $"{lot.CommodityName} ({lot.Quantity}t from {visibleOrigin}) reached {dist:0.0} Ly — optimal sell plateau!"),
+                    OpsLoc("rareAlertTitle"),
+                    OpsLocFmt("rareAlertBodyFmt", lot.CommodityName, lot.Quantity, visibleOrigin, dist.ToString("0.0", CultureInfo.InvariantCulture)),
                     false));
             }
         }
@@ -846,20 +876,20 @@ public sealed class SmugglingAndRareGoodsService : ICommanderScopedService, IDis
         if (!hasIllicit && !hasWanted)
         {
             risk = "CLEAR";
-            advice = "Hold and passenger cabins are clean.";
+            advice = OpsLoc("smuggleAdviceClean");
         }
         else if (_atStationApproach || IsMediumOrHighSecurity(destSec))
         {
             risk = "HIGH";
-            advice = $"Silent Running + Heatsinks ({_heatsinkAmmoRemaining} ammo) recommended before station/security scan.";
+            advice = OpsLocFmt("smuggleAdviceHighFmt", _heatsinkAmmoRemaining);
         }
         else
         {
             risk = "CAUTION";
-            advice = $"Illicit manifest active — avoid High/Medium security scans ({_heatsinkAmmoRemaining} heatsink ammo).";
+            advice = OpsLocFmt("smuggleAdviceCautionFmt", _heatsinkAmmoRemaining);
         }
 
-        string summary = $"{risk} · {_stolenTons}t stolen · {_wantedPassengers} wanted pax · {_heatsinkAmmoRemaining} heatsink ammo";
+        string summary = OpsLocFmt("smuggleSummaryFmt", risk, _stolenTons, _wantedPassengers, _heatsinkAmmoRemaining);
 
         return new SmugglingProtocolSnapshot(
             HasIllicitCargo: hasIllicit,
@@ -884,7 +914,7 @@ public sealed class SmugglingAndRareGoodsService : ICommanderScopedService, IDis
                 OptimalReadyCount: 0,
                 MaxDistanceLy: 0,
                 OptimalTargetLy: targetLy,
-                SummaryText: string.Create(CultureInfo.InvariantCulture, $"No active rare good lots tracked (target ~{targetLy:0} Ly)."),
+                SummaryText: OpsLocFmt("rareNoLotsSummaryFmt", targetLy.ToString("0", CultureInfo.InvariantCulture)),
                 Lots: Array.Empty<RareGoodLotItem>());
         }
 
@@ -898,7 +928,7 @@ public sealed class SmugglingAndRareGoodsService : ICommanderScopedService, IDis
             double dist = ComputeDistanceLyLocked(lot);
             double pct = Math.Min(100.0, Math.Round((dist / targetLy) * 100.0, 1));
             bool ready = dist >= (targetLy - 10.0);
-            string badge = dist >= targetLy ? "OPTIMAL SELL" : (ready ? "NEAR PEAK" : "IN TRANSIT");
+            string badge = dist >= targetLy ? OpsLoc("rareBadgeOptimal") : (ready ? OpsLoc("rareBadgeNearPeak") : OpsLoc("rareBadgeInTransit"));
 
             totalTons += lot.Quantity;
             if (ready) readyCount++;
@@ -920,9 +950,13 @@ public sealed class SmugglingAndRareGoodsService : ICommanderScopedService, IDis
                 StatusBadge: badge));
         }
 
-        string summary = string.Create(
-            CultureInfo.InvariantCulture,
-            $"{items.Count} rare lots · {totalTons}t · {readyCount} optimal (>= {targetLy - 10:0} Ly) · max {maxDist.ToString("0.0", CultureInfo.InvariantCulture)} Ly");
+        string summary = OpsLocFmt(
+            "rareSummaryFmt",
+            items.Count,
+            totalTons,
+            readyCount,
+            (targetLy - 10).ToString("0", CultureInfo.InvariantCulture),
+            maxDist.ToString("0.0", CultureInfo.InvariantCulture));
 
         return new RareGoodsSnapshot(
             ActiveLots: items.Count,

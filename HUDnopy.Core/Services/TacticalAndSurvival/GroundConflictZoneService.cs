@@ -12,6 +12,7 @@
 using System;
 using System.Globalization;
 using System.Threading;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -67,15 +68,15 @@ public sealed class GroundConflictZoneService : IDisposable
                 ? StreamerPrivacyService.RedactedTag
                 : string.Create(CultureInfo.InvariantCulture, $"{snap.RoundBondCredits:N0} CR");
             status = snap.RelogReminderActive
-                ? string.Create(CultureInfo.InvariantCulture, $"GCZ {settle} · {snap.RoundKills} kills ({roundCrText}) · Ready for Dropship / Relog")
-                : string.Create(CultureInfo.InvariantCulture, $"GCZ ACTIVE: {settle} · Round {snap.RoundKills} kills ({roundCrText})");
+                ? OpsLocFmt("gczRelogStatusFmt", settle, snap.RoundKills, roundCrText)
+                : OpsLocFmt("gczActiveStatusFmt", settle, snap.RoundKills, roundCrText);
         }
         else if (snap.SessionRounds > 0 || snap.SessionBondCredits > 0)
         {
             string sessionCrText = hideCredits
                 ? StreamerPrivacyService.RedactedTag
-                : string.Create(CultureInfo.InvariantCulture, $"{snap.SessionBondCredits:N0} CR ({snap.CreditsPerHour:N0} CR/h)");
-            status = string.Create(CultureInfo.InvariantCulture, $"Standby · {snap.Wins}W/{snap.Losses}L · {sessionCrText}");
+                : OpsLocFmt("gczCreditsWithRateFmt", snap.SessionBondCredits.ToString("N0", CultureInfo.InvariantCulture), snap.CreditsPerHour.ToString("N0", CultureInfo.InvariantCulture));
+            status = OpsLocFmt("gczStandbySummaryFmt", snap.Wins, snap.Losses, sessionCrText);
         }
         else
         {
@@ -94,12 +95,37 @@ public sealed class GroundConflictZoneService : IDisposable
 
     public event Action<GroundConflictZoneSnapshot>? SnapshotUpdated;
 
-    public GroundConflictZoneService(EliteFileWatcherService fileWatcher, GameEventHub gameEvents)
+    private readonly Func<string>? _getLanguage;
+
+    private string OpsLoc(string key)
+    {
+        string lang = "en-GB";
+        try
+        {
+            string? val = _getLanguage?.Invoke();
+            if (!string.IsNullOrWhiteSpace(val)) lang = val;
+        }
+        catch { }
+        return OperationsTranslations.ForLanguage(lang)[key];
+    }
+
+    private string OpsLocFmt(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, OpsLoc(key), args);
+
+    public GroundConflictZoneService(EliteFileWatcherService fileWatcher, GameEventHub gameEvents, Func<string>? getLanguage = null)
     {
         _fileWatcher = fileWatcher ?? throw new ArgumentNullException(nameof(fileWatcher));
         _gameEvents = gameEvents ?? throw new ArgumentNullException(nameof(gameEvents));
+        _getLanguage = getLanguage;
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
         _fileWatcher.StateUpdated += OnShipStateUpdated;
+    }
+
+    public void RefreshForLanguage()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        PublishSnapshot(DateTimeOffset.UtcNow);
     }
 
     private void RefreshNeedsRelogCheckLocked() =>
@@ -277,11 +303,11 @@ public sealed class GroundConflictZoneService : IDisposable
 
             string status = _active
                 ? (_relogReminder
-                    ? string.Create(CultureInfo.InvariantCulture, $"GCZ {_settlement} · {_roundKills} kills ({_roundBonds:N0} CR) · Ready for Dropship / Relog")
-                    : string.Create(CultureInfo.InvariantCulture, $"GCZ ACTIVE: {_settlement} · Round {_roundKills} kills ({_roundBonds:N0} CR)"))
+                    ? OpsLocFmt("gczRelogStatusFmt", _settlement, _roundKills, string.Create(CultureInfo.InvariantCulture, $"{_roundBonds:N0} CR"))
+                    : OpsLocFmt("gczActiveStatusFmt", _settlement, _roundKills, string.Create(CultureInfo.InvariantCulture, $"{_roundBonds:N0} CR")))
                 : (_rounds > 0 || _sessionBonds > 0
-                    ? string.Create(CultureInfo.InvariantCulture, $"Standby · {_wins}W/{_losses}L · {_sessionBonds:N0} CR ({crPerHour:N0} CR/h)")
-                    : "Standby");
+                    ? OpsLocFmt("gczStandbySummaryFmt", _wins, _losses, OpsLocFmt("gczCreditsWithRateFmt", _sessionBonds.ToString("N0", CultureInfo.InvariantCulture), crPerHour.ToString("N0", CultureInfo.InvariantCulture)))
+                    : OpsLoc("webSurvivalStandby"));
 
             snap = new GroundConflictZoneSnapshot(
                 Active: _active,

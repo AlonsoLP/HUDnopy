@@ -16,6 +16,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Threading;
+using HUDnopy.Services;
 
 namespace HUDnopy.UI.Controls;
 
@@ -230,26 +231,33 @@ internal sealed partial class WpfTrayIcon : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return IntPtr.Zero;
 
-        if (_taskbarCreatedMessage != 0 && msg == _taskbarCreatedMessage)
+        try
         {
-            AddTrayIcon(deleteFirst: true);
-            handled = true;
-            return IntPtr.Zero;
-        }
+            if (_taskbarCreatedMessage != 0 && msg == _taskbarCreatedMessage)
+            {
+                AddTrayIcon(deleteFirst: true);
+                handled = true;
+                return IntPtr.Zero;
+            }
 
-        if (msg == WmTrayCallback)
+            if (msg == WmTrayCallback)
+            {
+                int mouseMsg = unchecked((int)(lParam.ToInt64() & 0xFFFF));
+                if (mouseMsg == WmLButtonDblClk)
+                {
+                    DoubleClick?.Invoke(this, EventArgs.Empty);
+                    handled = true;
+                }
+                else if (mouseMsg is WmRButtonUp or WmContextMenu)
+                {
+                    ShowContextMenu();
+                    handled = true;
+                }
+            }
+        }
+        catch (Exception ex) when (!AppDiagnosticsLogger.IsCorruptedStateException(ex))
         {
-            int mouseMsg = unchecked((int)(lParam.ToInt64() & 0xFFFF));
-            if (mouseMsg == WmLButtonDblClk)
-            {
-                DoubleClick?.Invoke(this, EventArgs.Empty);
-                handled = true;
-            }
-            else if (mouseMsg is WmRButtonUp or WmContextMenu)
-            {
-                ShowContextMenu();
-                handled = true;
-            }
+            AppDiagnosticsLogger.Error("WpfTrayIcon", "Tray WndProc error.", ex);
         }
 
         return IntPtr.Zero;

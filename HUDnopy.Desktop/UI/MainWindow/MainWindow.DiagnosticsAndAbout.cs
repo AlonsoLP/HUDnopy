@@ -318,7 +318,10 @@ public partial class MainWindow
                 sv.TxtUpdateReleaseHeader.Text = $"v{vpk.TargetVersion}";
                 string vpkSize = HUDnopy.UI.VelopackUpdateService.FormatUpdateSizeSummary(
                     vpk.HasDelta, vpk.DownloadSizeBytes, vpk.FullSizeBytes);
-                sv.TxtUpdateNotesStatus.Text = $"v{vpk.TargetVersion} available · {vpkSize}";
+                sv.TxtUpdateNotesStatus.Text = string.Format(
+                    UiCulture,
+                    SettingsTranslations.ForLanguage(_uiLanguage)["updateAvailableSizeFmt"],
+                    vpk.TargetVersion, vpkSize);
                 sv.TxtUpdateReleaseNotes.Text = vpkSize;
             }
         }
@@ -411,7 +414,7 @@ public partial class MainWindow
                 (_pendingUpdateResult is not { UpdateAvailable: true } ||
                  string.IsNullOrWhiteSpace(_pendingUpdateResult.InstallerDownloadUrl)))
             {
-                SetStatusBarMessage("⚠ No verified installer asset available for this release.");
+                SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["statusNoInstallerAsset"]}");
                 return;
             }
 
@@ -428,13 +431,14 @@ public partial class MainWindow
 
             try
             {
+                var st = SettingsTranslations.ForLanguage(_uiLanguage);
                 if (useVelopack && vpkUpdate is not null)
                 {
                     if (sv?.TxtUpdateNotesStatus is { } statusVpk)
                     {
                         string vpkSize = HUDnopy.UI.VelopackUpdateService.FormatUpdateSizeSummary(
                             vpkUpdate.HasDelta, vpkUpdate.DownloadSizeBytes, vpkUpdate.FullSizeBytes);
-                        statusVpk.Text = $"Downloading v{vpkUpdate.TargetVersion} · {vpkSize}...";
+                        statusVpk.Text = string.Format(UiCulture, st["updateDownloadingVersionFmt"], vpkUpdate.TargetVersion, vpkSize);
                     }
 
                     var dlVpk = await HUDnopy.UI.VelopackUpdateService.DownloadUpdatesAsync(
@@ -472,7 +476,7 @@ public partial class MainWindow
                         vpkUpdate.HasDelta, vpkUpdate.DownloadSizeBytes, vpkUpdate.FullSizeBytes);
                     var vpkAnswer = MessageBox.Show(
                         this,
-                        $"Update v{vpkUpdate.TargetVersion} downloaded ({sizeDesc}).\n\nApply update now and restart HUDnopy?",
+                        string.Format(UiCulture, st["updateDownloadedApplyPromptFmt"], vpkUpdate.TargetVersion, sizeDesc),
                         "HUDnopy Auto-Updater",
                         MessageBoxButton.YesNo,
                         MessageBoxImage.Question);
@@ -496,7 +500,7 @@ public partial class MainWindow
 
                 var release = _pendingUpdateResult!;
                 if (sv?.TxtUpdateNotesStatus is { } statusTxt)
-                    statusTxt.Text = $"Downloading {release.InstallerAssetName}...";
+                    statusTxt.Text = string.Format(UiCulture, st["updateDownloadingAssetFmt"], release.InstallerAssetName);
 
                 string updatesDir = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -535,7 +539,7 @@ public partial class MainWindow
 
                 var answer = MessageBox.Show(
                     this,
-                    $"Installer verified and ready:\n{Path.GetFileName(dl.LocalFilePath)}\nSHA-256: {dl.Sha256}\n\nLaunch installer now and close HUDnopy?",
+                    string.Format(UiCulture, st["updateInstallerReadyPromptFmt"], Path.GetFileName(dl.LocalFilePath), dl.Sha256),
                     "HUDnopy Auto-Updater",
                     MessageBoxButton.YesNo,
                     MessageBoxImage.Question);
@@ -545,7 +549,7 @@ public partial class MainWindow
 
                 if (answer == MessageBoxResult.Yes)
                 {
-                    var (launched, launchMsg) = UpdateCheckService.LaunchDownloadedInstaller(dl.LocalFilePath, updatesDir);
+                    var (launched, launchMsg) = UpdateCheckService.LaunchDownloadedInstaller(dl.LocalFilePath, updatesDir, language: _uiLanguage);
                     if (!launched)
                     {
                         SetStatusBarMessage($"⚠ {launchMsg}");
@@ -661,7 +665,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("UI.ExternalUrl", $"Failed to open external URL '{uri.AbsoluteUri}': {ex.Message}");
-            SetStatusBarMessage($"⚠ {ex.Message}");
+            SetStatusBarMessage($"⚠ {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 
@@ -753,6 +757,14 @@ public partial class MainWindow
             }
         }
 
+        if (PopupQuickTools?.IsOpen == true && e.Key == Key.Escape)
+        {
+            PopupQuickTools.IsOpen = false;
+            BtnQuickToolsMenu?.Focus();
+            e.Handled = true;
+            return;
+        }
+
         if (_isDesktopLayoutEditMode && e.Key == Key.Escape)
         {
             _isDesktopLayoutEditMode = false;
@@ -784,9 +796,11 @@ public partial class MainWindow
             ResizeMode = ResizeMode.NoResize;
             WindowState = WindowState.Maximized;
             _isFullscreen = true;
-            BtnToggleFullscreen.SetResourceReference(BackgroundProperty, "HudAccentBrush");
-            BtnToggleFullscreen.SetResourceReference(ForegroundProperty, "HudBgBrush");
+            CloseQuickToolsPopup();
             BtnToggleFullscreen.ToolTip = SettingsTranslations.ForLanguage(_uiLanguage)["windowed"];
+            if (BtnExitHeader is not null)
+                BtnExitHeader.Visibility = Visibility.Visible;
+            RefreshQuickToolsIndicator();
             return;
         }
 
@@ -799,9 +813,11 @@ public partial class MainWindow
         Height = _windowedBounds.Height;
         WindowState = _windowedState;
         _isFullscreen = false;
-        BtnToggleFullscreen.SetResourceReference(BackgroundProperty, "HudPanelAltBrush");
-        BtnToggleFullscreen.SetResourceReference(ForegroundProperty, "HudTextBrush");
+        CloseQuickToolsPopup();
         BtnToggleFullscreen.ToolTip = SettingsTranslations.ForLanguage(_uiLanguage)["fullscreen"];
+        if (BtnExitHeader is not null)
+            BtnExitHeader.Visibility = Visibility.Collapsed;
+        RefreshQuickToolsIndicator();
     }
 
     private void RefreshUnhandledMessagesUi()
@@ -991,7 +1007,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("UnhandledEvents", $"Failed to open unhandled events file: {ex.Message}");
-            SetStatusBarMessage($"⚠ {ex.Message}");
+            SetStatusBarMessage($"⚠ {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 
@@ -1227,7 +1243,7 @@ public partial class MainWindow
                 if (_isExplicitExit || Dispatcher.HasShutdownStarted)
                     return;
                 RefreshJournalArchiverPreviewUi(preview);
-                SetStatusBarMessage($"✓ {preview.CandidateFileCount} old log(s) eligible across {preview.MonthBucketCount} month(s).");
+                SetStatusBarMessage($"✓ {string.Format(UiCulture, SettingsTranslations.ForLanguage(_uiLanguage)["statusArchiveEligibleFmt"], preview.CandidateFileCount, preview.MonthBucketCount)}");
             }
             finally
             {
@@ -1251,7 +1267,7 @@ public partial class MainWindow
                 if (preview.CandidateFileCount == 0)
                 {
                     RefreshJournalArchiverPreviewUi(preview);
-                    SetStatusBarMessage("No eligible old journal logs to archive.");
+                    SetStatusBarMessage(SettingsTranslations.ForLanguage(_uiLanguage)["statusArchiveNoneEligible"]);
                     return;
                 }
 
@@ -1288,7 +1304,7 @@ public partial class MainWindow
         {
             if (_settingsView?.GridArchivedJournals?.SelectedItem is not JournalArchiveMonthSummary selected)
             {
-                SetStatusBarMessage("Select a monthly archive row first.");
+                SetStatusBarMessage(SettingsTranslations.ForLanguage(_uiLanguage)["statusArchiveSelectRow"]);
                 return;
             }
             if (Interlocked.CompareExchange(ref _journalArchiverBusy, 1, 0) != 0)
@@ -1449,14 +1465,14 @@ public partial class MainWindow
                 $"OS: {System.Runtime.InteropServices.RuntimeInformation.OSDescription} ({System.Runtime.InteropServices.RuntimeInformation.OSArchitecture})\n" +
                 $"Language: {_uiLanguage} | UI Scale: {_configService.Current.DesktopFontScalePercent}%";
             if (TrySetClipboardText(info))
-                SetStatusBarMessage("✓ System info copied to clipboard.");
+                SetStatusBarMessage($"✓ {SettingsTranslations.ForLanguage(_uiLanguage)["statusSystemInfoCopied"]}");
             else
                 SetStatusBarMessage($"⚠ {DetailPopupTranslations.ForLanguage(_uiLanguage)["detailCopyFailed"]}");
         }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("About", $"Failed to copy environment info: {ex.Message}");
-            SetStatusBarMessage($"⚠ {ex.Message}");
+            SetStatusBarMessage($"⚠ {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 

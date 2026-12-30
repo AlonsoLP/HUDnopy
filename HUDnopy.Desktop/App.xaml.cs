@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 using HUDnopy.Services;
 
@@ -129,22 +130,15 @@ public partial class App : System.Windows.Application
             Shutdown(1);
         };
 
-        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        AppDiagnosticsLogger.RegisterProcessExceptionHandlers("HUDnopy.Desktop", (ex, source, isTerminating) =>
         {
-            var ex = args.ExceptionObject as Exception ?? new Exception(args.ExceptionObject?.ToString() ?? "Unknown fatal error");
-            HandleFatalException(ex, $"AppDomain(Terminating={args.IsTerminating})");
-            if (!args.IsTerminating)
+            HandleFatalException(ex, source, alreadyLogged: true);
+            if (!isTerminating)
             {
                 try { Current?.Dispatcher.BeginInvoke(() => Current?.Shutdown(1)); }
                 catch { Environment.Exit(1); }
             }
-        };
-
-        TaskScheduler.UnobservedTaskException += (_, args) =>
-        {
-            AppDiagnosticsLogger.Error("TaskScheduler", "Unobserved background task exception.", args.Exception);
-            args.SetObserved();
-        };
+        });
 
         try
         {
@@ -159,24 +153,8 @@ public partial class App : System.Windows.Application
         }
     }
 
-    internal static bool IsCorruptedStateException(Exception ex)
-    {
-        for (Exception? cur = ex; cur is not null; cur = cur.InnerException)
-        {
-            if (cur is OutOfMemoryException or StackOverflowException or AccessViolationException)
-                return true;
-            if (cur is AggregateException agg)
-            {
-                foreach (var inner in agg.InnerExceptions)
-                {
-                    if (IsCorruptedStateException(inner))
-                        return true;
-                }
-                return false;
-            }
-        }
-        return false;
-    }
+    internal static bool IsCorruptedStateException(Exception ex) =>
+        AppDiagnosticsLogger.IsCorruptedStateException(ex);
 
     private sealed class WpfBindingErrorTraceListener : TraceListener
     {
@@ -224,9 +202,10 @@ public partial class App : System.Windows.Application
         return Interlocked.Increment(ref _recentDispatcherErrors) < 5;
     }
 
-    private void HandleFatalException(Exception ex, string source)
+    private void HandleFatalException(Exception ex, string source, bool alreadyLogged = false)
     {
-        AppDiagnosticsLogger.Error(source, "Unhandled fatal exception.", ex);
+        if (!alreadyLogged)
+            AppDiagnosticsLogger.Error(source, "Unhandled fatal exception.", ex);
         if (Interlocked.Exchange(ref _crashDialogShown, 1) != 0)
             return;
 
@@ -325,10 +304,21 @@ public partial class App : System.Windows.Application
         var textBrush = ResBrush("HudTextBrush", 242, 245, 250);
         var mutedBrush = ResBrush("HudMutedBrush", 138, 150, 168);
 
+        System.Collections.Generic.IReadOnlyDictionary<string, string>? t = TryGetSettingsText(cfg.InterfaceLanguage);
+        string Loc(string key, string fallback) =>
+            t is not null && t.TryGetValue(key, out string? v) && !string.IsNullOrEmpty(v) ? v : fallback;
+        string LocFmt(string key, string fallback, params object[] args)
+        {
+            string fmt = Loc(key, fallback);
+            try { return string.Format(System.Globalization.CultureInfo.CurrentCulture, fmt, args); }
+            catch { return string.Format(System.Globalization.CultureInfo.InvariantCulture, fallback, args); }
+        }
+
         var ownerWin = !isFatal && Current?.MainWindow is { IsVisible: true } main ? main : null;
+        string severityText = isFatal ? Loc("crashDialogError", "Error") : Loc("crashDialogWarning", "Warning");
         var dialog = new Window
         {
-            Title = $"HUDnopy v{HttpClientHeaderDefaults.ProductVersion} — {(isFatal ? "Error" : "Warning")} ({source})",
+            Title = $"HUDnopy v{HttpClientHeaderDefaults.ProductVersion} — {severityText} ({source})",
             Width = 680,
             Height = 460,
             MinWidth = 520,
@@ -353,7 +343,7 @@ public partial class App : System.Windows.Application
         });
         header.Children.Add(new TextBlock
         {
-            Text = "Personal data (user paths, API keys, tokens) has been automatically redacted below.",
+            Text = Loc("crashPrivacyNotice", "Personal data (user paths, API keys, tokens) has been automatically redacted below."),
             Foreground = mutedBrush,
             FontSize = 11.5,
             Margin = new Thickness(0, 4, 0, 0)
@@ -385,35 +375,35 @@ public partial class App : System.Windows.Application
             Cursor = System.Windows.Input.Cursors.Hand
         };
 
-        var btnZipIssue = MakeBtn("📦 Export ZIP + GitHub Issue", accent);
+        var btnZipIssue = MakeBtn(Loc("crashExportZipIssue", "📦 Export ZIP + GitHub Issue"), accent);
         btnZipIssue.Click += (_, _) =>
         {
             try
             {
                 string zipPath = AppDiagnosticsLogger.ExportSupportBundle(cfg, crashReportText: sanitizedReport);
-                statusText.Text = $"ZIP exported: {zipPath}";
+                statusText.Text = LocFmt("crashZipExported", "ZIP exported: {0}", zipPath);
                 try { using var _ = Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{zipPath}\"") { UseShellExecute = true }); } catch { }
                 string issueUrl = AppDiagnosticsLogger.BuildGitHubIssueUrl(ex, source, cfg);
                 using var issueProc = Process.Start(new ProcessStartInfo(issueUrl) { UseShellExecute = true });
             }
             catch (Exception exportEx)
             {
-                statusText.Text = $"Export failed: {AppDiagnosticsLogger.SanitizeText(exportEx.Message)}";
+                statusText.Text = LocFmt("crashExportFailed", "Export failed: {0}", AppDiagnosticsLogger.SanitizeText(exportEx.Message));
             }
         };
 
-        var btnCopy = MakeBtn("📋 Copy Report", mutedBrush);
+        var btnCopy = MakeBtn(Loc("crashCopyReport", "📋 Copy Report"), mutedBrush);
         btnCopy.Click += (_, _) =>
         {
             try
             {
                 System.Windows.Clipboard.SetText(sanitizedReport);
-                statusText.Text = "Sanitized crash report copied to clipboard.";
+                statusText.Text = Loc("crashCopied", "Sanitized crash report copied to clipboard.");
             }
             catch { }
         };
 
-        var btnLogs = MakeBtn("📂 Open Logs", mutedBrush);
+        var btnLogs = MakeBtn(Loc("crashOpenLogs", "📂 Open Logs"), mutedBrush);
         btnLogs.Click += (_, _) =>
         {
             try
@@ -430,7 +420,7 @@ public partial class App : System.Windows.Application
 
         if (isFatal)
         {
-            var btnRestart = MakeBtn("🔄 Restart HUDnopy", accent);
+            var btnRestart = MakeBtn(Loc("crashRestart", "🔄 Restart HUDnopy"), accent);
             btnRestart.Click += (_, _) =>
             {
                 try
@@ -447,7 +437,7 @@ public partial class App : System.Windows.Application
             buttons.Children.Add(btnRestart);
         }
 
-        var btnClose = MakeBtn(isFatal ? "Exit" : "Continue", danger);
+        var btnClose = MakeBtn(isFatal ? Loc("crashExit", "Exit") : Loc("crashContinue", "Continue"), danger);
         btnClose.Click += (_, _) => dialog.Close();
         buttons.Children.Add(btnClose);
         DockPanel.SetDock(buttons, Dock.Bottom);
@@ -471,5 +461,17 @@ public partial class App : System.Windows.Application
 
         dialog.Content = root;
         dialog.ShowDialog();
+    }
+
+    private static System.Collections.Generic.IReadOnlyDictionary<string, string>? TryGetSettingsText(string? language)
+    {
+        try
+        {
+            return SettingsTranslations.ForLanguage(string.IsNullOrWhiteSpace(language) ? "en-GB" : language);
+        }
+        catch
+        {
+            return null;
+        }
     }
 }

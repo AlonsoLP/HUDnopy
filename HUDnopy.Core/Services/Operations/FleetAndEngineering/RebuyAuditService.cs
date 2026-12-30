@@ -11,6 +11,7 @@
 using System;
 using System.Globalization;
 using System.Threading;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -41,7 +42,8 @@ public sealed class RebuyAuditService : IDisposable
         long CartoValue,
         long ExoValue,
         long BountiesValue,
-        double GravityG);
+        double GravityG,
+        string Language);
 
     public RebuyAuditSnapshot Current => Volatile.Read(ref _current);
 
@@ -113,8 +115,10 @@ public sealed class RebuyAuditService : IDisposable
         long exobiologyAtRisk,
         long bountiesAtRisk,
         double? approachGravityG,
-        DateTimeOffset? nowUtc = null)
+        DateTimeOffset? nowUtc = null,
+        string? language = null)
     {
+        var ops = OperationsTranslations.ForLanguage(string.IsNullOrWhiteSpace(language) ? "en-GB" : language);
         int safeMult = Math.Clamp(minSafeMultiplier, 1, 10);
         DateTimeOffset ts = nowUtc ?? DateTimeOffset.UtcNow;
 
@@ -127,12 +131,20 @@ public sealed class RebuyAuditService : IDisposable
         bool highGravWarn = approachGravityG is double g && double.IsFinite(g) && g >= 1.5 && totalAtRisk >= 10_000_000;
 
         string gravSuffix = highGravWarn
-            ? string.Create(CultureInfo.InvariantCulture, $" · ⚠ High-G ({approachGravityG!.Value:0.0}G)")
+            ? string.Format(CultureInfo.InvariantCulture, ops["rebuyHighGravSuffixFmt"], approachGravityG!.Value.ToString("0.0", CultureInfo.InvariantCulture))
             : "";
         string atRiskSummary = totalAtRisk > 0
-            ? string.Create(CultureInfo.InvariantCulture,
-                $"At-Risk Capital: {totalAtRisk:N0} CR (Carto {safeCarto:N0} · Exo {safeExo:N0} · Bounties {safeBounties:N0} · Cargo {safeCargo:N0} · Rebuy {safeRebuy:N0}){gravSuffix}")
-            : "At-Risk Capital: 0 CR";
+            ? string.Format(
+                CultureInfo.InvariantCulture,
+                ops["rebuyAtRiskDetailFmt"],
+                totalAtRisk.ToString("N0", CultureInfo.InvariantCulture),
+                safeCarto.ToString("N0", CultureInfo.InvariantCulture),
+                safeExo.ToString("N0", CultureInfo.InvariantCulture),
+                safeBounties.ToString("N0", CultureInfo.InvariantCulture),
+                safeCargo.ToString("N0", CultureInfo.InvariantCulture),
+                safeRebuy.ToString("N0", CultureInfo.InvariantCulture),
+                gravSuffix)
+            : ops["rebuyAtRiskZeroMsg"];
 
         if (safeRebuy <= 0)
         {
@@ -143,7 +155,7 @@ public sealed class RebuyAuditService : IDisposable
                 safeMult,
                 safeCargo,
                 "unknown",
-                "Waiting for Loadout rebuy cost.",
+                ops["rebuyWaitingLoadoutMsg"],
                 ts,
                 safeCarto,
                 safeExo,
@@ -160,11 +172,15 @@ public sealed class RebuyAuditService : IDisposable
             : (rawRatio < safeMult ? "warning" : "safe");
 
         string cargoSuffix = safeCargo > 0
-            ? string.Create(CultureInfo.InvariantCulture, $" · Cargo at risk: {safeCargo:N0} CR")
+            ? string.Format(CultureInfo.InvariantCulture, ops["rebuyCargoSuffixFmt"], safeCargo.ToString("N0", CultureInfo.InvariantCulture))
             : "";
-        string summary = string.Create(
+        string summary = string.Format(
             CultureInfo.InvariantCulture,
-            $"Rebuy: {safeRebuy:N0} CR · Coverage: {ratio:0.0}x (target {safeMult}x){cargoSuffix}");
+            ops["rebuyCoverageSummaryFmt"],
+            safeRebuy.ToString("N0", CultureInfo.InvariantCulture),
+            ratio.ToString("0.0", CultureInfo.InvariantCulture),
+            safeMult,
+            cargoSuffix);
 
         return new RebuyAuditSnapshot(
             Math.Max(0, credits),
@@ -183,12 +199,23 @@ public sealed class RebuyAuditService : IDisposable
             atRiskSummary);
     }
 
+    public void RefreshForLanguage()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        Reevaluate(allowAlert: false);
+    }
+
     public RebuyAuditSnapshot Reevaluate(bool allowAlert = false)
     {
         var state = _fileWatcher.State;
         int minMult;
+        string lang;
         lock (ConfigService.StateSyncRoot)
+        {
             minMult = _configService.Current.RebuySafetyMultiplier;
+            lang = _configService.Current.InterfaceLanguage;
+        }
 
         RebuyAuditSnapshot snap;
         bool shouldAlert = false;
@@ -205,7 +232,8 @@ public sealed class RebuyAuditService : IDisposable
                 state.UnsoldCartographyCredits,
                 state.UnsoldExobiologyCredits,
                 state.CombatSession.PendingCredits,
-                gravKey);
+                gravKey,
+                lang);
             if (!allowAlert && _lastInputs.HasValue && _lastInputs.Value.Equals(key))
                 return _current;
 
@@ -219,7 +247,8 @@ public sealed class RebuyAuditService : IDisposable
                 state.UnsoldCartographyCredits,
                 state.UnsoldExobiologyCredits,
                 state.CombatSession.PendingCredits,
-                state.ApproachBodyGravityG);
+                state.ApproachBodyGravityG,
+                language: lang);
             snapshotChanged = (snap with { UpdatedAtUtc = prev.UpdatedAtUtc }) != prev;
             if (snapshotChanged)
                 Volatile.Write(ref _current, snap);

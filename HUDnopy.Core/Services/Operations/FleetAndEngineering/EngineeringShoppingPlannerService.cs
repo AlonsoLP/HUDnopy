@@ -14,6 +14,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -59,10 +60,12 @@ public static class EngineeringShoppingPlannerService
         IEnumerable<string> selectedBlueprintIds,
         ShipState state,
         SpanshSystemDataService spansh,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? language = null)
     {
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(spansh);
+        var ops = OperationsTranslations.ForLanguage(string.IsNullOrWhiteSpace(language) ? "en-GB" : language);
         var bpIds = (selectedBlueprintIds ?? Array.Empty<string>())
             .Where(static id => !string.IsNullOrWhiteSpace(id))
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -71,7 +74,7 @@ public static class EngineeringShoppingPlannerService
         if (bpIds.Count == 0)
         {
             return new ShoppingTripPlan(
-                false, "Add at least one blueprint to the wishlist first.",
+                false, ops["shopAddBlueprintFirstMsg"],
                 [], [], 0, false, null, null);
         }
 
@@ -87,7 +90,7 @@ public static class EngineeringShoppingPlannerService
         }
 
         string? odysseyWarn = missingByTraderCat.TryGetValue("Odyssey", out var odyRows) && odyRows.Count > 0
-            ? $"Odyssey ({odyRows.Count}) cannot use Ship Material Traders — use Bartender/surface sites."
+            ? string.Format(CultureInfo.InvariantCulture, ops["shopOdysseyWarnFmt"], odyRows.Count)
             : null;
 
         bool largePad = IsLargeShip(state.ShipType) || IsLargeShip(state.ShipTypeInternal);
@@ -106,8 +109,8 @@ public static class EngineeringShoppingPlannerService
             if (!spansh.IsEnabled || !HttpClientHeaderDefaults.IsValidSystemName(state.CurrentSystem))
             {
                 spanshSkip = !spansh.IsEnabled
-                    ? "Spansh is disabled — skipped Material Trader station lookups (engineers routed offline)."
-                    : "Current system unknown — skipped Spansh station lookup.";
+                    ? ops["shopSpanshDisabledSkipMsg"]
+                    : ops["shopUnknownSysSkipMsg"];
             }
             else
             {
@@ -186,7 +189,7 @@ public static class EngineeringShoppingPlannerService
 
         if (deduped.Count == 0)
         {
-            string msg = spanshSkip ?? "No trader or engineer stops required for the current wishlist.";
+            string msg = spanshSkip ?? ops["shopNoStopsRequiredMsg"];
             return new ShoppingTripPlan(false, msg, [], [], 0, largePad, odysseyWarn, spanshSkip);
         }
 
@@ -221,14 +224,38 @@ public static class EngineeringShoppingPlannerService
             }
 
             string distDisp = legLy > 0 ? $"{legLy.ToString("0.0", CultureInfo.InvariantCulture)} LY" : "—";
-            finalStops.Add(new ShoppingTripStop(i + 1, s.Role, s.SystemName, s.Base, legLy, $"{s.Role} @ {s.Base} · {s.Details}", s.X, s.Y, s.Z));
-            waypoints.Add(new SpanshRouteWaypoint(i + 1, s.SystemName, distDisp, $"{s.Role} ({s.Base}) · {s.Details}", IsNeutron: false, Completed: false, X: s.X, Y: s.Y, Z: s.Z));
+            string localizedRole = LocalizeStopRole(s.Role, ops);
+            finalStops.Add(new ShoppingTripStop(i + 1, localizedRole, s.SystemName, s.Base, legLy, $"{localizedRole} @ {s.Base} · {s.Details}", s.X, s.Y, s.Z));
+            waypoints.Add(new SpanshRouteWaypoint(i + 1, s.SystemName, distDisp, $"{localizedRole} ({s.Base}) · {s.Details}", IsNeutron: false, Completed: false, X: s.X, Y: s.Y, Z: s.Z));
         }
 
         totalLy = Math.Round(totalLy, 1);
-        string summary = $"{finalStops.Count} stops · ~{totalLy.ToString("0.0", CultureInfo.InvariantCulture)} LY{(largePad ? " · Pad L" : "")}";
+        string summary = string.Format(
+            CultureInfo.InvariantCulture,
+            ops["shopSummaryFmt"],
+            finalStops.Count,
+            totalLy.ToString("0.0", CultureInfo.InvariantCulture),
+            largePad ? " · Pad L" : "");
         return new ShoppingTripPlan(true, summary, finalStops, waypoints, totalLy, largePad, odysseyWarn, spanshSkip);
     }
+
+    private static string LocalizeStopRole(string canonicalRole, IReadOnlyDictionary<string, string> ops)
+    {
+        if (string.IsNullOrWhiteSpace(canonicalRole))
+            return canonicalRole;
+        if (!canonicalRole.Contains(" + ", StringComparison.Ordinal))
+            return LocalizeSingleStopRole(canonicalRole, ops);
+        return string.Join(" + ", canonicalRole.Split(" + ", StringSplitOptions.RemoveEmptyEntries).Select(r => LocalizeSingleStopRole(r, ops)));
+    }
+
+    private static string LocalizeSingleStopRole(string role, IReadOnlyDictionary<string, string> ops) => role switch
+    {
+        "Material Trader (Raw)" => ops["shopTraderRawLabel"],
+        "Material Trader (Manufactured)" => ops["shopTraderMfgLabel"],
+        "Material Trader (Encoded)" => ops["shopTraderEncLabel"],
+        "Engineer" => ops["shopEngineerLabel"],
+        _ => role
+    };
 
     /// <summary>
     /// Nearest-Neighbor construction followed by 2-opt refinement in 3D Euclidean coordinates.

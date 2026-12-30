@@ -8,7 +8,7 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { ensureWebVizBars, escapeHtml, postWebJson, safeHttpsUrl, safeStorageGet, safeStorageSet, showToast } from './utils.js';
+import { ensureWebVizBars, escapeHtml, postWebJson, safeHttpsUrl, safeStorageGet, safeStorageSet, showToast, syncWebQuickToolsBadge } from './utils.js';
 
 
 
@@ -436,7 +436,7 @@ async function playNextWebTtsClip() {
         p.catch(err => {
           if (err && err.name === 'NotAllowedError' && !_ttsAutoplayToastShown) {
             _ttsAutoplayToastShown = true;
-            showToast('🔊 Tap voice mirror toggle to allow browser audio');
+            showToast(state.operationsTranslations?.webVoiceMirrorTapToast || '🔊 Tap voice mirror toggle to allow browser audio');
           }
           done();
         });
@@ -472,7 +472,7 @@ function syncWebLocalRadioMirror(status, stations, userInitiated = false) {
     audioEl.dataset.errBound = '1';
     audioEl.addEventListener('error', () => {
       if (!state.webLocalRadioCurrentUrl) return;
-      showToast('⚠ Radio stream playback failed in browser.');
+      showToast(state.operationsTranslations?.webRadioPlaybackFailedToast || '⚠ Radio stream playback failed in browser.');
     });
   }
   const st = (state.webLocalRadioMirror && status && status.IsPlaying && Array.isArray(stations))
@@ -503,7 +503,7 @@ function syncWebLocalRadioMirror(status, stations, userInitiated = false) {
       if (err && err.name === 'NotAllowedError') {
         if (state.webLocalRadioAutoplayBlockedUrl !== url) {
           state.webLocalRadioAutoplayBlockedUrl = url;
-          showToast('🔊 Tap radio toggle to start browser audio');
+          showToast(state.operationsTranslations?.webRadioMirrorTapToast || '🔊 Tap radio toggle to start browser audio');
         }
       }
     });
@@ -716,6 +716,7 @@ function refreshWebFullscreenButton() {
   if (!supported) return;
   const active = !!(document.fullscreenElement || document.webkitFullscreenElement);
   btn.classList.toggle('active', active);
+  syncWebQuickToolsBadge();
   if (!active && state.webWakeLockAutoFromFullscreen) {
     state.webWakeLockAutoFromFullscreen = false;
     if (!state.webWakeLockDesired) releaseWebWakeLock();
@@ -749,6 +750,7 @@ function refreshWebWakeLockButton() {
   btn.hidden = !supported;
   if (!supported) return;
   btn.classList.toggle('active', !!state.webWakeLockSentinel || state.webWakeLockDesired || state.webWakeLockAutoFromFullscreen);
+  syncWebQuickToolsBadge();
 }
 
 async function acquireWebWakeLock() {

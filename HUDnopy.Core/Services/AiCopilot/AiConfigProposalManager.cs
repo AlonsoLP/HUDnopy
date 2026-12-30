@@ -16,6 +16,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 using HUDnopy.Services.Integrations;
 
@@ -35,6 +36,7 @@ internal sealed class AiConfigProposalManager
     private readonly EliteBgsWatchlistService? _eliteBgsWatchlist;
     private readonly DiscordIntegrationService? _discord;
     private readonly Func<CockpitRadioService?> _getCockpitRadio;
+    private readonly Func<WingSyncService?>? _getWingSync;
     private readonly Action _clearWakeWordFollowUpWindow;
     private readonly Action<string>? _onProposalSpokenReply;
 
@@ -50,6 +52,9 @@ internal sealed class AiConfigProposalManager
         "EnableEdsmSync", "EnableInaraSync", "EnableEddnUpload", "EnableFrontierCapi",
         "EnableSpanshSystemData", "EnableArdentMarketApi",
         "EnableGalpedia", "EnableEdastroDssa", "EnableCanonnUpload", "EnableDiscord",
+        "EnableRavenColonial", "EnableMobilePush", "EnableWingSync", "EnableObsOverlay",
+        "EnableMcpServer", "EnableHardwareApi", "EnableHardwareActions", "EnablePrometheusMetrics",
+        "RadioAutoContextEnabled", "RadioDspMode", "WhisperUseGpuVulkan", "NightModeSetting",
         "AiRequireWakeWord", "AiWakeWord", "AiWakeWordFollowUpEnabled", "AiWakeWordFollowUpSeconds",
         "AiPttAutoStopOnSilence", "AiAutoDisableWhenNoMic", "AiSpeakReplies",
         "WhisperModelId",
@@ -81,7 +86,8 @@ internal sealed class AiConfigProposalManager
         DiscordIntegrationService? discord,
         Func<CockpitRadioService?> getCockpitRadio,
         Action clearWakeWordFollowUpWindow,
-        Action<string>? onProposalSpokenReply = null)
+        Action<string>? onProposalSpokenReply = null,
+        Func<WingSyncService?>? getWingSync = null)
     {
         _configService = configService;
         _fileWatcher = fileWatcher;
@@ -89,6 +95,7 @@ internal sealed class AiConfigProposalManager
         _eliteBgsWatchlist = eliteBgsWatchlist;
         _discord = discord;
         _getCockpitRadio = getCockpitRadio;
+        _getWingSync = getWingSync;
         _clearWakeWordFollowUpWindow = clearWakeWordFollowUpWindow;
         _onProposalSpokenReply = onProposalSpokenReply;
     }
@@ -461,7 +468,7 @@ internal sealed class AiConfigProposalManager
         return false;
     }
 
-    private static string ResolveShortLang(string? language)
+    internal static string ResolveShortLang(string? language)
     {
         if (string.IsNullOrWhiteSpace(language) || language.Length < 2)
             return "en";
@@ -523,6 +530,18 @@ internal sealed class AiConfigProposalManager
                           : isRu ? $"Отключить {arg}?"
                           : isPt ? $"Desativar {arg}?"
                           : $"Disable {arg}?",
+            "radio_dsp" => isEs ? $"¿Cambiar el DSP de radio a {arg}?"
+                         : isFr ? $"Régler le DSP radio sur {arg} ?"
+                         : isDe ? $"Radio-DSP auf {arg} ändern?"
+                         : isRu ? $"Переключить DSP радио на {arg}?"
+                         : isPt ? $"Alterar DSP do rádio para {arg}?"
+                         : $"Set radio DSP mode to {arg}?",
+            "night_mode" => isEs ? $"¿Cambiar modo nocturno Red Shift a {arg}?"
+                          : isFr ? $"Régler le mode nuit Red Shift sur {arg} ?"
+                          : isDe ? $"Nachtmodus Red Shift auf {arg} setzen?"
+                          : isRu ? $"Переключить ночной режим Red Shift на {arg}?"
+                          : isPt ? $"Alterar modo noturno Red Shift para {arg}?"
+                          : $"Set Red Shift night mode to {arg}?",
             _ => arg
         };
     }
@@ -605,6 +624,16 @@ internal sealed class AiConfigProposalManager
             case "enableedastrodssa":
             case "enablecanonnupload":
             case "enablediscord":
+            case "enableravencolonial":
+            case "enablemobilepush":
+            case "enablewingsync":
+            case "enableobsoverlay":
+            case "enablemcpserver":
+            case "enablehardwareapi":
+            case "enablehardwareactions":
+            case "enableprometheusmetrics":
+            case "radioautocontextenabled":
+            case "whisperusegpuvulkan":
             case "airequirewakeword":
             case "aiwakewordfollowupenabled":
             case "aipttautostoponsilence":
@@ -638,6 +667,24 @@ internal sealed class AiConfigProposalManager
                 if (dsp is "natural" or "covas" or "eva")
                 {
                     normalizedValue = dsp;
+                    return true;
+                }
+                return false;
+
+            case "radiodspmode":
+                string rDsp = val.ToLowerInvariant();
+                if (rDsp is "hifi" or "cockpit" or "comms")
+                {
+                    normalizedValue = rDsp;
+                    return true;
+                }
+                return false;
+
+            case "nightmodesetting":
+                string nm = val.ToLowerInvariant();
+                if (nm is "off" or "on" or "auto")
+                {
+                    normalizedValue = nm;
                     return true;
                 }
                 return false;
@@ -748,8 +795,11 @@ internal sealed class AiConfigProposalManager
 
     public (bool Success, string Message) ApplyConfigProposal(string proposalId)
     {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
         if (string.IsNullOrWhiteSpace(proposalId))
-            return (false, "Invalid proposal id.");
+            return (false, SettingsTranslations.ForLanguage(lang)["aiProposalInvalidIdMsg"]);
 
         AiConfigProposal? proposal;
         lock (_proposalLock)
@@ -757,7 +807,7 @@ internal sealed class AiConfigProposalManager
             PruneExpiredConfigProposalsUnsafe();
             int idx = _pendingConfigProposals.FindIndex(e => e.Proposal.Id.Equals(proposalId, StringComparison.Ordinal));
             if (idx < 0)
-                return (false, "Proposal expired or already applied.");
+                return (false, SettingsTranslations.ForLanguage(lang)["aiProposalExpiredMsg"]);
             proposal = _pendingConfigProposals[idx].Proposal;
             _pendingConfigProposals.RemoveAt(idx);
         }
@@ -880,6 +930,15 @@ internal sealed class AiConfigProposalManager
 
         if (sideEffects.Contains("radio_gain"))
             _getCockpitRadio()?.RefreshMixerGain();
+
+        if (sideEffects.Contains("radio_dsp"))
+            _getCockpitRadio()?.RefreshDspMode();
+
+        if (sideEffects.Contains("wingsync"))
+            _getWingSync?.Invoke()?.ConfigureFromConfig();
+
+        if (sideEffects.Contains("theme"))
+            _configService.ApplyThemeToApplication();
     }
 
     private static bool TryApplySingleMutationUnsafe(
@@ -982,6 +1041,45 @@ internal sealed class AiConfigProposalManager
                 SetBool(cfg.EnableDiscord, v => cfg.EnableDiscord = v, bDisc);
                 sideEffects.Add("discord");
                 return true;
+            case "enableravencolonial": if (!TryRequireBool(val, out bool bRaven, out errorMsg)) return false; SetBool(cfg.EnableRavenColonial, v => cfg.EnableRavenColonial = v, bRaven); return true;
+            case "enablemobilepush": if (!TryRequireBool(val, out bool bPush, out errorMsg)) return false; SetBool(cfg.EnableMobilePush, v => cfg.EnableMobilePush = v, bPush); return true;
+            case "enablewingsync":
+                if (!TryRequireBool(val, out bool bWing, out errorMsg)) return false;
+                SetBool(cfg.EnableWingSync, v => cfg.EnableWingSync = v, bWing);
+                sideEffects.Add("wingsync");
+                return true;
+            case "enableobsoverlay": if (!TryRequireBool(val, out bool bObs, out errorMsg)) return false; SetBool(cfg.EnableObsOverlay, v => cfg.EnableObsOverlay = v, bObs); return true;
+            case "enablemcpserver": if (!TryRequireBool(val, out bool bMcp, out errorMsg)) return false; SetBool(cfg.EnableMcpServer, v => cfg.EnableMcpServer = v, bMcp); return true;
+            case "enablehardwareapi":
+                if (!TryRequireBool(val, out bool bHw, out errorMsg)) return false;
+                SetBool(cfg.EnableHardwareApi, v => cfg.EnableHardwareApi = v, bHw);
+                if (!bHw)
+                    SetBool(cfg.EnableHardwareActions, v => cfg.EnableHardwareActions = v, false);
+                return true;
+            case "enablehardwareactions":
+                if (!TryRequireBool(val, out bool bHwAct, out errorMsg)) return false;
+                if (bHwAct && !cfg.EnableHardwareApi) { errorMsg = "EnableHardwareApi must be enabled before enabling hardware actions."; return false; }
+                SetBool(cfg.EnableHardwareActions, v => cfg.EnableHardwareActions = v, bHwAct);
+                return true;
+            case "enableprometheusmetrics": if (!TryRequireBool(val, out bool bProm, out errorMsg)) return false; SetBool(cfg.EnablePrometheusMetrics, v => cfg.EnablePrometheusMetrics = v, bProm); return true;
+            case "radioautocontextenabled": if (!TryRequireBool(val, out bool bAutoDj, out errorMsg)) return false; SetBool(cfg.RadioAutoContextEnabled, v => cfg.RadioAutoContextEnabled = v, bAutoDj); return true;
+            case "radiodspmode":
+                {
+                    string rDsp = val.ToLowerInvariant();
+                    if (rDsp is not ("hifi" or "cockpit" or "comms")) { errorMsg = "Invalid radio DSP mode."; return false; }
+                    SetString(cfg.RadioDspMode, v => cfg.RadioDspMode = v ?? "hifi", rDsp);
+                    sideEffects.Add("radio_dsp");
+                    return true;
+                }
+            case "whisperusegpuvulkan": if (!TryRequireBool(val, out bool bVulkan, out errorMsg)) return false; SetBool(cfg.WhisperUseGpuVulkan, v => cfg.WhisperUseGpuVulkan = v, bVulkan); return true;
+            case "nightmodesetting":
+                {
+                    string nm = val.ToLowerInvariant();
+                    if (nm is not ("off" or "on" or "auto")) { errorMsg = "Invalid night mode setting."; return false; }
+                    SetString(cfg.NightModeSetting, v => cfg.NightModeSetting = v ?? "off", nm);
+                    sideEffects.Add("theme");
+                    return true;
+                }
             case "airequirewakeword": if (!TryRequireBool(val, out bool bReqWake, out errorMsg)) return false; SetBool(cfg.AiRequireWakeWord, v => cfg.AiRequireWakeWord = v, bReqWake); return true;
             case "aiwakeword":
                 if (!IsValidWakeWordProposalValue(val)) { errorMsg = "Wake word must contain at least 2 alphanumeric chars (2-24 total)."; return false; }
@@ -1244,10 +1342,11 @@ internal sealed class AiConfigProposalManager
                 $"VentanaSeguimiento={(cfg.AiWakeWordFollowUpEnabled ? $"ON:{cfg.AiWakeWordFollowUpSeconds}s" : "OFF")}, " +
                 $"PTTAutoStop={(cfg.AiPttAutoStopOnSilence ? "ON" : "OFF")}, " +
                 $"AutoDesactivarSinMicro={(cfg.AiAutoDisableWhenNoMic ? "ON" : "OFF")}, " +
-                $"Audio=[Maestro={cfg.AudioMasterVolumePercent}%{(cfg.AudioMasterMuted ? "(MUTE)" : "")}, VozCOVAS={cfg.AudioVoiceVolumePercent}%{(cfg.AudioVoiceMuted ? "(MUTE)" : "")}, Alertas={cfg.AlertSoundVolumePercent}%{(cfg.AudioAlertsMuted ? "(MUTE)" : "")}, Radio={cfg.RadioVolumePercent}%{(cfg.AudioRadioMuted ? "(MUTE)" : "")}], " +
-                $"Voz={cfg.SpeechEngine} (Hablar={(cfg.AiSpeakReplies ? "ON" : "OFF")}, Velocidad={cfg.SpeechRate}, DSP={cfg.AudioVoiceDspMode}, RogerBeep={(cfg.AudioRogerBeepEnabled ? "ON" : "OFF")}), " +
+                $"Audio=[Maestro={cfg.AudioMasterVolumePercent}%{(cfg.AudioMasterMuted ? "(MUTE)" : "")}, VozCOVAS={cfg.AudioVoiceVolumePercent}%{(cfg.AudioVoiceMuted ? "(MUTE)" : "")}, Alertas={cfg.AlertSoundVolumePercent}%{(cfg.AudioAlertsMuted ? "(MUTE)" : "")}, Radio={cfg.RadioVolumePercent}%{(cfg.AudioRadioMuted ? "(MUTE)" : "")}, RadioAutoDJ={cfg.RadioAutoContextEnabled}, RadioDSP={cfg.RadioDspMode}, Soundboard={cfg.EnableCockpitSoundboard}, Haptics={cfg.EnableHaptics}], " +
+                $"Voz={cfg.SpeechEngine} (Hablar={(cfg.AiSpeakReplies ? "ON" : "OFF")}, Velocidad={cfg.SpeechRate}, DSP={cfg.AudioVoiceDspMode}, RogerBeep={(cfg.AudioRogerBeepEnabled ? "ON" : "OFF")}, WhisperVulkan={cfg.WhisperUseGpuVulkan}), " +
+                $"UI=[NightMode={cfg.NightModeSetting}, ObsOverlay={cfg.EnableObsOverlay}, HeadTracking={cfg.EnableHeadTrackingUdp}, Mcp={cfg.EnableMcpServer}, HardwareApi={cfg.EnableHardwareApi}, HardwareActions={cfg.EnableHardwareActions}, Prometheus={cfg.EnablePrometheusMetrics}], " +
                 $"UmbralesAlertas=[CombustibleBajo={cfg.FuelLowThresholdPercent}%, CombustibleCritico={cfg.FuelCriticalThresholdPercent}%, CascoCritico={cfg.HullCriticalThresholdPercent}%, GravedadAlta={cfg.HighGravityThresholdG:0.#}G], " +
-                $"Integraciones=[EDSM={cfg.EnableEdsmSync}, Spansh={cfg.EnableSpanshSystemData}, SpanshFactionsDump={cfg.EnableSpanshFactionsDump}, EliteBGS={cfg.EnableEliteBgsWatchlist} (FaccionesConfiguradas: {watched}), Ardent={cfg.EnableArdentMarketApi}, Galpedia={cfg.EnableGalpedia}, DSSA={cfg.EnableEdastroDssa}, Canonn={cfg.EnableCanonnUpload}, Inara={cfg.EnableInaraSync}, EDDN={cfg.EnableEddnUpload}, cAPI={cfg.EnableFrontierCapi}, Discord={cfg.EnableDiscord}].";
+                $"Integraciones=[EDSM={cfg.EnableEdsmSync}, Spansh={cfg.EnableSpanshSystemData}, SpanshFactionsDump={cfg.EnableSpanshFactionsDump}, EliteBGS={cfg.EnableEliteBgsWatchlist} (FaccionesConfiguradas: {watched}), Ardent={cfg.EnableArdentMarketApi}, Galpedia={cfg.EnableGalpedia}, DSSA={cfg.EnableEdastroDssa}, Canonn={cfg.EnableCanonnUpload}, Inara={cfg.EnableInaraSync}, EDDN={cfg.EnableEddnUpload}, cAPI={cfg.EnableFrontierCapi}, Discord={cfg.EnableDiscord}, RavenColonial={cfg.EnableRavenColonial}, MobilePush={cfg.EnableMobilePush}, WingSync={cfg.EnableWingSync}].";
         }
     }
 }

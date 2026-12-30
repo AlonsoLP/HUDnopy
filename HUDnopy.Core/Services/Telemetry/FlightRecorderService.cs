@@ -12,6 +12,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
@@ -19,6 +20,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -57,6 +59,7 @@ public sealed class FlightRecorderService : IDisposable
 
     private readonly EliteFileWatcherService _fileWatcher;
     private readonly GameEventHub _gameEvents;
+    private readonly Func<string>? _getLanguage;
     private readonly string _recordingsDir;
     private readonly Lock _syncLock = new();
     private readonly ArrayBufferWriter<byte> _recJsonBuffer = new(4096);
@@ -86,17 +89,26 @@ public sealed class FlightRecorderService : IDisposable
     public FlightRecorderService(
         EliteFileWatcherService fileWatcher,
         GameEventHub gameEvents,
-        string? recordingsDir = null)
+        string? recordingsDir = null,
+        Func<string>? getLanguage = null)
     {
         _fileWatcher = fileWatcher ?? throw new ArgumentNullException(nameof(fileWatcher));
         _gameEvents = gameEvents ?? throw new ArgumentNullException(nameof(gameEvents));
+        _getLanguage = getLanguage;
         _recordingsDir = string.IsNullOrWhiteSpace(recordingsDir)
             ? HttpClientHeaderDefaults.GetRoamingDataPath("Recordings")
             : recordingsDir;
+        _statusText = Loc("recIdleMsg");
 
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
         _fileWatcher.RawSnapshotCaptured += OnRawSnapshotCaptured;
     }
+
+    private string Loc(string key) =>
+        SettingsTranslations.ForLanguage(_getLanguage?.Invoke() ?? "en-GB")[key];
+
+    private string LocFmt(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, Loc(key), args);
 
     public string RecordingsDirectory => _recordingsDir;
 
@@ -104,16 +116,21 @@ public sealed class FlightRecorderService : IDisposable
     {
         lock (_syncLock)
         {
+            bool isRecording = _recGzip is not null;
+            bool isReplaying = _replayCts is not null && !(_replayTask?.IsCompleted ?? true);
+            string statusText = !isRecording && !isReplaying && string.IsNullOrEmpty(_activeFileName)
+                ? Loc("recIdleMsg")
+                : _statusText;
             return new FlightRecorderStatus(
-                IsRecording: _recGzip is not null,
-                IsReplaying: _replayCts is not null && !(_replayTask?.IsCompleted ?? true),
+                IsRecording: isRecording,
+                IsReplaying: isReplaying,
                 IsPaused: Volatile.Read(ref _replayPaused) != 0,
                 SpeedMultiplier: BitConverter.Int64BitsToDouble(Volatile.Read(ref _speedBits)),
                 FramesRecorded: _framesRecorded,
                 ReplayFrameIndex: _replayIndex,
                 ReplayTotalFrames: _replayTotal,
                 ActiveFileName: _activeFileName,
-                StatusText: _statusText);
+                StatusText: statusText);
         }
     }
 
@@ -134,18 +151,18 @@ public sealed class FlightRecorderService : IDisposable
             if (!string.IsNullOrEmpty(dir))
             {
                 if (JournalEventHelpers.HasReparsePointInPath(dir))
-                    return (false, "Recording failed to start: target directory is a symbolic link.", "");
+                    return (false, Loc("recSymlinkBlockedMsg"), "");
                 Directory.CreateDirectory(dir);
             }
             if (JournalEventHelpers.HasReparsePointInPath(finalPath))
-                return (false, "Recording failed to start: target file is a symbolic link.", "");
+                return (false, Loc("recSymlinkBlockedMsg"), "");
 
             lock (_syncLock)
             {
                 if (Volatile.Read(ref _disposed) != 0)
                     return (false, "Recorder disposed.", "");
                 if (_recGzip is not null)
-                    return (true, $"Already recording to {Path.GetFileName(_recFinalPath)}.", _recFinalPath);
+                    return (true, LocFmt("recAlreadyRecordingFmt", Path.GetFileName(_recFinalPath)), _recFinalPath);
 
                 _recFinalPath = finalPath;
                 _recTempPath = $"{finalPath}.{Guid.NewGuid():N}.tmp";
@@ -155,16 +172,16 @@ public sealed class FlightRecorderService : IDisposable
                 _lastRecFrameMs = 0;
                 _framesRecorded = 0;
                 _activeFileName = Path.GetFileName(finalPath);
-                _statusText = $"Recording → {_activeFileName}";
+                _statusText = LocFmt("recRecordingToFmt", _activeFileName);
             }
 
             RaiseStatusChanged();
-            return (true, $"Recording started ({Path.GetFileName(finalPath)}).", finalPath);
+            return (true, LocFmt("recStartedFmt", Path.GetFileName(finalPath)), finalPath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
             CleanupRecordingStreams(commit: false);
-            return (false, $"Recording failed to start: {ex.Message}", "");
+            return (false, LocFmt("recStartFailedFmt", AppDiagnosticsLogger.SanitizeText(ex.Message)), "");
         }
     }
 
@@ -184,13 +201,13 @@ public sealed class FlightRecorderService : IDisposable
         if (!committed)
         {
             lock (_syncLock)
-                _statusText = $"Failed to save {Path.GetFileName(finalPath)}";
+                _statusText = LocFmt("recSaveFailedFmt", Path.GetFileName(finalPath));
             RaiseStatusChanged();
             return (false, "", frames);
         }
 
         lock (_syncLock)
-            _statusText = $"Saved {Path.GetFileName(finalPath)} ({frames} frames)";
+            _statusText = LocFmt("recSavedFmt", Path.GetFileName(finalPath), frames);
         RaiseStatusChanged();
         return (true, finalPath, frames);
     }
@@ -200,9 +217,9 @@ public sealed class FlightRecorderService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return (false, "Recorder disposed.");
         if (string.IsNullOrWhiteSpace(inputPath) || !File.Exists(inputPath))
-            return (false, "Recording file not found.");
+            return (false, Loc("recFileNotFoundMsg"));
         if (JournalEventHelpers.HasReparsePointInPath(inputPath))
-            return (false, "Invalid recording: symbolic links are not allowed.");
+            return (false, Loc("recInvalidSymlinkMsg"));
 
         List<RecordedTelemetryFrame> frames;
         long maxReplayBytes = MaxReplayDecompressedBytesOverride ?? MaxReplayDecompressedBytes;
@@ -212,11 +229,11 @@ public sealed class FlightRecorderService : IDisposable
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
         {
-            return (false, $"Invalid recording: {ex.Message}");
+            return (false, LocFmt("recInvalidFmt", AppDiagnosticsLogger.SanitizeText(ex.Message)));
         }
 
         if (frames.Count == 0)
-            return (false, "Recording contains 0 telemetry frames.");
+            return (false, Loc("recZeroFramesMsg"));
 
         if (Volatile.Read(ref _disposed) != 0)
             return (false, "Recorder disposed.");
@@ -255,7 +272,7 @@ public sealed class FlightRecorderService : IDisposable
                     _replayIndex = 0;
                     _replayTotal = frames.Count;
                     _activeFileName = Path.GetFileName(inputPath);
-                    _statusText = $"Replaying {_activeFileName} ({frames.Count} frames)";
+                    _statusText = LocFmt("recReplayingFmt", _activeFileName, frames.Count);
                     _replayTask = Task.Run(() => RunReplayLoopAsync(frames, cts, runId));
                     started = true;
                     break;
@@ -277,7 +294,7 @@ public sealed class FlightRecorderService : IDisposable
         }
 
         RaiseStatusChanged();
-        return (true, $"Replay started: {Path.GetFileName(inputPath)} ({frames.Count} frames).");
+        return (true, LocFmt("recReplayStartedFmt", Path.GetFileName(inputPath), frames.Count));
     }
 
     public void PauseReplay()
@@ -287,7 +304,7 @@ public sealed class FlightRecorderService : IDisposable
             if (_replayCts is null || (_replayTask?.IsCompleted ?? true))
                 return;
             Volatile.Write(ref _replayPaused, 1);
-            _statusText = $"Paused ({_replayIndex}/{_replayTotal})";
+            _statusText = LocFmt("recPausedFmt", _replayIndex, _replayTotal);
         }
         RaiseStatusChanged();
     }
@@ -299,7 +316,7 @@ public sealed class FlightRecorderService : IDisposable
             if (_replayCts is null || (_replayTask?.IsCompleted ?? true))
                 return;
             Volatile.Write(ref _replayPaused, 0);
-            _statusText = $"Replaying {_activeFileName} ({_replayIndex}/{_replayTotal})";
+            _statusText = LocFmt("recReplayingProgressFmt", _activeFileName, _replayIndex, _replayTotal);
         }
         RaiseStatusChanged();
     }
@@ -347,7 +364,7 @@ public sealed class FlightRecorderService : IDisposable
             _replayIndex = 0;
             _replayTotal = 0;
             if (_recGzip is null)
-                _statusText = "Recorder idle";
+                _statusText = Loc("recIdleMsg");
         }
         if (cts is not null)
             RaiseStatusChanged();

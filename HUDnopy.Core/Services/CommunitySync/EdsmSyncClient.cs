@@ -17,6 +17,7 @@ using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 using static HUDnopy.Services.JsonElementExtensions;
 
@@ -87,6 +88,14 @@ internal sealed class EdsmSyncClient
         _getLifetimeToken = getLifetimeToken;
         _reportStatus = reportStatus;
     }
+
+    private string EdsmLang()
+    {
+        lock (ConfigService.StateSyncRoot)
+            return _configService.Current.InterfaceLanguage;
+    }
+
+    private string EdsmLoc(string key) => SettingsTranslations.ForLanguage(EdsmLang())[key];
 
     public bool TryBeginAutoFetch(string systemName)
     {
@@ -258,13 +267,13 @@ internal sealed class EdsmSyncClient
                         RequeueBatch(batch.GetRange(offset, batch.Count - offset), flushEpoch);
                     }
                     return totalUploaded > 0
-                        ? $"EDSM HTTP {code} ({totalUploaded} ev parcial)"
+                        ? $"EDSM HTTP {code} ({string.Format(LanguageCatalog.GetCulture(EdsmLang()), EdsmLoc("edsmPartialEventsFmt"), totalUploaded)})"
                         : $"EDSM HTTP {code}";
                 }
 
                 using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 4 * 1024 * 1024, ct).ConfigureAwait(false);
                 if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                    return "EDSM: respuesta inválida";
+                    return EdsmLoc("edsmInvalidResponseMsg");
 
                 int msgNum = GetInt(doc.RootElement, "msgnum") ?? 0;
                 if (doc.RootElement.TryGetProperty("events", out var evArr) && evArr.ValueKind == JsonValueKind.Array)
@@ -296,7 +305,7 @@ internal sealed class EdsmSyncClient
                 return $"EDSM: {errMsg}";
             }
 
-            return anySystemCreated ? $"EDSM OK ({totalUploaded} ev · Nuevo sistema)" : $"EDSM OK ({totalUploaded} ev)";
+            return anySystemCreated ? $"EDSM OK ({totalUploaded} ev · {EdsmLoc("edsmNewSystemBadge")})" : $"EDSM OK ({totalUploaded} ev)";
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -325,15 +334,15 @@ internal sealed class EdsmSyncClient
         if (_isDisposed())
             return (false, "EDSM disposed.");
         if (!cfg.EnableEdsmSync)
-            return (false, "EDSM desactivado.");
+            return (false, EdsmLoc("edsmDisabledMsg"));
         if (Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
-            return (false, "EDSM: en espera por límite de peticiones.");
+            return (false, EdsmLoc("edsmRateLimitedMsg"));
 
         if (!string.IsNullOrWhiteSpace(cfg.EdsmApiKey))
         {
             string cmdr = CommunitySyncHelpers.CleanCommanderName(cfg.EdsmCommanderName, state.CommanderName);
             if (string.IsNullOrWhiteSpace(cmdr))
-                return (false, "EDSM: CMDR no detectado aún en el Journal.");
+                return (false, EdsmLoc("edsmNoCmdrMsg"));
 
             MarkManualSyncAttempt();
             try
@@ -353,7 +362,7 @@ internal sealed class EdsmSyncClient
 
                 using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 256 * 1024, ct).ConfigureAwait(false);
                 if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                    return (false, "EDSM: respuesta inválida.");
+                    return (false, EdsmLoc("edsmInvalidResponseMsg"));
 
                 int msgNum = GetInt(doc.RootElement, "msgnum") ?? 0;
                 if (msgNum == 100)
@@ -390,7 +399,7 @@ internal sealed class EdsmSyncClient
                 return (true, $"EDSM OK ({state.CurrentSystem})");
         }
 
-        return (false, "EDSM: falta API Key (modo solo lectura).");
+        return (false, EdsmLoc("edsmMissingApiKeyReadOnlyMsg"));
     }
 
     public async Task<bool> SetSystemCommentAsync(string systemName, string comment, CancellationToken ct = default)
@@ -1133,7 +1142,7 @@ internal sealed class EdsmSyncClient
             return "EDSM is temporarily cooling down due to rate limits.";
         string cleanSys = (systemName ?? "").Trim();
         if (!HttpClientHeaderDefaults.IsValidSystemName(cleanSys))
-            return "Nombre de sistema vacío.";
+            return EdsmLoc("edsmEmptySystemMsg");
 
         try
         {
@@ -1144,7 +1153,7 @@ internal sealed class EdsmSyncClient
             if (CommunitySyncHelpers.IsRetryableHttpStatus(resp.StatusCode))
                 CommunitySyncHelpers.ApplyRetryAfterCooldown(resp, ref _cooldownUntilTicks, TimeSpan.FromSeconds(30));
             if (!resp.IsSuccessStatusCode)
-                return $"EDSM devolvió HTTP {(int)resp.StatusCode} para {cleanSys}.";
+                return string.Format(LanguageCatalog.GetCulture(EdsmLang()), EdsmLoc("edsmHttpStatusFmt"), (int)resp.StatusCode, cleanSys);
 
             using var doc = await HttpClientHeaderDefaults.TryReadBoundedJsonAsync(resp.Content, 1024 * 1024, linkedCts.Token).ConfigureAwait(false);
             if (doc is null ||
@@ -1153,7 +1162,7 @@ internal sealed class EdsmSyncClient
                 np.ValueKind != JsonValueKind.String ||
                 string.IsNullOrWhiteSpace(np.GetString()))
             {
-                return $"Sistema '{cleanSys}' no encontrado en EDSM.";
+                return string.Format(LanguageCatalog.GetCulture(EdsmLang()), EdsmLoc("edsmSystemNotFoundFmt"), cleanSys);
             }
             var root = doc.RootElement;
             string name = np.GetString() ?? cleanSys;
@@ -1173,7 +1182,11 @@ internal sealed class EdsmSyncClient
                 double dz = cz - curPos[2];
                 double ly = Math.Sqrt(dx * dx + dy * dy + dz * dz);
                 if (double.IsFinite(ly))
-                    distText = $"Distancia desde {curState.CurrentSystem}: {ly:0.0} AL";
+                {
+                    string edsmLangDist = EdsmLang();
+                    var cultDist = LanguageCatalog.GetCulture(edsmLangDist);
+                    distText = string.Format(cultDist, SettingsTranslations.ForLanguage(edsmLangDist)["edsmDistanceFromFmt"], curState.CurrentSystem, ly.ToString("0.0", cultDist));
+                }
             }
 
             var parts = new List<string> { $"Sistema: {name}" };
@@ -1186,17 +1199,23 @@ internal sealed class EdsmSyncClient
                     : "";
                 bool scoop = star.TryGetProperty("isScoopable", out var sc) && sc.ValueKind == JsonValueKind.True;
                 if (!string.IsNullOrWhiteSpace(sType))
-                    parts.Add($"Estrella: {sType} ({(scoop ? "repostable" : "no repostable")})");
+                {
+                    string scoopText = EdsmLoc(scoop ? "edsmScoopableLabel" : "edsmNonScoopableLabel");
+                    parts.Add(string.Format(LanguageCatalog.GetCulture(EdsmLang()), EdsmLoc("edsmPrimaryStarFmt"), sType, scoopText));
+                }
             }
 
             if (root.TryGetProperty("information", out var info) && info.ValueKind == JsonValueKind.Object)
             {
-                if (info.TryGetProperty("allegiance", out var al) && al.ValueKind == JsonValueKind.String) parts.Add($"Lealtad: {al.GetString()}");
-                if (info.TryGetProperty("government", out var gv) && gv.ValueKind == JsonValueKind.String) parts.Add($"Gobierno: {gv.GetString()}");
-                if (info.TryGetProperty("economy", out var ec) && ec.ValueKind == JsonValueKind.String) parts.Add($"Economía: {ec.GetString()}");
-                if (info.TryGetProperty("security", out var se) && se.ValueKind == JsonValueKind.String) parts.Add($"Seguridad: {se.GetString()}");
-                if (info.TryGetProperty("population", out var po) && po.ValueKind == JsonValueKind.Number && po.TryGetInt64(out long pop) && pop > 0) parts.Add($"Población: {pop:N0}");
-                if (info.TryGetProperty("faction", out var fa) && fa.ValueKind == JsonValueKind.String) parts.Add($"Facción controladora: {fa.GetString()}");
+                string edsmLang = EdsmLang();
+                var expT = ExplorationTranslations.ForLanguage(edsmLang);
+                var cult = LanguageCatalog.GetCulture(edsmLang);
+                if (info.TryGetProperty("allegiance", out var al) && al.ValueKind == JsonValueKind.String) parts.Add($"{expT["routeFieldAllegiance"]}: {al.GetString()}");
+                if (info.TryGetProperty("government", out var gv) && gv.ValueKind == JsonValueKind.String) parts.Add($"{expT["routeFieldGovernment"]}: {gv.GetString()}");
+                if (info.TryGetProperty("economy", out var ec) && ec.ValueKind == JsonValueKind.String) parts.Add($"{expT["routeFieldEconomy"]}: {ec.GetString()}");
+                if (info.TryGetProperty("security", out var se) && se.ValueKind == JsonValueKind.String) parts.Add($"{expT["routeFieldSecurity"]}: {se.GetString()}");
+                if (info.TryGetProperty("population", out var po) && po.ValueKind == JsonValueKind.Number && po.TryGetInt64(out long pop) && pop > 0) parts.Add($"{expT["routeFieldPopulation"]}: {pop.ToString("N0", cult)}");
+                if (info.TryGetProperty("faction", out var fa) && fa.ValueKind == JsonValueKind.String) parts.Add($"{expT["routeFieldControllingFaction"]}: {fa.GetString()}");
             }
 
             return string.Join(" | ", parts);

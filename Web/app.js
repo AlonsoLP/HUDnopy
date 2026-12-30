@@ -10,10 +10,14 @@
 
 import { state, hooks } from './js/state.js';
 import {
+  closeWebQuickToolsMenu,
   initGlobalErrorHandlers,
   initWebInputConstraints,
   openWebInaraCurrentSystem,
+  reportWebClientError,
+  showToast,
   switchTab,
+  syncWebQuickToolsBadge,
   updateSectionTabs
 } from './js/utils.js';
 import {
@@ -55,6 +59,7 @@ import {
   toggleWebLayoutCardSize,
   toggleWebLayoutEditor
 } from './js/layout-editor.js';
+import { initSubTabs, selectSubTab } from './js/subtabs.js';
 import {
   applyAllWebCovasProposals,
   applyWebCovasProposalPopup,
@@ -218,6 +223,7 @@ import {
   deleteWebSurfaceBookmark,
   initAvionicsListeners,
   navigateWebBookmark,
+  redrawWebGalaxyHeatmap,
   renderWebExoRadar,
   renderWebRouteStarMap,
   saveWebSurfaceBookmark,
@@ -249,10 +255,31 @@ hooks.onWsState = renderState;
 hooks.onCovasBusyChange = refreshWebRowDetailCovasButtonState;
 
 const CLICK_ACTIONS = {
+  'select-subtab': (el) => {
+    const group = el.dataset.subtabGroup;
+    const tab = el.dataset.subtab;
+    selectSubTab(group, tab);
+    if (group === 'nav-route' && tab === 'active-route' && state.lastPayload) {
+      requestAnimationFrame(() => renderWebRouteStarMap(state.lastPayload));
+    } else if (group === 'act-journal' && tab === 'trophies') {
+      requestAnimationFrame(() => redrawWebGalaxyHeatmap());
+    } else if (group === 'controls-deck' && tab === 'trainer') {
+      void refreshWebBindsTrainer(0);
+    }
+  },
+  'toggle-quick-tools': () => {
+    const menu = document.getElementById('webQuickToolsMenu');
+    const trigger = document.getElementById('btnWebQuickTools');
+    if (!menu) return;
+    const nextOpen = menu.hidden;
+    menu.hidden = !nextOpen;
+    if (trigger) trigger.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    if (nextOpen) syncWebQuickToolsBadge();
+  },
   'toggle-streamer-privacy': () => toggleWebStreamerPrivacy(),
-  'install-pwa': () => promptWebPwaInstall(),
+  'install-pwa': () => { closeWebQuickToolsMenu(); promptWebPwaInstall(); },
   'toggle-night-mode': () => toggleWebNightMode(),
-  'toggle-layout-editor': () => toggleWebLayoutEditor(),
+  'toggle-layout-editor': () => { closeWebQuickToolsMenu(); toggleWebLayoutEditor(); },
   'layout-preset': el => { if (el.dataset.arg) applyWebLayoutPreset(el.dataset.arg); },
   'layout-copy-pc': () => copyDesktopLayoutToWeb(),
   'layout-reset': () => resetWebLayout(),
@@ -263,7 +290,7 @@ const CLICK_ACTIONS = {
   'ship-integrity-reset': () => resetWebShipIntegrity(),
   'ardent-no-bulk-tax': el => searchArdentNoBulkTax(el),
   'toggle-wake-lock': () => toggleWebWakeLock(),
-  'toggle-fullscreen': () => toggleWebFullscreen(),
+  'toggle-fullscreen': () => { closeWebQuickToolsMenu(); toggleWebFullscreen(); },
   'dismiss-alert-banner': () => dismissActiveAlertBanner(),
   'switch-tab': el => {
     const tab = el.dataset.arg || 'dashboard';
@@ -516,41 +543,76 @@ const KEYDOWN_ACTIONS = {
   'service-health-strip-keydown': (_, e) => onWebServiceHealthStripKeydown(e)
 };
 
+function invokeDelegatedAction(actionName, handler, el, e) {
+  try {
+    const result = handler(el, e);
+    if (result && typeof result.then === 'function') {
+      result.catch(err => {
+        const msg = err?.message || String(err || 'Action failed');
+        reportWebClientError(msg, `delegated:${actionName}`, err?.stack || '');
+        showToast(`⚠ ${msg}`);
+      });
+    }
+  } catch (err) {
+    const msg = err?.message || String(err || 'Action failed');
+    reportWebClientError(msg, `delegated:${actionName}`, err?.stack || '');
+    showToast(`⚠ ${msg}`);
+  }
+}
+
 function bindDelegatedEvents() {
   document.addEventListener('click', e => {
+    const qtContainer = document.getElementById('webQuickToolsContainer');
+    const qtMenu = document.getElementById('webQuickToolsMenu');
+    if (qtMenu && !qtMenu.hidden && qtContainer && e.target instanceof Node && !qtContainer.contains(e.target)) {
+      closeWebQuickToolsMenu();
+    }
     const el = e.target instanceof Element ? e.target.closest('[data-action]') : null;
     if (!el) return;
     if (el.dataset.stopPropagation === 'true') e.stopPropagation();
-    const handler = CLICK_ACTIONS[el.dataset.action];
-    if (handler) handler(el, e);
+    const actionName = el.dataset.action;
+    const handler = CLICK_ACTIONS[actionName];
+    if (handler) invokeDelegatedAction(actionName, handler, el, e);
   });
 
   document.addEventListener('change', e => {
     const el = e.target instanceof Element ? e.target.closest('[data-change-action]') : null;
     if (!el) return;
-    const handler = CHANGE_ACTIONS[el.dataset.changeAction];
-    if (handler) handler(el, e);
+    const actionName = el.dataset.changeAction;
+    const handler = CHANGE_ACTIONS[actionName];
+    if (handler) invokeDelegatedAction(actionName, handler, el, e);
   });
 
   document.addEventListener('input', e => {
     const el = e.target instanceof Element ? e.target.closest('[data-input-action]') : null;
     if (!el) return;
-    const handler = INPUT_ACTIONS[el.dataset.inputAction];
-    if (handler) handler(el, e);
+    const actionName = el.dataset.inputAction;
+    const handler = INPUT_ACTIONS[actionName];
+    if (handler) invokeDelegatedAction(actionName, handler, el, e);
   });
 
   document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      const qtMenu = document.getElementById('webQuickToolsMenu');
+      if (qtMenu && !qtMenu.hidden) {
+        closeWebQuickToolsMenu();
+        document.getElementById('btnWebQuickTools')?.focus();
+        return;
+      }
+    }
     if (!(e.target instanceof Element)) return;
     const keyTarget = e.target.closest('[data-keydown-action]');
     if (keyTarget) {
-      const handler = KEYDOWN_ACTIONS[keyTarget.dataset.keydownAction];
-      if (handler) handler(keyTarget, e);
+      const actionName = keyTarget.dataset.keydownAction;
+      const handler = KEYDOWN_ACTIONS[actionName];
+      if (handler) invokeDelegatedAction(actionName, handler, keyTarget, e);
     }
     if (e.key === 'Enter' && !e.isComposing) {
       const enterTarget = e.target.closest('[data-enter-action]');
       if (enterTarget) {
-        const handler = ENTER_ACTIONS[enterTarget.dataset.enterAction];
-        if (handler) handler(enterTarget, e);
+        const actionName = enterTarget.dataset.enterAction;
+        const handler = ENTER_ACTIONS[actionName];
+        if (handler) invokeDelegatedAction(actionName, handler, enterTarget, e);
       }
     }
   });
@@ -593,6 +655,7 @@ function bootstrap() {
   registerPwaServiceWorker();
   initWebPwaTools();
   initWebLayoutEditor();
+  initSubTabs();
   initWebInputConstraints();
   initAvionicsListeners();
   initDetailPopupListeners();

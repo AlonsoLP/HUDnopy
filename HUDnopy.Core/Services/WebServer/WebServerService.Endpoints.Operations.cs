@@ -591,7 +591,8 @@ public partial class WebServerService
                     blueprintIds,
                     _fileWatcher.State,
                     _spanshSystemDataService,
-                    context.RequestAborted);
+                    context.RequestAborted,
+                    language: GetConfigInterfaceLanguage());
                 if (plan.Success && loadRoute && plan.Waypoints.Count > 0)
                     SetActiveSpanshRoute(plan.Waypoints);
 

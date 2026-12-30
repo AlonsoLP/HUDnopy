@@ -21,6 +21,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -195,6 +196,10 @@ public sealed partial class DeclarativePluginService : IDisposable
     public IReadOnlyList<PluginSummaryItem> GetPluginSummaries()
     {
         HashSet<string> enabledIds = GetEnabledIdSet();
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        string summaryFmt = SettingsTranslations.ForLanguage(lang)["pluginSummaryCountsFmt"];
         lock (_syncLock)
         {
             return _manifests
@@ -204,7 +209,7 @@ public sealed partial class DeclarativePluginService : IDisposable
                     m.Version,
                     m.Author,
                     enabledIds.Contains(m.Id),
-                    $"{m.EventRules.Count} rules · {m.VoiceCommands.Count} voice · {m.Widgets.Count} widgets"))
+                    string.Format(CultureInfo.InvariantCulture, summaryFmt, m.EventRules.Count, m.VoiceCommands.Count, m.Widgets.Count)))
                 .ToArray();
         }
     }

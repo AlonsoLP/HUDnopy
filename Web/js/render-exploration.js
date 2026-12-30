@@ -17,9 +17,12 @@ export function renderWebAstrophotography(astro, langKey) {
   const tbody = document.getElementById('webAstrophotographyTableBody');
   if (!card || !sumEl || !tbody) return;
   const opps = astro ? (astro.Opportunities || astro.opportunities || []) : [];
+  card.hidden = false;
   if (opps.length === 0) {
-    card.hidden = true;
-    state.renderSigs.delete('webAstrophotographyTableBody');
+    sumEl.textContent = '';
+    renderMemoized('webAstrophotographyTableBody', `${langKey}|empty`, () => {
+      renderTableRows('webAstrophotographyTableBody', [], [], '—');
+    });
     return;
   }
   card.hidden = false;
@@ -126,21 +129,21 @@ export function renderWebBuckyballTimer(bucky, langKey, flight) {
   if (!sumEl || !splitsBody || !pbsBody) return;
   if (!bucky) {
     sumEl.textContent = '';
-    if (badgeEl) badgeEl.textContent = 'IDLE';
+    if (badgeEl) badgeEl.textContent = state.flightTranslations?.buckyballIdleBadge || 'IDLE';
     if (dockEl) dockEl.textContent = '';
     renderMemoized('webBuckyballSplitsBody', `${langKey}|empty`, () => renderTableRows('webBuckyballSplitsBody', [], [], '—'));
     renderMemoized('webBuckyballPbsBody', `${langKey}|empty`, () => renderTableRows('webBuckyballPbsBody', [], [], '—'));
     return;
   }
 
-  if (badgeEl) badgeEl.textContent = bucky.RunStatusBadge || bucky.runStatusBadge || 'IDLE';
+  if (badgeEl) badgeEl.textContent = bucky.RunStatusBadge || bucky.runStatusBadge || state.flightTranslations?.buckyballIdleBadge || 'IDLE';
   const summary = bucky.Summary || bucky.summary || '';
   sumEl.textContent = summary;
   if (dockEl) {
     const ship = bucky.CurrentShipType || bucky.currentShipType || '—';
     const station = bucky.ActiveStationTarget || bucky.activeStationTarget || '—';
     const dockDisp = bucky.CurrentDockingDisplay || bucky.currentDockingDisplay || '0.0 s';
-    dockEl.textContent = `${ship} · ${station} · Dock: ${dockDisp}`;
+    dockEl.textContent = formatText(state.flightTranslations?.buckyballDockMetaFmt || '{0} · {1} · Dock: {2}', ship, station, dockDisp);
   }
 
   const formatBuckySec = sec => `${Math.max(0, Number(sec || 0)).toFixed(1)} s`;

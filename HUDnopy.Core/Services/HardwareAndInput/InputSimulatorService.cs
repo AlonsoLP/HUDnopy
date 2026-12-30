@@ -177,7 +177,7 @@ public partial class InputSimulatorService : IDisposable
 
         string cleanMsg = SanitizeCommsMessage(message);
         if (cleanMsg.Length == 0)
-            return (false, "Message is empty.");
+            return (false, SettingsLoc("inputEmptyMessageMsg"));
 
         string normChannel = NormalizeCommsChannel(channel);
         string payload = string.IsNullOrEmpty(normChannel) ? cleanMsg : $"{normChannel} {cleanMsg}";
@@ -214,7 +214,7 @@ public partial class InputSimulatorService : IDisposable
             {
                 IInputInjector injector = InputInjectorOverride ?? PlatformServices.InputInjector;
                 if (!injector.IsSupported)
-                    return (false, "Input injection is not supported on this platform/session.");
+                    return (false, SettingsTranslations.ForLanguage(language)["inputUnsupportedPlatformMsg"]);
 
                 string openSpec = "Key_Enter";
                 var commsBind = _bindingsService.Bindings.FirstOrDefault(b =>
@@ -320,7 +320,7 @@ public partial class InputSimulatorService : IDisposable
         }
         catch (OperationCanceledException)
         {
-            return (false, "Comms dispatch cancelled.");
+            return (false, SettingsTranslations.ForLanguage(language)["inputCommsCancelledMsg"]);
         }
         finally
         {
@@ -330,6 +330,14 @@ public partial class InputSimulatorService : IDisposable
             }
             linkedCts?.Dispose();
         }
+    }
+
+    private string SettingsLoc(string key)
+    {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        return SettingsTranslations.ForLanguage(lang)[key];
     }
 
     private static async Task<(bool Ok, int Error)> SendKeyComboHeldAsync(
@@ -452,7 +460,7 @@ public partial class InputSimulatorService : IDisposable
         {
             IInputInjector injector = InputInjectorOverride ?? PlatformServices.InputInjector;
             if (!injector.IsSupported)
-                return (false, "Input injection is not supported on this platform/session.");
+                return (false, SettingsLoc("inputUnsupportedPlatformMsg"));
 
             string rawSpec = FormatRawKeySpec(selectedMainKey, selectedModifiers);
             bool injected = await injector.SendKeyComboAsync(rawSpec, 55, ct).ConfigureAwait(false);
@@ -696,7 +704,7 @@ public partial class InputSimulatorService : IDisposable
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return (false, "Macro cancelled.");
+            return (false, SettingsLoc("inputMacroCancelledMsg"));
         }
         finally
         {

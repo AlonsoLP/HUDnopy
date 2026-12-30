@@ -18,6 +18,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 using HUDnopy.Services;
 
@@ -131,6 +132,8 @@ public sealed partial class HudOverlayWindow : Window
     private readonly TextBlock _txtContext;
     private readonly TextBlock _txtLockHint;
     private bool _clickThrough;
+    private string _uiLanguage = "en-GB";
+    private CanopyBreachSnapshot? _lastCanopySnapshot;
     private double _headTrackingOpacityFactor = 1.0;
     private bool _headTrackingCollapseContext;
     private string? _canopyContextOverride;
@@ -199,10 +202,12 @@ public sealed partial class HudOverlayWindow : Window
             initialRawOpacity = cfg.OverlayOpacity;
             savedLeft = cfg.OverlayLeft;
             savedTop = cfg.OverlayTop;
+            _uiLanguage = string.IsNullOrWhiteSpace(cfg.InterfaceLanguage) ? "en-GB" : cfg.InterfaceLanguage;
         }
         _clickThrough = initialClickThrough;
+        var initialFl = FlightTranslations.ForLanguage(_uiLanguage);
 
-        Title = "HUDnopy Overlay";
+        Title = initialFl["overlayWindowTitle"];
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = System.Windows.Media.Brushes.Transparent;
@@ -257,7 +262,7 @@ public sealed partial class HudOverlayWindow : Window
             FontWeight = FontWeights.SemiBold,
             FontSize = 12,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            Text = "SHD --- · HULL --- · FUEL ---"
+            Text = $"{initialFl["overlayShdShort"]} --- · {initialFl["overlayHullShort"]} --- · {initialFl["overlayFuelShort"]} ---"
         };
         _txtVitals.SetResourceReference(TextBlock.ForegroundProperty, "HudTextBrush");
 
@@ -492,7 +497,22 @@ public sealed partial class HudOverlayWindow : Window
         _hasTelemetryKey = true;
         _lastTelemetryKey = key;
 
-        string sys = string.IsNullOrWhiteSpace(s.CurrentSystem) ? "NO SIGNAL" : s.CurrentSystem.ToUpperInvariant();
+        bool langChanged = !string.Equals(_uiLanguage, uiLanguage, StringComparison.Ordinal);
+        if (langChanged)
+        {
+            _uiLanguage = string.IsNullOrWhiteSpace(uiLanguage) ? "en-GB" : uiLanguage;
+            var langFl = FlightTranslations.ForLanguage(_uiLanguage);
+            Title = langFl["overlayWindowTitle"];
+            UpdateLockVisuals();
+            if (_lastCanopySnapshot is not null)
+                UpdateCanopyProtocol(_lastCanopySnapshot);
+        }
+
+        var fl = FlightTranslations.ForLanguage(_uiLanguage);
+        var dash = DashboardTranslations.ForLanguage(_uiLanguage);
+        var culture = LanguageCatalog.GetCulture(_uiLanguage);
+
+        string sys = string.IsNullOrWhiteSpace(s.CurrentSystem) ? dash["noSignal"].ToUpper(culture) : s.CurrentSystem.ToUpperInvariant();
         string ship = string.IsNullOrWhiteSpace(s.ShipName) ? s.ShipType : s.ShipName;
         string header = string.IsNullOrWhiteSpace(ship) ? $"◈ {sys}" : $"◈ {sys} · {ship}";
         if (!string.Equals(header, _lastHeaderText, StringComparison.Ordinal))
@@ -503,9 +523,9 @@ public sealed partial class HudOverlayWindow : Window
 
         string fuel = fuelPct >= 0 ? $"{fuelPct}%" : "---";
         string hull = hullPct >= 0 ? $"{hullPct}%" : "---";
-        string shd = s.ShieldsUp ? "UP" : "DOWN";
+        string shd = s.ShieldsUp ? fl["overlayShieldUp"] : fl["overlayShieldDown"];
         string pips = string.Create(CultureInfo.InvariantCulture, $"S{safePipsSys:0.#} E{safePipsEng:0.#} W{safePipsWep:0.#}");
-        string vitals = $"SHD {shd} · HULL {hull} · FUEL {fuel} · {pips}";
+        string vitals = $"{fl["overlayShdShort"]} {shd} · {fl["overlayHullShort"]} {hull} · {fl["overlayFuelShort"]} {fuel} · {pips}";
         if (!string.Equals(vitals, _lastVitalsText, StringComparison.Ordinal))
         {
             _lastVitalsText = vitals;
@@ -516,26 +536,26 @@ public sealed partial class HudOverlayWindow : Window
         if (s.AssignedLandingPad is int pad && pad > 0)
         {
             var padInfo = LandingPadLocatorService.Resolve(pad, s.AssignedLandingStationType);
-            context = $"🛬 {padInfo.FormatGuidance(uiLanguage)}";
+            context = $"🛬 {padInfo.FormatGuidance(_uiLanguage)}";
         }
         else if (hasHighG && s.ApproachBodyGravityG is double highGrav)
         {
-            context = $"⚠ HIGH-G {s.ApproachBodyName}: {highGrav.ToString("0.00", CultureInfo.InvariantCulture)} G";
+            context = $"⚠ {fl["overlayHighG"]} {s.ApproachBodyName}: {highGrav.ToString("0.00", CultureInfo.InvariantCulture)} G";
         }
         else if (s.ExobiologyTracker is { SamplesCollected: > 0 and < 3 } exo)
         {
-            string ready = exo.CanSampleNext ? "✓ READY" : $"{exoDist.ToString("N0", CultureInfo.InvariantCulture)}/{exo.RequiredDistanceMeters} m";
+            string ready = exo.CanSampleNext ? fl["overlayReady"] : $"{exoDist.ToString("N0", CultureInfo.InvariantCulture)}/{exo.RequiredDistanceMeters} m";
             context = $"🧬 {exo.Species} ({exo.SamplesCollected}/3) · {ready}";
         }
         else if (nextWp is not null)
         {
             int remJumps = Math.Max(0, s.NavRoute.Count - 1 - Math.Max(0, curIdx));
             if (remJumps > 0)
-                context = $"🧭 NEXT: {nextWp.StarSystem} ({remJumps} jumps)";
+                context = $"🧭 {string.Format(culture, fl["overlayNextJumps"], nextWp.StarSystem, remJumps)}";
         }
         else if (!hideCredits && s.UnsoldExobiologyCredits >= 1_000_000)
         {
-            context = $"🧬 EXO UNSOLD: {s.UnsoldExobiologyCredits.ToString("N0", CultureInfo.InvariantCulture)} CR";
+            context = $"🧬 {fl["overlayExoUnsold"]}: {s.UnsoldExobiologyCredits.ToString("N0", CultureInfo.InvariantCulture)} CR";
         }
         else if (watchedFaction is not null)
         {
@@ -575,7 +595,7 @@ public sealed partial class HudOverlayWindow : Window
             }
             string topName = string.IsNullOrWhiteSpace(topCargo.DisplayName) ? topCargo.Name : topCargo.DisplayName;
             string valPart = (!hideCredits && estValue > 0) ? $" · ~{estValue.ToString("N0", CultureInfo.InvariantCulture)} CR" : "";
-            context = $"📦 CARGO: {s.CargoUsed}/{s.CargoCapacity} t · {topName} ×{topCargo.Count}{valPart}";
+            context = $"📦 {fl["overlayCargo"]}: {s.CargoUsed}/{s.CargoCapacity} t · {topName} ×{topCargo.Count}{valPart}";
         }
 
         if (!string.Equals(context, _lastContextText, StringComparison.Ordinal))
@@ -603,10 +623,12 @@ public sealed partial class HudOverlayWindow : Window
     /// </summary>
     public void UpdateCanopyProtocol(CanopyBreachSnapshot? canopy)
     {
+        _lastCanopySnapshot = canopy;
+        var fl = FlightTranslations.ForLanguage(_uiLanguage);
         string? next = canopy is { Active: true }
             ? (string.IsNullOrWhiteSpace(canopy.NearestRepairStation)
-                ? $"⚠ CANOPY O₂ {canopy.RemainingDisplay} ({canopy.LifeSupportGrade}) · SYNTH ×{canopy.SynthesisChargesAvailable}"
-                : $"⚠ CANOPY O₂ {canopy.RemainingDisplay} · SYNTH ×{canopy.SynthesisChargesAvailable} · 🔧 {canopy.NearestRepairStation}")
+                ? $"⚠ {fl["overlayCanopyO2"]} {canopy.RemainingDisplay} ({canopy.LifeSupportGrade}) · {fl["overlaySynth"]} ×{canopy.SynthesisChargesAvailable}"
+                : $"⚠ {fl["overlayCanopyO2"]} {canopy.RemainingDisplay} · {fl["overlaySynth"]} ×{canopy.SynthesisChargesAvailable} · 🔧 {canopy.NearestRepairStation}")
             : null;
         if (string.Equals(_canopyContextOverride, next, StringComparison.Ordinal))
             return;
@@ -646,7 +668,8 @@ public sealed partial class HudOverlayWindow : Window
         string hk = string.IsNullOrWhiteSpace(rawHk)
             ? "Ctrl+Alt+O"
             : rawHk;
-        _txtLockHint.Text = _clickThrough ? $"🔒 {hk}" : $"🔓 DRAG · {hk}";
+        var fl = FlightTranslations.ForLanguage(_uiLanguage);
+        _txtLockHint.Text = _clickThrough ? $"🔒 {hk}" : $"🔓 {fl["overlayDrag"]} · {hk}";
         _shellBorder.BorderThickness = _clickThrough ? new Thickness(1) : new Thickness(2);
     }
 

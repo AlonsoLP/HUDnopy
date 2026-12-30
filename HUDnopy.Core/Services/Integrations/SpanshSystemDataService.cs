@@ -16,6 +16,7 @@ using System.IO.Compression;
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 using HUDnopy.Storage.Caches;
 
@@ -101,6 +102,14 @@ public sealed partial class SpanshSystemDataService : IDisposable
         _configService.ConfigChanged += OnConfigChanged;
         _fileWatcher.StateUpdated += OnShipStateUpdated;
         Evaluate(_fileWatcher.State, bypassFastPath: true);
+    }
+
+    private string SpanshLoc(string key)
+    {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        return SettingsTranslations.ForLanguage(lang)[key];
     }
 
     private void OnConfigChanged(AppConfig config) => Evaluate(_fileWatcher.State, bypassFastPath: true);

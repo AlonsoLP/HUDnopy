@@ -17,6 +17,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -82,6 +83,7 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
 
     private readonly EliteFileWatcherService _fileWatcher;
     private readonly GameEventHub _gameEvents;
+    private readonly Func<string>? _getLanguage;
     private string _filePath;
     private readonly Lock _sync = new();
     private readonly Lock _ioSync = new();
@@ -98,6 +100,7 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
 
     private readonly record struct ChecklistFingerprint(
         long PersistedVersion,
+        string Language,
         double FuelMain,
         double FuelMax,
         double HullHealth,
@@ -121,10 +124,12 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
     public FlightChecklistService(
         EliteFileWatcherService fileWatcher,
         GameEventHub gameEvents,
-        string? storageDirectoryOverride = null)
+        string? storageDirectoryOverride = null,
+        Func<string>? getLanguage = null)
     {
         _fileWatcher = fileWatcher ?? throw new ArgumentNullException(nameof(fileWatcher));
         _gameEvents = gameEvents ?? throw new ArgumentNullException(nameof(gameEvents));
+        _getLanguage = getLanguage;
 
         string storageDir = string.IsNullOrWhiteSpace(storageDirectoryOverride)
             ? HttpClientHeaderDefaults.GetLocalDataPath("Checklists")
@@ -351,6 +356,48 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
         return (pending.Label, nextSnap.NextPendingLabel, nextSnap.CompletedCount == nextSnap.TotalCount);
     }
 
+    private string CurrentLanguage() => _getLanguage?.Invoke() ?? "en-GB";
+
+    private IReadOnlyDictionary<string, string> Fl(string? lang = null) =>
+        FlightTranslations.ForLanguage(string.IsNullOrWhiteSpace(lang) ? CurrentLanguage() : lang);
+
+    /// <summary>Reevaluates the active checklist using the updated UI language.</summary>
+    public void RefreshForLanguage()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        Reevaluate(_fileWatcher.State);
+    }
+
+    private static string LocalizeItemLabel(string profileId, string id, string fallback, IReadOnlyDictionary<string, string> fl) => (profileId, id) switch
+    {
+        (_, "fuel_full") => fl["chkLabelFuelFull"],
+        (_, "hull_ok") => fl["chkLabelHullOk"],
+        ("mining", "limpets_ok") => fl["chkLabelLimpetsCargo"],
+        (_, "limpets_ok") => fl["chkLabelLimpetsCtrl"],
+        (_, "rebuy_ok") => fl["chkLabelRebuyOk"],
+        (_, "route_set") => fl["chkLabelRouteSet"],
+        (_, "mining_gear") => fl["chkLabelMiningGear"],
+        (_, "mining_filter") => fl["chkLabelMiningFilter"],
+        (_, "fuel_scoop") => fl["chkLabelFuelScoop"],
+        (_, "afmu_srv") => fl["chkLabelAfmuSrv"],
+        (_, "artemis_suit") => fl["chkLabelArtemisSuit"],
+        (_, "kgbfoam_filter") => fl["chkLabelKgbfoamFilter"],
+        (_, "shields_ok") => fl["chkLabelShieldsOk"],
+        (_, "weapons_ok") => fl["chkLabelWeaponsOk"],
+        (_, "pips_ready") => fl["chkLabelPipsReady"],
+        _ => fallback
+    };
+
+    private static string LocalizeProfileName(string profileId, string fallback, IReadOnlyDictionary<string, string> fl) => profileId switch
+    {
+        "standard" => fl["checklistProfileStandard"],
+        "mining" => fl["checklistProfileMining"],
+        "exploration" => fl["checklistProfileExploration"],
+        "combat" => fl["checklistProfileCombat"],
+        _ => fallback
+    };
+
     public (bool Matched, string CheckedLabel, string NextPendingLabel, bool AllComplete) CheckByKeyword(string? spokenText)
     {
         if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(spokenText))
@@ -365,17 +412,20 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
             customItems = _persisted.CustomItems.ToList();
         }
 
+        var fl = Fl();
         var defs = GetActiveDefinitions(profileId, out _);
         string? matchedId = null;
         string? matchedLabel = null;
         foreach (var def in defs)
         {
+            string localizedLabel = LocalizeItemLabel(profileId, def.Id, def.Label, fl);
             string[] kws = def.Keywords.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             if (kws.Any(k => clean.Contains(k, StringComparison.OrdinalIgnoreCase)) ||
-                clean.Contains(def.Label, StringComparison.OrdinalIgnoreCase))
+                clean.Contains(def.Label, StringComparison.OrdinalIgnoreCase) ||
+                clean.Contains(localizedLabel, StringComparison.OrdinalIgnoreCase))
             {
                 matchedId = def.Id;
-                matchedLabel = def.Label;
+                matchedLabel = localizedLabel;
                 break;
             }
         }
@@ -447,7 +497,12 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
             var failedAuto = snap.Items.Where(static i => i.IsAutoEvaluated && !i.AutoPassed && !i.ManualChecked).ToList();
             if (failedAuto.Count > 0)
             {
-                string warning = $"Undocked with {failedAuto.Count} pre-flight warning(s): {string.Join(", ", failedAuto.Select(static f => f.Label))}.";
+                var fl = Fl();
+                string warning = string.Format(
+                    CultureInfo.InvariantCulture,
+                    fl["chkUndockWarningFmt"],
+                    failedAuto.Count,
+                    string.Join(", ", failedAuto.Select(static f => f.Label)));
                 PublishUndockWarning(warning);
             }
         }
@@ -455,8 +510,10 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
 
     private FlightChecklistSnapshot Reevaluate(ShipState state)
     {
+        string lang = CurrentLanguage();
         var fastFp = new ChecklistFingerprint(
             Interlocked.Read(ref _persistedVersion),
+            lang,
             state.FuelMain,
             state.FuelMax,
             state.HullHealth,
@@ -504,8 +561,11 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
 
     private FlightChecklistSnapshot BuildSnapshotLocked(ShipState state)
     {
+        string lang = CurrentLanguage();
+        var fl = Fl(lang);
         string profileId = NormalizeProfileId(_persisted.ActiveProfileId);
-        var defs = GetActiveDefinitions(profileId, out string profileName);
+        var defs = GetActiveDefinitions(profileId, out string fallbackProfileName);
+        string profileName = LocalizeProfileName(profileId, fallbackProfileName, fl);
         HashSet<string>? manualSet = _persisted.ManualCheckedIds.Count > 0
             ? new HashSet<string>(_persisted.ManualCheckedIds, StringComparer.OrdinalIgnoreCase)
             : null;
@@ -513,17 +573,18 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
         var items = new List<FlightChecklistItemSnapshot>(defs.Count + _persisted.CustomItems.Count);
         foreach (var def in defs)
         {
+            string label = LocalizeItemLabel(profileId, def.Id, def.Label, fl);
             var (autoOk, detail) = def.IsAutoEvaluated
-                ? EvaluateAutoCheck(def.Id, state)
-                : (false, "Manual / Voice Check");
+                ? EvaluateAutoCheck(def.Id, state, fl)
+                : (false, fl["chkDetailManualVoice"]);
             bool manual = manualSet is not null && manualSet.Contains(def.Id);
             bool complete = def.IsAutoEvaluated ? (autoOk || manual) : manual;
             if (manual && !autoOk && def.IsAutoEvaluated)
-                detail = $"{detail} (Manual Override)";
+                detail = $"{detail}{fl["chkDetailManualOverrideSuffix"]}";
 
             items.Add(new FlightChecklistItemSnapshot(
                 def.Id,
-                def.Label,
+                label,
                 def.IsAutoEvaluated,
                 autoOk,
                 manual,
@@ -543,15 +604,15 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
                 AutoPassed: false,
                 ManualChecked: manual,
                 IsComplete: manual,
-                StatusDetail: "Custom Check"));
+                StatusDetail: fl["chkDetailCustom"]));
         }
 
         int completed = items.Count(static x => x.IsComplete);
         int warnings = items.Count(static x => x.IsAutoEvaluated && !x.IsComplete);
         string nextPending = items.FirstOrDefault(static x => !x.IsComplete)?.Label ?? "";
         string summary = completed == items.Count
-            ? $"{profileName}: {completed}/{items.Count} Ready for launch"
-            : $"{profileName}: {completed}/{items.Count} · Next: {nextPending}";
+            ? string.Format(CultureInfo.InvariantCulture, fl["chkSummaryReadyFmt"], profileName, completed, items.Count)
+            : string.Format(CultureInfo.InvariantCulture, fl["chkSummaryNextFmt"], profileName, completed, items.Count, nextPending);
 
         return new FlightChecklistSnapshot(
             profileId,
@@ -611,25 +672,25 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
         return def.Items;
     }
 
-    private static (bool Passed, string Detail) EvaluateAutoCheck(string id, ShipState s)
+    private static (bool Passed, string Detail) EvaluateAutoCheck(string id, ShipState s, IReadOnlyDictionary<string, string> fl)
     {
         switch (id)
         {
             case "fuel_full":
                 if (s.FuelMax <= 0 || !double.IsFinite(s.FuelMax) || !double.IsFinite(s.FuelMain))
-                    return (true, "No fuel telemetry");
+                    return (true, fl["chkDetailNoFuelTel"]);
                 double fuelPct = Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100);
                 return (fuelPct >= 95.0, $"{fuelPct.ToString("0.#", CultureInfo.InvariantCulture)}% ({s.FuelMain.ToString("0.0", CultureInfo.InvariantCulture)}/{s.FuelMax.ToString("0.0", CultureInfo.InvariantCulture)}t)");
 
             case "hull_ok":
                 if (!s.HasHullTelemetry || !double.IsFinite(s.HullHealth))
-                    return (true, "No hull telemetry");
+                    return (true, fl["chkDetailNoHullTel"]);
                 return (s.HullHealth >= 95.0, $"{s.HullHealth.ToString("0.#", CultureInfo.InvariantCulture)}%");
 
             case "limpets_ok":
                 {
                     if (s.ShipModules.Count == 0)
-                        return (true, "Pending Loadout");
+                        return (true, fl["chkDetailPendingLoadout"]);
                     bool hasController = s.ShipModules.Any(static m =>
                         m is not null && m.Item is not null &&
                         (m.Item.Contains("limpet", StringComparison.OrdinalIgnoreCase) ||
@@ -646,21 +707,21 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
                         }
                     }
                     if (!hasController)
-                        return (true, "No controller fitted");
-                    return (limpets > 0, limpets > 0 ? $"{limpets} limpets loaded" : "⚠ 0 limpets in cargo!");
+                        return (true, fl["chkDetailNoController"]);
+                    return (limpets > 0, limpets > 0 ? string.Format(CultureInfo.InvariantCulture, fl["chkDetailLimpetsLoadedFmt"], limpets) : fl["chkDetailZeroLimpets"]);
                 }
 
             case "rebuy_ok":
                 if (s.ShipRebuyCost <= 0)
-                    return (true, "Rebuy pending Loadout");
+                    return (true, fl["chkDetailRebuyPending"]);
                 bool ok = s.Credits >= 0 && (s.Credits / 2) >= s.ShipRebuyCost;
                 double ratio = (double)s.Credits / s.ShipRebuyCost;
-                return (ok, $"{ratio.ToString("0.0", CultureInfo.InvariantCulture)}x coverage");
+                return (ok, string.Format(CultureInfo.InvariantCulture, fl["chkDetailRebuyCoverageFmt"], ratio.ToString("0.0", CultureInfo.InvariantCulture)));
 
             case "mining_gear":
                 {
                     if (s.ShipModules.Count == 0)
-                        return (true, "Pending Loadout");
+                        return (true, fl["chkDetailPendingLoadout"]);
                     bool hasRef = s.ShipModules.Any(static m => m is not null && (m.Item ?? "").Contains("refinery", StringComparison.OrdinalIgnoreCase));
                     bool hasPros = s.ShipModules.Any(static m =>
                         m is not null && m.Item is not null &&
@@ -673,48 +734,48 @@ public sealed class FlightChecklistService : ICommanderScopedService, IDisposabl
                     if (!hasRef) missing.Add("Refinery");
                     if (!hasPros) missing.Add("Prospector");
                     if (!hasDss) missing.Add("DSS");
-                    return (missing.Count == 0, missing.Count == 0 ? "All fitted" : $"Missing: {string.Join(", ", missing)}");
+                    return (missing.Count == 0, missing.Count == 0 ? fl["chkDetailAllFitted"] : string.Format(CultureInfo.InvariantCulture, fl["chkDetailMissingFmt"], string.Join(", ", missing)));
                 }
 
             case "fuel_scoop":
                 if (s.ShipModules.Count == 0)
-                    return (true, "Pending Loadout");
+                    return (true, fl["chkDetailPendingLoadout"]);
                 bool scoop = s.ShipModules.Any(static m => m is not null && (m.Item ?? "").Contains("fuelscoop", StringComparison.OrdinalIgnoreCase));
-                return (scoop, scoop ? "Fitted" : "⚠ No Fuel Scoop");
+                return (scoop, scoop ? fl["chkDetailFitted"] : fl["chkDetailNoFuelScoop"]);
 
             case "afmu_srv":
                 if (s.ShipModules.Count == 0)
-                    return (true, "Pending Loadout");
+                    return (true, fl["chkDetailPendingLoadout"]);
                 bool afmu = s.ShipModules.Any(static m => m is not null && (m.Item ?? "").Contains("repairer", StringComparison.OrdinalIgnoreCase));
                 bool srv = s.ShipModules.Any(static m => m is not null && (m.Item ?? "").Contains("buggybay", StringComparison.OrdinalIgnoreCase));
-                if (afmu && srv) return (true, "AFMU + SRV Ready");
-                if (!afmu && !srv) return (false, "Missing AFMU & SRV");
-                return (false, !afmu ? "Missing AFMU" : "Missing SRV Hangar");
+                if (afmu && srv) return (true, fl["chkDetailAfmuSrvReady"]);
+                if (!afmu && !srv) return (false, fl["chkDetailMissingAfmuSrv"]);
+                return (false, !afmu ? fl["chkDetailMissingAfmu"] : fl["chkDetailMissingSrv"]);
 
             case "artemis_suit":
                 if (string.IsNullOrWhiteSpace(s.ActiveSuit))
-                    return (true, "Check Artemis on-foot");
+                    return (true, fl["chkDetailCheckArtemis"]);
                 bool artemis = s.ActiveSuit.Contains("Artemis", StringComparison.OrdinalIgnoreCase) ||
                                s.ActiveSuit.Contains("Exploration", StringComparison.OrdinalIgnoreCase);
-                return (artemis, artemis ? s.ActiveSuit : $"Equipped: {s.ActiveSuit}");
+                return (artemis, artemis ? s.ActiveSuit : string.Format(CultureInfo.InvariantCulture, fl["chkDetailEquippedFmt"], s.ActiveSuit));
 
             case "shields_ok":
                 if (s.ShipModules.Count == 0 && !s.HasShieldTelemetry)
-                    return (true, "Pending Loadout");
+                    return (true, fl["chkDetailPendingLoadout"]);
                 bool shd = s.HasShieldGenerator || s.ShieldsUp;
-                return (shd, shd ? "Shields Ready" : "⚠ No Shield / Offline");
+                return (shd, shd ? fl["chkDetailShieldsReady"] : fl["chkDetailNoShield"]);
 
             case "weapons_ok":
                 if (s.ShipModules.Count == 0)
-                    return (true, "Pending Loadout");
+                    return (true, fl["chkDetailPendingLoadout"]);
                 bool wep = s.ShipModules.Any(static m =>
                     m is not null && m.Slot is not null &&
                     m.Slot.Contains("Hardpoint", StringComparison.OrdinalIgnoreCase) &&
                     !m.Slot.StartsWith("TinyHardpoint", StringComparison.OrdinalIgnoreCase));
-                return (wep, wep ? "Hardpoints armed" : "No hardpoints detected");
+                return (wep, wep ? fl["chkDetailHardpointsArmed"] : fl["chkDetailNoHardpoints"]);
 
             default:
-                return (false, "Manual Check");
+                return (false, fl["chkDetailManualCheck"]);
         }
     }
 

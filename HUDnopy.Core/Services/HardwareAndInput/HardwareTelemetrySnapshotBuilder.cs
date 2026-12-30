@@ -27,7 +27,20 @@ public sealed record HardwareLiveContext(
     int RadioVolume = 80,
     int SarPodsCount = 0,
     int ActiveAlertsCount = 0,
-    string HighestAlertSeverity = "none");
+    string HighestAlertSeverity = "none",
+    int MasterVolume = 100,
+    bool MasterMuted = false,
+    int VoiceVolume = 100,
+    bool VoiceMuted = false,
+    string RadioStationName = "",
+    string RouteNextSystem = "",
+    int RouteRemaining = 0,
+    bool CanopyBreached = false,
+    int CanopyOxygenSec = 0,
+    string CovasState = "off",
+    string RebuyRisk = "unknown",
+    int RebuyCount = -1,
+    bool NightMode = false);
 
 public sealed record HardwareTelemetrySnapshot(
     string System,
@@ -69,7 +82,23 @@ public sealed record HardwareTelemetrySnapshot(
     int RadioVolume = 80,
     int SarPodsCount = 0,
     int ActiveAlertsCount = 0,
-    string HighestAlertSeverity = "none");
+    string HighestAlertSeverity = "none",
+    int MasterVolume = 100,
+    bool MasterMuted = false,
+    int VoiceVolume = 100,
+    bool VoiceMuted = false,
+    string RadioStationName = "",
+    string RouteNextSystem = "",
+    int RouteRemaining = 0,
+    int CargoUsed = 0,
+    int CargoCapacity = 0,
+    double GravityG = 0,
+    bool CanopyBreached = false,
+    int CanopyOxygenSec = 0,
+    string CovasState = "off",
+    string RebuyRisk = "unknown",
+    int RebuyCount = -1,
+    bool NightMode = false);
 
 /// <summary>
 /// Builds lightweight hardware snapshots (<c>/api/hardware/state</c>, <c>/ws/hardware</c>)
@@ -197,48 +226,106 @@ public static class HardwareTelemetrySnapshotBuilder
             RadioVolume: Math.Clamp(live?.RadioVolume ?? 80, 0, 100),
             SarPodsCount: Math.Max(0, live?.SarPodsCount ?? 0),
             ActiveAlertsCount: Math.Max(0, live?.ActiveAlertsCount ?? 0),
-            HighestAlertSeverity: string.IsNullOrWhiteSpace(live?.HighestAlertSeverity) ? "none" : live!.HighestAlertSeverity);
+            HighestAlertSeverity: string.IsNullOrWhiteSpace(live?.HighestAlertSeverity) ? "none" : live!.HighestAlertSeverity,
+            MasterVolume: Math.Clamp(live?.MasterVolume ?? 100, 0, 100),
+            MasterMuted: live?.MasterMuted ?? false,
+            VoiceVolume: Math.Clamp(live?.VoiceVolume ?? 100, 0, 100),
+            VoiceMuted: live?.VoiceMuted ?? false,
+            RadioStationName: TruncateShort(live?.RadioStationName, 40),
+            RouteNextSystem: TruncateShort(live?.RouteNextSystem, 40),
+            RouteRemaining: Math.Max(0, live?.RouteRemaining ?? 0),
+            CargoUsed: Math.Max(0, s.CargoUsed),
+            CargoCapacity: Math.Max(0, s.CargoCapacity),
+            GravityG: ResolveGravityG(s),
+            CanopyBreached: live?.CanopyBreached ?? s.LowOxygen,
+            CanopyOxygenSec: Math.Max(0, live?.CanopyOxygenSec ?? 0),
+            CovasState: string.IsNullOrWhiteSpace(live?.CovasState) ? "off" : live!.CovasState,
+            RebuyRisk: string.IsNullOrWhiteSpace(live?.RebuyRisk) ? "unknown" : live!.RebuyRisk,
+            RebuyCount: live?.RebuyCount ?? -1,
+            NightMode: live?.NightMode ?? false);
     }
+
+    private static double ResolveGravityG(ShipState s)
+    {
+        if (s.Gravity is double g && double.IsFinite(g) && g > 0)
+            return Math.Round(g, 2);
+        if (s.ApproachBodyGravityG is double ag && double.IsFinite(ag) && ag > 0)
+            return Math.Round(ag, 2);
+        return 0.0;
+    }
+
+    private static string TruncateShort(string? value, int maxLen)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return "";
+        string trimmed = value.Trim();
+        if (trimmed.Length <= maxLen)
+            return trimmed;
+        int cut = maxLen;
+        if (cut > 0 && char.IsHighSurrogate(trimmed[cut - 1]))
+            cut--;
+        return cut > 0 ? trimmed[..cut] : "";
+    }
+
+    private static HardwareSvgData ToSvgData(HardwareTelemetrySnapshot snap) => new(
+        FuelPct: snap.FuelPct,
+        HullPct: snap.HullPct,
+        ShieldsUp: snap.ShieldsUp,
+        PipsSys: snap.PipsSys,
+        PipsEng: snap.PipsEng,
+        PipsWep: snap.PipsWep,
+        LandingGear: snap.LandingGear,
+        Hardpoints: snap.Hardpoints,
+        CargoScoop: snap.CargoScoop,
+        Lights: snap.Lights,
+        NightVision: snap.NightVision,
+        FlightAssistOff: snap.FlightAssistOff,
+        SilentRunning: snap.SilentRunning,
+        Supercruise: snap.Supercruise,
+        Overheating: snap.Overheating,
+        InDanger: snap.InDanger,
+        BeingInterdicted: snap.BeingInterdicted,
+        Docked: snap.Docked,
+        Landed: snap.Landed,
+        LandingPad: snap.LandingPad,
+        TargetName: snap.TargetName,
+        TargetWanted: snap.TargetWanted,
+        ExoSpecies: snap.ExoSpecies,
+        ExoSamples: snap.ExoSamples,
+        ExoCanSample: snap.ExoCanSample,
+        LedColorHex: snap.LedColorHex,
+        LedReason: snap.LedReason,
+        ShipContext: snap.ShipContext,
+        ScoActive: snap.ScoActive,
+        RadioPlaying: snap.RadioPlaying,
+        RadioVolume: snap.RadioVolume,
+        SarPodsCount: snap.SarPodsCount,
+        ActiveAlertsCount: snap.ActiveAlertsCount,
+        HighestAlertSeverity: snap.HighestAlertSeverity,
+        RouteNextSystem: snap.RouteNextSystem,
+        RouteRemaining: snap.RouteRemaining,
+        CargoUsed: snap.CargoUsed,
+        CargoCapacity: snap.CargoCapacity,
+        GravityG: snap.GravityG,
+        CanopyBreached: snap.CanopyBreached,
+        CanopyOxygenSec: snap.CanopyOxygenSec,
+        CovasState: snap.CovasState,
+        RebuyRisk: snap.RebuyRisk,
+        RebuyCount: snap.RebuyCount,
+        NightMode: snap.NightMode);
 
     public static string BuildSvgIcon(string key, HardwareTelemetrySnapshot snap)
     {
         ArgumentNullException.ThrowIfNull(snap);
-        var data = new HardwareSvgData(
-            FuelPct: snap.FuelPct,
-            HullPct: snap.HullPct,
-            ShieldsUp: snap.ShieldsUp,
-            PipsSys: snap.PipsSys,
-            PipsEng: snap.PipsEng,
-            PipsWep: snap.PipsWep,
-            LandingGear: snap.LandingGear,
-            Hardpoints: snap.Hardpoints,
-            CargoScoop: snap.CargoScoop,
-            Lights: snap.Lights,
-            NightVision: snap.NightVision,
-            FlightAssistOff: snap.FlightAssistOff,
-            SilentRunning: snap.SilentRunning,
-            Supercruise: snap.Supercruise,
-            Overheating: snap.Overheating,
-            InDanger: snap.InDanger,
-            BeingInterdicted: snap.BeingInterdicted,
-            Docked: snap.Docked,
-            Landed: snap.Landed,
-            LandingPad: snap.LandingPad,
-            TargetName: snap.TargetName,
-            TargetWanted: snap.TargetWanted,
-            ExoSpecies: snap.ExoSpecies,
-            ExoSamples: snap.ExoSamples,
-            ExoCanSample: snap.ExoCanSample,
-            LedColorHex: snap.LedColorHex,
-            LedReason: snap.LedReason,
-            ShipContext: snap.ShipContext,
-            ScoActive: snap.ScoActive,
-            RadioPlaying: snap.RadioPlaying,
-            RadioVolume: snap.RadioVolume,
-            SarPodsCount: snap.SarPodsCount,
-            ActiveAlertsCount: snap.ActiveAlertsCount,
-            HighestAlertSeverity: snap.HighestAlertSeverity);
+        var data = ToSvgData(snap);
         return HardwareTelemetrySvgRenderer.BuildSvgIcon(key, in data);
+    }
+
+    public static byte[] BuildPngIcon(string key, HardwareTelemetrySnapshot snap)
+    {
+        ArgumentNullException.ThrowIfNull(snap);
+        var data = ToSvgData(snap);
+        return HardwareTelemetryPngRenderer.BuildPngIcon(key, in data);
     }
 
     private static LedStatus FromHex(string hex, string pattern, string reason)

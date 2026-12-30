@@ -441,6 +441,15 @@ internal static partial class Program
             }
         }
 
+        // 4b. Header Quick Tools popover contract in MainWindow.xaml
+        string mainWindowXaml = xamlFiles.First(f => f.RelativeName == "MainWindow.xaml").Content;
+        Assert(mainWindowXaml.Contains("x:Name=\"BtnQuickToolsMenu\"", StringComparison.Ordinal) &&
+               mainWindowXaml.Contains("x:Name=\"PopupQuickTools\"", StringComparison.Ordinal) &&
+               mainWindowXaml.Contains("x:Name=\"BtnNightMode\"", StringComparison.Ordinal) &&
+               mainWindowXaml.Contains("x:Name=\"BtnStreamerPrivacy\"", StringComparison.Ordinal) &&
+               mainWindowXaml.Contains("x:Name=\"BtnExitHeader\"", StringComparison.Ordinal),
+            "MainWindow.xaml must expose the Quick Tools popover containing the header controls and contextual fullscreen exit button.");
+
         // 5. Centered CheckBox glyph host & shared tactile HudToggleSwitchStyle across App, Settings, and First-Run Wizard
         string appXaml = xamlFiles.First(f => f.RelativeName == "App.xaml").Content;
         Assert(appXaml.Contains("x:Name=\"CheckBoxGlyphHost\"", StringComparison.Ordinal) &&
@@ -678,6 +687,13 @@ internal static partial class Program
             Assert(File.Exists(extraJsPath), $"Missing JS file '{extraJsRel}'.");
             AssertJsBalanced(extraJsRel, ReadRepoTextCached(parts));
         }
+
+        Assert(html.Contains("id=\"btnWebQuickTools\"", StringComparison.Ordinal) &&
+               html.Contains("id=\"webQuickToolsMenu\"", StringComparison.Ordinal) &&
+               html.Contains("data-action=\"toggle-quick-tools\"", StringComparison.Ordinal) &&
+               html.Contains("id=\"btnWebNightMode\"", StringComparison.Ordinal) &&
+               html.Contains("id=\"btnWebStreamerPrivacy\"", StringComparison.Ordinal),
+            "Web/index.html must expose the Quick Tools popover containing the header controls.");
     }
 
     private static void TestBlockHDesktopUiLocalizationAndDocs()
@@ -882,11 +898,14 @@ internal static partial class Program
             "SettingsView.xaml SldDesktopFontScale must align with 50..200% zoom range.");
 
         string inventoryXaml = wpfXamlFiles.First(f => f.RelativeName == "UI/Views/InventoryView.xaml").Content;
-        int idxTradeCard = inventoryXaml.IndexOf("BtnPlotSpanshTrade", StringComparison.Ordinal);
-        int idxArdentCard = inventoryXaml.IndexOf("ArdentMarketCard", StringComparison.Ordinal);
-        int idxGridMarket = inventoryXaml.IndexOf("x:Name=\"GridMarket\"", StringComparison.Ordinal);
-        Assert(idxTradeCard > 0 && idxArdentCard > idxTradeCard && idxGridMarket > idxArdentCard,
-            "InventoryView.xaml must place DockPanel.Dock='Bottom' market cards before GridMarket (LastChildFill).");
+        Assert(inventoryXaml.Contains("x:Name=\"InvMarketDeckTabs\"", StringComparison.Ordinal) &&
+               inventoryXaml.Contains("x:Name=\"GridMarket\"", StringComparison.Ordinal) &&
+               inventoryXaml.Contains("x:Name=\"GridQuickFlips\"", StringComparison.Ordinal) &&
+               inventoryXaml.Contains("BtnPlotSpanshTrade", StringComparison.Ordinal) &&
+               inventoryXaml.Contains("x:Name=\"GridSpanshTrade\"", StringComparison.Ordinal) &&
+               inventoryXaml.Contains("x:Name=\"ArdentMarketCard\"", StringComparison.Ordinal) &&
+               inventoryXaml.Contains("x:Name=\"GridArdentMarket\"", StringComparison.Ordinal),
+            "InventoryView.xaml must organize market panels inside InvMarketDeckTabs.");
 
         string locCsText = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Localization.cs");
         Assert(locCsText.Contains("SetColumn(ViewInventory.GridMarket, 10, OperationsValue.MarketFlags);", StringComparison.Ordinal),
@@ -1464,5 +1483,238 @@ internal static partial class Program
                wikiCovas.Contains("ggml-small-q5_1.bin", StringComparison.Ordinal) &&
                !wikiCovas.Contains("whisper-server.exe", StringComparison.Ordinal),
             "B12-P3.4: wiki/COVAS-AI-and-Voice.md must document in-process Whisper.net and small-q5_1 model without legacy whisper-server.exe.");
+
+        // 13. Phase 1 Viewport-Fit & MFD Deck Sub-Tabs (Desktop WPF + Web HUD parity)
+        string appXaml = ReadRepoTextCached("HUDnopy.Desktop", "App.xaml");
+        Assert(appXaml.Contains("x:Key=\"HudDeckTabControlStyle\"", StringComparison.Ordinal) &&
+               appXaml.Contains("x:Key=\"HudDeckTabItemStyle\"", StringComparison.Ordinal) &&
+               appXaml.Contains("x:Key=\"HudDeckBadgeBorderStyle\"", StringComparison.Ordinal) &&
+               appXaml.Contains("<Setter Property=\"MinHeight\" Value=\"38\" />", StringComparison.Ordinal),
+            "App.xaml must define HudDeckTabControlStyle, HudDeckTabItemStyle (MinHeight=38), and HudDeckBadgeBorderStyle.");
+
+        string mainXamlP1 = ReadRepoTextCached("HUDnopy.Desktop", "MainWindow.xaml");
+        Assert(mainXamlP1.Contains("x:Name=\"FlightResourcesDeckTabs\"", StringComparison.Ordinal) &&
+               mainXamlP1.Contains("x:Name=\"TabFlightTactical\"", StringComparison.Ordinal) &&
+               mainXamlP1.Contains("x:Name=\"TabFlightChecklist\"", StringComparison.Ordinal) &&
+               mainXamlP1.Contains("x:Name=\"TabFlightIntegrityRescue\"", StringComparison.Ordinal) &&
+               mainXamlP1.Contains("x:Name=\"CombatDeckTabs\"", StringComparison.Ordinal) &&
+               mainXamlP1.Contains("x:Name=\"TabCombatFactions\"", StringComparison.Ordinal) &&
+               mainXamlP1.Contains("x:Name=\"TabCombatWatchlist\"", StringComparison.Ordinal) &&
+               mainXamlP1.Contains("x:Name=\"TabCombatAxGcz\"", StringComparison.Ordinal) &&
+               mainXamlP1.Contains("x:Name=\"TabCombatSlfSecurity\"", StringComparison.Ordinal) &&
+               mainXamlP1.Contains("x:Name=\"TabCombatPostMortemCqc\"", StringComparison.Ordinal) &&
+               mainXamlP1.Contains("Tag=\"420|fill\"", StringComparison.Ordinal),
+            "MainWindow.xaml must define FlightResourcesDeckTabs (3 tabs), CombatDeckTabs (5 tabs), and viewport-fill split grid.");
+
+        string webHtmlP1 = ReadRepoTextCached("Web", "index.html");
+        string webCssP1 = ReadRepoTextCached("Web", "styles.css");
+        Assert(webHtmlP1.Contains("<body class=\"viewport-fit\">", StringComparison.Ordinal) &&
+               webHtmlP1.Contains("rel=\"modulepreload\" href=\"/js/subtabs.js\"", StringComparison.Ordinal) &&
+               Regex.Matches(webHtmlP1, @"data-subtab-group=""flight-resources""\s+data-subtab=""[^""]+""").Count == 3 &&
+               Regex.Matches(webHtmlP1, @"data-subtab-group=""combat""\s+data-subtab=""[^""]+""").Count == 5 &&
+               !Regex.IsMatch(webHtmlP1, @"\bon[a-z]+\s*=", RegexOptions.IgnoreCase) &&
+               webCssP1.Contains(".hud-subtab-btn", StringComparison.Ordinal) &&
+               webCssP1.Contains("min-height: 38px;", StringComparison.Ordinal) &&
+               webCssP1.Contains("@media (min-width: 960px) and (min-height: 640px)", StringComparison.Ordinal),
+            "Web HUD must enable viewport-fit, preload /js/subtabs.js, define 3 flight-resources + 5 combat sub-tabs with touch sizing and strict CSP.");
+
+        // 14. Phase 2 Navigation Viewport-Fit & MFD Deck Sub-Tabs (Desktop WPF + Web HUD parity)
+        string navXamlP2 = ReadRepoTextCached("HUDnopy.Desktop", "UI", "Views", "NavigationView.xaml");
+        var navDeckSpecs = new (string DesktopName, string WebGroup, int ExpectedCount)[]
+        {
+            ("NavSystemDeckTabs", "nav-system", 3),
+            ("NavRouteDeckTabs", "nav-route", 4),
+            ("NavExplorationDeckTabs", "nav-exploration", 4),
+            ("NavSurfaceDeckTabs", "nav-surface", 3),
+            ("NavCarrierDeckTabs", "nav-carrier", 4),
+            ("NavSpanshDeckTabs", "nav-spansh", 2)
+        };
+        var navXdocP2 = XDocument.Parse(navXamlP2);
+        XNamespace xNsP2 = "http://schemas.microsoft.com/winfx/2006/xaml";
+        foreach (var (desktopName, webGroup, expectedCount) in navDeckSpecs)
+        {
+            var tc = navXdocP2.Descendants().FirstOrDefault(e => e.Name.LocalName == "TabControl" && e.Attribute(xNsP2 + "Name")?.Value == desktopName);
+            Assert(tc is not null && tc.Elements().Count(e => e.Name.LocalName == "TabItem") == expectedCount,
+                $"NavigationView.xaml must define TabControl '{desktopName}' with exactly {expectedCount} TabItems.");
+            int webCount = Regex.Matches(webHtmlP1, $@"data-subtab-group=""{Regex.Escape(webGroup)}""\s+data-subtab=""[^""]+""").Count;
+            Assert(webCount == expectedCount,
+                $"Web/index.html must define sub-tab group '{webGroup}' with exactly {expectedCount} buttons (found {webCount}).");
+        }
+        Match tabNavBlock = Regex.Match(webHtmlP1, @"<section id=""tab-nav""[\s\S]*?</section>");
+        Assert(tabNavBlock.Success && Regex.Matches(tabNavBlock.Value, @"module-section vp-locked").Count == 6,
+            "Web/index.html #tab-nav must mark all 6 module sections as vp-locked.");
+
+        // 15. Phase 3 Inventory Viewport-Fit & MFD Deck Sub-Tabs (Desktop WPF + Web HUD parity)
+        string invXamlP3 = ReadRepoTextCached("HUDnopy.Desktop", "UI", "Views", "InventoryView.xaml");
+        var invDeckSpecs = new (string DesktopName, string WebGroup, int ExpectedCount)[]
+        {
+            ("InvCargoDeckTabs", "inv-cargo", 3),
+            ("InvMaterialsDeckTabs", "inv-materials", 3),
+            ("InvEngineersDeckTabs", "inv-engineers", 3),
+            ("InvMarketDeckTabs", "inv-market", 4),
+            ("InvOutfittingDeckTabs", "inv-outfitting", 3),
+            ("InvShipyardDeckTabs", "inv-shipyard", 2)
+        };
+        var invXdocP3 = XDocument.Parse(invXamlP3);
+        foreach (var (desktopName, webGroup, expectedCount) in invDeckSpecs)
+        {
+            var tc = invXdocP3.Descendants().FirstOrDefault(e => e.Name.LocalName == "TabControl" && e.Attribute(xNsP2 + "Name")?.Value == desktopName);
+            Assert(tc is not null && tc.Elements().Count(e => e.Name.LocalName == "TabItem") == expectedCount,
+                $"InventoryView.xaml must define TabControl '{desktopName}' with exactly {expectedCount} TabItems.");
+            int webCount = Regex.Matches(webHtmlP1, $@"data-subtab-group=""{Regex.Escape(webGroup)}""\s+data-subtab=""[^""]+""").Count;
+            Assert(webCount == expectedCount,
+                $"Web/index.html must define sub-tab group '{webGroup}' with exactly {expectedCount} buttons (found {webCount}).");
+        }
+        Match tabInvBlock = Regex.Match(webHtmlP1, @"<section id=""tab-inventory""[\s\S]*?</section>");
+        Assert(tabInvBlock.Success && Regex.Matches(tabInvBlock.Value, @"module-section vp-locked").Count == 7,
+            "Web/index.html #tab-inventory must mark all 7 module sections as vp-locked.");
+
+        // 16. Phase 4 Operations, Activity & Controls Viewport-Fit & MFD Deck Sub-Tabs
+        string opsXamlP4 = ReadRepoTextCached("HUDnopy.Desktop", "UI", "Views", "OperationsView.xaml");
+        var opsXdocP4 = XDocument.Parse(opsXamlP4);
+        var opsDeckSpecs = new (string DesktopName, string WebGroup, int ExpectedCount)[]
+        {
+            ("OpsMissionsDeckTabs", "ops-missions", 2),
+            ("OpsPassengersDeckTabs", "ops-passengers", 2),
+            ("OpsMiningDeckTabs", "ops-mining", 3),
+            ("OpsColonisationDeckTabs", "ops-colonisation", 2)
+        };
+        foreach (var (desktopName, webGroup, expectedCount) in opsDeckSpecs)
+        {
+            var tc = opsXdocP4.Descendants().FirstOrDefault(e => e.Name.LocalName == "TabControl" && e.Attribute(xNsP2 + "Name")?.Value == desktopName);
+            Assert(tc is not null && tc.Elements().Count(e => e.Name.LocalName == "TabItem") == expectedCount,
+                $"OperationsView.xaml must define TabControl '{desktopName}' with exactly {expectedCount} TabItems.");
+            int webCount = Regex.Matches(webHtmlP1, $@"data-subtab-group=""{Regex.Escape(webGroup)}""\s+data-subtab=""[^""]+""").Count;
+            Assert(webCount == expectedCount,
+                $"Web/index.html must define sub-tab group '{webGroup}' with exactly {expectedCount} buttons (found {webCount}).");
+        }
+        Match tabOpsBlock = Regex.Match(webHtmlP1, @"<section id=""tab-operations""[\s\S]*?</section>");
+        Assert(tabOpsBlock.Success && Regex.Matches(tabOpsBlock.Value, @"module-section vp-locked").Count == 4,
+            "Web/index.html #tab-operations must mark all 4 module sections as vp-locked.");
+
+        string actXamlP4 = ReadRepoTextCached("HUDnopy.Desktop", "UI", "Views", "ActivityView.xaml");
+        var actXdocP4 = XDocument.Parse(actXamlP4);
+        var actDeckSpecs = new (string DesktopName, string WebGroup, int ExpectedCount)[]
+        {
+            ("ActAiDeckTabs", "act-ai", 4),
+            ("ActRadioDeckTabs", "act-radio", 2),
+            ("ActLogbookDeckTabs", "act-logbook", 2),
+            ("ActJournalDeckTabs", "act-journal", 2),
+            ("ActProfileDeckTabs", "act-profile", 2)
+        };
+        foreach (var (desktopName, webGroup, expectedCount) in actDeckSpecs)
+        {
+            var tc = actXdocP4.Descendants().FirstOrDefault(e => e.Name.LocalName == "TabControl" && e.Attribute(xNsP2 + "Name")?.Value == desktopName);
+            Assert(tc is not null && tc.Elements().Count(e => e.Name.LocalName == "TabItem") == expectedCount,
+                $"ActivityView.xaml must define TabControl '{desktopName}' with exactly {expectedCount} TabItems.");
+            int webCount = Regex.Matches(webHtmlP1, $@"data-subtab-group=""{Regex.Escape(webGroup)}""\s+data-subtab=""[^""]+""").Count;
+            Assert(webCount == expectedCount,
+                $"Web/index.html must define sub-tab group '{webGroup}' with exactly {expectedCount} buttons (found {webCount}).");
+        }
+        Match tabActBlock = Regex.Match(webHtmlP1, @"<section id=""tab-activity""[\s\S]*?</section>");
+        Assert(tabActBlock.Success && Regex.Matches(tabActBlock.Value, @"module-section vp-locked").Count == 7,
+            "Web/index.html #tab-activity must mark all 7 module sections as vp-locked.");
+
+        var mainXdocP4 = XDocument.Parse(mainXamlP1);
+        var controlsTc = mainXdocP4.Descendants().FirstOrDefault(e => e.Name.LocalName == "TabControl" && e.Attribute(xNsP2 + "Name")?.Value == "ControlsDeckTabs");
+        Assert(controlsTc is not null && controlsTc.Elements().Count(e => e.Name.LocalName == "TabItem") == 2,
+            "MainWindow.xaml must define TabControl 'ControlsDeckTabs' with exactly 2 TabItems.");
+        Assert(Regex.Matches(webHtmlP1, @"data-subtab-group=""controls-deck""\s+data-subtab=""[^""]+""").Count == 3,
+            "Web/index.html must define sub-tab group 'controls-deck' with exactly 3 buttons.");
+
+        // 17. Phase 5 Viewport-Fit & MFD Deck Sub-Tabs Holistic Invariants
+        int totalDesktopTabControls = 0;
+        int totalDesktopTabItems = 0;
+        foreach (var xdocP5 in new[] { XDocument.Parse(mainXamlP1), navXdocP2, invXdocP3, opsXdocP4, actXdocP4 })
+        {
+            foreach (var tc in xdocP5.Descendants().Where(e => e.Name.LocalName == "TabControl" && (e.Attribute("Style")?.Value?.Contains("HudDeckTabControlStyle", StringComparison.Ordinal) == true)))
+            {
+                totalDesktopTabControls++;
+                totalDesktopTabItems += tc.Elements().Count(e => e.Name.LocalName == "TabItem");
+            }
+        }
+        Assert(totalDesktopTabControls == 24 && totalDesktopTabItems == 69,
+            $"Desktop WPF must define 24 HudDeckTabControlStyle TabControls and 69 TabItems (found {totalDesktopTabControls} / {totalDesktopTabItems}).");
+
+        var webBtnsP5 = Regex.Matches(webHtmlP1, @"data-subtab-group=""([^""]+)""\s+data-subtab=""([^""]+)""")
+            .Select(m => $"{m.Groups[1].Value}:{m.Groups[2].Value}")
+            .ToArray();
+        var webPanelsP5 = Regex.Matches(webHtmlP1, @"data-subtab-group=""([^""]+)""\s+data-subtab-panel=""([^""]+)""")
+            .Select(m => $"{m.Groups[1].Value}:{m.Groups[2].Value}")
+            .ToArray();
+        Assert(webBtnsP5.Length == 70 && webPanelsP5.Length == 70 && webBtnsP5.ToHashSet(StringComparer.Ordinal).SetEquals(webPanelsP5),
+            $"Web/index.html must have exact 1:1 parity for all 70 sub-tab buttons and panels (found {webBtnsP5.Length} buttons, {webPanelsP5.Length} panels).");
+
+        var webBadgesP5 = Regex.Matches(webHtmlP1, @"data-subtab-badge=""([^""]+)""")
+            .Select(m => m.Groups[1].Value)
+            .ToHashSet(StringComparer.Ordinal);
+        string webJsAllP5 = ReadRepoTextCached("Web", "app.js") + "\n" +
+            string.Join("\n", Directory.EnumerateFiles(Path.Combine(FindRepoRoot(), "Web", "js"), "*.js")
+                .Select(p => ReadRepoTextCached("Web", "js", Path.GetFileName(p))));
+        var jsSetBadgesP5 = Regex.Matches(webJsAllP5, @"setSubTabBadge\(\s*'([^']+)'\s*,\s*'([^']+)'")
+            .Select(m => $"{m.Groups[1].Value}:{m.Groups[2].Value}")
+            .ToHashSet(StringComparer.Ordinal);
+        var deadBadgesP5 = webBadgesP5.Except(jsSetBadgesP5, StringComparer.Ordinal).ToArray();
+        Assert(webBadgesP5.Count == 62 && deadBadgesP5.Length == 0,
+            $"All 62 Web data-subtab-badge elements must be driven by setSubTabBadge in JS (dead: [{string.Join(", ", deadBadgesP5)}]).");
+
+        var modSectionsP5 = Regex.Matches(webHtmlP1, @"<div[^>]*class=""([^""]*module-section[^""]*)""[^>]*data-section-key=""([^""]+)""");
+        var unlockedSectionsP5 = modSectionsP5
+            .Where(m => !m.Groups[1].Value.Contains("vp-locked", StringComparison.Ordinal))
+            .Select(m => m.Groups[2].Value)
+            .ToArray();
+        Assert(modSectionsP5.Count == 30 && unlockedSectionsP5.Length == 1 && unlockedSectionsP5[0] == "summary",
+            $"All 29 non-dashboard Web .module-section panels must be vp-locked (total={modSectionsP5.Count}, unlocked=[{string.Join(", ", unlockedSectionsP5)}]).");
+
+        string subtabsJsP5 = ReadRepoTextCached("Web", "js", "subtabs.js");
+        Assert(!Regex.IsMatch(subtabsJsP5, @"^\s*import\s", RegexOptions.Multiline) &&
+               subtabsJsP5.Contains("!b.hidden", StringComparison.Ordinal) &&
+               subtabsJsP5.Contains("ArrowLeft", StringComparison.Ordinal) &&
+               subtabsJsP5.Contains("ArrowRight", StringComparison.Ordinal) &&
+               subtabsJsP5.Contains("Home", StringComparison.Ordinal) &&
+               subtabsJsP5.Contains("End", StringComparison.Ordinal),
+            "Web/js/subtabs.js must stay zero-import, guard hidden buttons, and support WAI-ARIA Arrow/Home/End navigation.");
+
+        Assert(appXaml.Contains("<Trigger Property=\"IsKeyboardFocused\" Value=\"True\">", StringComparison.Ordinal) &&
+               webCssP1.Contains(".hud-subtab-btn:focus-visible", StringComparison.Ordinal) &&
+               webCssP1.Contains("overflow-x: auto;", StringComparison.Ordinal) &&
+               webCssP1.Contains("body.night-red-shift .hud-subtab-btn.active", StringComparison.Ordinal),
+            "Phase 5 keyboard focus, Red Shift contrast, and mobile horizontal sub-tab strip styles must be present.");
+
+        // 18. Bloque A Audit Regression Contracts (Web HUD CSS/JS + Desktop WPF UI)
+        Assert(webCssP1.Contains("body.viewport-fit .tab-view.active > .grid-dashboard > .module-section.active.vp-locked", StringComparison.Ordinal) &&
+               webCssP1.Contains("grid-template-rows: minmax(0, 1fr);", StringComparison.Ordinal) &&
+               webCssP1.Contains(".vp-split-2 > :not(.vp-scroll)", StringComparison.Ordinal) &&
+               webCssP1.Contains(".hud-subtab-panel.active:not(.vp-scroll)", StringComparison.Ordinal),
+            "Bloque A: Web/styles.css must preserve display:flex on .vp-locked sections, stretch .vp-split-2 rows, and never clobber .vp-scroll overflow.");
+
+        string detailPopupJs = ReadRepoTextCached("Web", "js", "detail-popup.js");
+        string obsOverlayJs = ReadRepoTextCached("Web", "obs-overlay.js");
+        Assert(subtabsJsP5.Contains("if (cur.hidden) return 0;", StringComparison.Ordinal) &&
+               detailPopupJs.Contains("selectSubTab('act-ai', 'chat');", StringComparison.Ordinal) &&
+               obsOverlayJs.Contains("_pollInFlight", StringComparison.Ordinal),
+            "Bloque A: subtabs.js hidden-ancestor badge guard, detail-popup COVAS sub-tab focus, and obs-overlay _pollInFlight guard must be present.");
+
+        string mainWinCs = ReadRepoTextCached("HUDnopy.Desktop", "MainWindow.xaml.cs");
+        string integrationsCs = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Integrations.cs");
+        Assert(!appXaml.Contains("x:Name=\"hoverOverlay\" Background=\"#FFFFFF\"", StringComparison.Ordinal) &&
+               mainXamlP1.Contains("PreviewKeyDown=\"PopupQuickTools_PreviewKeyDown\"", StringComparison.Ordinal) &&
+               mainWinCs.Contains("OnDeckTabControlSelectionChanged", StringComparison.Ordinal) &&
+               Regex.Matches(integrationsCs, @"when \(!AppDiagnosticsLogger\.IsCorruptedStateException\(ex\)\)").Count >= 3,
+            "Bloque A: App.xaml hover overlay must be theme-aware, PopupQuickTools must handle Escape/F11, TabControls must scale fonts on selection, and RunUi/RunUiAsync/ObserveBackgroundTask must filter corrupted-state exceptions.");
+
+        // 19. Pass-2 Audit Regression Contracts (Red Shift CSS vars, OBS visibility abort, Quick Tools Escape focus)
+        string webAppJs = ReadRepoTextCached("Web", "app.js");
+        Assert(!webHtmlP1.Contains("background:#0A0E14", StringComparison.OrdinalIgnoreCase) &&
+               !webHtmlP1.Contains("background:#080A0E", StringComparison.OrdinalIgnoreCase) &&
+               !webHtmlP1.Contains("background:#0D080A", StringComparison.OrdinalIgnoreCase) &&
+               !webHtmlP1.Contains("background:#070A0F", StringComparison.OrdinalIgnoreCase) &&
+               !webHtmlP1.Contains("background:#080B10", StringComparison.OrdinalIgnoreCase) &&
+               !webHtmlP1.Contains("background:#090D14", StringComparison.OrdinalIgnoreCase) &&
+               !webHtmlP1.Contains("background:#141920", StringComparison.OrdinalIgnoreCase) &&
+               !Regex.IsMatch(webCssP1, @"\.web-ai-chat-log\s*\{[^}]*background\s*:\s*#080A0E", RegexOptions.IgnoreCase) &&
+               obsOverlayJs.Contains("_abortedByVisibility", StringComparison.Ordinal) &&
+               webAppJs.Contains("document.getElementById('btnWebQuickTools')?.focus();", StringComparison.Ordinal),
+            "Pass-2: Web HUD panels/inputs/canvases must use theme variables for Red Shift, obs-overlay.js must track _abortedByVisibility, and Escape must restore focus to btnWebQuickTools.");
     }
 }

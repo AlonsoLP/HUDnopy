@@ -8,23 +8,34 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { copyWebQuickText, downloadWebApiFile, isRedactedValue, postWebJson, renderTableRows, runWebTableQuery, showToast } from './utils.js';
+import { copyWebQuickText, downloadWebApiFile, formatText, isRedactedValue, postWebJson, renderTableRows, runWebTableQuery, showToast } from './utils.js';
+import { countTableBodyRows, selectSubTab, setSubTabBadge } from './subtabs.js';
 
 export async function fetchWebNearestDssa() {
+  selectSubTab('nav-spansh', 'deep');
   await runWebTableQuery(
     '/api/dssa/nearest',
     'webDeepSearchStatus', 'webDeepSearchTableBody', 'EDAstro DSSA...', 'carriers',
     [c => `${c.callsign || ''} ${c.name || ''}`.trim(), c => c.systemName || '', c => c.distanceDisplay || '', c => c.region || '']
   );
+  setSubTabBadge('nav-spansh', 'deep', countTableBodyRows('webDeepSearchTableBody'));
 }
 
 export function renderWebBoxelSurvey(boxelInfo) {
   const card = document.getElementById('webBoxelCard');
   if (!card) return;
+  card.hidden = false;
   if (!boxelInfo || !boxelInfo.boxelPrefix) {
     state.renderSigs.delete('webBoxelSurvey');
-    card.hidden = true;
     state.lastBoxelInfo = null;
+    const sumEl = document.getElementById('webBoxelSummary');
+    const profEl = document.getElementById('webBoxelProfile');
+    const heEl = document.getElementById('webBoxelHeliumBadge');
+    const tbody = document.getElementById('webBoxelCandidatesBody');
+    if (sumEl) sumEl.textContent = '';
+    if (profEl) profEl.textContent = '';
+    if (heEl) heEl.hidden = true;
+    if (tbody) tbody.replaceChildren();
     return;
   }
   state.lastBoxelInfo = boxelInfo;
@@ -39,7 +50,7 @@ export function renderWebBoxelSurvey(boxelInfo) {
   const sumEl = document.getElementById('webBoxelSummary');
   const profEl = document.getElementById('webBoxelProfile');
   const heEl = document.getElementById('webBoxelHeliumBadge');
-  if (sumEl) sumEl.textContent = `${boxelInfo.boxelPrefix} · Mass ${boxelInfo.massCode} (${boxelInfo.cubeSizeLy} AL) · #${boxelInfo.currentIndex}`;
+  if (sumEl) sumEl.textContent = formatText(fl.boxelSummaryFmt || '{0} · Mass {1} ({2} LY) · #{3}', boxelInfo.boxelPrefix, boxelInfo.massCode, boxelInfo.cubeSizeLy, boxelInfo.currentIndex);
   if (profEl) profEl.textContent = fl[boxelInfo.expectedProfileKey] || '';
   if (heEl) {
     heEl.textContent = fl.boxelHeliumRich || 'Helium-Rich Boxel';

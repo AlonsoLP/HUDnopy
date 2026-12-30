@@ -19,6 +19,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -182,21 +183,23 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
         out string buildName,
         out string shipType,
         out List<OutfittingTargetModule> modules,
-        out string error)
+        out string error,
+        string? language = null)
     {
         buildName = "";
         shipType = "";
         modules = new List<OutfittingTargetModule>();
         error = "";
+        var ops = OperationsTranslations.ForLanguage(string.IsNullOrWhiteSpace(language) ? "en-GB" : language);
 
         if (string.IsNullOrWhiteSpace(rawInput))
         {
-            error = "Target build input is empty.";
+            error = ops["outfitInputEmptyMsg"];
             return false;
         }
         if (rawInput.Length > MaxRawInputChars)
         {
-            error = "Target build input exceeds maximum allowed length.";
+            error = ops["outfitInputTooLongMsg"];
             return false;
         }
 
@@ -212,13 +215,13 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
         else if (TryExtractCompressedPayload(trimmed, out string? encodedPayload, out string urlKind))
         {
             sourceKind = urlKind;
-            if (!TryDecompressGzipBase64(encodedPayload!, out jsonCandidate, out string gzipErr))
+            if (!TryDecompressGzipBase64(encodedPayload!, ops, out jsonCandidate, out string gzipErr))
             {
                 error = gzipErr;
                 return false;
             }
         }
-        else if (TryDecompressGzipBase64(trimmed, out string? rawDecompressed, out _))
+        else if (TryDecompressGzipBase64(trimmed, ops, out string? rawDecompressed, out _))
         {
             jsonCandidate = rawDecompressed;
             sourceKind = "Encoded";
@@ -226,7 +229,7 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
 
         if (jsonCandidate is not null)
         {
-            return TryParseBuildJson(jsonCandidate, sourceKind, out buildName, out shipType, out modules, out error);
+            return TryParseBuildJson(jsonCandidate, sourceKind, ops, out buildName, out shipType, out modules, out error);
         }
 
         // Fallback: newline or comma separated internal module IDs (e.g. int_hyperdrive_size5_class5)
@@ -238,14 +241,14 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
                 continue;
             modules.Add(new OutfittingTargetModule(
                 norm,
-                ModuleDisplayCatalog.Format(norm, "en-GB"),
+                ModuleDisplayCatalog.Format(norm, string.IsNullOrWhiteSpace(language) ? "en-GB" : language),
                 "",
                 "List"));
         }
 
         if (modules.Count == 0)
         {
-            error = "Unrecognized build format. Paste an EDSY URL, Coriolis import URL, Loadout JSON, or module IDs.";
+            error = ops["outfitUnrecognizedFormatMsg"];
             return false;
         }
 
@@ -280,7 +283,7 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
         return false;
     }
 
-    private static bool TryDecompressGzipBase64(string encoded, out string? json, out string error)
+    private static bool TryDecompressGzipBase64(string encoded, IReadOnlyDictionary<string, string> ops, out string? json, out string error)
     {
         json = null;
         error = "";
@@ -304,7 +307,7 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
                 total += read;
                 if (total > MaxDecompressedBytes)
                 {
-                    error = "Compressed build payload exceeds maximum allowed size.";
+                    error = ops["outfitPayloadTooLargeMsg"];
                     return false;
                 }
                 output.Write(buf, 0, read);
@@ -317,7 +320,7 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
         }
         catch (Exception ex) when (ex is FormatException or InvalidDataException or UriFormatException)
         {
-            error = "Could not decode compressed EDSY/Coriolis build payload.";
+            error = ops["outfitDecodeFailedMsg"];
             return false;
         }
     }
@@ -325,6 +328,7 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
     private static bool TryParseBuildJson(
         string json,
         string sourceKind,
+        IReadOnlyDictionary<string, string> ops,
         out string buildName,
         out string shipType,
         out List<OutfittingTargetModule> modules,
@@ -351,7 +355,7 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
 
             if (root.ValueKind != JsonValueKind.Object)
             {
-                error = "Build JSON root must be an object.";
+                error = ops["outfitJsonRootObjectMsg"];
                 return false;
             }
 
@@ -368,13 +372,13 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
 
             if (!root.TryGetProperty("Modules", out var modsProp) && !root.TryGetProperty("modules", out modsProp))
             {
-                error = "Build JSON does not contain a Modules array.";
+                error = ops["outfitJsonNoModulesMsg"];
                 return false;
             }
 
             if (modsProp.ValueKind != JsonValueKind.Array)
             {
-                error = "Modules field must be an array.";
+                error = ops["outfitJsonModulesArrayMsg"];
                 return false;
             }
 
@@ -402,7 +406,7 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
 
             if (modules.Count == 0)
             {
-                error = "No ship modules were found in the imported build.";
+                error = ops["outfitNoModulesFoundMsg"];
                 return false;
             }
 
@@ -410,7 +414,7 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
         }
         catch (JsonException)
         {
-            error = "Build JSON is malformed.";
+            error = ops["outfitJsonMalformedMsg"];
             return false;
         }
     }
@@ -422,7 +426,10 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
             message = "Outfitting comparator disposed.";
             return false;
         }
-        if (!TryImportTargetBuild(rawInput, out string buildName, out string shipType, out var mods, out string err))
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        if (!TryImportTargetBuild(rawInput, out string buildName, out string shipType, out var mods, out string err, lang))
         {
             message = err;
             return false;
@@ -476,6 +483,13 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
 
     public OutfittingComparatorSnapshot Reevaluate(bool emitAlertOnNewMatches = true) =>
         ReevaluateCore(emitAlertOnNewMatches, skipIfUnchanged: false);
+
+    public void RefreshForLanguage()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        Reevaluate(emitAlertOnNewMatches: false);
+    }
 
     private OutfittingComparatorSnapshot ReevaluateCore(bool emitAlertOnNewMatches, bool skipIfUnchanged)
     {
@@ -610,7 +624,7 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
                     missing.SlotHint,
                     offer.BuyPrice,
                     offer.BuyPriceDisplay,
-                    $"Matches '{_targetBuildName}'"));
+                    string.Format(CultureInfo.InvariantCulture, OperationsTranslations.ForLanguage(language)["outfitMatchesBuildFmt"], _targetBuildName)));
             }
         }
 

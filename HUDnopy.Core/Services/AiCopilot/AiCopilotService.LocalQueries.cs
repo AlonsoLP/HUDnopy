@@ -104,7 +104,7 @@ public sealed partial class AiCopilotService
         return current;
     }
 
-    private (bool Matched, string Reply) TryAnswerInstantTelemetryQuery(
+    internal (bool Matched, string Reply) TryAnswerInstantTelemetryQuery(
         AppConfig cfg,
         string rawPrompt,
         string? preNormalizedInput = null)
@@ -393,7 +393,7 @@ public sealed partial class AiCopilotService
 
         if (norm is "passenger advisor" or "cabinas de pasajeros" or "turismo pasajeros")
         {
-            var pax = PassengerAdvisorService.Evaluate(s, hideSensitiveLocation: hideLocDesktop);
+            var pax = PassengerAdvisorService.Evaluate(s, hideSensitiveLocation: hideLocDesktop, language: cfg.InterfaceLanguage);
             return (true, !string.IsNullOrWhiteSpace(pax.Summary)
                 ? (string.IsNullOrWhiteSpace(pax.RiskBanner) ? pax.Summary : $"{pax.Summary} {pax.RiskBanner}")
                 : "No passenger cabins or active passenger missions detected.");
@@ -805,6 +805,76 @@ public sealed partial class AiCopilotService
                 if (!string.IsNullOrWhiteSpace(query))
                     return (true, RedactForDisplayIfPrivacyActive(_queryExecutor.QuerySpanshFactionReport(query)));
             }
+        }
+
+        // 10. Flight Safety (SCO / SRV Copilot) & SAR / Megaship maintenance
+        if (norm is "sco" or "estado sco" or "sco status" or "srv copilot" or "estado srv" or "sar" or "carga sar" or "rescate" or "search and rescue" or "megaship")
+        {
+            return (true, RedactForDisplayIfPrivacyActive(_queryExecutor.QueryFlightSafetyAndSar(_fileWatcher.State, s, hideLocDesktop)));
+        }
+
+        // 11. Canopy Breach / Emergency Rescue
+        if (norm is "emergencia" or "emergency" or "oxigeno" or "oxygen" or "canopy" or "cabina rota" or "fuel rats" or "hull seals")
+        {
+            return (true, RedactForDisplayIfPrivacyActive(_queryExecutor.QueryEmergencyRescue(s, hideLocDesktop)));
+        }
+
+        // 12. Ground Conflict Zone (GCZ)
+        if (norm is "gcz" or "zona de conflicto terrestre" or "ground cz" or "ground conflict" or "combate terrestre")
+        {
+            return (true, RedactForDisplayIfPrivacyActive(_queryExecutor.QueryGroundCz(hideLocDesktop, hideCreditsDesktop)));
+        }
+
+        // 13. Session Profitability Ledger
+        if (norm is "libro mayor" or "session ledger" or "ledger" or "rentabilidad" or "cr h" or "creditos por hora" or "credits per hour")
+        {
+            return (true, RedactForDisplayIfPrivacyActive(_queryExecutor.QueryOperationalReport("session", s)));
+        }
+
+        // 14. At-Risk Capital
+        if (norm is "capital en riesgo" or "en riesgo" or "at risk" or "at risk capital" or "rebuy risk")
+        {
+            return (true, RedactForDisplayIfPrivacyActive(_queryExecutor.QueryAtRiskCapital(s, hideCreditsDesktop)));
+        }
+
+        // 15. Wingman Sync status
+        if (norm is "ala" or "wing" or "wing sync" or "estado del ala" or "companeros de ala" or "wingmen")
+        {
+            return (true, RedactForDisplayIfPrivacyActive(_queryExecutor.QueryWingSync(hideLocDesktop, hideTargetsDesktop)));
+        }
+
+        // 16. Outfitting Build Comparator
+        if (norm is "comparar build" or "build compare" or "build comparator" or "comparador de build" or "piezas que faltan")
+        {
+            return (true, RedactForDisplayIfPrivacyActive(_queryExecutor.QueryBuildComparator(hideLocDesktop)));
+        }
+
+        // 17. Jump Range Sandbox (unladen / empty cargo)
+        if (norm is "salto sin carga" or "salto vacio" or "unladen jump" or "jump sandbox" or "rango vacio")
+        {
+            return (true, _queryExecutor.QueryJumpSandbox("empty", s));
+        }
+
+        // 18. Controls Trainer lookup ("que tecla <accion>" / "what key <action>" / "bind for <action>")
+        if (!rawPrompt.Contains('?'))
+        {
+            string? keyQuery = null;
+            foreach (string pfx in new[] { "que tecla ", "what key ", "which key ", "bind for ", "binding for ", "quelle touche ", "welche taste ", "какая клавиша ", "qual tecla " })
+            {
+                if (norm.StartsWith(pfx, StringComparison.Ordinal) && norm.Length > pfx.Length + 1)
+                {
+                    keyQuery = norm[pfx.Length..].Trim();
+                    break;
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(keyQuery))
+                return (true, _queryExecutor.QueryControlsTrainer(keyQuery));
+        }
+
+        // 19. System Health & Flight Recorder status
+        if (norm is "salud del sistema" or "system health" or "estado grabadora" or "flight recorder" or "grabadora de vuelo")
+        {
+            return (true, _queryExecutor.QuerySystemHealthAndRecorder(hideLocDesktop));
         }
 
         return (false, "");

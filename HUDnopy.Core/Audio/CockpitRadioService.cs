@@ -23,6 +23,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using HUDnopy.Abstractions;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 using NAudio.Dsp;
 using NAudio.Wave;
@@ -683,6 +684,12 @@ public sealed partial class CockpitRadioService : IDisposable
         return dsp?.GetSpectrumSnapshot();
     }
 
+    private string Loc(string key) =>
+        SettingsTranslations.ForLanguage(_configService.Current.InterfaceLanguage)[key];
+
+    private string LocFmt(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, Loc(key), args);
+
     public RadioStatusSnapshot GetStatus()
     {
         bool isPlaying;
@@ -720,6 +727,9 @@ public sealed partial class CockpitRadioService : IDisposable
             cfgSnap = CaptureRadioConfigSnapshot(cfg);
             isFavorite = IsFavoriteInList(cfg.RadioFavoriteIds, stationId);
         }
+
+        if (string.Equals(signalState, "standby", StringComparison.Ordinal))
+            statusMessage = Loc("radioStandbyMsg");
 
         bool isDucked = (speechDucked && cfgSnap.AutoDuckEnabled) || (combatDucked && cfgSnap.CombatDuckEnabled);
         return new RadioStatusSnapshot(
@@ -780,7 +790,7 @@ public sealed partial class CockpitRadioService : IDisposable
     public async Task<(bool Success, string Message)> PlayNextAsync()
     {
         var all = GetAllStations();
-        if (all.Count == 0) return (false, "No stations.");
+        if (all.Count == 0) return (false, Loc("radioNoStationsMsg"));
         string curId;
         lock (_sync)
             curId = _currentStationId;
@@ -794,7 +804,7 @@ public sealed partial class CockpitRadioService : IDisposable
     public async Task<(bool Success, string Message)> PlayPreviousAsync()
     {
         var all = GetAllStations();
-        if (all.Count == 0) return (false, "No stations.");
+        if (all.Count == 0) return (false, Loc("radioNoStationsMsg"));
         string curId;
         lock (_sync)
             curId = _currentStationId;
@@ -818,7 +828,7 @@ public sealed partial class CockpitRadioService : IDisposable
                 if (radioSt.IsPlaying || radioSt.SignalState is "connecting" or "reconnecting")
                 {
                     Stop();
-                    return (true, true, "Radio stopped");
+                    return (true, true, Loc("radioStoppedMsg"));
                 }
                 else
                 {
@@ -843,7 +853,7 @@ public sealed partial class CockpitRadioService : IDisposable
                     next = Math.Clamp(_configService.Current.RadioVolumePercent + 10, 0, 100);
                 SetVolumePercent(next);
                 _configService.Save();
-                return (true, true, $"Radio volume {next}%");
+                return (true, true, LocFmt("radioVolumeFmt", next));
             }
             case "RadioVolumeDown":
             {
@@ -852,7 +862,7 @@ public sealed partial class CockpitRadioService : IDisposable
                     next = Math.Clamp(_configService.Current.RadioVolumePercent - 10, 0, 100);
                 SetVolumePercent(next);
                 _configService.Save();
-                return (true, true, $"Radio volume {next}%");
+                return (true, true, LocFmt("radioVolumeFmt", next));
             }
             default:
                 return (false, false, "");
@@ -867,9 +877,9 @@ public sealed partial class CockpitRadioService : IDisposable
         if (_disposed)
             return (false, "Radio service disposed.");
         if (!AudioPlaybackHelper.IsLocalOutputSupported)
-            return (false, "Local audio output is not available on this host (use Web MFD browser radio mirror).");
+            return (false, Loc("radioNoLocalOutputMsg"));
         if (!AudioPlaybackHelper.IsRadioStreamDecoderSupported)
-            return (false, "Local radio playback requires Windows Media Foundation or ffmpeg on Linux (use Web MFD browser radio mirror).");
+            return (false, Loc("radioNoDecoderMsg"));
 
         if ((isAutoContext || isReconnect) && expectedGeneration.HasValue)
         {
@@ -889,7 +899,7 @@ public sealed partial class CockpitRadioService : IDisposable
                       ?? stations[0];
         string trimmedUrl = station.StreamUrl.Trim();
         if (!IsValidStreamUrl(trimmedUrl))
-            return (false, $"Invalid stream URL for {station.Name}.");
+            return (false, LocFmt("radioInvalidUrlFmt", station.Name));
 
         string computedFreq = GetFrequencyMhz(station.Id);
 
@@ -938,7 +948,7 @@ public sealed partial class CockpitRadioService : IDisposable
             if (!isReconnect)
                 _reconnectAttempts = 0;
             _signalState = isReconnect ? "reconnecting" : "connecting";
-            _statusMessage = isReconnect ? $"Reconnecting {station.Name}..." : $"Tuning {computedFreq} MHz · {station.Name}...";
+            _statusMessage = isReconnect ? LocFmt("radioReconnectingFmt", station.Name) : LocFmt("radioTuningFmt", computedFreq, station.Name);
         }
         try { prevConnectCts?.Cancel(); } catch { }
         try { oldIcyCts?.Cancel(); } catch { }
@@ -1027,16 +1037,23 @@ public sealed partial class CockpitRadioService : IDisposable
                         ApplyEffectiveVolumeLocked(postConnectCfg);
                         output.PlaybackStopped += (_, args) =>
                         {
-                            lock (_sync)
+                            try
                             {
-                                if (startingPlayback && ReferenceEquals(_output, output))
+                                lock (_sync)
                                 {
-                                    earlyStopped = true;
-                                    earlyStopEx = args.Exception;
-                                    return;
+                                    if (startingPlayback && ReferenceEquals(_output, output))
+                                    {
+                                        earlyStopped = true;
+                                        earlyStopEx = args.Exception;
+                                        return;
+                                    }
                                 }
+                                OnOutputPlaybackStopped(output, station.Id, station.Name, args.Exception);
                             }
-                            OnOutputPlaybackStopped(output, station.Id, station.Name, args.Exception);
+                            catch (Exception ex) when (!AppDiagnosticsLogger.IsCorruptedStateException(ex))
+                            {
+                                AppDiagnosticsLogger.Error("CockpitRadio", "PlaybackStopped handler failed.", ex);
+                            }
                         };
 
                         prevIcyCts = _icyCts;
@@ -1150,13 +1167,13 @@ public sealed partial class CockpitRadioService : IDisposable
                     OnOutputPlaybackStopped(output, station.Id, station.Name, capturedEarlyStopEx);
                     try { newIcyCts?.Dispose(); } catch { }
                     return (false, capturedEarlyStopEx is not null
-                        ? $"Could not connect to {station.Name}: {capturedEarlyStopEx.Message}"
-                        : $"Stream ended: {station.Name}");
+                        ? LocFmt("radioConnectErrorFmt", station.Name, AppDiagnosticsLogger.SanitizeText(capturedEarlyStopEx.Message))
+                        : LocFmt("radioStreamEndedFmt", station.Name));
                 }
 
                 StartIcyMetadataLoop(station.Id, resolvedStreamUrl, newIcyCts!);
                 NotifyStatus();
-                return (true, $"Playing {station.Name}");
+                return (true, LocFmt("radioPlayingFmt", station.Name));
             }
             finally
             {
@@ -1189,20 +1206,20 @@ public sealed partial class CockpitRadioService : IDisposable
                         reconnectGen = Volatile.Read(ref _sessionGeneration);
                         scheduleNextReconnect = true;
                         _signalState = "reconnecting";
-                        _statusMessage = $"Signal lost ({station.Name}) · Reconnecting {nextAttempt}/3...";
+                        _statusMessage = LocFmt("radioSignalLostReconnectFmt", station.Name, nextAttempt);
                     }
                     else
                     {
                         _lastAppliedAutoContextKey = "";
                         _signalState = "error";
-                        _statusMessage = $"Signal lost: {station.Name}";
+                        _statusMessage = LocFmt("radioSignalLostFmt", station.Name);
                     }
                 }
             }
             NotifyStatus();
             if (scheduleNextReconnect)
                 ScheduleReconnectAttempt(station.Id, station.Name, nextAttempt, reconnectGen);
-            return (false, $"Could not connect to {station.Name}: {ex.Message}");
+            return (false, LocFmt("radioConnectErrorFmt", station.Name, AppDiagnosticsLogger.SanitizeText(ex.Message)));
         }
         finally
         {
@@ -1237,6 +1254,20 @@ public sealed partial class CockpitRadioService : IDisposable
         lock (ConfigService.StateSyncRoot)
             _configService.Current.RadioDspMode = norm;
         _configService.Save();
+        lock (_sync)
+            _dspProvider?.SetDspMode(norm);
+        NotifyStatus();
+    }
+
+    /// <summary>
+    /// Applies the currently saved RadioDspMode to the live audio DSP pipeline without re-saving config.
+    /// </summary>
+    public void RefreshDspMode()
+    {
+        string mode;
+        lock (ConfigService.StateSyncRoot)
+            mode = _configService.Current.RadioDspMode;
+        string norm = NormalizeDspMode(mode);
         lock (_sync)
             _dspProvider?.SetDspMode(norm);
         NotifyStatus();
@@ -1667,7 +1698,7 @@ public sealed partial class CockpitRadioService : IDisposable
             _nowPlaying = "";
             _signalState = nextSignalState;
             if (string.Equals(nextSignalState, "standby", StringComparison.Ordinal))
-                _statusMessage = "Standby";
+                _statusMessage = Loc("radioStandbyMsg");
         }
 
         try { connectCts?.Cancel(); } catch { }
@@ -1713,13 +1744,13 @@ public sealed partial class CockpitRadioService : IDisposable
                 shouldReconnect = true;
                 reconnectGen = Volatile.Read(ref _sessionGeneration);
                 _signalState = "reconnecting";
-                _statusMessage = $"Signal lost ({stationName}) · Reconnecting {attempt}/3...";
+                _statusMessage = LocFmt("radioSignalLostReconnectFmt", stationName, attempt);
             }
             else
             {
                 _lastAppliedAutoContextKey = "";
                 _signalState = "error";
-                _statusMessage = error is not null ? $"Stream lost: {stationName}" : $"Stream ended: {stationName}";
+                _statusMessage = error is not null ? LocFmt("radioStreamLostFmt", stationName) : LocFmt("radioStreamEndedFmt", stationName);
             }
         }
 

@@ -44,6 +44,12 @@ internal static class Program
             return 0;
         }
 
+        AppDiagnosticsLogger.RegisterProcessExceptionHandlers("HUDnopy.Headless", (ex, src, _) =>
+        {
+            try { Console.Error.WriteLine($"Fatal error ({src}): {ex.GetType().Name}: {AppDiagnosticsLogger.SanitizeText(ex.Message)}"); }
+            catch { }
+        });
+
         if (OperatingSystem.IsLinux())
             LinuxPlatformBootstrap.Register();
         else if (!OperatingSystem.IsWindows())
@@ -97,16 +103,19 @@ internal static class Program
                 ? new ConfigService(resolvedConfigPath)
                 : new ConfigService();
 
-            if (opts.InstallOpenDeckPlugin || !string.IsNullOrWhiteSpace(opts.ExportOpenDeckZipPath))
+            if (opts.InstallOpenDeckPlugin ||
+                opts.InstallStreamDockPlugin ||
+                !string.IsNullOrWhiteSpace(opts.InstallDeckPluginDir) ||
+                !string.IsNullOrWhiteSpace(opts.ExportOpenDeckZipPath))
             {
                 int deckPort = opts.Port ?? configService.Current.WebServerPort;
                 using var cert = WebHttpsCertificate.TryLoadExistingWithoutRegenerating();
                 string? certSha = cert?.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256);
 
-                if (opts.InstallOpenDeckPlugin)
+                int RunDeckInstall(string targetDir)
                 {
                     var installRes = OpenDeckPluginPackager.InstallToDirectory(
-                        OpenDeckPluginPackager.GetOpenDeckPluginsDirectory(),
+                        targetDir,
                         deckPort,
                         certSha,
                         configService.ConfigFilePath,
@@ -126,12 +135,41 @@ internal static class Program
                         Console.WriteLine(installRes.Message);
                         if (string.IsNullOrWhiteSpace(certSha))
                             Console.WriteLine("Note:     No local HTTPS certificate found yet. Start HUDnopy.Headless once to generate it and enable EnableHardwareApi in config.json.");
+                        return 0;
                     }
-                    else
+                    Console.Error.WriteLine($"Error: {installRes.Message}");
+                    return 1;
+                }
+
+                if (opts.InstallOpenDeckPlugin)
+                {
+                    int rc = RunDeckInstall(OpenDeckPluginPackager.GetOpenDeckPluginsDirectory());
+                    if (rc != 0)
+                        return rc;
+                }
+
+                if (opts.InstallStreamDockPlugin)
+                {
+                    int rc = RunDeckInstall(OpenDeckPluginPackager.GetStreamDockPluginsDirectory());
+                    if (rc != 0)
+                        return rc;
+                }
+
+                if (!string.IsNullOrWhiteSpace(opts.InstallDeckPluginDir))
+                {
+                    string resolvedDir;
+                    try { resolvedDir = Path.GetFullPath(opts.InstallDeckPluginDir.Trim()); }
+                    catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
                     {
-                        Console.Error.WriteLine($"Error: {installRes.Message}");
-                        return 1;
+                        Console.Error.WriteLine($"Error: Invalid --install-deck-plugin path: {ex.Message}");
+                        return 2;
                     }
+                    resolvedDir = Path.TrimEndingDirectorySeparator(resolvedDir);
+                    if (!Path.GetFileName(resolvedDir).EndsWith(".sdPlugin", StringComparison.OrdinalIgnoreCase))
+                        resolvedDir = Path.Combine(resolvedDir, OpenDeckPluginPackager.PluginFolderName);
+                    int rc = RunDeckInstall(resolvedDir);
+                    if (rc != 0)
+                        return rc;
                 }
 
                 if (!string.IsNullOrWhiteSpace(opts.ExportOpenDeckZipPath))
@@ -247,6 +285,17 @@ internal static class Program
             }
 
             return 0;
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Error("Headless.Main", "Unhandled fatal exception.", ex);
+            try
+            {
+                Console.Error.WriteLine($"Fatal error: {ex.GetType().Name}: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
+                Console.Error.WriteLine($"Diagnostic log: {AppDiagnosticsLogger.CurrentLogFilePath}");
+            }
+            catch { }
+            return 1;
         }
         finally
         {

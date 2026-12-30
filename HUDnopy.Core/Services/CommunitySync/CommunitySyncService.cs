@@ -13,6 +13,7 @@ using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 using static HUDnopy.Services.JsonElementExtensions;
 
@@ -407,12 +408,28 @@ public sealed class CommunitySyncService : IDisposable
     public Task<(bool Success, List<CommunityGoalItem> Goals, string Message)> FetchInaraCommunityGoalsAsync(CancellationToken ct = default) =>
         _inara.FetchCommunityGoalsAsync(ct);
 
+    private string SyncLoc(string key)
+    {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        return SettingsTranslations.ForLanguage(lang)[key];
+    }
+
+    private string SyncLocFmt(string key, params object[] args)
+    {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        return string.Format(LanguageCatalog.GetCulture(lang), SettingsTranslations.ForLanguage(lang)[key], args);
+    }
+
     public async Task<(bool Success, string Summary)> SyncCommanderAsync(CancellationToken ct = default)
     {
         if (Volatile.Read(ref _disposed) != 0)
             return (false, "CommunitySync disposed.");
         if (_fileWatcher.IsReplayMode)
-            return (false, "Modo Replay activo (sincronización pausada).");
+            return (false, SyncLoc("syncReplayPausedMsg"));
 
         try
         {
@@ -425,7 +442,7 @@ public sealed class CommunitySyncService : IDisposable
         }
         catch (OperationCanceledException)
         {
-            return (false, "CommunitySync cancelled.");
+            return (false, SyncLoc("syncCancelledMsg"));
         }
         catch (ObjectDisposedException)
         {
@@ -446,7 +463,7 @@ public sealed class CommunitySyncService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return (false, "CommunitySync disposed.");
         if (_fileWatcher.IsReplayMode)
-            return (false, "Modo Replay activo (sincronización pausada).");
+            return (false, SyncLoc("syncReplayPausedMsg"));
 
         AppConfig cfg;
         StreamerPrivacySettings privacy;
@@ -456,13 +473,13 @@ public sealed class CommunitySyncService : IDisposable
             privacy = StreamerPrivacyService.CaptureSettings(cfg);
         }
         if (!cfg.EnableEdsmSync)
-            return (false, "EDSM desactivado.");
+            return (false, SyncLoc("edsmDisabledMsg"));
         if (ShouldPauseEddnOrEdsm(privacy))
-            return (false, "EDSM paused (Streamer Privacy).");
+            return (false, SyncLoc("edsmPrivacyPausedMsg"));
 
         int waitSeconds = GetEdsmSyncCooldownSeconds();
         if (waitSeconds > 0)
-            return (false, $"EDSM: espera {waitSeconds} s antes de volver a sincronizar.");
+            return (false, SyncLocFmt("edsmWaitCooldownFmt", waitSeconds));
 
         var state = _fileWatcher.State;
         bool gateAcquired = false;
@@ -471,7 +488,7 @@ public sealed class CommunitySyncService : IDisposable
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             gateAcquired = await _flushGate.WaitAsync(0, linkedCts.Token).ConfigureAwait(false);
             if (!gateAcquired)
-                return (false, "Sincronización ya en curso.");
+                return (false, SyncLoc("syncAlreadyRunningMsg"));
 
             if (await _edsm.FlushQueueAsync(cfg, state, linkedCts.Token).ConfigureAwait(false) is string edsmRes)
             {
@@ -494,7 +511,7 @@ public sealed class CommunitySyncService : IDisposable
         }
         catch (OperationCanceledException)
         {
-            return (false, "EDSM cancelled.");
+            return (false, SyncLoc("edsmCancelledMsg"));
         }
         catch (ObjectDisposedException)
         {
@@ -515,7 +532,7 @@ public sealed class CommunitySyncService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return (false, "CommunitySync disposed.");
         if (_fileWatcher.IsReplayMode)
-            return (false, "Modo Replay activo (sincronización pausada).");
+            return (false, SyncLoc("syncReplayPausedMsg"));
 
         AppConfig cfg;
         StreamerPrivacySettings privacy;
@@ -525,21 +542,21 @@ public sealed class CommunitySyncService : IDisposable
             privacy = StreamerPrivacyService.CaptureSettings(cfg);
         }
         if (!cfg.EnableInaraSync)
-            return (false, "Inara desactivado.");
+            return (false, SyncLoc("inaraDisabledMsg"));
         if (ShouldPauseInara(privacy))
-            return (false, "Inara paused (Streamer Privacy).");
+            return (false, SyncLoc("inaraPrivacyPausedMsg"));
         if (string.IsNullOrWhiteSpace(cfg.InaraApiKey))
-            return (false, "Inara: falta API Key.");
+            return (false, SyncLoc("inaraMissingApiKeyMsg"));
 
         int waitSeconds = GetInaraSyncCooldownSeconds();
         if (waitSeconds > 0)
-            return (false, $"Inara: espera {waitSeconds} s antes de volver a sincronizar.");
+            return (false, SyncLocFmt("inaraWaitCooldownFmt", waitSeconds));
 
         var state = _fileWatcher.State;
         if (state.IsLegacyGalaxy || CommunitySyncHelpers.IsBetaVersion(state))
-            return (false, "Inara: modo Legacy/Beta omitido.");
+            return (false, SyncLoc("inaraLegacySkippedMsg"));
         if (string.IsNullOrWhiteSpace(CommunitySyncHelpers.CleanCommanderName(cfg.InaraCommanderName, state.CommanderName)))
-            return (false, "Inara: CMDR no detectado aún en el Journal.");
+            return (false, SyncLoc("inaraNoCmdrMsg"));
 
         bool gateAcquired = false;
         try
@@ -547,7 +564,7 @@ public sealed class CommunitySyncService : IDisposable
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             gateAcquired = await _flushGate.WaitAsync(0, linkedCts.Token).ConfigureAwait(false);
             if (!gateAcquired)
-                return (false, "Sincronización ya en curso.");
+                return (false, SyncLoc("syncAlreadyRunningMsg"));
 
             if (GetInaraSyncCooldownSeconds() == 0)
                 _inara.EnsureManualSyncSeed(state);
@@ -562,8 +579,8 @@ public sealed class CommunitySyncService : IDisposable
 
             int cooldownRemaining = GetInaraSyncCooldownSeconds();
             return (false, cooldownRemaining > 0
-                ? $"Inara: espera {cooldownRemaining} s antes de volver a sincronizar."
-                : "Inara: sin eventos pendientes para sincronizar.");
+                ? SyncLocFmt("inaraWaitCooldownFmt", cooldownRemaining)
+                : SyncLoc("inaraNoPendingEventsMsg"));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -571,7 +588,7 @@ public sealed class CommunitySyncService : IDisposable
         }
         catch (OperationCanceledException)
         {
-            return (false, "Inara cancelled.");
+            return (false, SyncLoc("inaraCancelledMsg"));
         }
         catch (ObjectDisposedException)
         {
@@ -589,7 +606,7 @@ public sealed class CommunitySyncService : IDisposable
         if (!allowDuringDispose && Volatile.Read(ref _disposed) != 0)
             return (false, LastSyncStatus);
         if (_fileWatcher.IsReplayMode)
-            return (false, "Modo Replay activo (sincronización pausada).");
+            return (false, SyncLoc("syncReplayPausedMsg"));
 
         bool gateAcquired = false;
         try
@@ -598,7 +615,7 @@ public sealed class CommunitySyncService : IDisposable
                 ? await _flushGate.WaitAsync(TimeSpan.FromMilliseconds(800), ct).ConfigureAwait(false)
                 : await _flushGate.WaitAsync(0, ct).ConfigureAwait(false);
             if (!gateAcquired)
-                return (false, "Sincronización ya en curso.");
+                return (false, SyncLoc("syncAlreadyRunningMsg"));
 
             AppConfig cfg;
             StreamerPrivacySettings privacy;

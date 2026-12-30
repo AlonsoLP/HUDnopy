@@ -17,6 +17,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 using static HUDnopy.Services.JsonElementExtensions;
 
@@ -85,6 +86,14 @@ internal sealed class InaraSyncClient
         _fileWatcher = fileWatcher;
         _isDisposed = isDisposed;
         _getLifetimeToken = getLifetimeToken;
+    }
+
+    private string InaraLocFmt(string key, params object[] args)
+    {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        return string.Format(LanguageCatalog.GetCulture(lang), SettingsTranslations.ForLanguage(lang)[key], args);
     }
 
     public int UploadedCount => Volatile.Read(ref _uploadedCount);
@@ -224,7 +233,7 @@ internal sealed class InaraSyncClient
             return (false, null, "Commander name is required.");
 
         if (!TryClaimInterval(ref _lastProfileFetchTicks, ProfileFetchCooldown, out int waitSeconds, out long prevTicks, out long claimedTicks))
-            return (false, null, $"Inara: espera {waitSeconds} s antes de consultar el perfil.");
+            return (false, null, InaraLocFmt("inaraWaitProfileCooldownFmt", waitSeconds));
 
         string authCmdr = string.IsNullOrWhiteSpace(activeCmdr) ? targetCmdr : activeCmdr;
         string apiKey = string.IsNullOrWhiteSpace(rawApiKey) ? "anonymous" : rawApiKey.Trim();
@@ -367,7 +376,7 @@ internal sealed class InaraSyncClient
             return (false, new List<CommunityGoalItem>(), "Inara integration is disabled.");
 
         if (!TryClaimInterval(ref _lastCgFetchTicks, CgFetchCooldown, out int waitSeconds, out long prevTicks, out long claimedTicks))
-            return (false, new List<CommunityGoalItem>(), $"Inara: espera {waitSeconds} s antes de consultar los CGs.");
+            return (false, new List<CommunityGoalItem>(), InaraLocFmt("inaraWaitCgCooldownFmt", waitSeconds));
 
         string cmdr = CommunitySyncHelpers.CleanCommanderName(configuredCmdr, _fileWatcher.State.CommanderName);
         string apiKey = string.IsNullOrWhiteSpace(rawApiKey) ? "anonymous" : rawApiKey.Trim();
@@ -648,7 +657,10 @@ internal sealed class InaraSyncClient
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
             {
                 ResetStagedFingerprints(batch, flushEpoch);
-                return "Inara: respuesta inválida";
+                string lang;
+                lock (ConfigService.StateSyncRoot)
+                    lang = _configService.Current.InterfaceLanguage;
+                return SettingsTranslations.ForLanguage(lang)["inaraInvalidResponseMsg"];
             }
 
             if (TryReadInaraStatusFailure(doc.RootElement, out int headerStatus, out string statusText))

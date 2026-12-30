@@ -360,33 +360,45 @@ public sealed class AlertSoundService : IDisposable
             Action? disposeSelf = null;
             void DisposePlayback()
             {
-                Stream? streamToDispose;
-                WaveStream? readerToDispose;
-                IWavePlayer? outputToDispose;
-                lock (playbackLock)
+                bool shouldDecrement = false;
+                Stream? streamToDispose = null;
+                WaveStream? readerToDispose = null;
+                IWavePlayer? outputToDispose = null;
+                try
                 {
-                    if (playbackDisposed)
-                        return;
-                    playbackDisposed = true;
-                    streamToDispose = stream;
-                    readerToDispose = reader;
-                    outputToDispose = output;
-                    stream = null;
-                    reader = null;
-                    output = null;
-                }
+                    lock (playbackLock)
+                    {
+                        if (playbackDisposed)
+                            return;
+                        playbackDisposed = true;
+                        shouldDecrement = true;
+                        streamToDispose = stream;
+                        readerToDispose = reader;
+                        outputToDispose = output;
+                        stream = null;
+                        reader = null;
+                        output = null;
+                    }
 
-                if (disposeSelf is not null)
+                    if (disposeSelf is not null)
+                    {
+                        lock (_playbacksLock)
+                            _activeDisposers.Remove(disposeSelf);
+                    }
+                }
+                catch (Exception ex) when (!AppDiagnosticsLogger.IsCorruptedStateException(ex))
                 {
-                    lock (_playbacksLock)
-                        _activeDisposers.Remove(disposeSelf);
+                    AppDiagnosticsLogger.Warn("AlertSound", $"Playback cleanup failed: {ex.Message}");
                 }
-                Interlocked.Decrement(ref _activePlaybackCount);
-
-                try { outputToDispose?.Stop(); } catch { }
-                try { outputToDispose?.Dispose(); } catch { }
-                try { readerToDispose?.Dispose(); } catch { }
-                try { streamToDispose?.Dispose(); } catch { }
+                finally
+                {
+                    if (shouldDecrement)
+                        Interlocked.Decrement(ref _activePlaybackCount);
+                    try { outputToDispose?.Stop(); } catch { }
+                    try { outputToDispose?.Dispose(); } catch { }
+                    try { readerToDispose?.Dispose(); } catch { }
+                    try { streamToDispose?.Dispose(); } catch { }
+                }
             }
             disposeSelf = DisposePlayback;
 

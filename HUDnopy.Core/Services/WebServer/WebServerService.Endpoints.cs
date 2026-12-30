@@ -119,12 +119,14 @@ public partial class WebServerService
                 bool obsEnabled;
                 string accentHex;
                 string secondaryHex;
+                string interfaceLanguage;
                 lock (ConfigService.StateSyncRoot)
                 {
                     var cfg = _configService.Current;
                     obsEnabled = cfg.EnableObsOverlay;
                     accentHex = cfg.ThemeAccentHex;
                     secondaryHex = cfg.ThemeSecondaryHex;
+                    interfaceLanguage = cfg.InterfaceLanguage;
                 }
                 if (!obsEnabled)
                 {
@@ -132,6 +134,7 @@ public partial class WebServerService
                     return;
                 }
 
+                var fl = FlightTranslations.ForLanguage(interfaceLanguage);
                 var rawSt = _fileWatcher.State;
                 var privacy = _streamerPrivacy;
                 bool privacyActive = privacy?.IsActiveForSurface("obs") == true;
@@ -154,6 +157,27 @@ public partial class WebServerService
                 {
                     accentHex,
                     secondaryHex,
+                    language = interfaceLanguage,
+                    labels = new
+                    {
+                        ship = fl["obsLabelShip"],
+                        system = fl["obsLabelSystem"],
+                        unsoldData = fl["obsLabelUnsoldData"],
+                        session = fl["obsLabelSession"],
+                        radio = fl["obsLabelRadio"],
+                        covas = fl["obsLabelCovas"],
+                        hull = fl["overlayHullShort"],
+                        fuel = fl["overlayFuelShort"],
+                        shd = fl["overlayShdShort"],
+                        up = fl["overlayShieldUp"],
+                        down = fl["overlayShieldDown"],
+                        deepSpace = fl["obsDeepSpace"],
+                        standby = fl["obsStandby"],
+                        systems = fl["obsSystemsCount"],
+                        cartography = fl["obsCartographyLabel"],
+                        covasReady = fl["obsCovasReady"],
+                        cmdr = fl["obsCmdrPrefix"]
+                    },
                     privacyActive,
                     isGameDetected = st.IsGameDetected,
                     shipName = st.ShipName,
@@ -409,6 +433,8 @@ public partial class WebServerService
                 if (changed)
                     _configService.Save();
                 CockpitRadio?.RefreshMixerGain();
+                if (changed)
+                    OnBroadcastRequested();
                 await WriteJsonAsync(context, new { success = true }, camelCase: true);
             });
 

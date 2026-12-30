@@ -20,6 +20,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -358,10 +359,12 @@ public static class UpdateCheckService
     public static (bool Success, string Message) LaunchDownloadedInstaller(
         string installerPath,
         string expectedDirectory,
-        bool dryRun = false)
+        bool dryRun = false,
+        string? language = null)
     {
+        var loc = SettingsTranslations.ForLanguage(string.IsNullOrWhiteSpace(language) ? "en-GB" : language);
         if (string.IsNullOrWhiteSpace(installerPath) || string.IsNullOrWhiteSpace(expectedDirectory))
-            return (false, "Installer path is empty.");
+            return (false, loc["updateInstallerPathEmptyMsg"]);
 
         string dirFull = Path.GetFullPath(expectedDirectory);
         string dirPrefix = dirFull.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -370,14 +373,14 @@ public static class UpdateCheckService
         if (!fileFull.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(Path.GetExtension(fileFull), ".exe", StringComparison.OrdinalIgnoreCase))
         {
-            return (false, "Installer path rejected outside verified updates directory.");
+            return (false, loc["updateInstallerPathRejectedMsg"]);
         }
 
         if (!File.Exists(fileFull))
-            return (false, "Installer executable no longer exists on disk.");
+            return (false, loc["updateInstallerMissingMsg"]);
 
         if (dryRun)
-            return (true, $"Dry-run ready to launch: {fileFull}");
+            return (true, string.Format(CultureInfo.InvariantCulture, loc["updateInstallerDryRunFmt"], fileFull));
 
         try
         {
@@ -387,11 +390,11 @@ public static class UpdateCheckService
                 UseShellExecute = true,
                 WorkingDirectory = dirFull
             });
-            return (true, $"Launched installer: {Path.GetFileName(fileFull)}");
+            return (true, string.Format(CultureInfo.InvariantCulture, loc["updateInstallerLaunchedFmt"], Path.GetFileName(fileFull)));
         }
         catch (Exception ex)
         {
-            return (false, ex.Message);
+            return (false, AppDiagnosticsLogger.SanitizeText(ex.Message));
         }
     }
 

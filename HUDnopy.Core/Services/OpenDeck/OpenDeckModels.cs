@@ -48,7 +48,7 @@ public sealed record HardwareCatalogItem(
     string Category);
 
 /// <summary>
-/// Catalog of actions, macros, PIP presets, radio stations, and SVG icon keys.
+/// Catalog of actions, macros, PIP presets, radio stations, comms/COVAS presets, and SVG icon keys.
 /// </summary>
 public sealed record HardwareCatalogResponse(
     IReadOnlyList<HardwareCatalogItem> Actions,
@@ -56,7 +56,10 @@ public sealed record HardwareCatalogResponse(
     IReadOnlyList<HardwareCatalogItem> PipPresets,
     IReadOnlyList<HardwareCatalogItem> RadioStations,
     IReadOnlyList<string> IconKeys,
-    bool ActionsEnabled);
+    bool ActionsEnabled,
+    string Language = "en-GB",
+    IReadOnlyList<HardwareCatalogItem>? CommsPresets = null,
+    IReadOnlyList<HardwareCatalogItem>? CovasPresets = null);
 
 /// <summary>
 /// Result returned when installing or exporting the <c>com.hudnopy.deck.sdPlugin</c> bundle.

@@ -30,6 +30,19 @@ internal sealed record BridgeEndpoint(
     int Port,
     string CertSha256);
 
+internal sealed record BridgeHostProfile(
+    string HostName,
+    string HostLanguage,
+    bool PreferBase64Svg,
+    bool SendDialImageFallback);
+
+internal sealed record OpenDeckLogPayload(
+    string Message);
+
+internal sealed record OpenDeckLogMessage(
+    string Event,
+    OpenDeckLogPayload Payload);
+
 internal sealed record OpenDeckLaunchArgs(
     int Port,
     string PluginUuid,
@@ -71,7 +84,10 @@ internal sealed record OpenDeckPropertyInspectorReply(
 
 internal sealed record OpenDeckPropertyInspectorPayload(
     BridgeCatalogDto? Catalog = null,
-    string? Error = null);
+    string? Error = null,
+    string? PreviewSvg = null,
+    bool? TestOk = null,
+    string? TestMessage = null);
 
 internal sealed record BridgeCatalogItemDto(
     string Id,
@@ -84,7 +100,10 @@ internal sealed record BridgeCatalogDto(
     List<BridgeCatalogItemDto>? PipPresets,
     List<BridgeCatalogItemDto>? RadioStations,
     List<string>? IconKeys,
-    bool ActionsEnabled);
+    bool ActionsEnabled,
+    string? Language = null,
+    List<BridgeCatalogItemDto>? CommsPresets = null,
+    List<BridgeCatalogItemDto>? CovasPresets = null);
 
 internal sealed record BridgeActionRequest(
     string Type,
@@ -100,8 +119,13 @@ internal sealed record BridgeActionSettings(
     string? ActionType = null,
     string? ActionId = null,
     string? IconKey = null,
+    string? CustomTitle = null,
+    string? ImageEncoding = null,
     string? DialMode = null,
-    int? DialStep = null);
+    int? DialStep = null,
+    string? LongPressActionType = null,
+    string? LongPressActionId = null,
+    int? LongPressMs = null);
 
 internal sealed record BridgeHardwareState(
     string? System = null,
@@ -139,7 +163,23 @@ internal sealed record BridgeHardwareState(
     int RadioVolume = 80,
     int SarPodsCount = 0,
     int ActiveAlertsCount = 0,
-    string? HighestAlertSeverity = null)
+    string? HighestAlertSeverity = null,
+    int MasterVolume = 100,
+    bool MasterMuted = false,
+    int VoiceVolume = 100,
+    bool VoiceMuted = false,
+    string? RadioStationName = null,
+    string? RouteNextSystem = null,
+    int RouteRemaining = 0,
+    int CargoUsed = 0,
+    int CargoCapacity = 0,
+    double GravityG = 0,
+    bool CanopyBreached = false,
+    int CanopyOxygenSec = 0,
+    string? CovasState = null,
+    string? RebuyRisk = null,
+    int RebuyCount = -1,
+    bool NightMode = false)
 {
     public HardwareSvgData ToSvgData() => new(
         FuelPct: FuelPct,
@@ -175,7 +215,18 @@ internal sealed record BridgeHardwareState(
         RadioVolume: RadioVolume,
         SarPodsCount: SarPodsCount,
         ActiveAlertsCount: ActiveAlertsCount,
-        HighestAlertSeverity: HighestAlertSeverity ?? "none");
+        HighestAlertSeverity: HighestAlertSeverity ?? "none",
+        RouteNextSystem: RouteNextSystem ?? "",
+        RouteRemaining: RouteRemaining,
+        CargoUsed: CargoUsed,
+        CargoCapacity: CargoCapacity,
+        GravityG: GravityG,
+        CanopyBreached: CanopyBreached,
+        CanopyOxygenSec: CanopyOxygenSec,
+        CovasState: CovasState ?? "off",
+        RebuyRisk: RebuyRisk ?? "unknown",
+        RebuyCount: RebuyCount,
+        NightMode: NightMode);
 }
 
 [JsonSourceGenerationOptions(
@@ -187,6 +238,7 @@ internal sealed record BridgeHardwareState(
 [JsonSerializable(typeof(OpenDeckRegisterMessage))]
 [JsonSerializable(typeof(OpenDeckSetImageMessage))]
 [JsonSerializable(typeof(OpenDeckSetFeedbackMessage))]
+[JsonSerializable(typeof(OpenDeckLogMessage))]
 [JsonSerializable(typeof(OpenDeckContextOnlyMessage))]
 [JsonSerializable(typeof(OpenDeckPropertyInspectorReply))]
 [JsonSerializable(typeof(BridgeCatalogDto))]

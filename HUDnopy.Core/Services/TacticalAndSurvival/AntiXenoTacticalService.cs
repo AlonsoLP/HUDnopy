@@ -13,6 +13,7 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Threading;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -150,21 +151,42 @@ public sealed class AntiXenoTacticalService : IDisposable
         PublishSnapshot(snap);
     }
 
+    private IReadOnlyDictionary<string, string> Ops() =>
+        OperationsTranslations.ForLanguage(_configService.Current.InterfaceLanguage);
+
+    /// <summary>Rebuilds the AX tactical snapshot with updated localization strings after a language change.</summary>
+    public void RefreshForLanguage()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        AntiXenoTacticalSnapshot snap;
+        lock (_sync)
+        {
+            RefreshAlertCueLocked();
+            snap = BuildSnapshotLocked();
+            Volatile.Write(ref _currentSnapshot, snap);
+        }
+
+        PublishSnapshot(snap);
+    }
+
     /// <summary>
     /// Builds a concise tactical status report suitable for COVAS voice readback without LLM inference.
     /// </summary>
     public string BuildVoiceSummary(bool forceHideCredits = false)
     {
+        var ops = Ops();
         var snap = CurrentSnapshot;
         var alerts = new List<string>();
         if (snap.CausticActive)
-            alerts.Add("Caustic damage active — overheat above 180 percent or launch decontamination.");
+            alerts.Add(ops["axCausticAlertMsg"]);
         if (snap.ShutdownFieldWarning)
-            alerts.Add("Energy surge detected — prepare Shutdown Field Neutralizer.");
+            alerts.Add(ops["axSurgeAlertMsg"]);
 
-        string threat = alerts.Count > 0 ? string.Join(" ", alerts) : "No active caustic or surge threat.";
+        string threat = alerts.Count > 0 ? string.Join(" ", alerts) : ops["axVoiceNoThreat"];
         if (snap.TotalKills == 0)
-            return $"Anti-Xeno tactical status: {threat} Zero Thargoid kills logged this session.";
+            return string.Format(CultureInfo.InvariantCulture, ops["axVoiceStatusZeroFmt"], threat);
 
         var parts = new List<string>();
         if (snap.Hydra > 0) parts.Add($"{snap.Hydra} Hydra");
@@ -182,8 +204,8 @@ public sealed class AntiXenoTacticalService : IDisposable
 
         string bondsPart = hideCredits
             ? ""
-            : string.Create(CultureInfo.InvariantCulture, $" totaling {snap.TotalAxBonds:N0} credits");
-        return $"Anti-Xeno tactical status: {threat} Session kills: {snap.TotalKills} ({string.Join(", ", parts)}){bondsPart}.";
+            : string.Format(CultureInfo.InvariantCulture, ops["axVoiceBondsSuffixFmt"], snap.TotalAxBonds.ToString("N0", CultureInfo.InvariantCulture));
+        return string.Format(CultureInfo.InvariantCulture, ops["axVoiceStatusKillsFmt"], threat, snap.TotalKills, string.Join(", ", parts), bondsPart);
     }
 
     private void OnStateUpdated(ShipState state)
@@ -320,9 +342,10 @@ public sealed class AntiXenoTacticalService : IDisposable
                         if (alertsEnabled &&
                             (DateTimeOffset.UtcNow - _lastCausticAlertUtc).TotalSeconds >= CausticAlertCooldownSeconds)
                         {
+                            var ops = Ops();
                             _lastCausticAlertUtc = DateTimeOffset.UtcNow;
-                            alertTitle = "AX Caustic Damage";
-                            alertMessage = "Caustic damage active! Overheat above 180 percent, deploy Caustic Sink, or launch Decontamination Limpet.";
+                            alertTitle = ops["axCausticAlertTitle"];
+                            alertMessage = ops["axCausticAlertMsg"];
                             alertCritical = true;
                         }
                     }
@@ -337,9 +360,10 @@ public sealed class AntiXenoTacticalService : IDisposable
                         if (alertsEnabled &&
                             (DateTimeOffset.UtcNow - _lastShutdownAlertUtc).TotalSeconds >= ShutdownAlertCooldownSeconds)
                         {
+                            var ops = Ops();
                             _lastShutdownAlertUtc = DateTimeOffset.UtcNow;
-                            alertTitle = "Thargoid Shutdown Field";
-                            alertMessage = "Energy surge detected! Hold Shutdown Field Neutralizer now.";
+                            alertTitle = ops["axSurgeAlertTitle"];
+                            alertMessage = ops["axSurgeAlertMsg"];
                             alertCritical = true;
                         }
                     }
@@ -371,9 +395,10 @@ public sealed class AntiXenoTacticalService : IDisposable
                             if (alertsEnabled &&
                                 (DateTimeOffset.UtcNow - _lastShutdownAlertUtc).TotalSeconds >= ShutdownAlertCooldownSeconds)
                             {
+                                var ops = Ops();
                                 _lastShutdownAlertUtc = DateTimeOffset.UtcNow;
-                                alertTitle = "Thargoid Shutdown Field";
-                                alertMessage = "Energy surge detected! Hold Shutdown Field Neutralizer now.";
+                                alertTitle = ops["axSurgeAlertTitle"];
+                                alertMessage = ops["axSurgeAlertMsg"];
                                 alertCritical = true;
                             }
                         }
@@ -513,12 +538,13 @@ public sealed class AntiXenoTacticalService : IDisposable
 
     private void RefreshAlertCueLocked()
     {
+        var ops = Ops();
         if (_shutdownFieldWarning && _causticActive)
-            _activeAlertCue = "SURGE + CAUSTIC ACTIVE — Trigger Shutdown Field Neutralizer & overheat >180% / Caustic Sink!";
+            _activeAlertCue = ops["axCueBoth"];
         else if (_shutdownFieldWarning)
-            _activeAlertCue = "ENERGY SURGE DETECTED — Activate Shutdown Field Neutralizer!";
+            _activeAlertCue = ops["axCueSurge"];
         else if (_causticActive)
-            _activeAlertCue = "CAUSTIC ACTIVE — Overheat >180% or deploy Caustic Sink / Decontamination Limpet";
+            _activeAlertCue = ops["axCueCaustic"];
         else
             _activeAlertCue = "";
     }
@@ -548,16 +574,18 @@ public sealed class AntiXenoTacticalService : IDisposable
         if (_hunters > 0) breakdown.Add(new AntiXenoKillSummary("Hunter (Glaive/Scythe)", _hunters, _hunterCredits, RareGoodsCatalog.FormatCredits(_hunterCredits)));
         if (_scouts > 0) breakdown.Add(new AntiXenoKillSummary("Scout", _scouts, _scoutCredits, RareGoodsCatalog.FormatCredits(_scoutCredits)));
 
-        string stateLabel = _shutdownFieldWarning ? "SURGE ALERT"
-            : _causticActive ? "CAUSTIC ACTIVE"
-            : _inThargoidEncounter ? "AX ENGAGEMENT"
-            : "AX Standing By";
+        var ops = Ops();
+        string stateLabel = _shutdownFieldWarning ? ops["axStateSurge"]
+            : _causticActive ? ops["axStateCaustic"]
+            : _inThargoidEncounter ? ops["axStateEngagement"]
+            : ops["axStateStandby"];
 
         string summary = totalKills > 0
-            ? string.Create(
+            ? string.Format(
                 CultureInfo.InvariantCulture,
-                $"{stateLabel} · {totalKills} kills ({killsPerHour:0.0}/h) · {totalBonds:N0} Cr")
-            : $"{stateLabel} · 0 kills · 0 Cr";
+                ops["axSummaryKillsFmt"],
+                stateLabel, totalKills, killsPerHour.ToString("0.0", CultureInfo.InvariantCulture), totalBonds.ToString("N0", CultureInfo.InvariantCulture))
+            : string.Format(CultureInfo.InvariantCulture, ops["axSummaryZeroFmt"], stateLabel);
 
         return new AntiXenoTacticalSnapshot(
             InThargoidEncounter: _inThargoidEncounter,

@@ -288,7 +288,7 @@ internal static partial class Program
                 $"SyncEdsmAsync must verify only EDSM cleanly, got ok={edsmSyncOk}, msg='{edsmSyncMsg}'.");
             int edsmCallsAfterFirst = Volatile.Read(ref edsmPositionCalls);
             var (edsmSpamOk, edsmSpamMsg) = await commSync.SyncEdsmAsync();
-            Assert(!edsmSpamOk && edsmSpamMsg.Contains("espera", StringComparison.Ordinal) &&
+            Assert(!edsmSpamOk && edsmSpamMsg.Contains("wait", StringComparison.Ordinal) &&
                    Volatile.Read(ref edsmPositionCalls) == edsmCallsAfterFirst,
                 $"Second immediate SyncEdsmAsync must enforce cooldown with 0 extra HTTP calls, got ok={edsmSpamOk}, msg='{edsmSpamMsg}'.");
 
@@ -304,19 +304,19 @@ internal static partial class Program
             Assert(inaraSyncOk && Volatile.Read(ref inaraCalls) == 1,
                 $"First SyncInaraAsync with valid key must flush once, got ok={inaraSyncOk}, calls={inaraCalls}, msg='{inaraSyncMsg}'.");
             var (inaraSpamOk, inaraSpamMsg) = await commSync.SyncInaraAsync();
-            Assert(!inaraSpamOk && inaraSpamMsg.Contains("espera", StringComparison.Ordinal) &&
+            Assert(!inaraSpamOk && inaraSpamMsg.Contains("wait", StringComparison.Ordinal) &&
                    Volatile.Read(ref inaraCalls) == 1,
                 $"Second immediate SyncInaraAsync must enforce cooldown with 0 extra HTTP calls, got ok={inaraSpamOk}, calls={inaraCalls}, msg='{inaraSpamMsg}'.");
 
             var (profOk1, _, _) = await commSync.FetchInaraCommanderProfileAsync("TestCmdr");
             var (profOk2, _, profMsg2) = await commSync.FetchInaraCommanderProfileAsync("TestCmdr");
-            Assert(profOk1 && !profOk2 && profMsg2.Contains("espera", StringComparison.Ordinal) &&
+            Assert(profOk1 && !profOk2 && profMsg2.Contains("wait", StringComparison.Ordinal) &&
                    Volatile.Read(ref inaraCalls) == 2,
                 $"Second immediate FetchInaraCommanderProfileAsync must enforce cooldown (calls={inaraCalls}, msg='{profMsg2}').");
 
             var (cgOk1, _, _) = await commSync.FetchInaraCommunityGoalsAsync();
             var (cgOk2, _, cgMsg2) = await commSync.FetchInaraCommunityGoalsAsync();
-            Assert(cgOk1 && !cgOk2 && cgMsg2.Contains("espera", StringComparison.Ordinal) &&
+            Assert(cgOk1 && !cgOk2 && cgMsg2.Contains("wait", StringComparison.Ordinal) &&
                    Volatile.Read(ref inaraCalls) == 3,
                 $"Second immediate FetchInaraCommunityGoalsAsync must enforce cooldown (calls={inaraCalls}, msg='{cgMsg2}').");
             cfgSvc.Current.InaraApiKey = "";
@@ -927,11 +927,20 @@ internal static partial class Program
 
             var (routeRemoteFields, routeRemoteSources) = UnifiedDataMerger.MergeRouteSystemRemoteFields(
                 new RouteSystemSpanshSummary("Sol", 40, 12, "Abraham Lincoln, M.Gorbachev", "Federation", "Democracy", "High Tech", "High", 22780000000, "Jerome Archer (Stronghold)"),
-                new RouteSystemEdsmSummary("Sol", true, "Federation", "Democracy", "Service", "Medium", 1000, "Mother Gaia", 35, 10, "Galileo", "Earth (Earth-like world)"));
+                new RouteSystemEdsmSummary("Sol", true, "Federation", "Democracy", "Service", "Medium", 1000, "Mother Gaia", 35, 10, "Galileo", "Earth (Earth-like world)"),
+                language: "es-ES");
             Assert(routeRemoteSources.SequenceEqual(new[] { "Spansh", "EDSM" }), "Route remote merge must track Spansh + EDSM provenance");
             Assert(routeRemoteFields.Any(f => f.Label == "Economía" && f.Value == "High Tech"), "Spansh economy must take priority over EDSM");
             Assert(routeRemoteFields.Any(f => f.Label == "Descubrimiento EDSM" && f.Value.Contains("Conocido")), "EDSM discovery status must be included");
             Assert(routeRemoteFields.Any(f => f.Label == "Cuerpos destacados" && f.Value.Contains("Earth")), "EDSM notable bodies must complement Spansh");
+            var (routeRemoteFieldsEn, _) = UnifiedDataMerger.MergeRouteSystemRemoteFields(
+                new RouteSystemSpanshSummary("Sol", 40, 12, "Abraham Lincoln", "Federation", "Democracy", "High Tech", "High", 22780000000, ""),
+                new RouteSystemEdsmSummary("Sol", true, "Federation", "Democracy", "Service", "Medium", 1000, "Mother Gaia", 35, 10, "Galileo", "Earth"),
+                language: "en-GB");
+            Assert(routeRemoteFieldsEn.Any(f => f.Label == "Economy" && f.Value == "High Tech") &&
+                   routeRemoteFieldsEn.Any(f => f.Label == "EDSM Discovery") &&
+                   routeRemoteFieldsEn.Any(f => f.Label == "Notable bodies"),
+                "Route remote merge must localize field labels to en-GB.");
 
             // 6. CarrierJournal.Apply must ignore SquadronCarrier and preserve cAPI CarrierState on CarrierLocation ID match/backfill
             var carrierTestState = new ShipState
@@ -2457,7 +2466,7 @@ internal static partial class Program
             int ravenGetsBeforeCooldownCheck = Volatile.Read(ref ravenFullProjectGets);
             var throttledRaven = await raven.SyncProjectAsync(force: true);
             Assert(!throttledRaven.Success &&
-                   throttledRaven.Message.Contains("espera", StringComparison.Ordinal) &&
+                   throttledRaven.Message.Contains("wait", StringComparison.OrdinalIgnoreCase) &&
                    Volatile.Read(ref ravenFullProjectGets) == ravenGetsBeforeCooldownCheck,
                 $"Second immediate forced Raven sync must enforce cooldown without extra HTTP GETs (msg={throttledRaven.Message}).");
 
@@ -2592,7 +2601,7 @@ internal static partial class Program
             using var edsmHttp = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(5));
             var edsmClient = new EdsmSyncClient(edsmHttp, cfg, watcher, () => false, () => CancellationToken.None, _ => { });
             string nullPopSummary = await edsmClient.QuerySystemSummaryAsync("EmptySys");
-            Assert(nullPopSummary.Contains("Lealtad: Independent", StringComparison.Ordinal) &&
+            Assert(nullPopSummary.Contains("Allegiance: Independent", StringComparison.Ordinal) &&
                    !nullPopSummary.Contains("error", StringComparison.OrdinalIgnoreCase),
                 $"EdsmSyncClient.QuerySystemSummaryAsync must handle population:null cleanly (got '{nullPopSummary}').");
 
@@ -3066,6 +3075,7 @@ internal static partial class Program
             using var b6Comm = new CommunitySyncService(cfg, watcher, b6PrivHub);
             string maskedSummary = await b6Comm.QueryEdsmSystemSummaryAsync("Sol", hideLocation: true);
             Assert(!maskedSummary.Contains("SecretOriginSys", StringComparison.OrdinalIgnoreCase) &&
+                   !maskedSummary.Contains("Distance from", StringComparison.OrdinalIgnoreCase) &&
                    !maskedSummary.Contains("Distancia desde", StringComparison.OrdinalIgnoreCase),
                 $"QueryEdsmSystemSummaryAsync(hideLocation: true) must omit origin system and distance, got '{maskedSummary}'.");
             _ = await b6Comm.FetchEdsmSystemIntelAsync("Sol");

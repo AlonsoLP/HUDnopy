@@ -21,6 +21,7 @@ using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using HUDnopy.Models;
+using HUDnopy.Services;
 using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
 using Color = System.Windows.Media.Color;
@@ -1272,6 +1273,8 @@ public sealed class AudioSpectrumVisualizerControl : Border
     private SpectrumStateKey _lastStateKey;
     private string _lastBeaconLabel = "● STANDBY";
     private string _lastSubtitle = "No active stream";
+    private string _standbyText = "● STANDBY";
+    private string _noStreamText = "No active stream";
     private Color _cachedAccentCol;
     private Color _cachedSecondaryCol;
     private Color _cachedOkCol;
@@ -1371,6 +1374,18 @@ public sealed class AudioSpectrumVisualizerControl : Border
                 _timer.Stop();
             }
         };
+    }
+
+    public void SetLocalization(string standbyText, string noStreamText)
+    {
+        _standbyText = string.IsNullOrWhiteSpace(standbyText) ? "● STANDBY" : standbyText;
+        _noStreamText = string.IsNullOrWhiteSpace(noStreamText) ? "No active stream" : noStreamText;
+        if (!_active)
+        {
+            _lastBeaconLabel = _standbyText;
+            _lastSubtitle = _noStreamText;
+            ApplyVisualState(force: true);
+        }
     }
 
     public void SetState(bool isActive, bool isDucked, string beaconLabel, string subtitle, double volume01 = 0.75)
@@ -1479,56 +1494,64 @@ public sealed class AudioSpectrumVisualizerControl : Border
 
     private void StepAnimation()
     {
-        if (!IsVisible || !IsLoaded)
+        try
         {
-            _timer.Stop();
-            return;
-        }
-
-        _tick = (_tick + 0.34) % (20.0 * Math.PI);
-        SolidColorBrush accentBrush;
-        SolidColorBrush secondaryBrush;
-        SolidColorBrush okBrush;
-        if (_accentBarBrush is null || _secondaryBarBrush is null || _okBarBrush is null)
-        {
-            EnsureBarBrushes(out accentBrush, out secondaryBrush, out okBrush);
-        }
-        else
-        {
-            accentBrush = _accentBarBrush;
-            secondaryBrush = _secondaryBarBrush;
-            okBrush = _okBarBrush;
-        }
-        double duckScale = _ducked ? 0.38 : 1.0;
-        float[]? liveBands = LiveBandsProvider?.Invoke();
-
-        for (int i = 0; i < _barCount; i++)
-        {
-            double h;
-            if (liveBands is not null && liveBands.Length > 0)
+            if (!IsVisible || !IsLoaded)
             {
-                float rawBand = liveBands[i * liveBands.Length / _barCount];
-                float bandVal = float.IsFinite(rawBand) ? Math.Clamp(rawBand, 0f, 1f) : 0f;
-                h = Math.Clamp(4 + 28 * bandVal, 4, MaxBarHeight);
+                _timer.Stop();
+                return;
+            }
+
+            _tick = (_tick + 0.34) % (20.0 * Math.PI);
+            SolidColorBrush accentBrush;
+            SolidColorBrush secondaryBrush;
+            SolidColorBrush okBrush;
+            if (_accentBarBrush is null || _secondaryBarBrush is null || _okBarBrush is null)
+            {
+                EnsureBarBrushes(out accentBrush, out secondaryBrush, out okBrush);
             }
             else
             {
-                double env = 1.0 - Math.Abs((i - (_barCount - 1) / 2.0) / ((_barCount + 1) / 2.0)) * 0.45;
-                double wave = 0.5 + 0.32 * Math.Sin(_tick * 1.4 + _phases[i]) + 0.18 * Math.Cos(_tick * 2.7 - _phases[i] * 1.3);
-                h = Math.Clamp(4 + 28 * wave * env * _gain * duckScale, 4, MaxBarHeight);
+                accentBrush = _accentBarBrush;
+                secondaryBrush = _secondaryBarBrush;
+                okBrush = _okBarBrush;
             }
-            double scaleY = h / MaxBarHeight;
-            if (Math.Abs(scaleY - _lastScaleY[i]) >= 0.012)
+            double duckScale = _ducked ? 0.38 : 1.0;
+            float[]? liveBands = LiveBandsProvider?.Invoke();
+
+            for (int i = 0; i < _barCount; i++)
             {
-                _barTransforms[i].ScaleY = scaleY;
-                _lastScaleY[i] = scaleY;
+                double h;
+                if (liveBands is not null && liveBands.Length > 0)
+                {
+                    float rawBand = liveBands[i * liveBands.Length / _barCount];
+                    float bandVal = float.IsFinite(rawBand) ? Math.Clamp(rawBand, 0f, 1f) : 0f;
+                    h = Math.Clamp(4 + 28 * bandVal, 4, MaxBarHeight);
+                }
+                else
+                {
+                    double env = 1.0 - Math.Abs((i - (_barCount - 1) / 2.0) / ((_barCount + 1) / 2.0)) * 0.45;
+                    double wave = 0.5 + 0.32 * Math.Sin(_tick * 1.4 + _phases[i]) + 0.18 * Math.Cos(_tick * 2.7 - _phases[i] * 1.3);
+                    h = Math.Clamp(4 + 28 * wave * env * _gain * duckScale, 4, MaxBarHeight);
+                }
+                double scaleY = h / MaxBarHeight;
+                if (Math.Abs(scaleY - _lastScaleY[i]) >= 0.012)
+                {
+                    _barTransforms[i].ScaleY = scaleY;
+                    _lastScaleY[i] = scaleY;
+                }
+                var targetFill = h > 23 ? accentBrush : (h > 14 ? secondaryBrush : okBrush);
+                if (!ReferenceEquals(_lastBarFills[i], targetFill))
+                {
+                    _bars[i].Fill = targetFill;
+                    _lastBarFills[i] = targetFill;
+                }
             }
-            var targetFill = h > 23 ? accentBrush : (h > 14 ? secondaryBrush : okBrush);
-            if (!ReferenceEquals(_lastBarFills[i], targetFill))
-            {
-                _bars[i].Fill = targetFill;
-                _lastBarFills[i] = targetFill;
-            }
+        }
+        catch (Exception ex) when (!AppDiagnosticsLogger.IsCorruptedStateException(ex))
+        {
+            _timer.Stop();
+            AppDiagnosticsLogger.Warn("Avionics.Spectrum", $"Spectrum animation tick failed: {ex.Message}");
         }
     }
 }

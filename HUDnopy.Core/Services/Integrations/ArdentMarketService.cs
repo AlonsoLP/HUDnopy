@@ -18,6 +18,7 @@ using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 using static HUDnopy.Services.JsonElementExtensions;
 
@@ -40,6 +41,17 @@ public sealed class ArdentMarketService : IDisposable
     private readonly ConcurrentDictionary<string, CachedArdentOffers> _offerCache = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly CancellationToken _lifetimeToken;
+
+    private string Loc(string key)
+    {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        return SettingsTranslations.ForLanguage(lang)[key];
+    }
+
+    private string LocFmt(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, Loc(key), args);
     private long _cooldownUntilTicks;
     private long _shipStateUpdateSeq;
     private int _disposed;
@@ -109,13 +121,13 @@ public sealed class ArdentMarketService : IDisposable
         if (!_configService.Current.EnableArdentMarketApi)
         {
             _offerCache.Clear();
-            LastStatus = "Ardent Insight Market API is disabled.";
+            LastStatus = Loc("ardentDisabledMsg");
             return (false, new List<ArdentMarketOfferItem>(), LastStatus);
         }
 
         string cleanCommodity = (commodityName ?? "").Trim();
         if (!IsSafePathToken(cleanCommodity))
-            return (false, new List<ArdentMarketOfferItem>(), "Enter a valid commodity name.");
+            return (false, new List<ArdentMarketOfferItem>(), Loc("ardentInvalidCommodityMsg"));
 
         string system = string.IsNullOrWhiteSpace(referenceSystem)
             ? _fileWatcher.State.CurrentSystem
@@ -127,7 +139,7 @@ public sealed class ArdentMarketService : IDisposable
         string modeNorm = isSellMode ? "sell" : "buy";
         string normalizedCommodity = cleanCommodity.ToLowerInvariant().Replace(" ", "");
         if (!IsSafePathToken(normalizedCommodity))
-            return (false, new List<ArdentMarketOfferItem>(), "Enter a valid commodity name.");
+            return (false, new List<ArdentMarketOfferItem>(), Loc("ardentInvalidCommodityMsg"));
 
         string cacheKey = $"{normalizedCommodity}|{modeNorm}|{system.ToUpperInvariant()}|{(includeCarriers ? 1 : 0)}";
         DateTimeOffset now = DateTimeOffset.UtcNow;
@@ -149,13 +161,13 @@ public sealed class ArdentMarketService : IDisposable
                     }
                 });
             }
-            LastStatus = $"Ardent: {filteredCached.Count} offers ({cleanCommodity})";
+            LastStatus = LocFmt("ardentOffersFmt", filteredCached.Count, cleanCommodity);
             return (true, filteredCached, LastStatus);
         }
 
         if (Interlocked.Read(ref _cooldownUntilTicks) > now.UtcTicks)
         {
-            LastStatus = "Ardent API rate-limited (cooldown active)";
+            LastStatus = Loc("ardentRateLimitedMsg");
             return (false, new List<ArdentMarketOfferItem>(), LastStatus);
         }
 
@@ -182,7 +194,7 @@ public sealed class ArdentMarketService : IDisposable
             {
                 if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableArdentMarketApi)
                 {
-                    LastStatus = "Ardent Insight Market API is disabled.";
+                    LastStatus = Loc("ardentDisabledMsg");
                     return (false, new List<ArdentMarketOfferItem>(), LastStatus);
                 }
 
@@ -215,13 +227,13 @@ public sealed class ArdentMarketService : IDisposable
         }
         catch (OperationCanceledException) when (!_lifetimeToken.IsCancellationRequested)
         {
-            LastStatus = "Ardent API timed out.";
+            LastStatus = Loc("ardentTimedOutMsg");
             AppDiagnosticsLogger.Warn("Ardent", LastStatus);
             return (false, new List<ArdentMarketOfferItem>(), LastStatus);
         }
         catch (OperationCanceledException)
         {
-            return (false, new List<ArdentMarketOfferItem>(), "Ardent API cancelled.");
+            return (false, new List<ArdentMarketOfferItem>(), Loc("ardentCancelledMsg"));
         }
         catch (ObjectDisposedException)
         {
@@ -229,7 +241,7 @@ public sealed class ArdentMarketService : IDisposable
         }
         catch (Exception ex)
         {
-            LastStatus = $"Ardent API error: {AppDiagnosticsLogger.SanitizeText(ex.Message)}";
+            LastStatus = LocFmt("ardentErrorFmt", AppDiagnosticsLogger.SanitizeText(ex.Message));
             AppDiagnosticsLogger.Warn("Ardent", LastStatus);
             return (false, new List<ArdentMarketOfferItem>(), LastStatus);
         }
@@ -247,13 +259,13 @@ public sealed class ArdentMarketService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableArdentMarketApi)
         {
             _offerCache.Clear();
-            LastStatus = "Ardent Insight Market API is disabled.";
+            LastStatus = Loc("ardentDisabledMsg");
             return (false, new List<ArdentMarketOfferItem>(), LastStatus);
         }
 
         if (!TryParseOffers(commodity, mode, root, out var offers))
         {
-            LastStatus = $"Ardent API invalid response ({commodity})";
+            LastStatus = LocFmt("ardentInvalidResponseFmt", commodity);
             return (false, new List<ArdentMarketOfferItem>(), LastStatus);
         }
 

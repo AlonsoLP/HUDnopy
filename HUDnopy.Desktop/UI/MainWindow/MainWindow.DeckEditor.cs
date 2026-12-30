@@ -1421,7 +1421,7 @@ public partial class MainWindow
                 if (dlg.ShowDialog(this) != true) return;
                 if (JournalEventHelpers.HasReparsePointInPath(dlg.FileName))
                 {
-                    SetStatusBarMessage("⚠ Symlink/reparse-point destination is not allowed.");
+                    SetStatusBarMessage($"⚠ {Localization.SettingsTranslations.ForLanguage(_uiLanguage)["statusSymlinkDestBlocked"]}");
                     return;
                 }
                 var snapshot = DeckLayoutService.SnapshotDeckTabs(_configService.Current);
@@ -1454,7 +1454,7 @@ public partial class MainWindow
                 if (dlg.ShowDialog(this) != true) return;
                 if (JournalEventHelpers.HasReparsePointInPath(dlg.FileName))
                 {
-                    SetStatusBarMessage("⚠ Symlink/reparse-point source is not allowed.");
+                    SetStatusBarMessage($"⚠ {Localization.SettingsTranslations.ForLanguage(_uiLanguage)["statusSymlinkSourceBlocked"]}");
                     return;
                 }
                 var fileInfo = new FileInfo(dlg.FileName);
@@ -1487,17 +1487,25 @@ public partial class MainWindow
 
     private void BtnToggleBindsTrainer_Click(object sender, RoutedEventArgs e)
     {
-        if (BindsTrainerPanel is null)
+        if (ControlsDeckTabs is null)
             return;
-        bool open = BindsTrainerPanel.Visibility != Visibility.Visible;
-        BindsTrainerPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        bool open = ControlsDeckTabs.SelectedIndex != 1;
+        ControlsDeckTabs.SelectedIndex = open ? 1 : 0;
         if (open)
+            RefreshDesktopBindsTrainer();
+    }
+
+    private void ControlsDeckTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ReferenceEquals(e.Source, ControlsDeckTabs))
+            return;
+        if (ControlsDeckTabs?.SelectedIndex == 1)
             RefreshDesktopBindsTrainer();
     }
 
     private void BindsTrainerFilter_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (BindsTrainerPanel?.Visibility == Visibility.Visible)
+        if (ControlsDeckTabs?.SelectedIndex == 1)
             RefreshDesktopBindsTrainer();
     }
 
@@ -1517,6 +1525,7 @@ public partial class MainWindow
                 ? deck["bindsTrainerEmpty"]
                 : $"{snap.PresetName} · {snap.ReturnedCount}/{snap.TotalCount}";
         }
+        UpdateDeckTabBadge(BadgeControlsTrainer, TxtBadgeControlsTrainer, snap.ReturnedCount);
     }
 }
 

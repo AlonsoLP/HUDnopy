@@ -8,7 +8,7 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { escapeHtml, formatCount, formatDecimal, formatLocalHm, formatText, isValidCssHexColor, renderTableRows, safeHttpsUrl, updateSectionTabs } from './utils.js';
+import { escapeHtml, formatCount, formatDecimal, formatLocalHm, formatText, isValidCssHexColor, renderTableRows, safeHttpsUrl, syncWebQuickToolsBadge, updateSectionTabs } from './utils.js';
 import { renderWebAudioMixer, renderWebCockpitRadio } from './audio-radio.js';
 import { refreshWebJournalFiles, renderWebGalpedia, renderWebShipLockerFilter } from './operations.js';
 import { renderWebBoxelSurvey } from './ops-exploration.js';
@@ -20,6 +20,7 @@ import { renderCarrier, renderCarrierTritium, renderCustomDeckTabs, renderMarket
 import { renderWebAstrophotography, renderWebBuckyballTimer, renderWebCodexTracker, renderWebJumpSandbox, renderWebLoreRadar, renderWebPadSizeGuard } from './render-exploration.js';
 import { renderWebAfkGuardian, renderWebCadetTutor, renderWebCombatPostMortem, renderWebCommsHub, renderWebCqcTracker, renderWebNotorietyAndSlfCrew, renderWebQuickFlip, renderWebStoredModulesRows, renderWebSynthesisAdvisor, renderWebUnlockRoadmap } from './render-operations.js';
 import { refreshWebLayoutLocalization } from './layout-editor.js';
+import { setSubTabBadge, countTableBodyRows, selectSubTab, getActiveSubTab } from './subtabs.js';
 
 const SAR_OTHER_ITEM_IDS = new Set([
   'wreckagecomponents', 'hostage', 'personaleffects', 'politicalprisoner',
@@ -155,6 +156,19 @@ export function renderState(payload) {
       ['allCategories', 'raw', 'manufactured', 'encoded'].forEach((key, index) => {
         categoryFilter.options[index].textContent = state.materialTranslations[key];
       });
+      const cheatsheetCat = document.getElementById('webCheatsheetCategory');
+      if (cheatsheetCat) {
+        ['allCategories', 'raw', 'encoded', 'manufactured'].forEach((key, index) => {
+          if (cheatsheetCat.options[index] && state.materialTranslations[key])
+            cheatsheetCat.options[index].textContent = state.materialTranslations[key];
+        });
+      }
+      const svcHealthOverlay = document.getElementById('webServiceHealthOverlay');
+      if (svcHealthOverlay && state.flightTranslations?.svcHealthTitle)
+        svcHealthOverlay.setAttribute('aria-label', state.flightTranslations.svcHealthTitle);
+      const issuesOverlay = document.getElementById('webIssuesOverlay');
+      if (issuesOverlay && payload.uiTranslations?.diagIssuesTitle)
+        issuesOverlay.setAttribute('aria-label', payload.uiTranslations.diagIssuesTitle);
       const rarityFilter = document.getElementById('materialRarityFilter');
       rarityFilter.setAttribute('aria-label', state.materialTranslations.rarityFilter);
       ['allRarities', 'veryCommon', 'common', 'standard', 'rare', 'veryRare', 'unclassified'].forEach((key, index) => {
@@ -182,8 +196,7 @@ export function renderState(payload) {
         element.textContent = value;
         element.lang = state.sectionLanguage;
       });
-      const trainerCardLang = document.getElementById('webBindsTrainerCard');
-      if (trainerCardLang && !trainerCardLang.hidden)
+      if (getActiveSubTab('controls-deck') === 'trainer')
         refreshWebBindsTrainer(0);
       const wishlistTargetEl = document.getElementById('webWishlistTarget');
       if (wishlistTargetEl && state.materialTranslations?.wishlistTargetTip)
@@ -235,9 +248,9 @@ export function renderState(payload) {
   applyNavigationMenuPosition(payload.navigationMenuPosition);
   document.body.classList.toggle('hide-nav-labels', payload.hideNavigationMenuText === true);
   renderAlerts(payload);
-  const hasUnifiedStations = Array.isArray(payload.unifiedStations) && payload.unifiedStations.length > 0;
-  document.getElementById('spanshSection').hidden = payload.spanshEnabled !== true && !hasUnifiedStations;
-  if (payload.spanshEnabled === true || hasUnifiedStations) renderSpansh(payload.spanshView);
+  const spanshSecEl = document.getElementById('spanshSection');
+  if (spanshSecEl) spanshSecEl.hidden = false;
+  if (payload.spanshView) renderSpansh(payload.spanshView);
   renderCarrier(payload.carrierView);
   const s = payload.state;
   if (!s) return;
@@ -330,6 +343,7 @@ export function renderState(payload) {
     nightBtn.classList.toggle('night-active', nightOn);
     nightBtn.setAttribute('aria-pressed', nightOn ? 'true' : 'false');
   }
+  syncWebQuickToolsBadge();
   const htBadge = document.getElementById('webHeadTrackingBadge');
   if (htBadge) {
     const ht = payload.headTracking;
@@ -388,14 +402,27 @@ export function renderState(payload) {
   const paxAdvisor = payload.passengerAdvisor;
   const paxCard = document.getElementById('webPassengerAdvisorCard');
   if (paxCard) {
+    paxCard.hidden = false;
     if (!paxAdvisor) {
-      paxCard.hidden = true;
-      state.renderSigs.delete('webPassengerStopsBody');
+      const sumEl = document.getElementById('webPassengerCabinsSummary');
+      if (sumEl) sumEl.textContent = '';
+      const riskEl = document.getElementById('webPassengerRiskBanner');
+      if (riskEl) { riskEl.hidden = true; riskEl.textContent = ''; }
+      renderMemoized('webPassengerStopsBody', `${langKey}|empty`, () => {
+        renderTableRows('webPassengerStopsBody', [], [], '—');
+      });
     } else {
       const paxCabins = paxAdvisor.CabinCount ?? paxAdvisor.cabinCount ?? 0;
       const paxMissions = paxAdvisor.ActivePassengerMissions ?? paxAdvisor.activePassengerMissions ?? 0;
-      paxCard.hidden = paxCabins === 0 && paxMissions === 0;
-      if (!paxCard.hidden) {
+      if (paxCabins === 0 && paxMissions === 0) {
+        const sumEl = document.getElementById('webPassengerCabinsSummary');
+        if (sumEl) sumEl.textContent = '';
+        const riskEl = document.getElementById('webPassengerRiskBanner');
+        if (riskEl) { riskEl.hidden = true; riskEl.textContent = ''; }
+        renderMemoized('webPassengerStopsBody', `${langKey}|empty`, () => {
+          renderTableRows('webPassengerStopsBody', [], [], '—');
+        });
+      } else {
         const sumEl = document.getElementById('webPassengerCabinsSummary');
         if (sumEl) sumEl.textContent = paxAdvisor.Summary || paxAdvisor.summary || '';
         const riskEl = document.getElementById('webPassengerRiskBanner');
@@ -637,6 +664,10 @@ export function renderState(payload) {
           item => item.DataSource || 'Cargo'
         ], '');
       });
+    } else {
+      renderMemoized('webCarrierCargoTableBody', `${langKey}|empty`, () => {
+        renderTableRows('webCarrierCargoTableBody', [], [], '—');
+      });
     }
   }
   const fcServicesSec = document.getElementById('webCarrierServicesSection');
@@ -672,9 +703,17 @@ export function renderState(payload) {
   }
   renderWebGalpedia(payload);
   // Opt-in visibility for Ardent Market & EDAstro DSSA
+  const ardentEnabled = !!(payload.enabledIntegrations && payload.enabledIntegrations.ardentMarketApi);
   const ardentSec = document.getElementById('webArdentMarketSection');
   if (ardentSec) {
-    ardentSec.hidden = !(payload.enabledIntegrations && payload.enabledIntegrations.ardentMarketApi);
+    ardentSec.hidden = !ardentEnabled;
+  }
+  const ardentTabBtn = document.getElementById('tabBtnInvMarketArdent');
+  if (ardentTabBtn) {
+    ardentTabBtn.hidden = !ardentEnabled;
+    if (!ardentEnabled && ardentTabBtn.classList.contains('active')) {
+      selectSubTab('inv-market', 'station');
+    }
   }
   const dssaBtn = document.getElementById('btnWebNearestDssa');
   if (dssaBtn) {
@@ -934,7 +973,7 @@ export function renderState(payload) {
   const cgs = Array.isArray(s.CommunityGoals) ? s.CommunityGoals : [];
   const storedSec = document.getElementById('webStoredShipsSection');
   if (storedSec) {
-    storedSec.hidden = ships.length === 0;
+    storedSec.hidden = false;
     if (ships.length > 0) {
       const shipsSig = `${langKey}|` + ships.map(x => `${x.ShipType}:${x.ShipName || ''}:${x.StarSystem || ''}:${x.StationName || ''}:${x.ValueDisplay || x.Value}`).join('|');
       renderMemoized('webStoredShipsTableBody', shipsSig, () => {
@@ -946,21 +985,31 @@ export function renderState(payload) {
           x => x.ValueDisplay || `${formatCount(x.Value)} CR`
         ], '');
       });
+    } else {
+      renderMemoized('webStoredShipsTableBody', `${langKey}|empty`, () => {
+        renderTableRows('webStoredShipsTableBody', [], [], '—');
+      });
     }
   }
   const storedModsSec = document.getElementById('webStoredModulesSection');
   const storedAnalysis = payload.storedModulesAnalysis;
   const rawStoredMods = Array.isArray(s.StoredModules) ? s.StoredModules : [];
   if (storedModsSec) {
+    storedModsSec.hidden = false;
     const totalCount = storedAnalysis ? (storedAnalysis.TotalCount ?? storedAnalysis.totalCount ?? rawStoredMods.length) : rawStoredMods.length;
-    storedModsSec.hidden = totalCount === 0 && rawStoredMods.length === 0;
-    if (!storedModsSec.hidden) {
+    if (totalCount > 0 || rawStoredMods.length > 0) {
       renderWebStoredModulesRows(payload);
+    } else {
+      const modsSum = document.getElementById('webStoredModulesSummary');
+      if (modsSum) modsSum.textContent = '';
+      renderMemoized('webStoredModulesTableBody', `${langKey}|empty`, () => {
+        renderTableRows('webStoredModulesTableBody', [], [], '—');
+      });
     }
   }
   const cgSec = document.getElementById('webCommunityGoalsSection');
   if (cgSec) {
-    cgSec.hidden = cgs.length === 0;
+    cgSec.hidden = false;
     if (cgs.length > 0) {
       const cap = Number(s.CargoCapacity || 0);
       const cgsSig = `${langKey}|${cap}|` + cgs.map(g => `${g.Title}:${g.StarSystem || ''}:${g.BandAndTierDisplay || ''}:${g.ProgressDisplay || g.CurrentTotal}:${g.RemainingDisplay || ''}:${g.HaulEstimateDisplay || ''}`).join('|');
@@ -973,6 +1022,10 @@ export function renderState(payload) {
           g => g.RemainingDisplay || g.ExpiryDisplay || '---',
           g => g.HaulEstimateDisplay || (cap > 0 ? `1,000t = ${Math.max(1, Math.ceil(1000 / cap))} trip(s)` : '—')
         ], '');
+      });
+    } else {
+      renderMemoized('webCommunityGoalsTableBody', `${langKey}|empty`, () => {
+        renderTableRows('webCommunityGoalsTableBody', [], [], '—');
       });
     }
   }
@@ -1175,7 +1228,11 @@ export function renderState(payload) {
     const dockedWarn = !!(shipIntegrity.DockedReminderActive ?? shipIntegrity.dockedReminderActive);
     const needsMaint = !!(shipIntegrity.NeedsAdvancedMaintenance ?? shipIntegrity.needsAdvancedMaintenance);
     const repairedAt = shipIntegrity.LastRepairedDisplay || shipIntegrity.lastRepairedDisplay || '—';
-    siSummaryEl.textContent = `${shipIntegrity.StatusSummary || shipIntegrity.statusSummary || `${pct.toFixed(0)}%`} (Last repair: ${repairedAt})`;
+    siSummaryEl.textContent = formatText(
+      state.flightTranslations?.shipIntegrityLastRepairFmt || '{0} (Last repair: {1})',
+      shipIntegrity.StatusSummary || shipIntegrity.statusSummary || `${pct.toFixed(0)}%`,
+      repairedAt
+    );
     siBadgeEl.textContent = dockedWarn
       ? (state.flightTranslations.shipIntegrityDockedBadge || '⚠ Repair Ship Integrity in Advanced Maintenance')
       : needsMaint
@@ -1233,8 +1290,10 @@ export function renderState(payload) {
       badgeEl.hidden = badges.length === 0;
     }
     targetBox.hidden = false;
+    setSubTabBadge('flight-resources', 'tactical', 1, { isAlert: !!target.IsWanted });
   } else {
     targetBox.hidden = true;
+    setSubTabBadge('flight-resources', 'tactical', 0);
   }
 
   const vehicleBox = document.getElementById('vehicleTelemetryBox');
@@ -1473,6 +1532,29 @@ export function renderState(payload) {
     });
   }
 
+  // Update live combat sub-tab badges
+  setSubTabBadge('combat', 'factions', combatFactions.length + stacks.length);
+  const hasHostileWatch = encRecent.some(e => {
+    const t = String(e.WatchlistTag || e.watchlistTag || '').toLowerCase();
+    return t === 'hostile' || t === 'ganker';
+  });
+  setSubTabBadge('combat', 'watchlist', encRecent.length, { isAlert: hasHostileWatch });
+  const axAlert = !!(ax && (ax.CausticActive || ax.causticActive || ax.ShutdownFieldWarning || ax.shutdownFieldWarning || ax.ActiveAlertCue || ax.activeAlertCue));
+  const axCount = ax && Array.isArray(ax.Breakdown ?? ax.breakdown) ? (ax.Breakdown ?? ax.breakdown).length : 0;
+  const gczActive = !!(payload.groundCz && (payload.groundCz.Active ?? payload.groundCz.active));
+  setSubTabBadge('combat', 'ax-gcz', axCount + (gczActive ? 1 : 0), { isAlert: axAlert, customText: axAlert ? '!' : '' });
+  const crewRows = payload.slfCrew ? (payload.slfCrew.CrewMembers || payload.slfCrew.crewMembers || []) : [];
+  const crewWarn = !!(payload.slfCrew && (payload.slfCrew.WarningBanner || payload.slfCrew.warningBanner));
+  const notorietyLevel = Number(payload.notoriety?.NotorietyLevel ?? payload.notoriety?.notorietyLevel ?? 0) || 0;
+  const afkEnabled = !!(payload.afkGuardian && (payload.afkGuardian.Enabled ?? payload.afkGuardian.enabled));
+  const afkAlarm = !!(payload.afkGuardian && (payload.afkGuardian.AlarmActive ?? payload.afkGuardian.alarmActive));
+  const slfSecAlert = crewWarn || afkAlarm || notorietyLevel > 0;
+  setSubTabBadge('combat', 'slf-security', crewRows.length + notorietyLevel + (afkEnabled ? 1 : 0), { isAlert: slfSecAlert, customText: afkAlarm ? '!' : '' });
+  const pmLatest = payload.combatPostMortem ? (payload.combatPostMortem.LatestReport || payload.combatPostMortem.latestReport || null) : null;
+  const pmCount = pmLatest && Array.isArray(pmLatest.Timeline || pmLatest.timeline) ? (pmLatest.Timeline || pmLatest.timeline).length : 0;
+  const cqcRows = payload.cqcTracker ? (payload.cqcTracker.RecentMatches || payload.cqcTracker.recentMatches || []) : [];
+  setSubTabBadge('combat', 'postmortem-cqc', pmCount + cqcRows.length, { isAlert: !!pmLatest });
+
   const sess = s.SessionStats || {};
   const netSign = (sess.NetCredits || 0) >= 0 ? '+' : '';
   const dashT = payload.dashboardTranslations || {};
@@ -1496,14 +1578,19 @@ export function renderState(payload) {
       const avg = ledger.HistoricalAvgCreditsPerHour ?? ledger.historicalAvgCreditsPerHour ?? 0;
       const delta = ledger.DeltaVsAveragePercent ?? ledger.deltaVsAveragePercent;
       const histCount = (ledger.RecentSessions || ledger.recentSessions || []).length;
-      const deltaStr = typeof delta === 'number' ? ` (${delta >= 0 ? '+' : ''}${delta.toFixed(1)}% vs avg ${formatCount(avg)} CR/h)` : '';
-      compEl.textContent = `${formatCount(ledger.TotalNetCredits ?? ledger.totalNetCredits ?? 0)} CR · ${formatCount(ledger.TotalCreditsPerHour ?? ledger.totalCreditsPerHour ?? 0)} CR/h${deltaStr} · ${histCount} archived`;
+      const opsT = state.operationsTranslations || {};
+      const deltaStr = typeof delta === 'number'
+        ? formatText(opsT.sessionLedgerAvgDeltaFmt || ' ({0}% vs avg {1} CR/h)', `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}`, formatCount(avg))
+        : '';
+      const archStr = formatText(opsT.sessionLedgerArchivedFmt || '{0} archived', histCount);
+      compEl.textContent = `${formatCount(ledger.TotalNetCredits ?? ledger.totalNetCredits ?? 0)} CR · ${formatCount(ledger.TotalCreditsPerHour ?? ledger.totalCreditsPerHour ?? 0)} CR/h${deltaStr} · ${archStr}`;
     }
     const rareEl = document.getElementById('webSessionLedgerRareMats');
     if (rareEl) {
+      const opsT = state.operationsTranslations || {};
       const rareCount = ledger.RareMaterialsCollected ?? ledger.rareMaterialsCollected ?? 0;
       const rareTop = ledger.TopRareMaterials || ledger.topRareMaterials || [];
-      rareEl.textContent = `★ G4/G5 Rare: ${rareCount} (${rareTop.join(', ')})`;
+      rareEl.textContent = formatText(opsT.sessionLedgerRareMatsFmt || '★ G4/G5 Rare: {0} ({1})', rareCount, rareTop.join(', '));
       rareEl.hidden = rareCount <= 0 && rareTop.length === 0;
     }
     const acts = ledger.Activities || ledger.activities || [];
@@ -1586,6 +1673,11 @@ export function renderState(payload) {
   const bgsDeltaChanges = Array.isArray(bgsDeltaPayload.recentChanges) ? bgsDeltaPayload.recentChanges : [];
   const showBgsDeltas = bgsEnabled || bgsDeltaItems.length > 0 || bgsDeltaChanges.length > 0;
   if (bgsDeltaBox) bgsDeltaBox.hidden = !showBgsDeltas;
+  if (!showBgsDeltas) {
+    renderMemoized('webBgsDeltasTableBody', `${langKey}|empty`, () => {
+      renderTableRows('webBgsDeltasTableBody', [], [], '—');
+    });
+  }
   if (showBgsDeltas) {
     const changesEl = document.getElementById('webBgsRecentChanges');
     if (changesEl) {
@@ -1668,8 +1760,14 @@ export function renderState(payload) {
   const wingMembers = wing ? (Array.isArray(wing.Members) ? wing.Members : (Array.isArray(wing.members) ? wing.members : [])) : [];
   const wingEnabled = Boolean(wing && (wing.Enabled || wing.enabled));
   const showWing = Boolean(wing && (wingEnabled || wingMembers.length > 0));
-  if (wingCard) wingCard.hidden = !showWing;
-  if (showWing && wing) {
+  if (wingCard) wingCard.hidden = false;
+  if (!showWing) {
+    const wingStatusEl = document.getElementById('webWingCardStatus');
+    if (wingStatusEl) wingStatusEl.textContent = '';
+    renderMemoized('webWingMembersBody', `${langKey}|empty`, () => {
+      renderTableRows('webWingMembersBody', [], [], '—');
+    });
+  } else if (wing) {
     const wingStatusEl = document.getElementById('webWingCardStatus');
     if (wingStatusEl) {
       const wMode = String(wing.Mode || wing.mode || 'client').toUpperCase();
@@ -2258,12 +2356,110 @@ export function renderState(payload) {
     const rev = payload.deckConfigRevision;
     if (rev !== undefined && rev !== state.lastDeckTrainerRev) {
       state.lastDeckTrainerRev = rev;
-      const trainerCardRev = document.getElementById('webBindsTrainerCard');
-      if (trainerCardRev && !trainerCardRev.hidden)
+      if (getActiveSubTab('controls-deck') === 'trainer')
         refreshWebBindsTrainer(0);
     }
   }
   renderWebTimedMacros(payload);
   renderWebLogbookAndScreenshots(payload);
+  refreshWebNavSubTabBadges(payload);
+  refreshWebInventorySubTabBadges(payload);
+  refreshWebOpsAndActivitySubTabBadges();
   document.body.classList.add('localized');
+}
+
+function refreshWebNavSubTabBadges(payload) {
+  const bgsCount = countTableBodyRows('webSystemFactionsTableBody')
+    + countTableBodyRows('webBgsDeltasTableBody')
+    + countTableBodyRows('webFactionSearchTableBody');
+  setSubTabBadge('nav-system', 'bgs', bgsCount);
+  setSubTabBadge('nav-system', 'powerplay', countTableBodyRows('webPowerplaySuggestionsBody'));
+  setSubTabBadge('nav-system', 'stations-wing',
+    countTableBodyRows('spanshStationsTableBody') + countTableBodyRows('webWingMembersBody'));
+
+  setSubTabBadge('nav-route', 'active-route', countTableBodyRows('routeTableBody'));
+  setSubTabBadge('nav-route', 'spansh-route', countTableBodyRows('webSpanshRouteTableBody'));
+  setSubTabBadge('nav-route', 'buckyball',
+    countTableBodyRows('webBuckyballSplitsBody') + countTableBodyRows('webBuckyballPbsBody'));
+  const padConflicts = countTableBodyRows('webPadConflictsBody');
+  setSubTabBadge('nav-route', 'sandbox-pads', padConflicts, { isAlert: padConflicts > 0 });
+
+  setSubTabBadge('nav-exploration', 'bodies-map', countTableBodyRows('explorationBodiesTableBody'));
+  setSubTabBadge('nav-exploration', 'boxel-astro',
+    countTableBodyRows('webBoxelCandidatesBody') + countTableBodyRows('webAstrophotographyTableBody'));
+  setSubTabBadge('nav-exploration', 'codex', countTableBodyRows('webCodexRegionsTableBody'));
+  const loreBanner = document.getElementById('webLoreAlertBanner');
+  const loreAlert = !!(loreBanner && !loreBanner.hidden && loreBanner.textContent.trim().length > 0);
+  setSubTabBadge('nav-exploration', 'lore', countTableBodyRows('webLoreRadarTableBody'), { isAlert: loreAlert, customText: loreAlert ? '!' : '' });
+
+  setSubTabBadge('nav-surface', 'bookmarks', countTableBodyRows('webSurfaceBookmarksTableBody'));
+  setSubTabBadge('nav-surface', 'surface-events', countTableBodyRows('surfaceEventsTableBody'));
+
+  setSubTabBadge('nav-carrier', 'upkeep', countTableBodyRows('webCarrierUpkeepServicesBody'));
+  setSubTabBadge('nav-carrier', 'market',
+    countTableBodyRows('webCarrierOrdersTableBody') + countTableBodyRows('webCarrierCargoTableBody'));
+  setSubTabBadge('nav-carrier', 'bartender', countTableBodyRows('webCarrierMaterialsTableBody'));
+
+  setSubTabBadge('nav-spansh', 'services', countTableBodyRows('webSpanshServiceTableBody'));
+  setSubTabBadge('nav-spansh', 'deep', countTableBodyRows('webDeepSearchTableBody'));
+}
+
+function refreshWebInventorySubTabBadges() {
+  const bulkTaxCard = document.getElementById('webBulkSalesTaxCard');
+  const smuggleBadgeText = (document.getElementById('webSmugglingRiskBadge')?.textContent || '').toUpperCase();
+  const cargoAlert = !!(bulkTaxCard && !bulkTaxCard.hidden)
+    || smuggleBadgeText.includes('HIGH')
+    || smuggleBadgeText.includes('CRITICAL');
+  setSubTabBadge('inv-cargo', 'hold', countTableBodyRows('cargoTableBody'), { isAlert: cargoAlert });
+  setSubTabBadge('inv-cargo', 'rares-active', countTableBodyRows('webRareGoodsBody'));
+  setSubTabBadge('inv-cargo', 'rares-finder', countTableBodyRows('webNearbyRareBody'));
+
+  setSubTabBadge('inv-materials', 'inventory', countTableBodyRows('materialsTableBody'));
+  setSubTabBadge('inv-materials', 'farming', countTableBodyRows('webCheatsheetBody'));
+  const synthWarn = document.getElementById('webSynthesisEdgeWarning');
+  const synthAlert = !!(synthWarn && !synthWarn.hidden && synthWarn.textContent.trim().length > 0);
+  setSubTabBadge('inv-materials', 'synthesis', countTableBodyRows('webSynthesisAdvisorTableBody'), { isAlert: synthAlert });
+
+  setSubTabBadge('inv-engineers', 'progress', countTableBodyRows('engineersTableBody'));
+  setSubTabBadge('inv-engineers', 'wishlist',
+    countTableBodyRows('webWishlistTableBody') + countTableBodyRows('webShoppingTripBody'));
+  setSubTabBadge('inv-engineers', 'roadmap', countTableBodyRows('webUnlockRoadmapTableBody'));
+
+  setSubTabBadge('inv-market', 'station', countTableBodyRows('marketTableBody'));
+  setSubTabBadge('inv-market', 'quick-flip', countTableBodyRows('webQuickFlipTableBody'));
+  setSubTabBadge('inv-market', 'spansh-trade', countTableBodyRows('webSpanshTradeTableBody'));
+  setSubTabBadge('inv-market', 'ardent', countTableBodyRows('webArdentTableBody'));
+
+  setSubTabBadge('inv-outfitting', 'station', countTableBodyRows('outfittingTableBody'));
+  setSubTabBadge('inv-outfitting', 'comparator', countTableBodyRows('webOutfittingMatchesBody'));
+  setSubTabBadge('inv-outfitting', 'stored', countTableBodyRows('webStoredModulesTableBody'));
+
+  setSubTabBadge('inv-shipyard', 'station', countTableBodyRows('shipyardTableBody'));
+  setSubTabBadge('inv-shipyard', 'stored', countTableBodyRows('webStoredShipsTableBody'));
+}
+
+function refreshWebOpsAndActivitySubTabBadges() {
+  setSubTabBadge('ops-missions', 'active', countTableBodyRows('missionsTableBody'));
+  setSubTabBadge('ops-missions', 'cg', countTableBodyRows('webCommunityGoalsTableBody'));
+  setSubTabBadge('ops-passengers', 'missions', countTableBodyRows('passengerTableBody'));
+  const paxRisk = document.getElementById('webPassengerRiskBanner');
+  const paxAlert = !!(paxRisk && !paxRisk.hidden && paxRisk.textContent.trim().length > 0);
+  setSubTabBadge('ops-passengers', 'advisor', countTableBodyRows('webPassengerStopsBody'), { isAlert: paxAlert });
+  setSubTabBadge('ops-mining', 'session', countTableBodyRows('miningRefinedTableBody'));
+  setSubTabBadge('ops-mining', 'rings', countTableBodyRows('webSpanshMiningTableBody'));
+  setSubTabBadge('ops-mining', 'respawns', countTableBodyRows('webAsteroidRespawnsTableBody'));
+  setSubTabBadge('ops-colonisation', 'resources', countTableBodyRows('colonisationTableBody'));
+  setSubTabBadge('ops-colonisation', 'suppliers', countTableBodyRows('webColonisationSupplierTableBody'));
+
+  setSubTabBadge('act-ai', 'vision',
+    countTableBodyRows('webMissionBoardBody') + countTableBodyRows('webPioneerFindsBody'));
+  setSubTabBadge('act-ai', 'comms', countTableBodyRows('webCommsFeedTableBody'));
+  setSubTabBadge('act-ai', 'cadet', countTableBodyRows('webCadetTipsTableBody'));
+  setSubTabBadge('act-logbook', 'screenshots', countTableBodyRows('webScreenshotsTableBody'));
+  setSubTabBadge('act-journal', 'events', countTableBodyRows('journalTableBody'));
+  setSubTabBadge('act-journal', 'trophies', countTableBodyRows('webCareerTrophiesBody'));
+  setSubTabBadge('act-profile', 'stats', countTableBodyRows('commanderProfileTableBody'));
+  setSubTabBadge('act-profile', 'notes', countTableBodyRows('webFieldNotesBody'));
+
+  setSubTabBadge('controls-deck', 'trainer', countTableBodyRows('webBindsTrainerBody'));
 }

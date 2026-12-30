@@ -145,6 +145,13 @@ export function switchTab(tabId, btn) {
     });
   }
   updateSectionTabs();
+  scheduleViewportCanvasRefresh();
+}
+
+function scheduleViewportCanvasRefresh() {
+  if (typeof window !== 'undefined' && typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+  }
 }
 
 export function navigateToTabSection(tabId, sectionKey) {
@@ -165,6 +172,7 @@ export function navigateToTabSection(tabId, sectionKey) {
     document.querySelectorAll(`#tab-${tabId} .module-section`).forEach(s => s.classList.toggle('active', s === sec));
   }
   updateSectionTabs();
+  scheduleViewportCanvasRefresh();
 }
 
 
@@ -207,6 +215,7 @@ export function updateSectionTabs() {
       sections.forEach(item => item.classList.toggle('active', item === section));
       sectionTabs.querySelectorAll('button').forEach(item => item.classList.toggle('active', item === button));
       activeLabel.textContent = label;
+      scheduleViewportCanvasRefresh();
     });
     sectionTabs.append(button);
   });
@@ -627,7 +636,7 @@ export async function downloadWebApiFile(url, fallbackFilename) {
     return true;
   } catch (err) {
     const isAbort = err && err.name === 'AbortError';
-    showToast(`⚠ ${isAbort ? 'Request timed out.' : (err?.message || err)}`);
+    showToast(`⚠ ${isAbort ? (state.inputTranslations?.webRequestTimeout || 'Request timed out.') : (err?.message || err)}`);
     return false;
   } finally {
     if (objUrl) {
@@ -641,7 +650,7 @@ export function copyWebQuickText(text, customToast, silent = false) {
   if (!text) return;
   const okMsg = customToast || `✓ 📋 ${text}`;
   const notifyOk = () => { if (!silent) showToast(okMsg); };
-  const notifyErr = () => { if (!silent) showToast('⚠ Clipboard unavailable'); };
+  const notifyErr = () => { if (!silent) showToast(state.operationsTranslations?.webClipboardUnavailableToast || '⚠ Clipboard unavailable'); };
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(text)
       .then(notifyOk)
@@ -661,6 +670,34 @@ export function copyWebQuickText(text, customToast, silent = false) {
     else notifyErr();
   } catch {
     notifyErr();
+  }
+}
+
+export function closeWebQuickToolsMenu() {
+  const menu = document.getElementById('webQuickToolsMenu');
+  const trigger = document.getElementById('btnWebQuickTools');
+  if (menu) menu.hidden = true;
+  if (trigger) trigger.setAttribute('aria-expanded', 'false');
+}
+
+export function syncWebQuickToolsBadge() {
+  const nightOn = !!document.getElementById('btnWebNightMode')?.classList.contains('night-active');
+  const privacyOn = !!document.getElementById('btnWebStreamerPrivacy')?.classList.contains('privacy-active');
+  const layoutOn = !!document.getElementById('btnWebLayoutEditor')?.classList.contains('active');
+  const wakeOn = !!document.getElementById('btnWebWakeLock')?.classList.contains('active');
+  const fullOn = !!document.getElementById('btnWebFullscreen')?.classList.contains('active');
+
+  const anyDanger = nightOn || privacyOn;
+  const anyActive = anyDanger || layoutOn || wakeOn || fullOn;
+  const dot = document.getElementById('webQuickToolsDot');
+  if (dot) {
+    dot.hidden = !anyActive;
+    dot.classList.toggle('danger', anyDanger);
+  }
+  const trigger = document.getElementById('btnWebQuickTools');
+  if (trigger) {
+    trigger.classList.toggle('qt-has-danger', anyDanger);
+    trigger.classList.toggle('qt-has-active', anyActive && !anyDanger);
   }
 }
 

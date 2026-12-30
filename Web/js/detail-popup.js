@@ -11,6 +11,7 @@ import { state, WEB_DASHBOARD_CARD_IDS } from './state.js';
 import { copyWebQuickText, escapeHtml, formatNumber, formatText, isRedactedValue, postWebJson, safeHttpsUrl, safeReadJson, showToast, switchTab, updateSectionTabs } from './utils.js';
 import { appendWebAiChatBubble, renderWebCovasProposalPopup, setWebAiControlsBusy } from './covas.js';
 import { refreshWebGalaxyStatus, searchWebArdentMarket } from './operations.js';
+import { selectSubTab } from './subtabs.js';
 
 let _routeIntelAbort = null;
 
@@ -473,6 +474,7 @@ export function openWebRowDetailInCovas() {
     state.activeSectionByTab.set('tab-activity', aiSec.dataset.sectionTitle || null);
     updateSectionTabs();
   }
+  selectSubTab('act-ai', 'chat');
   const input = document.getElementById('webAiPrompt');
   if (input && typeof input.focus === 'function') input.focus();
 }
@@ -893,8 +895,8 @@ export function searchArdentFromRowDetail() {
   }
   const input = document.getElementById('webArdentCommodity');
   if (input) input.value = commodity;
-  const sec = document.getElementById('webArdentMarketSection');
-  if (sec && typeof sec.scrollIntoView === 'function') sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const ardentBtn = document.getElementById('tabBtnInvMarketArdent');
+  if (ardentBtn && !ardentBtn.hidden) selectSubTab('inv-market', 'ardent');
   searchWebArdentMarket();
 }
 

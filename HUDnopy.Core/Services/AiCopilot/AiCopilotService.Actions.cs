@@ -161,8 +161,11 @@ public sealed partial class AiCopilotService
         string rawReply,
         bool isHandsFree = false,
         bool allowActions = true,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        long? expectedCommanderGen = null)
     {
+        bool IsCommanderStale() =>
+            expectedCommanderGen.HasValue && Volatile.Read(ref _commanderGeneration) != expectedCommanderGen.Value;
         // Strip <think>/<thinking> blocks before parsing any embedded tags so reasoning traces never execute actions or proposals.
         string withoutThink = AiTextUtilities.StripThinkBlocks(rawReply);
         // Always strip any residual [[QUERY:...]] tags; extract [[PROPOSE_CONFIG|...]] only when actions are allowed.
@@ -220,7 +223,7 @@ public sealed partial class AiCopilotService
                 case "BIND":
                     if (isHandsFree && IsDangerousHandsFreeAction(cfg, param))
                     {
-                        actionLogs.Add($"🛡 Seguridad manos libres: '{param}' bloqueado (usa Push-to-Talk o teclado para confirmar).");
+                        actionLogs.Add(AiCopilotLocalizer.ActionHandsFreeBlocked(interfaceLanguage, param));
                         break;
                     }
                     var (ok, msg) = await _inputSimulator.ExecuteActionAsync(param, ct).ConfigureAwait(false);
@@ -247,7 +250,7 @@ public sealed partial class AiCopilotService
                         }
                         else
                         {
-                            actionLogs.Add($"⚠ Artículo GalNet #{param} no encontrado.");
+                            actionLogs.Add(AiCopilotLocalizer.ActionGalnetNotFound(interfaceLanguage, param));
                         }
                         break;
                     }
@@ -255,17 +258,17 @@ public sealed partial class AiCopilotService
                 case "SPANSH":
                     if (!enableSpanshSystemData)
                     {
-                        actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
+                        actionLogs.Add(AiCopilotLocalizer.ActionIntegrationDisabled(interfaceLanguage, "Spansh"));
                         break;
                     }
                     if (SpanshServiceRequested is not null)
                     {
                         InvokeSafe(SpanshServiceRequested, param, nameof(SpanshServiceRequested));
-                        actionLogs.Add($"🛰 Buscando {param} en Spansh...");
+                        actionLogs.Add(AiCopilotLocalizer.ActionSpanshSearch(interfaceLanguage, param));
                     }
                     else if (hideLocDesktop)
                     {
-                        actionLogs.Add($"🛰 Búsqueda Spansh ({param}) ocultada por Modo Streamer Privacy.");
+                        actionLogs.Add(AiCopilotLocalizer.ActionPrivacyBlocked(interfaceLanguage, $"Spansh ({param})"));
                     }
                     else
                     {
@@ -286,21 +289,21 @@ public sealed partial class AiCopilotService
                 case "SPANSH_ROUTE":
                     if (!enableSpanshSystemData)
                     {
-                        actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
+                        actionLogs.Add(AiCopilotLocalizer.ActionIntegrationDisabled(interfaceLanguage, "Spansh"));
                         break;
                     }
                     string[] parts = param.Split(new[] { '|', ':' }, 2, StringSplitOptions.TrimEntries);
                     if (parts.Length == 2 && !string.IsNullOrWhiteSpace(parts[1]))
                     {
                         InvokeSafe(SpanshRouteRequested, parts[0].ToLowerInvariant(), parts[1], nameof(SpanshRouteRequested));
-                        actionLogs.Add($"🧭 Ruta Spansh ({parts[0]}) → {parts[1]} solicitada.");
+                        actionLogs.Add(AiCopilotLocalizer.ActionSpanshRoute(interfaceLanguage, parts[0], parts[1]));
                     }
                     break;
 
                 case "SPANSH_ITEM":
                     if (!enableSpanshSystemData)
                     {
-                        actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
+                        actionLogs.Add(AiCopilotLocalizer.ActionIntegrationDisabled(interfaceLanguage, "Spansh"));
                         break;
                     }
                     string[] itemParts = param.Split('|', 2, StringSplitOptions.TrimEntries);
@@ -308,7 +311,7 @@ public sealed partial class AiCopilotService
                     {
                         bool lyr = itemParts.Length == 2 && bool.TryParse(itemParts[1], out bool b) && b;
                         InvokeSafe(SpanshItemRequested, itemParts[0], lyr, nameof(SpanshItemRequested));
-                        actionLogs.Add($"🛰 Buscando {itemParts[0]}{(lyr ? " (Li Yong-Rui -15%)" : "")} en Spansh...");
+                        actionLogs.Add(AiCopilotLocalizer.ActionSpanshSearch(interfaceLanguage, $"{itemParts[0]}{(lyr ? " (Li Yong-Rui -15%)" : "")}"));
                     }
                     break;
 
@@ -316,7 +319,7 @@ public sealed partial class AiCopilotService
                     if (!string.IsNullOrWhiteSpace(param))
                     {
                         InvokeSafe(CopySystemRequested, param, nameof(CopySystemRequested));
-                        actionLogs.Add($"📋 Copiado al portapapeles: {param}");
+                        actionLogs.Add(AiCopilotLocalizer.ActionCopied(interfaceLanguage, param));
                     }
                     break;
 
@@ -324,7 +327,7 @@ public sealed partial class AiCopilotService
                     if (!string.IsNullOrWhiteSpace(param))
                     {
                         InvokeSafe(SurfaceBookmarkSaveRequested, param, nameof(SurfaceBookmarkSaveRequested));
-                        actionLogs.Add($"📍 Marcador de superficie solicitado: {param}");
+                        actionLogs.Add(AiCopilotLocalizer.ActionBookmark(interfaceLanguage, param));
                     }
                     break;
 
@@ -332,7 +335,7 @@ public sealed partial class AiCopilotService
                     if (!string.IsNullOrWhiteSpace(param))
                     {
                         InvokeSafe(SurfaceNavigateRequested, param, nameof(SurfaceNavigateRequested));
-                        actionLogs.Add($"🧭 Brújula de superficie dirigida a: {param}");
+                        actionLogs.Add(AiCopilotLocalizer.ActionSurfaceCompass(interfaceLanguage, param));
                     }
                     break;
 
@@ -340,7 +343,7 @@ public sealed partial class AiCopilotService
                     if (param.Equals("edsy", StringComparison.OrdinalIgnoreCase) || param.Equals("coriolis", StringComparison.OrdinalIgnoreCase))
                     {
                         InvokeSafe(ExportShipRequested, param.ToLowerInvariant(), nameof(ExportShipRequested));
-                        actionLogs.Add($"🔗 Abriendo nave en {param.ToUpperInvariant()}...");
+                        actionLogs.Add(AiCopilotLocalizer.ActionExportShip(interfaceLanguage, param.ToUpperInvariant()));
                     }
                     break;
 
@@ -348,62 +351,62 @@ public sealed partial class AiCopilotService
                     if (!string.IsNullOrWhiteSpace(param))
                     {
                         InvokeSafe(UiNavigationRequested, param.ToLowerInvariant(), nameof(UiNavigationRequested));
-                        actionLogs.Add($"🖥 Vista HUD: {param}");
+                        actionLogs.Add(AiCopilotLocalizer.ActionUiView(interfaceLanguage, param));
                     }
                     break;
 
                 case "SPANSH_TRADE":
                     if (!enableSpanshSystemData)
                     {
-                        actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
+                        actionLogs.Add(AiCopilotLocalizer.ActionIntegrationDisabled(interfaceLanguage, "Spansh"));
                         break;
                     }
                     InvokeSafe(SpanshTradeRequested, nameof(SpanshTradeRequested));
-                    actionLogs.Add("💰 Planificando ruta comercial en Spansh...");
+                    actionLogs.Add(AiCopilotLocalizer.ActionSpanshTrade(interfaceLanguage));
                     break;
 
                 case "SPANSH_MINING":
                     if (!enableSpanshSystemData)
                     {
-                        actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
+                        actionLogs.Add(AiCopilotLocalizer.ActionIntegrationDisabled(interfaceLanguage, "Spansh"));
                         break;
                     }
                     if (!string.IsNullOrWhiteSpace(param))
                     {
                         InvokeSafe(SpanshMiningRequested, param, nameof(SpanshMiningRequested));
-                        actionLogs.Add($"⛏ Buscando anillos prístinos de {param} en Spansh...");
+                        actionLogs.Add(AiCopilotLocalizer.ActionSpanshMining(interfaceLanguage, param));
                     }
                     break;
 
                 case "COLONISATION_SUPPLIER":
                     if (!enableSpanshSystemData)
                     {
-                        actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
+                        actionLogs.Add(AiCopilotLocalizer.ActionIntegrationDisabled(interfaceLanguage, "Spansh"));
                         break;
                     }
                     InvokeSafe(ColonisationSupplierRequested, nameof(ColonisationSupplierRequested));
-                    actionLogs.Add("🏗 Buscando proveedor cercano de colonización en Spansh...");
+                    actionLogs.Add(AiCopilotLocalizer.ActionSpanshColonisation(interfaceLanguage));
                     break;
 
                 case "WISHLIST_ADD":
                     if (!string.IsNullOrWhiteSpace(param))
                     {
                         InvokeSafe(WishlistAddRequested, param, nameof(WishlistAddRequested));
-                        actionLogs.Add($"★ Plano añadido a Wishlist: {param}");
+                        actionLogs.Add(AiCopilotLocalizer.ActionWishlistAdd(interfaceLanguage, param));
                     }
                     break;
 
                 case "WISHLIST_CLEAR":
                     if (isHandsFree)
                     {
-                        actionLogs.Add("🛡 Seguridad manos libres: 'WISHLIST_CLEAR' bloqueado (usa Push-to-Talk o teclado para confirmar).");
+                        actionLogs.Add(AiCopilotLocalizer.ActionHandsFreeBlocked(interfaceLanguage, "WISHLIST_CLEAR"));
                         break;
                     }
                     lock (ConfigService.StateSyncRoot)
                         _configService.Current.EngineeringWishlistBlueprints?.Clear();
                     _configService.Save();
                     InvokeSafe(WishlistAddRequested, "__CLEAR__", nameof(WishlistAddRequested));
-                    actionLogs.Add("★ Lista de deseos de ingeniería vaciada.");
+                    actionLogs.Add(AiCopilotLocalizer.ActionWishlistCleared(interfaceLanguage));
                     break;
 
                 case "PIP_PRESET":
@@ -424,8 +427,8 @@ public sealed partial class AiCopilotService
                             await Task.Delay(65, ct).ConfigureAwait(false);
                         }
                         actionLogs.Add(allOk
-                            ? $"⚡ Pips configurados: {preset}"
-                            : $"⚠ Error configurando pips ({preset}): {lastError}");
+                            ? AiCopilotLocalizer.ActionPipsSet(interfaceLanguage, preset)
+                            : AiCopilotLocalizer.ActionPipsError(interfaceLanguage, preset, lastError));
                         break;
                     }
 
@@ -444,7 +447,7 @@ public sealed partial class AiCopilotService
                             minPercentDisplay = _configService.Current.MiningMinPercent;
                         }
                         _configService.Save();
-                        actionLogs.Add($"⛏ Filtro minería: {mineralsDisplay} (≥{minPercentDisplay}%)");
+                        actionLogs.Add(AiCopilotLocalizer.ActionMiningFilter(interfaceLanguage, mineralsDisplay, minPercentDisplay));
                         break;
                     }
 
@@ -454,12 +457,12 @@ public sealed partial class AiCopilotService
                         if (targetSess is "mining" or "mineria")
                         {
                             _fileWatcher.ResetMiningSession();
-                            actionLogs.Add("⛏ Sesión de minería reiniciada.");
+                            actionLogs.Add(AiCopilotLocalizer.ActionSessionReset(interfaceLanguage, mining: true));
                         }
                         else
                         {
                             _fileWatcher.ResetCombatSession();
-                            actionLogs.Add("⚔ Sesión de combate reiniciada.");
+                            actionLogs.Add(AiCopilotLocalizer.ActionSessionReset(interfaceLanguage, mining: false));
                         }
                         break;
                     }
@@ -475,17 +478,19 @@ public sealed partial class AiCopilotService
                             string latS = lat.ToString("0.0000", CultureInfo.InvariantCulture);
                             string lonS = lon.ToString("0.0000", CultureInfo.InvariantCulture);
                             InvokeSafe(SurfaceNavigateRequested, $"COORDS:{latS}|{lonS}", nameof(SurfaceNavigateRequested));
-                            actionLogs.Add($"🧭 Brújula de superficie fijada en {latS}°, {lonS}°");
+                            actionLogs.Add(AiCopilotLocalizer.ActionSurfaceCompass(interfaceLanguage, $"{latS}°, {lonS}°"));
                         }
                         break;
                     }
 
                 case "REMEMBER":
-                    if (!string.IsNullOrWhiteSpace(param))
+                    if (!string.IsNullOrWhiteSpace(param) && !IsCommanderStale())
                     {
                         bool added = false;
                         lock (ConfigService.StateSyncRoot)
                         {
+                            if (IsCommanderStale())
+                                break;
                             var mem = _configService.Current.AiCommanderMemory ??= new List<string>();
                             if (!mem.Contains(param, StringComparer.OrdinalIgnoreCase))
                             {
@@ -495,31 +500,36 @@ public sealed partial class AiCopilotService
                                 added = true;
                             }
                         }
-                        if (added)
+                        if (added && !IsCommanderStale())
                         {
                             _configService.Save();
+                            PersistCommanderState(expectedCommanderGen);
                             InvokeSafe(MemoryChanged, nameof(MemoryChanged));
                         }
-                        actionLogs.Add($"🧠 Recordado: {param}");
+                        if (!IsCommanderStale())
+                            actionLogs.Add(AiCopilotLocalizer.ActionRemembered(interfaceLanguage, param));
                     }
                     break;
 
                 case "FORGET":
-                    if (!string.IsNullOrWhiteSpace(param))
+                    if (!string.IsNullOrWhiteSpace(param) && !IsCommanderStale())
                     {
                         int removed;
                         lock (ConfigService.StateSyncRoot)
                         {
+                            if (IsCommanderStale())
+                                break;
                             var mem = _configService.Current.AiCommanderMemory;
                             removed = mem is { Count: > 0 }
                                 ? mem.RemoveAll(m => m.Contains(param, StringComparison.OrdinalIgnoreCase))
                                 : 0;
                         }
-                        if (removed > 0)
+                        if (removed > 0 && !IsCommanderStale())
                         {
                             _configService.Save();
+                            PersistCommanderState(expectedCommanderGen);
                             InvokeSafe(MemoryChanged, nameof(MemoryChanged));
-                            actionLogs.Add($"🧹 Olvidado ({removed}): {param}");
+                            actionLogs.Add(AiCopilotLocalizer.ActionForgot(interfaceLanguage, param));
                         }
                     }
                     break;
@@ -530,7 +540,7 @@ public sealed partial class AiCopilotService
                     {
                         string reason = tParts.Length == 2 && !string.IsNullOrWhiteSpace(tParts[1]) ? tParts[1] : "Temporizador completado";
                         ScheduleVoiceTimer(TimeSpan.FromMinutes(mins), reason, interfaceLanguage);
-                        actionLogs.Add(string.Create(CultureInfo.InvariantCulture, $"⏱ Temporizador programado: {mins:0.#} min — {reason}"));
+                        actionLogs.Add(AiCopilotLocalizer.ActionTimerSet(interfaceLanguage, (int)Math.Ceiling(mins), reason));
                     }
                     break;
 
@@ -539,7 +549,7 @@ public sealed partial class AiCopilotService
                         double.IsFinite(ly) && ly > 0 && ly <= 100_000)
                     {
                         InvokeSafe(TritiumCalcRequested, ly, nameof(TritiumCalcRequested));
-                        actionLogs.Add(string.Create(CultureInfo.InvariantCulture, $"⛽ Calculadora de tritio actualizada: {ly:N0} AL"));
+                        actionLogs.Add(AiCopilotLocalizer.ActionTritiumCalc(interfaceLanguage, ly.ToString("N0", CultureInfo.InvariantCulture)));
                     }
                     break;
 
@@ -561,16 +571,24 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "NOTE":
+                    if (IsCommanderStale())
+                        break;
                     string sys = _fileWatcher.State.CurrentSystem;
                     if (!string.IsNullOrWhiteSpace(sys) &&
                         !string.Equals(sys, "---", StringComparison.Ordinal) &&
                         !string.IsNullOrWhiteSpace(param))
                     {
+                        bool noteSaved = false;
                         lock (ConfigService.StateSyncRoot)
                         {
+                            if (IsCommanderStale())
+                                break;
                             _configService.Current.SystemNotes ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                             _configService.Current.SystemNotes[sys] = param;
+                            noteSaved = true;
                         }
+                        if (!noteSaved || IsCommanderStale())
+                            break;
                         _configService.Save();
                         _fileWatcher.SyncCurrentSystemNote();
                         if (enableEdsmSync)
@@ -591,14 +609,14 @@ public sealed partial class AiCopilotService
                                     TaskScheduler.Default);
                             }
                         }
-                        actionLogs.Add($"📝 Nota guardada en {sys}.");
+                        actionLogs.Add(AiCopilotLocalizer.ActionNoteSaved(interfaceLanguage, sys));
                     }
                     break;
 
                 case "DISCORD":
                     if (privacyGlobalActive)
                     {
-                        actionLogs.Add("🛡 Modo Streamer Privacy activo: publicación a Discord bloqueada.");
+                        actionLogs.Add(AiCopilotLocalizer.ActionPrivacyBlocked(interfaceLanguage, "Discord"));
                         break;
                     }
                     if (_discord is not null && !string.IsNullOrWhiteSpace(param))
@@ -611,7 +629,7 @@ public sealed partial class AiCopilotService
                 case "DISCORD_SUMMARY":
                     if (hideLocDesktop || hideCreditsDesktop)
                     {
-                        actionLogs.Add("🛡 Modo Streamer Privacy activo: resumen a Discord bloqueado.");
+                        actionLogs.Add(AiCopilotLocalizer.ActionPrivacyBlocked(interfaceLanguage, "Discord summary"));
                         break;
                     }
                     if (_discord is not null)
@@ -630,7 +648,7 @@ public sealed partial class AiCopilotService
                 case "DISCORD_EXPEDITION":
                     if (hideLocDesktop || hideCreditsDesktop)
                     {
-                        actionLogs.Add("🛡 Modo Streamer Privacy activo: reporte de expedición a Discord bloqueado.");
+                        actionLogs.Add(AiCopilotLocalizer.ActionPrivacyBlocked(interfaceLanguage, "Discord expedition"));
                         break;
                     }
                     if (_discord is not null)
@@ -644,7 +662,7 @@ public sealed partial class AiCopilotService
                         }
                         if (!discordOn)
                         {
-                            actionLogs.Add("⚠ Discord está desactivado en Ajustes -> Integraciones.");
+                            actionLogs.Add(AiCopilotLocalizer.ActionIntegrationDisabled(interfaceLanguage, "Discord"));
                             break;
                         }
                         var st = GetEffectiveStateForCopilot();
@@ -662,12 +680,12 @@ public sealed partial class AiCopilotService
                 case "DISCORD_SCREENSHOT":
                     if (isHandsFree)
                     {
-                        actionLogs.Add("🛡 Seguridad manos libres: 'DISCORD_SCREENSHOT' bloqueado (usa Push-to-Talk o teclado para confirmar).");
+                        actionLogs.Add(AiCopilotLocalizer.ActionHandsFreeBlocked(interfaceLanguage, "DISCORD_SCREENSHOT"));
                         break;
                     }
                     if (privacyGlobalActive)
                     {
-                        actionLogs.Add("🛡 Modo Streamer Privacy activo: captura a Discord bloqueada.");
+                        actionLogs.Add(AiCopilotLocalizer.ActionPrivacyBlocked(interfaceLanguage, "Discord screenshot"));
                         break;
                     }
                     if (_discord is not null)
@@ -677,7 +695,7 @@ public sealed partial class AiCopilotService
                             discordOn = _configService.Current.EnableDiscord;
                         if (!discordOn)
                         {
-                            actionLogs.Add("⚠ Discord está desactivado en Ajustes -> Integraciones.");
+                            actionLogs.Add(AiCopilotLocalizer.ActionIntegrationDisabled(interfaceLanguage, "Discord"));
                             break;
                         }
                         byte[]? shot = await Task.Run(() => CapturePrimaryScreenJpeg(maxWidth: 1600, jpegQuality: 84), ct).ConfigureAwait(false);
@@ -694,7 +712,7 @@ public sealed partial class AiCopilotService
                         }
                         else
                         {
-                            actionLogs.Add("⚠ No se pudo capturar la pantalla para Discord.");
+                            actionLogs.Add(AiCopilotLocalizer.ActionDiscordCaptureFailed(interfaceLanguage));
                         }
                     }
                     break;
@@ -702,7 +720,7 @@ public sealed partial class AiCopilotService
                 case "DISCORD_CARRIER":
                     if (hideCarrierDesktop || hideLocDesktop || hideCreditsDesktop)
                     {
-                        actionLogs.Add("🛡 Modo Streamer Privacy activo: estado de portanaves a Discord bloqueado.");
+                        actionLogs.Add(AiCopilotLocalizer.ActionPrivacyBlocked(interfaceLanguage, "Discord carrier"));
                         break;
                     }
                     if (_discord is not null)
@@ -720,7 +738,7 @@ public sealed partial class AiCopilotService
                         }
                         else
                         {
-                            actionLogs.Add("⚠ Sin datos de Fleet Carrier para publicar en Discord.");
+                            actionLogs.Add(AiCopilotLocalizer.ActionDiscordNoCarrier(interfaceLanguage));
                         }
                     }
                     break;
@@ -728,7 +746,7 @@ public sealed partial class AiCopilotService
                 case "DISCORD_BUILD":
                     if (privacyGlobalActive)
                     {
-                        actionLogs.Add("🛡 Publicación en Discord bloqueada por Modo Streamer Privacy.");
+                        actionLogs.Add(AiCopilotLocalizer.ActionPrivacyBlocked(interfaceLanguage, "Discord"));
                         break;
                     }
                     if (_discord is not null)
@@ -765,7 +783,7 @@ public sealed partial class AiCopilotService
                     {
                         int cleared = _alertService.DismissAllActiveAlerts();
                         _speechService.StopSpeaking();
-                        actionLogs.Add($"🔕 Alertas activas limpiadas ({cleared}).");
+                        actionLogs.Add(AiCopilotLocalizer.ActionAlertsClearedCount(interfaceLanguage, cleared));
                     }
                     break;
 
@@ -773,7 +791,7 @@ public sealed partial class AiCopilotService
                     if (!string.IsNullOrWhiteSpace(param))
                     {
                         InvokeSafe(UiNavigationRequested, param.Trim().ToLowerInvariant(), nameof(UiNavigationRequested));
-                        actionLogs.Add($"🖥 Modo HUD: {param.Trim()}");
+                        actionLogs.Add(AiCopilotLocalizer.ActionHudMode(interfaceLanguage, param.Trim()));
                     }
                     break;
 
@@ -802,7 +820,7 @@ public sealed partial class AiCopilotService
                 case "INARA_OPEN":
                     if (!enableInaraSync)
                     {
-                        actionLogs.Add("⚠ Inara está desactivado en Ajustes -> Integraciones.");
+                        actionLogs.Add(AiCopilotLocalizer.ActionIntegrationDisabled(interfaceLanguage, "Inara"));
                         break;
                     }
                     {
@@ -811,7 +829,7 @@ public sealed partial class AiCopilotService
                         bool hasExplicitTarget = iParts.Length == 2 && !string.IsNullOrWhiteSpace(iParts[1]);
                         if (!hasExplicitTarget && hideLocDesktop)
                         {
-                            actionLogs.Add("🛡 Modo Streamer Privacy activo: apertura de Inara del sistema actual bloqueada.");
+                            actionLogs.Add(AiCopilotLocalizer.ActionPrivacyBlocked(interfaceLanguage, "Inara"));
                             break;
                         }
                         string iTarget = hasExplicitTarget
@@ -822,18 +840,18 @@ public sealed partial class AiCopilotService
                             string url = CommunitySyncService.BuildInaraDeepLink(iKind, iTarget);
                             if (!url.StartsWith("https://inara.cz/", StringComparison.OrdinalIgnoreCase))
                             {
-                                actionLogs.Add("⚠ URL de Inara inválida.");
+                                actionLogs.Add(AiCopilotLocalizer.ActionInaraInvalidUrl(interfaceLanguage));
                                 break;
                             }
                             try
                             {
                                 using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = url, UseShellExecute = true });
-                                actionLogs.Add($"🌐 Inara abierto ({iKind}): {iTarget}");
+                                actionLogs.Add(AiCopilotLocalizer.ActionInaraOpened(interfaceLanguage, iKind, iTarget));
                             }
                             catch (Exception ex)
                             {
                                 AppDiagnosticsLogger.Warn("AI.Inara", $"Failed to launch Inara deep link: {ex.Message}");
-                                actionLogs.Add($"⚠ No se pudo abrir Inara: {ex.Message}");
+                                actionLogs.Add(AiCopilotLocalizer.ActionInaraError(interfaceLanguage, AppDiagnosticsLogger.SanitizeText(ex.Message)));
                             }
                         }
                         break;
@@ -872,12 +890,12 @@ public sealed partial class AiCopilotService
                             var top = carriers[0];
                             if (hideLocDesktop)
                             {
-                                actionLogs.Add($"🛰 DSSA más cercano: {StreamerPrivacyService.RedactedTag}");
+                                actionLogs.Add(AiCopilotLocalizer.ActionDssaNearest(interfaceLanguage, StreamerPrivacyService.RedactedTag));
                             }
                             else
                             {
                                 InvokeSafe(CopySystemRequested, top.SystemName, nameof(CopySystemRequested));
-                                actionLogs.Add($"🛰 DSSA más cercano: {top.Callsign} {top.Name} en {top.SystemName} ({top.DistanceDisplay})");
+                                actionLogs.Add(AiCopilotLocalizer.ActionDssaNearest(interfaceLanguage, $"{top.Callsign} {top.Name} ({top.SystemName}, {top.DistanceDisplay})"));
                             }
                         }
                         else
@@ -912,7 +930,7 @@ public sealed partial class AiCopilotService
                 case "GALAXY_REFRESH":
                     {
                         var snap = await _galaxyStatus.RefreshAsync(ct).ConfigureAwait(false);
-                        actionLogs.Add($"🌌 Servidor: {snap.ServerMessage} | BGS Tick: {(snap.LastBgsTickUtc?.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "?")}Z");
+                        actionLogs.Add(AiCopilotLocalizer.ActionGalaxyStatus(interfaceLanguage, snap.ServerMessage, snap.LastBgsTickUtc?.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "?"));
                         break;
                     }
 
@@ -946,14 +964,36 @@ public sealed partial class AiCopilotService
                                 "dssa" or "edastro" => "EnableEdastroDssa",
                                 "canonn" => "EnableCanonnUpload",
                                 "discord" => "EnableDiscord",
+                                "ravencolonial" or "raven" => "EnableRavenColonial",
+                                "mobilepush" or "push" => "EnableMobilePush",
+                                "wingsync" or "wing" => "EnableWingSync",
+                                "obs" or "obsoverlay" => "EnableObsOverlay",
+                                "mcp" => "EnableMcpServer",
+                                "hardware" or "opendeck" => "EnableHardwareApi",
+                                "hardwareactions" => "EnableHardwareActions",
+                                "prometheus" or "metrics" => "EnablePrometheusMetrics",
+                                "autodj" or "radioautodj" => "RadioAutoContextEnabled",
+                                "vulkan" or "whispervulkan" => "WhisperUseGpuVulkan",
+                                "nightmode" or "redshift" => "NightModeSetting",
                                 _ => null
                             };
                             if (mappedKey is not null)
                             {
-                                _proposalManager.EnqueueConfigProposal(
-                                    mappedKey,
-                                    enable ? "true" : "false",
-                                    AiConfigProposalManager.FormatLocalizedProposalQuestion(interfaceLanguage, enable ? "toggle_on" : "toggle_off", tgParts[0].ToUpperInvariant()));
+                                if (mappedKey == "NightModeSetting")
+                                {
+                                    string nmVal = enable ? "on" : "off";
+                                    _proposalManager.EnqueueConfigProposal(
+                                        mappedKey,
+                                        nmVal,
+                                        AiConfigProposalManager.FormatLocalizedProposalQuestion(interfaceLanguage, "night_mode", nmVal));
+                                }
+                                else
+                                {
+                                    _proposalManager.EnqueueConfigProposal(
+                                        mappedKey,
+                                        enable ? "true" : "false",
+                                        AiConfigProposalManager.FormatLocalizedProposalQuestion(interfaceLanguage, enable ? "toggle_on" : "toggle_off", tgParts[0].ToUpperInvariant()));
+                                }
                             }
                         }
                         break;
@@ -968,7 +1008,30 @@ public sealed partial class AiCopilotService
                             radioArg.Equals("apagar", StringComparison.OrdinalIgnoreCase))
                         {
                             CockpitRadio.Stop();
-                            actionLogs.Add("📻 Radio detenida.");
+                            actionLogs.Add(AiCopilotLocalizer.ActionRadioStopped(interfaceLanguage));
+                        }
+                        else if (radioArg.StartsWith("autodj:", StringComparison.OrdinalIgnoreCase) &&
+                                 AiConfigProposalManager.TryParseFlexibleBool(radioArg[7..].Trim(), out bool autoDj))
+                        {
+                            _proposalManager.EnqueueConfigProposal(
+                                "RadioAutoContextEnabled",
+                                autoDj ? "true" : "false",
+                                AiConfigProposalManager.FormatLocalizedProposalQuestion(interfaceLanguage, autoDj ? "toggle_on" : "toggle_off", "Auto-DJ"));
+                        }
+                        else if (radioArg.StartsWith("dsp:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string dspVal = radioArg[4..].Trim().ToLowerInvariant();
+                            if (dspVal is "hifi" or "cockpit" or "comms")
+                            {
+                                _proposalManager.EnqueueConfigProposal(
+                                    "RadioDspMode",
+                                    dspVal,
+                                    AiConfigProposalManager.FormatLocalizedProposalQuestion(interfaceLanguage, "radio_dsp", dspVal));
+                            }
+                            else
+                            {
+                                actionLogs.Add($"⚠ Invalid radio DSP mode: {dspVal}");
+                            }
                         }
                         else if (radioArg.StartsWith("volume:", StringComparison.OrdinalIgnoreCase) &&
                                  AiConfigProposalManager.TryParseFlexibleInt(radioArg[7..].Trim(), out int vol))
@@ -992,7 +1055,7 @@ public sealed partial class AiCopilotService
                                 CancellationToken.None,
                                 TaskContinuationOptions.OnlyOnFaulted,
                                 TaskScheduler.Default);
-                            actionLogs.Add("📻 Reproduciendo radio de cabina.");
+                            actionLogs.Add(AiCopilotLocalizer.ActionRadioPlaying(interfaceLanguage));
                         }
                         else
                         {
@@ -1011,12 +1074,114 @@ public sealed partial class AiCopilotService
                                     CancellationToken.None,
                                     TaskContinuationOptions.OnlyOnFaulted,
                                     TaskScheduler.Default);
-                                actionLogs.Add($"📻 Sintonizando {match.Name}.");
+                                actionLogs.Add(AiCopilotLocalizer.ActionRadioStation(interfaceLanguage, match.Name));
                             }
                             else
                             {
-                                actionLogs.Add($"⚠ Emisora no encontrada: {radioArg}");
+                                actionLogs.Add(AiCopilotLocalizer.ActionRadioNotFound(interfaceLanguage, radioArg));
                             }
+                        }
+                    }
+                    break;
+
+                case "COMMS_REPLY":
+                    if (isHandsFree)
+                    {
+                        actionLogs.Add(AiCopilotLocalizer.ActionHandsFreeBlocked(interfaceLanguage, "COMMS_REPLY"));
+                        break;
+                    }
+                    if (CommsHub is null)
+                    {
+                        actionLogs.Add(AiCopilotLocalizer.ActionCommsUnavailable(interfaceLanguage));
+                        break;
+                    }
+                    if (!string.IsNullOrWhiteSpace(param))
+                    {
+                        string[] cParts = param.Split('|', 2, StringSplitOptions.TrimEntries);
+                        if (cParts.Length == 2 && cParts[0].StartsWith('/'))
+                        {
+                            var (cOk, cStatus) = await CommsHub.SendCustomChatAsync(cParts[0], cParts[1], ct).ConfigureAwait(false);
+                            actionLogs.Add(cOk ? $"💬 {cStatus}" : $"⚠ {cStatus}");
+                        }
+                        else
+                        {
+                            var (qOk, qStatus) = await CommsHub.SendQuickReplyByIdAsync(param.Trim(), ct).ConfigureAwait(false);
+                            actionLogs.Add(qOk ? $"💬 {qStatus}" : $"⚠ {qStatus}");
+                        }
+                    }
+                    break;
+
+                case "DISCOVERY_CARD":
+                    if (ScreenshotManager is null)
+                    {
+                        actionLogs.Add(AiCopilotLocalizer.ActionDiscoveryCardUnavailable(interfaceLanguage));
+                        break;
+                    }
+                    {
+                        bool hideInfo = StreamerPrivacy?.IsActiveForSurface("desktop") == true;
+                        string accentHex = _configService.ResolveActiveColorPalette().AccentHex;
+                        var cardRes = await ScreenshotManager.GenerateDiscoveryCardAsync(
+                            sourceImagePath: null,
+                            hideSensitiveInfo: hideInfo,
+                            accentHex: accentHex,
+                            shareToDiscord: false,
+                            ct: ct).ConfigureAwait(false);
+                        actionLogs.Add(cardRes.Success ? $"🖼 {cardRes.Message}" : $"⚠ {cardRes.Message}");
+                    }
+                    break;
+
+                case "FLIGHT_RECORDER":
+                    if (FlightRecorder is null)
+                    {
+                        actionLogs.Add(AiCopilotLocalizer.ActionFlightRecorderUnavailable(interfaceLanguage));
+                        break;
+                    }
+                    {
+                        string recMode = (param ?? "status").Trim().ToLowerInvariant();
+                        if (recMode == "start")
+                        {
+                            var (rOk, rMsg, _) = FlightRecorder.StartRecording();
+                            actionLogs.Add(rOk ? $"⏺ {rMsg}" : $"⚠ {rMsg}");
+                        }
+                        else if (recMode == "stop")
+                        {
+                            var (rOk, _, frames) = FlightRecorder.StopRecording();
+                            actionLogs.Add(rOk ? $"⏹ Recording stopped ({frames} frames)." : "⚠ No active recording.");
+                        }
+                        else
+                        {
+                            var st = FlightRecorder.GetStatus();
+                            actionLogs.Add($"⏺ Recorder: {(st.IsRecording ? "REC" : st.IsReplaying ? "REPLAY" : "IDLE")} ({st.FramesRecorded} frames)");
+                        }
+                    }
+                    break;
+
+                case "MOBILE_PUSH":
+                    if (privacyGlobalActive)
+                    {
+                        actionLogs.Add(AiCopilotLocalizer.ActionPrivacyBlocked(interfaceLanguage, "Mobile Push"));
+                        break;
+                    }
+                    {
+                        bool pushEnabled;
+                        lock (ConfigService.StateSyncRoot)
+                            pushEnabled = _configService.Current.EnableMobilePush;
+                        if (!pushEnabled || MobilePush is null)
+                        {
+                            actionLogs.Add(AiCopilotLocalizer.ActionMobilePushDisabled(interfaceLanguage));
+                            break;
+                        }
+                        if (!string.IsNullOrWhiteSpace(param))
+                        {
+                            string safeMsg = param.Trim();
+                            if (StreamerPrivacy is { } spPush)
+                            {
+                                var psPush = spPush.GetSettingsSnapshot();
+                                if (StreamerPrivacyService.ShouldRedact(psPush, "desktop"))
+                                    safeMsg = StreamerPrivacyService.RedactFreeText(safeMsg, _fileWatcher.State, psPush, "desktop");
+                            }
+                            var (pOk, pMsg) = await MobilePush.SendPushAsync("COVAS", safeMsg, priority: "default", ct: ct).ConfigureAwait(false);
+                            actionLogs.Add(pOk ? AiCopilotLocalizer.ActionMobilePushSent(interfaceLanguage) : $"⚠ {pMsg}");
                         }
                     }
                     break;
@@ -1179,7 +1344,10 @@ public sealed partial class AiCopilotService
                 IsDangerousHandsFreeAction(cfg, step));
             if (!string.IsNullOrWhiteSpace(blockedStep))
             {
-                string blockedMsg = $"🛡 Seguridad manos libres: '{blockedStep}' bloqueado (usa Push-to-Talk o teclado para confirmar).";
+                string interfaceLanguage;
+                lock (ConfigService.StateSyncRoot)
+                    interfaceLanguage = cfg.InterfaceLanguage;
+                string blockedMsg = AiCopilotLocalizer.ActionHandsFreeBlocked(interfaceLanguage, blockedStep);
                 return (true, blockedMsg);
             }
         }

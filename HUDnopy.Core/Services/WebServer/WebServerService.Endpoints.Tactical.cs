@@ -343,7 +343,7 @@ public partial class WebServerService
                 var (ps, privacyActive, hideLoc, _, _, _, _) = GetWebPrivacyFlags();
                 var canopy = CanopyBreach?.GetSnapshot(hideLoc) ?? CanopyBreachSnapshot.Empty;
                 var safeState = privacyActive && _streamerPrivacy is not null ? _streamerPrivacy.CreateSanitizedSnapshot(_fileWatcher.State, ps, "web") : _fileWatcher.State;
-                var rescue = EmergencyRescueService.BuildSnapshot(safeState, canopy);
+                var rescue = EmergencyRescueService.BuildSnapshot(safeState, canopy, GetConfigInterfaceLanguage());
                 await WriteJsonAsync(context, new { success = true, rescue, canopy }, camelCase: true);
             });
 

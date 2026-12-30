@@ -252,6 +252,8 @@ public partial class SettingsView : System.Windows.Controls.UserControl, IHudVie
     private void HardwareSetting_Click(object sender, RoutedEventArgs e) => _host.HardwareSetting_Click(sender, e);
     private void BtnInstallOpenDeckPlugin_Click(object sender, RoutedEventArgs e) => _host.BtnInstallOpenDeckPlugin_Click(sender, e);
     private void BtnInstallElgatoPlugin_Click(object sender, RoutedEventArgs e) => _host.BtnInstallElgatoPlugin_Click(sender, e);
+    private void BtnInstallStreamDockPlugin_Click(object sender, RoutedEventArgs e) => _host.BtnInstallStreamDockPlugin_Click(sender, e);
+    private void BtnInstallCustomDeckPlugin_Click(object sender, RoutedEventArgs e) => _host.BtnInstallCustomDeckPlugin_Click(sender, e);
     private void BtnExportOpenDeckZip_Click(object sender, RoutedEventArgs e) => _host.BtnExportOpenDeckZip_Click(sender, e);
     private void McpSetting_Click(object sender, RoutedEventArgs e) => _host.McpSetting_Click(sender, e);
     private void BtnSaveHardwareSettings_Click(object sender, RoutedEventArgs e) => _host.BtnSaveHardwareSettings_Click(sender, e);

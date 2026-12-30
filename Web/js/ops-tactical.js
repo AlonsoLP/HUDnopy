@@ -9,6 +9,9 @@
 
 import { state } from './state.js';
 import { copyWebQuickText, downloadWebApiFile, fetchWithTimeout, formatCount, formatText, isRedactedValue, postWebJson, safeReadJson, showToast } from './utils.js';
+import { countTableBodyRows, selectSubTab, setSubTabBadge } from './subtabs.js';
+
+let _wasWebDistressActive = false;
 
 export function confirmTwoTapReset(key, promptText) {
   const now = Date.now();
@@ -131,6 +134,7 @@ export async function controlWebFlightReplay(action, speed) {
 }
 
 export async function importWebTargetBuild() {
+  selectSubTab('inv-outfitting', 'comparator');
   const inputEl = document.getElementById('webTargetBuildInput');
   const spec = (inputEl?.value || '').trim();
   try {
@@ -142,6 +146,7 @@ export async function importWebTargetBuild() {
 }
 
 export async function clearWebTargetBuild() {
+  selectSubTab('inv-outfitting', 'comparator');
   const inputEl = document.getElementById('webTargetBuildInput');
   try {
     const data = await postWebJson('/api/outfitting/target', { clear: true }, { silent: true });
@@ -150,7 +155,7 @@ export async function clearWebTargetBuild() {
       return;
     }
     if (inputEl) inputEl.value = '';
-    showToast('✕ Target build cleared.');
+    showToast(state.operationsTranslations?.webTargetBuildClearedToast || '✕ Target build cleared.');
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
   }
@@ -163,7 +168,7 @@ export function copyWebRescueReport(kind) {
     ? (rescue.HullSealsText || rescue.hullSealsText || '')
     : (rescue.FuelRatsText || rescue.fuelRatsText || '');
   if (!text) return;
-  copyWebQuickText(text, kind === 'hull' ? '🦭 Hull Seals report copied' : '🐀 Fuel Rats report copied');
+  copyWebQuickText(text, kind === 'hull' ? (state.operationsTranslations?.webHullSealsCopiedToast || '🦭 Hull Seals report copied') : (state.operationsTranslations?.webFuelRatsCopiedToast || '🐀 Fuel Rats report copied'));
 }
 
 export async function findWebRepairStation() {
@@ -179,7 +184,7 @@ export async function findWebRepairStation() {
         groundCz: state.lastPayload?.groundCz
       });
       const stn = data.canopy?.nearestRepairStation || data.canopy?.NearestRepairStation;
-      showToast(stn ? `🔧 ${stn}` : '🔧 Search complete');
+      showToast(stn ? `🔧 ${stn}` : (state.operationsTranslations?.webRepairSearchCompleteToast || '🔧 Search complete'));
     }
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
@@ -212,19 +217,25 @@ export function renderWebSurvivalAndGcz(payload) {
   const rescue = payload.emergencyRescue;
   const canopy = payload.canopyBreach;
   const emStatusEl = document.getElementById('webEmergencyStatus');
+  const isDistress = !!(rescue && (rescue.IsDistress ?? rescue.isDistress));
+  const isCanopyActive = !!(canopy && (canopy.Active ?? canopy.active));
   if (emStatusEl && rescue) {
-    const isDistress = rescue.IsDistress ?? rescue.isDistress;
     const isCodeRed = rescue.IsCodeRed ?? rescue.isCodeRed;
-    const reason = rescue.DistressReason || rescue.distressReason || 'Standby';
+    const standby = state.operationsTranslations?.webSurvivalStandby || 'Standby';
+    const reason = rescue.DistressReason || rescue.distressReason || standby;
     const sys = rescue.StarSystem || rescue.starSystem || '---';
     const body = rescue.NearestBody || rescue.nearestBody || '';
     const fuelPct = Number(rescue.FuelPercent ?? rescue.fuelPercent ?? 100).toFixed(0);
     const hullPct = Number(rescue.HullPercent ?? rescue.hullPercent ?? 100).toFixed(0);
     emStatusEl.textContent = isDistress
       ? `⚠ ${reason} · ${sys} (${body})`
-      : `${sys} · ${body} · Fuel ${fuelPct}% · Hull ${hullPct}%`;
+      : formatText(state.operationsTranslations?.webSurvivalStatusFmt || '{0} · {1} · Fuel {2}% · Hull {3}%', sys, body, fuelPct, hullPct);
     emStatusEl.style.color = isCodeRed ? 'var(--hud-danger)' : (isDistress ? 'var(--hud-secondary)' : 'var(--hud-muted)');
   }
+  const anyDistress = isDistress || isCanopyActive;
+  setSubTabBadge('flight-resources', 'integrity-rescue', anyDistress ? 1 : 0, { isAlert: anyDistress, customText: anyDistress ? '!' : '' });
+  if (anyDistress && !_wasWebDistressActive) selectSubTab('flight-resources', 'integrity-rescue');
+  _wasWebDistressActive = anyDistress;
 
   const canopyEl = document.getElementById('webCanopyProtocol');
   const copyRepairBtn = document.getElementById('btnWebCopyRepair');
@@ -249,9 +260,18 @@ export function renderWebSurvivalAndGcz(payload) {
     const kills = gcz.SessionKills ?? gcz.sessionKills ?? 0;
     const bonds = Number(gcz.SessionBondCredits ?? gcz.sessionBondCredits ?? 0);
     const cph = Number(gcz.CreditsPerHour ?? gcz.creditsPerHour ?? 0);
-    gczStatusEl.textContent = gcz.StatusText || gcz.statusText || 'Standby';
+    const standby = state.operationsTranslations?.webSurvivalStandby || 'Standby';
+    gczStatusEl.textContent = gcz.StatusText || gcz.statusText || standby;
     gczStatusEl.style.color = active ? 'var(--hud-accent)' : 'var(--hud-secondary)';
-    gczStatsEl.textContent = `Rounds: ${rounds} (${wins}W / ${losses}L) · Kills: ${kills} · Bonds: ${formatCount(bonds)} CR (${formatCount(cph)} CR/h)`;
+    gczStatsEl.textContent = formatText(
+      state.operationsTranslations?.webGczStatsFmt || 'Rounds: {0} ({1}W / {2}L) · Kills: {3} · Bonds: {4} CR ({5} CR/h)',
+      rounds,
+      wins,
+      losses,
+      kills,
+      formatCount(bonds),
+      formatCount(cph)
+    );
   }
 }
 
@@ -280,6 +300,7 @@ export function renderWebFlightChecklist(snap) {
   const total = Number(snap.TotalCount ?? snap.totalCount ?? 0);
   sumEl.textContent = snap.StatusSummary || snap.statusSummary || '';
   sumEl.style.color = warnings > 0 ? 'var(--hud-danger)' : (total > 0 && done === total ? 'var(--hud-ok)' : 'var(--hud-secondary)');
+  setSubTabBadge('flight-resources', 'checklist', Math.max(0, total - done), { isAlert: warnings > 0 });
 
   const items = snap.Items || snap.items || [];
   const sig = `${profileId}|${done}|${total}|` + items.map(i => `${i.Id || i.id}:${(i.IsComplete ?? i.isComplete) ? 1 : 0}:${i.StatusDetail || i.statusDetail}`).join('|');
@@ -329,7 +350,7 @@ export async function refreshWebCarrierArbitrage() {
 export async function axWebAction(action) {
   try {
     const res = await postWebJson('/api/tactical/ax/action', { action });
-    if (res?.ok) showToast(action === 'reset' ? '🔄 AX reset' : '✓ Caustic cleared');
+    if (res?.ok) showToast(action === 'reset' ? (state.operationsTranslations?.webAxResetToast || '🔄 AX reset') : (state.operationsTranslations?.webAxCausticClearedToast || '✓ Caustic cleared'));
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
   }
@@ -338,7 +359,7 @@ export async function axWebAction(action) {
 export async function clearWebRareGoods() {
   try {
     const res = await postWebJson('/api/trade/rares/clear', {});
-    if (res?.ok) showToast('✓ Rare goods cleared');
+    if (res?.ok) showToast(state.operationsTranslations?.webRareGoodsClearedToast || '✓ Rare goods cleared');
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
   }
@@ -425,6 +446,7 @@ export function refreshWebNearbyRareGoods(debounceMs = 0) {
       if (data.redacted) {
         body.replaceChildren();
         statusEl.textContent = ops.rareFinderPrivacyHidden || 'Nearby rare goods hidden under Streamer Privacy.';
+        setSubTabBadge('inv-cargo', 'rares-finder', 0);
         return;
       }
 
@@ -478,6 +500,7 @@ export function refreshWebNearbyRareGoods(debounceMs = 0) {
         tr.append(tdComm, tdSys, tdStation, tdDist, tdLs, tdPad, tdAlloc, tdFlags);
         body.appendChild(tr);
       }
+      setSubTabBadge('inv-cargo', 'rares-finder', countTableBodyRows('webNearbyRareBody'));
     } catch (err) {
       // Transient abort or network interruption: back off auto-retries and surface status.
       if (seq === _nearbyRareSeq) {

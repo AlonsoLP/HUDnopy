@@ -370,7 +370,7 @@ internal static partial class Program
                 $"Expected enabled TestPushAsync to hit both ntfy (Bearer) and Telegram (ok={testOk}, msg='{testMsg}').");
 
             var (throttledOk, throttledMsg) = await push.TestPushAsync();
-            Assert(!throttledOk && throttledMsg.Contains("espera", StringComparison.Ordinal) &&
+            Assert(!throttledOk && throttledMsg.Contains("wait", StringComparison.OrdinalIgnoreCase) &&
                    Volatile.Read(ref ntfyCalls) == 1 && Volatile.Read(ref tgCalls) == 1,
                 $"Second immediate TestPushAsync must enforce cooldown with 0 extra HTTP calls (ok={throttledOk}, msg='{throttledMsg}').");
 

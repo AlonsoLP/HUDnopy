@@ -126,6 +126,7 @@ public partial class WebServerService
                         return;
                     }
 
+                    RaiseServerStatusChanged();
                     Task? pumpTask = null;
                     try
                     {
@@ -135,6 +136,7 @@ public partial class WebServerService
                             : _fileWatcher.State;
                         var dto = HardwareTelemetrySnapshotBuilder.Build(hwState, hwAccentHex, BuildHardwareLiveContext(hwState));
                         byte[] initialBytes = JsonSerializer.SerializeToUtf8Bytes(dto, CoreJsonContext.Default.HardwareTelemetrySnapshot);
+                        Volatile.Write(ref _lastHardwareBroadcastBytes, null);
                         await SendInitialBytesAsync(client, initialBytes, clientCt).ConfigureAwait(false);
                         pumpTask = RunClientSendPumpAsync(id, client, clientCt);
 
@@ -169,7 +171,12 @@ public partial class WebServerService
                         {
                             try { await Task.WhenAny(pumpTask, Task.Delay(500)).ConfigureAwait(false); } catch { }
                         }
-                        _hardwareSockets.TryRemove(id, out _);
+                        if (_hardwareSockets.TryRemove(id, out _))
+                        {
+                            if (_hardwareSockets.IsEmpty)
+                                Volatile.Write(ref _lastHardwareBroadcastBytes, null);
+                            RaiseServerStatusChanged();
+                        }
                     }
                 }
                 finally
@@ -755,7 +762,7 @@ public partial class WebServerService
         return serialized;
     }
 
-    private PreSerializedJson GetCachedStoredModulesAnalysis(ShipState state, bool hideSensitiveLocation)
+    private PreSerializedJson GetCachedStoredModulesAnalysis(ShipState state, bool hideSensitiveLocation, string language)
     {
         string currentSystem = state.CurrentSystem ?? "";
         string stationName = state.StationName ?? "";
@@ -767,19 +774,20 @@ public partial class WebServerService
             string.Equals(cached.Station, stationName, StringComparison.Ordinal) &&
             cached.Docked == state.Docked &&
             string.Equals(cached.CarrierCallsign, carrierCallsign, StringComparison.Ordinal) &&
-            cached.HideLocation == hideSensitiveLocation)
+            cached.HideLocation == hideSensitiveLocation &&
+            string.Equals(cached.Language, language, StringComparison.Ordinal))
         {
             return cached.Serialized;
         }
 
-        var snapshot = StoredModulesOptimizerService.Analyze(state, hideSensitiveLocation: hideSensitiveLocation);
+        var snapshot = StoredModulesOptimizerService.Analyze(state, hideSensitiveLocation: hideSensitiveLocation, language: language);
         var serialized = PreSerializedJson.From(snapshot, WebSnapshotJsonContext.Default.StoredModulesAnalysisSnapshot);
         Volatile.Write(ref _cachedStoredModulesAnalysis, new StoredModulesAnalysisCache(
-            state.StoredModules, currentSystem, stationName, state.Docked, carrierCallsign, hideSensitiveLocation, serialized));
+            state.StoredModules, currentSystem, stationName, state.Docked, carrierCallsign, hideSensitiveLocation, language, serialized));
         return serialized;
     }
 
-    private PreSerializedJson GetCachedPassengerAdvisor(ShipState state, bool hideLocation)
+    private PreSerializedJson GetCachedPassengerAdvisor(ShipState state, bool hideLocation, string language)
     {
         long minuteEpoch = state.PassengerManifest.Count == 0 ? 0 : DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60;
         var cached = Volatile.Read(ref _cachedPassengerAdvisor);
@@ -789,15 +797,16 @@ public partial class WebServerService
             ReferenceEquals(cached.StarPos, state.StarPos) &&
             ReferenceEquals(cached.NavRoute, state.NavRoute) &&
             cached.MinuteEpoch == minuteEpoch &&
-            cached.HideLocation == hideLocation)
+            cached.HideLocation == hideLocation &&
+            string.Equals(cached.Language, language, StringComparison.Ordinal))
         {
             return cached.Serialized;
         }
 
-        var snapshot = PassengerAdvisorService.Evaluate(state, hideSensitiveLocation: hideLocation);
+        var snapshot = PassengerAdvisorService.Evaluate(state, hideSensitiveLocation: hideLocation, language: language);
         var serialized = PreSerializedJson.From(snapshot, WebSnapshotJsonContext.Default.PassengerMissionAdvisorSnapshot);
         Volatile.Write(ref _cachedPassengerAdvisor, new PassengerAdvisorCache(
-            state.ShipModules, state.PassengerManifest, state.StarPos, state.NavRoute, minuteEpoch, hideLocation, serialized));
+            state.ShipModules, state.PassengerManifest, state.StarPos, state.NavRoute, minuteEpoch, hideLocation, language, serialized));
         return serialized;
     }
 
@@ -1391,7 +1400,7 @@ public partial class WebServerService
             PowerplayTactical = _powerplayTactical?.GetSnapshot(privacyHideLocationWeb),
             ShipAutonomy = _shipAutonomy?.Current,
             RebuyAudit = _rebuyAudit?.GetSnapshot(privacyHideCreditsWeb),
-            EmergencyRescue = EmergencyRescueService.BuildSnapshot(state, canopyBreach),
+            EmergencyRescue = EmergencyRescueService.BuildSnapshot(state, canopyBreach, GetConfigInterfaceLanguage()),
             CanopyBreach = canopyBreach ?? CanopyBreachSnapshot.Empty,
             GroundCz = _groundCz?.GetSnapshot(privacyHideLocationWeb, privacyHideCreditsWeb) ?? GroundConflictZoneSnapshot.Empty,
             FlightChecklist = MaskFlightChecklist(_flightChecklist?.Current ?? FlightChecklistSnapshot.Empty, privacyHideCreditsWeb),
@@ -1438,9 +1447,9 @@ public partial class WebServerService
                 Entry = Galpedia.CurrentEntry
             },
             BulkSalesTax = bulkSalesTax,
-            StoredModulesAnalysis = GetCachedStoredModulesAnalysis(state, privacyHideLocationWeb || privacyHideCarrierWeb),
+            StoredModulesAnalysis = GetCachedStoredModulesAnalysis(state, privacyHideLocationWeb || privacyHideCarrierWeb, language),
             ShipIntegrity = MaskShipIntegrity(_shipIntegrity?.Current ?? ShipIntegritySnapshot.Empty, rawState, privacySettings, privacyHideTargetsWeb),
-            PassengerAdvisor = GetCachedPassengerAdvisor(state, privacyHideLocationWeb),
+            PassengerAdvisor = GetCachedPassengerAdvisor(state, privacyHideLocationWeb, language),
             AsteroidRespawns = BuildWebAsteroidRespawnsSnapshot(rawState, privacy, privacyHideLocationWeb, language),
             Astrophotography = GetCachedAstrophotography(rawState, privacy, privacyHideLocationWeb, language),
             CommsHub = _commsHub?.GetSnapshot(privacyHideTargetsWeb, rawState, maskBody: privacyHideLocationWeb || privacyHideCarrierWeb) ?? CommsHubSnapshot.Empty,
@@ -1941,7 +1950,7 @@ public partial class WebServerService
             !ReferenceEquals(snapStatuses.Colonisation, state.Colonisation) ||
             !string.Equals(snapStatuses.Language, language, StringComparison.Ordinal))
         {
-            var culture = System.Globalization.CultureInfo.GetCultureInfo(language);
+            var culture = LanguageCatalog.GetCulture(language);
             string progress = state.Colonisation.ConstructionProgress.HasValue
                 ? $"{(state.Colonisation.ConstructionProgress.Value * 100).ToString("0.#", culture)}%"
                 : "---";
@@ -2110,7 +2119,7 @@ public partial class WebServerService
             _radioSpectrumTimer?.Dispose();
             TimeSpan due = _sockets.IsEmpty ? Timeout.InfiniteTimeSpan : TimeSpan.FromMilliseconds(250);
             _radioSpectrumTimer = new System.Threading.Timer(
-                _ => BroadcastRadioSpectrumFrame(),
+                _ => AppDiagnosticsLogger.RunSafeTimerCallback("WebServer.Spectrum", "BroadcastRadioSpectrumFrame", BroadcastRadioSpectrumFrame),
                 null,
                 due,
                 TimeSpan.FromMilliseconds(85));
@@ -2266,10 +2275,8 @@ public partial class WebServerService
                 {
                     try { client.Socket.Abort(); } catch { }
                     if (removedWebSocket)
-                    {
                         PauseRadioSpectrumTimerIfIdle();
-                        RaiseServerStatusChanged();
-                    }
+                    RaiseServerStatusChanged();
                 }
             }
             return false;
@@ -2311,10 +2318,8 @@ public partial class WebServerService
                         try { client.Socket.Abort(); } catch { }
                     }
                     if (removedWebSocket)
-                    {
                         PauseRadioSpectrumTimerIfIdle();
-                        RaiseServerStatusChanged();
-                    }
+                    RaiseServerStatusChanged();
                 }
             }
         }

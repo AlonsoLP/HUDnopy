@@ -10,6 +10,7 @@
 import { state } from './state.js';
 import { ensureWebVizBars, escapeHtml, fetchWithTimeout, formatText, postWebJson, showToast } from './utils.js';
 import { openWebRowDetailFromTr } from './detail-popup.js';
+import { setSubTabBadge } from './subtabs.js';
 
 function isElementInActiveView(el) {
   if (!el || document.hidden) return false;
@@ -232,6 +233,19 @@ if (routeCanvas) {
   routeCanvas.addEventListener('pointercancel', endDrag);
 }
 
+let _avionicsResizeRaf = 0;
+window.addEventListener('resize', () => {
+  if (_avionicsResizeRaf) return;
+  _avionicsResizeRaf = requestAnimationFrame(() => {
+    _avionicsResizeRaf = 0;
+    if (state.lastPayload) {
+      renderWebRouteStarMap(state.lastPayload);
+      renderWebExoRadar(state.lastPayload);
+    }
+    redrawWebGalaxyHeatmap();
+  });
+});
+
 loadWebSurfaceSites();
 
 }
@@ -451,14 +465,15 @@ export function renderWebRouteStarMap(payload) {
     ctx.fillStyle = '#94A3B8';
     ctx.font = '12px Segoe UI, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('No 3D star coordinates yet', w / 2, h / 2);
+    ctx.fillText(state.flightTranslations?.routeMapNoCoords || 'No 3D star coordinates yet', w / 2, h / 2);
     return;
   }
 
   if (metaEl) {
+    const fl = state.flightTranslations || {};
     const src = state.routeMapSource === 'spansh' ? 'Spansh' : 'NavRoute';
-    const warn = maxDryStreak >= 2 ? `  ·  ⚠ ${maxDryStreak}× No-Scoop` : '';
-    metaEl.textContent = `${src}: ${routePts.length} · Trail: ${trailPts.length} · DSSA: ${dssa.length}${warn}`;
+    const warn = maxDryStreak >= 2 ? formatText(fl.routeMapNoScoopWarnFmt || '  ·  ⚠ {0}× No-Scoop', maxDryStreak) : '';
+    metaEl.textContent = formatText(fl.routeMapMetaFmt || '{0}: {1} · Trail: {2} · DSSA: {3}', src, routePts.length, trailPts.length, dssa.length) + warn;
   }
 
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
@@ -614,6 +629,7 @@ export function renderWebSurfaceBookmarks(bookmarks) {
     const lbl = b.label ?? b.Label ?? '';
     return `<tr><td>${escapeHtml(b.systemName ?? b.SystemName ?? '')}</td><td>${escapeHtml(b.bodyName ?? b.BodyName ?? '')}</td><td>${escapeHtml(lbl)}</td><td>${lat.toFixed(3)}, ${lon.toFixed(3)}</td><td><div class="bookmark-actions-cell"><button class="deck-button" style="min-height:38px;min-width:38px;padding:4px 10px;" type="button" data-action="nav-bookmark" data-lat="${lat}" data-lon="${lon}" data-stop-propagation="true">🧭</button><button class="deck-button" style="min-height:38px;min-width:38px;padding:4px 10px;" type="button" data-action="del-bookmark" data-label="${escapeHtml(lbl)}" data-stop-propagation="true">🗑</button></div></td></tr>`;
   }).join('');
+  setSubTabBadge('nav-surface', 'bookmarks', list.length);
 }
 
 
@@ -1237,7 +1253,7 @@ export function renderWebSystemMap(mapData) {
         stroke: '#F1F5F9', 'stroke-width': 1.8
       }));
       const tip = makeEl('title', {});
-      tip.textContent = `${n.bodyName || n.shortLabel || 'Barycentre'}`;
+      tip.textContent = `${n.bodyName || n.shortLabel || state.explorationTranslations?.barycentre || 'Barycentre'}`;
       g.appendChild(tip);
       svg.appendChild(g);
       return;
@@ -1261,7 +1277,8 @@ export function renderWebSystemMap(mapData) {
         }));
       }
       const tip = makeEl('title', {});
-      tip.textContent = `${n.bodyName || n.shortLabel || 'Asteroid Belt'} (${n.bodyType || 'Asteroid Belt'})`;
+      const beltLabel = state.explorationTranslations?.asteroidBelt || 'Asteroid Belt';
+      tip.textContent = `${n.bodyName || n.shortLabel || beltLabel} (${n.bodyType || beltLabel})`;
       g.appendChild(tip);
       svg.appendChild(g);
       return;
@@ -1522,22 +1539,13 @@ function renderWebSystemMapOrrery(nodes, svg, makeEl) {
 let _lastGalaxyHeatmapSnapshot = null;
 let _lastGalaxyHeatmapRenderedSnapshot = null;
 let _lastGalaxyHeatmapRenderSig = '';
-let _galaxyHeatmapResizeBound = false;
-let _galaxyHeatmapResizeRaf = 0;
+export function redrawWebGalaxyHeatmap() {
+  if (_lastGalaxyHeatmapSnapshot) renderWebGalaxyHeatmap(_lastGalaxyHeatmapSnapshot);
+}
 export function renderWebGalaxyHeatmap(snapshot) {
   _lastGalaxyHeatmapSnapshot = snapshot;
   const canvas = document.getElementById('webGalaxyHeatmapCanvas');
   if (!canvas || !canvas.getContext || document.hidden || canvas.offsetParent === null) return;
-  if (!_galaxyHeatmapResizeBound) {
-    _galaxyHeatmapResizeBound = true;
-    window.addEventListener('resize', () => {
-      if (_galaxyHeatmapResizeRaf) return;
-      _galaxyHeatmapResizeRaf = requestAnimationFrame(() => {
-        _galaxyHeatmapResizeRaf = 0;
-        if (_lastGalaxyHeatmapSnapshot) renderWebGalaxyHeatmap(_lastGalaxyHeatmapSnapshot);
-      });
-    });
-  }
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 

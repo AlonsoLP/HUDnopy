@@ -12,6 +12,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Threading;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -23,6 +24,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
 {
     private readonly GalnetService _galnet;
     private readonly AlertSpeechService? _alertSpeech;
+    private readonly Func<string>? _getLanguage;
     private readonly Lock _sync = new();
 
     private bool _isPlaying;
@@ -42,16 +44,26 @@ public sealed class GalnetVoiceReaderService : IDisposable
     /// <summary>
     /// Initializes the GalNet voice player and binds to <see cref="GalnetService.ArticlesUpdated"/>.
     /// </summary>
-    public GalnetVoiceReaderService(GalnetService galnet, AlertSpeechService? alertSpeech)
+    public GalnetVoiceReaderService(
+        GalnetService galnet,
+        AlertSpeechService? alertSpeech,
+        Func<string>? getLanguage = null)
     {
         _galnet = galnet ?? throw new ArgumentNullException(nameof(galnet));
         _alertSpeech = alertSpeech;
+        _getLanguage = getLanguage;
 
         _galnet.ArticlesUpdated += OnArticlesUpdated;
         if (_alertSpeech is not null)
             _alertSpeech.SpeakingStateChanged += OnAlertSpeakingStateChanged;
         RefreshSnapshot();
     }
+
+    private IReadOnlyDictionary<string, string> Ops() =>
+        OperationsTranslations.ForLanguage(_getLanguage?.Invoke() ?? "en-GB");
+
+    /// <summary>Rebuilds the player snapshot with updated localization strings after a language change.</summary>
+    public void RefreshForLanguage() => RefreshSnapshot();
 
     /// <summary>Starts or restarts reading a GalNet article at the specified index (or current index).</summary>
     public (bool Ok, string Message) Play(int? index = null)
@@ -61,7 +73,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
 
         var articles = _galnet.Articles;
         if (articles.Count == 0)
-            return (false, "No GalNet articles loaded.");
+            return (false, Ops()["galnetNoArticlesLoaded"]);
 
         GalnetArticle selected;
         GalnetPlayerSnapshot snap;
@@ -106,9 +118,10 @@ public sealed class GalnetVoiceReaderService : IDisposable
         }
         if (stillCurrent)
             PublishSnapshot(snap);
+        var ops = Ops();
         return idleAfterDispatch
-            ? (true, $"GalNet playback finished: {selected.Title}")
-            : (true, $"Reading GalNet [{snap.CurrentIndex + 1}/{snap.TotalArticles}]: {selected.Title}");
+            ? (true, string.Format(CultureInfo.InvariantCulture, ops["galnetPlaybackFinishedFmt"], selected.Title))
+            : (true, string.Format(CultureInfo.InvariantCulture, ops["galnetReadingFmt"], snap.CurrentIndex + 1, snap.TotalArticles, selected.Title));
     }
 
     /// <summary>Skips forward to the next GalNet article and begins reading immediately.</summary>
@@ -119,7 +132,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
 
         var articles = _galnet.Articles;
         if (articles.Count == 0)
-            return (false, "No GalNet articles loaded.");
+            return (false, Ops()["galnetNoArticlesLoaded"]);
 
         int nextIdx;
         lock (_sync)
@@ -136,7 +149,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
 
         var articles = _galnet.Articles;
         if (articles.Count == 0)
-            return (false, "No GalNet articles loaded.");
+            return (false, Ops()["galnetNoArticlesLoaded"]);
 
         int prevIdx;
         lock (_sync)
@@ -153,7 +166,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
 
         var articles = _galnet.Articles;
         if (articles.Count == 0)
-            return (false, "No GalNet articles loaded.");
+            return (false, Ops()["galnetNoArticlesLoaded"]);
 
         bool shouldSpeakNow = false;
         GalnetArticle? resumeArticle = null;
@@ -210,14 +223,15 @@ public sealed class GalnetVoiceReaderService : IDisposable
             }
             if (stillCurrent)
                 PublishSnapshot(snap);
+            var ops = Ops();
             return idleAfterDispatch
-                ? (true, $"GalNet playback finished: {resumeArticle.Title}")
-                : (true, $"Resumed GalNet: {resumeArticle.Title}");
+                ? (true, string.Format(CultureInfo.InvariantCulture, ops["galnetPlaybackFinishedFmt"], resumeArticle.Title))
+                : (true, string.Format(CultureInfo.InvariantCulture, ops["galnetResumedFmt"], resumeArticle.Title));
         }
 
         _alertSpeech?.StopSpeaking();
         PublishSnapshot(snap);
-        return (true, "GalNet playback paused.");
+        return (true, Ops()["galnetPausedMsg"]);
     }
 
     /// <summary>Stops active GalNet narration immediately.</summary>
@@ -239,7 +253,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
 
         _alertSpeech?.StopSpeaking();
         PublishSnapshot(snap);
-        return (true, "GalNet playback stopped.");
+        return (true, Ops()["galnetStoppedMsg"]);
     }
 
     /// <summary>Builds a concise status text for COVAS voice queries.</summary>
@@ -247,7 +261,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
     {
         var snap = CurrentSnapshot;
         if (snap.TotalArticles == 0)
-            return "No GalNet news articles are loaded yet.";
+            return Ops()["galnetIdleNoArticles"];
         return snap.SummaryText;
     }
 
@@ -366,6 +380,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
 
     private GalnetPlayerSnapshot BuildSnapshotLocked(IReadOnlyList<GalnetArticle> articles)
     {
+        var ops = Ops();
         if (articles.Count == 0)
         {
             return new GalnetPlayerSnapshot(
@@ -375,12 +390,12 @@ public sealed class GalnetVoiceReaderService : IDisposable
                 TotalArticles: 0,
                 CurrentTitle: "",
                 CurrentDate: "",
-                SummaryText: "GalNet voice reader idle (no articles loaded).");
+                SummaryText: ops["galnetIdleNoArticles"]);
         }
 
         int idx = Math.Clamp(_currentIndex, 0, articles.Count - 1);
         var art = articles[idx];
-        string state = _isPlaying ? "Playing" : (_isPaused ? "Paused" : "Ready");
+        string state = _isPlaying ? ops["galnetStatePlaying"] : (_isPaused ? ops["galnetStatePaused"] : ops["galnetStateReady"]);
         string summary = string.Create(
             CultureInfo.InvariantCulture,
             $"GalNet [{idx + 1}/{articles.Count}] ({state}): {art.Title}");

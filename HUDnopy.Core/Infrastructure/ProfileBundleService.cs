@@ -11,11 +11,13 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using HUDnopy.Localization;
 using HUDnopy.Storage.Repositories;
 using Microsoft.Data.Sqlite;
 
@@ -27,6 +29,17 @@ namespace HUDnopy.Services;
 /// </summary>
 public static class ProfileBundleService
 {
+    private static string Loc(ConfigService configService, string key)
+    {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = configService.Current.InterfaceLanguage;
+        return SettingsTranslations.ForLanguage(lang)[key];
+    }
+
+    private static string LocFmt(ConfigService configService, string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, Loc(configService, key), args);
+
     public const int MaxBundleEntries = 100;
     public const long MaxTotalUncompressedBytes = 25L * 1024 * 1024;
     public const long MaxSingleFileBytes = 20L * 1024 * 1024;
@@ -51,7 +64,7 @@ public static class ProfileBundleService
     {
         ArgumentNullException.ThrowIfNull(configService);
         if (string.IsNullOrWhiteSpace(destinationZipPath))
-            return (false, "Destination ZIP path is required.", 0);
+            return (false, Loc(configService, "bundleDestPathRequiredMsg"), 0);
 
         string dataRoot = string.IsNullOrWhiteSpace(appDataDir) ? DefaultAppDataDir : appDataDir;
         string logbookDir = !string.IsNullOrWhiteSpace(localDataDir)
@@ -60,7 +73,7 @@ public static class ProfileBundleService
                 ? HttpClientHeaderDefaults.GetLocalDataPath("Logbook")
                 : Path.Combine(dataRoot, "Logbook");
         if (JournalEventHelpers.HasReparsePointInPath(destinationZipPath))
-            return (false, "Refused to export bundle through a symbolic link or reparse point.", 0);
+            return (false, Loc(configService, "bundleExportSymlinkBlockedMsg"), 0);
         string? outDir = Path.GetDirectoryName(destinationZipPath);
         if (!string.IsNullOrEmpty(outDir))
             Directory.CreateDirectory(outDir);
@@ -191,11 +204,11 @@ public static class ProfileBundleService
             }
 
             File.Move(tempZip, destinationZipPath, overwrite: true);
-            return (true, $"Exported portable profile bundle ({fileCount} files, secrets stripped).", fileCount);
+            return (true, LocFmt(configService, "bundleExportSuccessFmt", fileCount), fileCount);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or JsonException or SqliteException)
         {
-            return (false, $"Bundle export failed: {ex.Message}", 0);
+            return (false, LocFmt(configService, "bundleExportFailedFmt", AppDiagnosticsLogger.SanitizeText(ex.Message)), 0);
         }
         finally
         {
@@ -211,15 +224,15 @@ public static class ProfileBundleService
     {
         ArgumentNullException.ThrowIfNull(configService);
         if (string.IsNullOrWhiteSpace(sourceZipPath) || !File.Exists(sourceZipPath))
-            return (false, "Bundle file not found.", 0);
+            return (false, Loc(configService, "bundleFileNotFoundMsg"), 0);
         if (JournalEventHelpers.HasReparsePointInPath(sourceZipPath))
-            return (false, "Refused to import bundle from a symbolic link or reparse point.", 0);
+            return (false, Loc(configService, "bundleImportSymlinkSrcMsg"), 0);
 
         string dataRoot = string.IsNullOrWhiteSpace(appDataDir) ? DefaultAppDataDir : appDataDir;
         string fullDataRoot = Path.GetFullPath(dataRoot);
         string dataRootPrefix = Path.TrimEndingDirectorySeparator(fullDataRoot) + Path.DirectorySeparatorChar;
         if (JournalEventHelpers.HasReparsePointInPath(fullDataRoot))
-            return (false, "Refused to import bundle into a symbolic link or reparse point directory.", 0);
+            return (false, Loc(configService, "bundleImportSymlinkDstMsg"), 0);
         Directory.CreateDirectory(fullDataRoot);
 
         string logbookRoot = !string.IsNullOrWhiteSpace(localDataDir)
@@ -235,7 +248,7 @@ public static class ProfileBundleService
         {
             using var archive = ZipFile.OpenRead(sourceZipPath);
             if (archive.Entries.Count == 0 || archive.Entries.Count > MaxBundleEntries)
-                return (false, $"Invalid bundle entry count ({archive.Entries.Count}).", 0);
+                return (false, LocFmt(configService, "bundleInvalidEntryCountFmt", archive.Entries.Count), 0);
 
             long totalBytes = 0;
             string? configJson = null;
@@ -250,7 +263,7 @@ public static class ProfileBundleService
 
                 string relPath = entry.FullName.Replace('\\', '/').TrimStart('/');
                 if (relPath.Contains("..", StringComparison.Ordinal) || Path.IsPathRooted(relPath))
-                    return (false, $"Rejected unsafe archive path: {entry.FullName}", 0);
+                    return (false, LocFmt(configService, "bundleUnsafePathFmt", entry.FullName), 0);
 
                 if (relPath.Equals("bundle-manifest.json", StringComparison.OrdinalIgnoreCase))
                     continue;
@@ -272,7 +285,7 @@ public static class ProfileBundleService
                     if (!string.Equals("Plugins/" + pluginFileName, relPath, StringComparison.OrdinalIgnoreCase) ||
                         pluginFileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
                     {
-                        return (false, $"Rejected invalid plugin entry name: {relPath}", 0);
+                        return (false, LocFmt(configService, "bundleInvalidPluginNameFmt", relPath), 0);
                     }
                 }
 
@@ -302,7 +315,7 @@ public static class ProfileBundleService
             }
 
             if (string.IsNullOrWhiteSpace(configJson))
-                return (false, "Bundle does not contain config.portable.json.", 0);
+                return (false, Loc(configService, "bundleMissingPortableConfigMsg"), 0);
 
             if (!configService.ApplyPortableConfigJson(configJson, out string applyMsg))
                 return (false, applyMsg, 0);
@@ -360,11 +373,11 @@ public static class ProfileBundleService
                 }
             }
 
-            return (true, $"Imported portable profile ({imported} files). Local API secrets preserved.", imported);
+            return (true, LocFmt(configService, "bundleImportSuccessFmt", imported), imported);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or InvalidOperationException)
         {
-            return (false, $"Bundle import failed: {ex.Message}", 0);
+            return (false, LocFmt(configService, "bundleImportFailedFmt", AppDiagnosticsLogger.SanitizeText(ex.Message)), 0);
         }
     }
 

@@ -1858,8 +1858,8 @@ internal static partial class Program
             int iconFnStart = packagerB1P3Src.IndexOf("private static byte[] LoadPluginIconPngBytes(", StringComparison.Ordinal);
             Assert(iconFnStart >= 0, "OpenDeckPluginPackager.LoadPluginIconPngBytes must exist.");
             string iconFnSlice = packagerB1P3Src.Substring(iconFnStart, Math.Min(500, packagerB1P3Src.Length - iconFnStart));
-            Assert(iconFnSlice.Contains("!HasReparsePointInPath(webIcon)", StringComparison.Ordinal),
-                "OpenDeckPluginPackager.LoadPluginIconPngBytes must check full-ancestor HasReparsePointInPath(webIcon).");
+            Assert(iconFnSlice.Contains("!JournalEventHelpers.HasReparsePointInPath(webIcon)", StringComparison.Ordinal),
+                "OpenDeckPluginPackager.LoadPluginIconPngBytes must check full-ancestor JournalEventHelpers.HasReparsePointInPath(webIcon).");
         }
 
         // --- 29. v1.3.1 Block 2 pass-1 bug-fix regression checks ---
@@ -2505,7 +2505,7 @@ internal static partial class Program
             // Contract checks for WingSync connect timeout, CanopyBreach generation guard, and SwitchCommanderDirectory adoption clearing
             string wingSrc = ReadRepoPathCached(Path.Combine(repoRootB7P1, "HUDnopy.Core", "Services", "TacticalAndSurvival", "WingSyncService.cs"));
             Assert(wingSrc.Contains("Relay connect timed out.", StringComparison.Ordinal) &&
-                   wingSrc.Contains("Connection timed out (retrying)", StringComparison.Ordinal) &&
+                   wingSrc.Contains("wingStatusTimedOut", StringComparison.Ordinal) &&
                    !wingSrc.Contains("catch (Exception ex) when (ex is not OperationCanceledException)", StringComparison.Ordinal),
                 "WingSyncService.RunClientSessionAsync must handle connect-timeout OperationCanceledException and return false to retry.");
 
@@ -4469,6 +4469,1025 @@ internal static partial class Program
             string relYmlFinal = ReadRepoTextCached(".github", "workflows", "release.yml");
             Assert(relYmlFinal.Contains("dotnet restore HUDnopy.Headless/HUDnopy.Headless.csproj -r linux-x64 -p:SelfContained=true -p:PublishReadyToRun=true", StringComparison.Ordinal),
                 "release.yml must restore HUDnopy.Headless with -p:SelfContained=true -p:PublishReadyToRun=true so subsequent --no-restore R2R publish includes Crossgen2.");
+        }
+
+        // 61. v1.4.0 Unified Exception Handling & Missing try/catch Hardening
+        {
+            // Behavioral: IsCorruptedStateException across direct, nested, and AggregateException
+            Assert(!AppDiagnosticsLogger.IsCorruptedStateException(new InvalidOperationException("ok")) &&
+                   AppDiagnosticsLogger.IsCorruptedStateException(new OutOfMemoryException()) &&
+                   AppDiagnosticsLogger.IsCorruptedStateException(new InvalidOperationException("wrap", new AccessViolationException())) &&
+                   AppDiagnosticsLogger.IsCorruptedStateException(new AggregateException(new InvalidOperationException(), new OutOfMemoryException())),
+                "AppDiagnosticsLogger.IsCorruptedStateException must detect direct, nested, and aggregated corrupted-state exceptions.");
+
+            // Behavioral: RunSafeTimerCallback absorbs ObjectDisposedException and recoverable errors, logs errors, rethrows OOM
+            string prevLogsDir = AppDiagnosticsLogger.LogsDirectory;
+            string tmpLogsDir = Path.Combine(Path.GetTempPath(), $"hudnopy-exc-test-{Guid.NewGuid():N}");
+            try
+            {
+                AppDiagnosticsLogger.LogsDirectory = tmpLogsDir;
+                AppDiagnosticsLogger.ClearRecentIssues();
+                AppDiagnosticsLogger.RunSafeTimerCallback("TestTimer", "DisposedOp", static () => throw new ObjectDisposedException("x"));
+                int afterDisposed = AppDiagnosticsLogger.GetRecentIssuesSnapshot().Count;
+                AppDiagnosticsLogger.RunSafeTimerCallback("TestTimer", "RecoverableOp", static () => throw new InvalidOperationException("boom-token=secret"));
+                var issues = AppDiagnosticsLogger.GetRecentIssuesSnapshot();
+                Assert(afterDisposed == 0 && issues.Count == 1 && issues[0].Category == "TestTimer" && issues[0].Level == "ERROR",
+                    $"RunSafeTimerCallback must ignore ObjectDisposedException and log recoverable errors (afterDisposed={afterDisposed}, count={issues.Count}).");
+
+                bool oomRethrown = false;
+                try
+                {
+                    AppDiagnosticsLogger.RunSafeTimerCallback("TestTimer", "OomOp", static () => throw new OutOfMemoryException());
+                }
+                catch (OutOfMemoryException)
+                {
+                    oomRethrown = true;
+                }
+                Assert(oomRethrown, "RunSafeTimerCallback must rethrow OutOfMemoryException.");
+            }
+            finally
+            {
+                AppDiagnosticsLogger.ClearRecentIssues();
+                AppDiagnosticsLogger.LogsDirectory = prevLogsDir;
+                try { if (Directory.Exists(tmpLogsDir)) Directory.Delete(tmpLogsDir, recursive: true); } catch { }
+            }
+
+            // Behavioral: ConfigService.ApplyThemeToApplication absorbs applier failures and retries instead of caching failed palette
+            string tmpCfgDir = Path.Combine(Path.GetTempPath(), $"hudnopy-theme-exc-{Guid.NewGuid():N}");
+            try
+            {
+                Directory.CreateDirectory(tmpCfgDir);
+                var applier = new ThrowingThenOkThemeApplier();
+                var cfgSvc = new ConfigService(Path.Combine(tmpCfgDir, "config.json"), applier);
+                cfgSvc.ApplyThemeToApplication();
+                cfgSvc.ApplyThemeToApplication();
+                Assert(applier.Attempts == 2,
+                    $"ConfigService.ApplyThemeToApplication must swallow non-corrupted applier errors and retry without caching failed palette (attempts={applier.Attempts}).");
+            }
+            finally
+            {
+                try { if (Directory.Exists(tmpCfgDir)) Directory.Delete(tmpCfgDir, recursive: true); } catch { }
+            }
+
+            // Source contracts: entry points
+            string headlessProg = ReadRepoTextCached("HUDnopy.Headless", "Program.cs");
+            string desktopProg = ReadRepoTextCached("HUDnopy.Desktop", "Program.cs");
+            string bridgeProg = ReadRepoTextCached("HUDnopy.OpenDeckBridge", "Program.cs");
+            Assert(headlessProg.Contains("AppDiagnosticsLogger.RegisterProcessExceptionHandlers(\"HUDnopy.Headless\"", StringComparison.Ordinal) &&
+                   headlessProg.Contains("catch (Exception ex)", StringComparison.Ordinal) &&
+                   headlessProg.Contains("AppDiagnosticsLogger.Error(\"Headless.Main\"", StringComparison.Ordinal),
+                "HUDnopy.Headless/Program.cs must register process exception handlers and catch fatal exceptions with AppDiagnosticsLogger.");
+            Assert(desktopProg.Contains("try", StringComparison.Ordinal) &&
+                   desktopProg.Contains("AppDiagnosticsLogger.Error(\"Desktop.Program\"", StringComparison.Ordinal),
+                "HUDnopy.Desktop/Program.cs must guard startup with try/catch and AppDiagnosticsLogger.Error(\"Desktop.Program\").");
+            Assert(bridgeProg.Contains("TaskScheduler.UnobservedTaskException", StringComparison.Ordinal) &&
+                   bridgeProg.Contains("AppDomain.CurrentDomain.UnhandledException", StringComparison.Ordinal) &&
+                   bridgeProg.Contains("OpenDeckBridge fatal error:", StringComparison.Ordinal),
+                "HUDnopy.OpenDeckBridge/Program.cs must register global handlers and report fatal error types.");
+
+            // Source contracts: 8 Core timer callbacks + OpenDeckBridge timers
+            string[][] coreTimerPaths =
+            [
+                ["HUDnopy.Core", "Services", "Mcp", "HudnopyMcpServerService.cs"],
+                ["HUDnopy.Core", "Services", "HardwareAndInput", "HeadTrackingService.cs"],
+                ["HUDnopy.Core", "Services", "TacticalAndSurvival", "NotorietyTrackerService.cs"],
+                ["HUDnopy.Core", "Services", "TacticalAndSurvival", "AfkGuardianService.cs"],
+                ["HUDnopy.Core", "Services", "Operations", "FleetAndEngineering", "ShipIntegrityService.cs"],
+                ["HUDnopy.Core", "Services", "TacticalAndSurvival", "TacticalEncounterService.cs"],
+                ["HUDnopy.Core", "Services", "WebServer", "WebServerService.Endpoints.Hardware.cs"],
+                ["HUDnopy.Core", "Services", "WebServer", "WebServerService.Snapshot.cs"]
+            ];
+            foreach (string[] parts in coreTimerPaths)
+            {
+                string src = ReadRepoTextCached(parts);
+                Assert(src.Contains("AppDiagnosticsLogger.RunSafeTimerCallback(", StringComparison.Ordinal),
+                    $"{string.Join('/', parts)} must wrap its System.Threading.Timer callback with AppDiagnosticsLogger.RunSafeTimerCallback.");
+            }
+
+            string bridgeEngine = ReadRepoTextCached("HUDnopy.OpenDeckBridge", "OpenDeckBridgeEngine.cs");
+            int dialIdx = bridgeEngine.IndexOf("private void FlushCoalescedDial(", StringComparison.Ordinal);
+            int svgIdx = bridgeEngine.IndexOf("private void FlushPendingSvg(", StringComparison.Ordinal);
+            Assert(dialIdx >= 0 && bridgeEngine[dialIdx..Math.Min(dialIdx + 200, bridgeEngine.Length)].Contains("try", StringComparison.Ordinal) &&
+                   svgIdx >= 0 && bridgeEngine[svgIdx..Math.Min(svgIdx + 200, bridgeEngine.Length)].Contains("try", StringComparison.Ordinal),
+                "OpenDeckBridgeEngine must guard FlushCoalescedDial and FlushPendingSvg timer callbacks with try/catch.");
+
+            // Source contracts: 6 migrated Desktop handlers, WndProc, BeginUiDispatch
+            string mwExoLore = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.ExplorationAndLore.cs");
+            string mwOpsExc = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Operations.cs");
+            string mwTacExc = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.TacticalAndUtilities.cs");
+            Assert(mwExoLore.Contains("BtnScanCodexHistory_Click(object sender, RoutedEventArgs e) =>\n        await RunUiAsync(", StringComparison.Ordinal) ||
+                   mwExoLore.Contains("BtnScanCodexHistory_Click(object sender, RoutedEventArgs e) =>\r\n        await RunUiAsync(", StringComparison.Ordinal),
+                "BtnScanCodexHistory_Click must route through RunUiAsync.");
+            Assert(mwExoLore.Contains("BtnGenerateDiscoveryCard_Click(object sender, RoutedEventArgs e) =>\n        await RunUiAsync(", StringComparison.Ordinal) ||
+                   mwExoLore.Contains("BtnGenerateDiscoveryCard_Click(object sender, RoutedEventArgs e) =>\r\n        await RunUiAsync(", StringComparison.Ordinal),
+                "BtnGenerateDiscoveryCard_Click must route through RunUiAsync.");
+            Assert(mwOpsExc.Contains("BtnCommsPreset_Click(object sender, RoutedEventArgs e) =>\n        await RunUiAsync(", StringComparison.Ordinal) ||
+                   mwOpsExc.Contains("BtnCommsPreset_Click(object sender, RoutedEventArgs e) =>\r\n        await RunUiAsync(", StringComparison.Ordinal),
+                "BtnCommsPreset_Click must route through RunUiAsync.");
+            Assert(mwOpsExc.Contains("BtnSendCommsCustom_Click(object sender, RoutedEventArgs e) =>\n        await RunUiAsync(", StringComparison.Ordinal) ||
+                   mwOpsExc.Contains("BtnSendCommsCustom_Click(object sender, RoutedEventArgs e) =>\r\n        await RunUiAsync(", StringComparison.Ordinal),
+                "BtnSendCommsCustom_Click must route through RunUiAsync.");
+            Assert(mwTacExc.Contains("BtnAuditSlfCrewHistory_Click(object sender, RoutedEventArgs e) =>\n        await RunUiAsync(", StringComparison.Ordinal) ||
+                   mwTacExc.Contains("BtnAuditSlfCrewHistory_Click(object sender, RoutedEventArgs e) =>\r\n        await RunUiAsync(", StringComparison.Ordinal),
+                "BtnAuditSlfCrewHistory_Click must route through RunUiAsync.");
+            Assert(mwTacExc.Contains("BtnAuditCqcHistory_Click(object sender, RoutedEventArgs e) =>\n        await RunUiAsync(", StringComparison.Ordinal) ||
+                   mwTacExc.Contains("BtnAuditCqcHistory_Click(object sender, RoutedEventArgs e) =>\r\n        await RunUiAsync(", StringComparison.Ordinal),
+                "BtnAuditCqcHistory_Click must route through RunUiAsync.");
+
+            string traySrc = ReadRepoTextCached("HUDnopy.Desktop", "UI", "Controls", "WpfTrayIcon.cs");
+            string mwMainSrc = ReadRepoTextCached("HUDnopy.Desktop", "MainWindow.xaml.cs");
+            Assert(traySrc.Contains("AppDiagnosticsLogger.Error(\"WpfTrayIcon\"", StringComparison.Ordinal) &&
+                   mwMainSrc.Contains("AppDiagnosticsLogger.Error(\"UI.Dispatch\"", StringComparison.Ordinal),
+                "WpfTrayIcon.WndProc and MainWindow.BeginUiDispatch must catch and log recoverable exceptions via AppDiagnosticsLogger.");
+
+            // Source contracts: Web HUD and OBS overlay error boundaries
+            string webAppJs = ReadRepoTextCached("Web", "app.js");
+            string obsJs = ReadRepoTextCached("Web", "obs-overlay.js");
+            Assert(webAppJs.Contains("function invokeDelegatedAction(", StringComparison.Ordinal) &&
+                   webAppJs.Contains("invokeDelegatedAction(actionName, handler,", StringComparison.Ordinal),
+                "Web/app.js must wrap delegated event handlers in invokeDelegatedAction.");
+            Assert(obsJs.Contains("window.addEventListener('error', recoverFromOverlayError);", StringComparison.Ordinal) &&
+                   obsJs.Contains("window.addEventListener('unhandledrejection', recoverFromOverlayError);", StringComparison.Ordinal) &&
+                   !obsJs.Contains("/api/client-error", StringComparison.Ordinal),
+                "Web/obs-overlay.js must register read-only error and unhandledrejection recovery listeners.");
+        }
+
+        // 62. v1.4.0 Unified Exception Handling Pass 2: OS/watcher/audio/spectrum callbacks, handler unification, network guard & UI sanitization
+        {
+            string bindsSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "HardwareAndInput", "BindsProfileLauncherService.cs");
+            Assert(bindsSrc.Contains("AppDiagnosticsLogger.RunSafeTimerCallback(\"BindsVault\", \"OnAutoBackupTimerElapsed\"", StringComparison.Ordinal) &&
+                   bindsSrc.Contains("e.GetException()?.Message ?? \"unknown error\"", StringComparison.Ordinal) &&
+                   bindsSrc.Contains("FileSystemWatcher error callback failed:", StringComparison.Ordinal) &&
+                   bindsSrc.Contains("FileSystemWatcher event callback failed:", StringComparison.Ordinal),
+                "BindsProfileLauncherService must guard its debounce timer and FileSystemWatcher callbacks with null-safe error handling.");
+
+            string fwExcSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Telemetry", "EliteFileWatcherService.cs");
+            Assert(fwExcSrc.Contains("FileSystemWatcher callback failed:", StringComparison.Ordinal) &&
+                   fwExcSrc.IndexOf("OnWatcherError(", StringComparison.Ordinal) is int wErrIdx && wErrIdx >= 0 &&
+                   fwExcSrc[wErrIdx..Math.Min(wErrIdx + 200, fwExcSrc.Length)].Contains("try", StringComparison.Ordinal) &&
+                   fwExcSrc.IndexOf("OnFileChanged(", StringComparison.Ordinal) is int fChgIdx && fChgIdx >= 0 &&
+                   fwExcSrc[fChgIdx..Math.Min(fChgIdx + 200, fwExcSrc.Length)].Contains("try", StringComparison.Ordinal),
+                "EliteFileWatcherService must guard OnWatcherError and OnFileChanged callbacks with try/catch.");
+
+            string radioExcSrc = ReadRepoTextCached("HUDnopy.Core", "Audio", "CockpitRadioService.cs");
+            Assert(radioExcSrc.Contains("AppDiagnosticsLogger.Error(\"CockpitRadio\", \"PlaybackStopped handler failed.\", ex);", StringComparison.Ordinal),
+                "CockpitRadioService.PlaybackStopped handler must guard OnOutputPlaybackStopped with try/catch.");
+
+            string aiCopilotExcSrc = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.AiCopilot.cs");
+            Assert(aiCopilotExcSrc.Contains("Audio device change callback failed:", StringComparison.Ordinal) &&
+                   aiCopilotExcSrc.Contains("VAD audio callback failed:", StringComparison.Ordinal),
+                "MainWindow.AiCopilot must guard OnDefaultAudioDeviceChanged and OnVadAudioDataAvailable callbacks.");
+
+            string avionicsExcSrc = ReadRepoTextCached("HUDnopy.Desktop", "UI", "Controls", "AvionicsVisualControls.cs");
+            Assert(avionicsExcSrc.Contains("Spectrum animation tick failed:", StringComparison.Ordinal) &&
+                   avionicsExcSrc.Contains("private void StepAnimation()", StringComparison.Ordinal),
+                "AudioSpectrumVisualizerControl.StepAnimation must guard timer ticks and stop the timer on error.");
+
+            string appXamlCs = ReadRepoTextCached("HUDnopy.Desktop", "App.xaml.cs");
+            Assert(appXamlCs.Contains("AppDiagnosticsLogger.RegisterProcessExceptionHandlers(\"HUDnopy.Desktop\"", StringComparison.Ordinal) &&
+                   appXamlCs.Contains("bool alreadyLogged = false", StringComparison.Ordinal),
+                "App.xaml.cs must delegate process-wide exception handlers to AppDiagnosticsLogger.RegisterProcessExceptionHandlers without duplicate logging.");
+
+            string wsCoreSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "WebServer", "WebServerService.cs");
+            string wsSecExcSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "WebServer", "WebServerService.Security.cs");
+            string wizardSrc = ReadRepoTextCached("HUDnopy.Desktop", "UI", "Windows", "FirstRunWizardWindow.cs");
+            Assert(wsCoreSrc.Contains("Failed to enumerate network interfaces:", StringComparison.Ordinal) &&
+                   wsCoreSrc.Contains("NetworkInformationException or PlatformNotSupportedException or UnauthorizedAccessException", StringComparison.Ordinal) &&
+                   wsSecExcSrc.Contains("message = AppDiagnosticsLogger.SanitizeText(ex.Message);", StringComparison.Ordinal) &&
+                   wizardSrc.Contains("txtCertStatus.Text = $\"⚠ {AppDiagnosticsLogger.SanitizeText(ex.Message)}\";", StringComparison.Ordinal),
+                "WebServerService.GetNetworkInterfaces must tolerate transient adapter errors, and certificate errors must be sanitized.");
+
+            // Behavioral: GetNetworkInterfaces must execute without throwing
+            var ifaces = WebServerService.GetNetworkInterfaces();
+            Assert(ifaces is not null, "WebServerService.GetNetworkInterfaces must return a non-null list.");
+
+            // Automated Desktop scan: no SetStatusBarMessage call interpolates unsanitized ex.Message / webEx.Message
+            string desktopDir = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "HUDnopy.Desktop");
+            var unsanitizedHits = new List<string>();
+            foreach (string csFile in Directory.GetFiles(desktopDir, "*.cs", SearchOption.AllDirectories))
+            {
+                if (csFile.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
+                    csFile.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string content = ReadRepoPathCached(csFile);
+                foreach (string line in content.Split('\n'))
+                {
+                    if (line.Contains("SetStatusBarMessage(", StringComparison.Ordinal) &&
+                        (line.Contains("ex.Message", StringComparison.OrdinalIgnoreCase) || line.Contains("webEx.Message", StringComparison.OrdinalIgnoreCase)) &&
+                        !line.Contains("SanitizeText", StringComparison.Ordinal))
+                    {
+                        unsanitizedHits.Add($"{Path.GetFileName(csFile)}: {line.Trim()}");
+                    }
+                }
+            }
+            Assert(unsanitizedHits.Count == 0,
+                $"Found unsanitized exception message(s) in SetStatusBarMessage: {string.Join(" | ", unsanitizedHits)}");
+
+            // Pass 3: Core status/error sanitization & Desktop timer RunUi breadcrumbs
+            string platformSrc = ReadRepoTextCached("HUDnopy.Core", "Abstractions", "PlatformServices.cs");
+            string themeImportSrc = ReadRepoTextCached("HUDnopy.Core", "Infrastructure", "GameHudThemeImportService.cs");
+            string cfgExcSrc = ReadRepoTextCached("HUDnopy.Core", "Infrastructure", "ConfigService.cs");
+            string piperExcSrc = ReadRepoTextCached("HUDnopy.Core", "Audio", "PiperTtsService.cs");
+            string mwExcSrc = ReadRepoTextCached("HUDnopy.Desktop", "MainWindow.xaml.cs");
+            Assert(platformSrc.Contains("Could not trust certificate: {AppDiagnosticsLogger.SanitizeText(ex.Message)}", StringComparison.Ordinal) &&
+                   platformSrc.Contains("Could not remove certificate: {AppDiagnosticsLogger.SanitizeText(ex.Message)}", StringComparison.Ordinal) &&
+                   themeImportSrc.Contains("Failed to update GraphicsConfigurationOverride.xml: {AppDiagnosticsLogger.SanitizeText(ex.Message)}", StringComparison.Ordinal) &&
+                   themeImportSrc.Contains("Failed restoring GraphicsConfigurationOverride.xml: {AppDiagnosticsLogger.SanitizeText(ex.Message)}", StringComparison.Ordinal) &&
+                   cfgExcSrc.Contains("Invalid portable config: {AppDiagnosticsLogger.SanitizeText(ex.Message)}", StringComparison.Ordinal) &&
+                   piperExcSrc.Contains("PiperLocFmt(\"piperExceptionFmt\", AppDiagnosticsLogger.SanitizeText(ex.Message))", StringComparison.Ordinal) &&
+                   wsCoreSrc.Contains("\"webPortErrorFmt\"", StringComparison.Ordinal) &&
+                   wsCoreSrc.Contains("AppDiagnosticsLogger.SanitizeText(ex.Message)", StringComparison.Ordinal),
+                "All 7 Core status/error messages must sanitize ex.Message via AppDiagnosticsLogger.SanitizeText.");
+            Assert(mwExcSrc.Contains("RunUi(\"Search Debounce\",", StringComparison.Ordinal) &&
+                   mwExcSrc.Contains("RunUi(\"Header Clock Tick\",", StringComparison.Ordinal),
+                "MainWindow _searchDebounceTimer.Tick and _headerClockTimer.Tick must route through RunUi.");
+        }
+
+        // 63. v1.4.0 COVAS AI Expansion (Blocks A, B, C): new services/queries/shortcuts, proposals/actions/events, 6-lang cues & Multi-CMDR persistence
+        {
+            string tmpCovasDir = Path.Combine(Path.GetTempPath(), $"hudnopy-covas-exp-{Guid.NewGuid():N}");
+            string cmdrADir = Path.Combine(tmpCovasDir, "cmdrA");
+            string cmdrBDir = Path.Combine(tmpCovasDir, "cmdrB");
+            string cmdrCorruptDir = Path.Combine(tmpCovasDir, "cmdrCorrupt");
+            Directory.CreateDirectory(tmpCovasDir);
+            Directory.CreateDirectory(cmdrADir);
+            Directory.CreateDirectory(cmdrBDir);
+            Directory.CreateDirectory(cmdrCorruptDir);
+            try
+            {
+                var cfgSvc = new ConfigService(Path.Combine(tmpCovasDir, "config.json"));
+                cfgSvc.Current.EnableAiCopilot = true;
+                cfgSvc.Current.InterfaceLanguage = "en-GB";
+                cfgSvc.Current.EnableMobilePush = false;
+                var hub = new GameEventHub();
+                var binds = new BindingsService(cfgSvc);
+                var input = new InputSimulatorService(binds, cfgSvc);
+                using var watcher = new EliteFileWatcherService(cfgSvc, input, hub, autoStart: false);
+                using var spansh = new SpanshSystemDataService(cfgSvc, watcher);
+                using var comm = new CommunitySyncService(cfgSvc, watcher, hub);
+                using var galnet = new GalnetService();
+                using var gStat = new GalaxyStatusService();
+                using var alerts = new AlertService(cfgSvc, watcher, hub);
+                using var piper = new PiperTtsService();
+                using var speech = new AlertSpeechService(alerts, cfgSvc, piper);
+                using var ledger = new SessionLedgerService(hub, Path.Combine(tmpCovasDir, "ledger.json"));
+                using var encounters = new TacticalEncounterService(hub, watcher, Path.Combine(tmpCovasDir, "enc.json"));
+                using var gcz = new GroundConflictZoneService(watcher, hub);
+                using var autonomy = new ShipAutonomyService(watcher);
+                using var canopy = new CanopyBreachProtocolService(cfgSvc, watcher, hub, spansh, autonomy);
+                using var recorder = new FlightRecorderService(watcher, hub, Path.Combine(tmpCovasDir, "rec"));
+                using var rebuy = new RebuyAuditService(cfgSvc, watcher, hub);
+                var covasPrivacy = new StreamerPrivacyService(cfgSvc);
+                using var covasCopilot = new AiCopilotService(cfgSvc, watcher, binds, input, spansh, comm, galnet, gStat, speech, hub, alertService: alerts)
+                {
+                    StreamerPrivacy = covasPrivacy,
+                    SessionLedger = ledger,
+                    TacticalEncounters = encounters,
+                    GroundCz = gcz,
+                    CanopyBreach = canopy,
+                    FlightRecorder = recorder,
+                    ShipAutonomy = autonomy,
+                    RebuyAudit = rebuy
+                };
+
+                // Block A: ApplicationServices wires all new COVAS properties
+                string appSvcSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "ApplicationServices.cs");
+                foreach (string prop in new[] { "FlightSafety =", "CanopyBreach =", "GroundCz =", "SessionLedger =", "TacticalEncounters =", "OutfittingComparator =", "WingSync =", "BindsLauncher =", "ScreenshotManager =", "FlightRecorder =", "SystemHealth =", "ShipAutonomy =", "AiCopilot.RavenColonial =", "AiCopilot.MobilePush =", "AiCopilot.SwitchCommanderDirectory(" })
+                {
+                    Assert(appSvcSrc.Contains(prop, StringComparison.Ordinal),
+                        $"ApplicationServices.cs must wire '{prop}' onto AiCopilot.");
+                }
+
+                // Block A: prompt builder documents new queries and actions
+                string pbSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "AiCopilot", "AiPromptBuilder.cs");
+                foreach (string token in new[] { "FLIGHT_SAFETY", "EMERGENCY", "GROUND_CZ", "TACTICAL_ENCOUNTERS", "BUILD_COMPARE", "AT_RISK", "JUMP_SANDBOX", "WING_SYNC", "CONTROLS", "SURFACE_GUIDE", "COMMS_REPLY", "DISCOVERY_CARD", "FLIGHT_RECORDER", "MOBILE_PUSH", "RadioAutoContextEnabled", "RadioDspMode", "NightModeSetting" })
+                {
+                    Assert(pbSrc.Contains(token, StringComparison.Ordinal),
+                        $"AiPromptBuilder.cs must document '{token}'.");
+                }
+
+                // Block A: zero-LLM instant local queries
+                var (okSar, sarReply) = covasCopilot.TryAnswerInstantTelemetryQuery(cfgSvc.Current, "sco");
+                var (okAtRisk, atRiskReply) = covasCopilot.TryAnswerInstantTelemetryQuery(cfgSvc.Current, "at risk capital");
+                var (okJump, jumpReply) = covasCopilot.TryAnswerInstantTelemetryQuery(cfgSvc.Current, "unladen jump");
+                var (okCtrl, ctrlReply) = covasCopilot.TryAnswerInstantTelemetryQuery(cfgSvc.Current, "what key landing gear");
+                Assert(okSar && sarReply.Contains("SCO:", StringComparison.Ordinal) &&
+                       okAtRisk && atRiskReply.Contains("At-Risk Capital", StringComparison.Ordinal) &&
+                       okJump && jumpReply.Contains("Jump Sandbox", StringComparison.Ordinal) &&
+                       okCtrl && ctrlReply.Contains("Controls", StringComparison.Ordinal),
+                    $"COVAS zero-LLM instant queries failed: sar='{sarReply}', risk='{atRiskReply}', jump='{jumpReply}', ctrl='{ctrlReply}'.");
+
+                // Block A: new [[QUERY:...]] directives + Streamer Privacy redaction
+                string qSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "AiCopilot", "AiQueryExecutor.cs");
+                foreach (string qName in new[] { "\"FLIGHT_SAFETY\"", "\"EMERGENCY\"", "\"GROUND_CZ\"", "\"TACTICAL_ENCOUNTERS\"", "\"BUILD_COMPARE\"", "\"AT_RISK\"", "\"JUMP_SANDBOX\"", "\"WING_SYNC\"", "\"CONTROLS\"", "\"RAVEN_COLONIAL\"", "\"SURFACE_GUIDE\"", "\"SYSTEM_HEALTH\"", "\"AUTONOMY\"", "\"QUICK_FLIP\"", "\"PAD_GUARD\"", "\"BULK_TAX\"", "\"STORED_MODULES\"", "\"ASTROPHOTOGRAPHY\"", "\"UNLOCK_ROADMAP\"", "\"RARE_GOODS\"" })
+                {
+                    Assert(qSrc.Contains(qName, StringComparison.Ordinal),
+                        $"AiQueryExecutor.cs must handle {qName}.");
+                }
+
+                // Block B: ConfigProposalManager accepts new toggles/enums and strictly rejects EnableMcpWriteTools
+                string propSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "AiCopilot", "AiConfigProposalManager.cs");
+                foreach (string k in new[] { "EnableRavenColonial", "EnableMobilePush", "EnableWingSync", "EnableObsOverlay", "EnableMcpServer", "EnableHardwareApi", "EnableHardwareActions", "EnablePrometheusMetrics", "RadioAutoContextEnabled", "RadioDspMode", "WhisperUseGpuVulkan", "NightModeSetting" })
+                {
+                    Assert(propSrc.Contains($"\"{k}\"", StringComparison.Ordinal),
+                        $"AiConfigProposalManager must allow proposal key '{k}'.");
+                }
+                Assert(!propSrc.Contains("EnableMcpWriteTools", StringComparison.Ordinal),
+                    "AiConfigProposalManager must never allow COVAS to modify EnableMcpWriteTools.");
+
+                // Behavioral: AiConfigProposalManager accepts and applies new toggles/enums and rejects EnableMcpWriteTools
+                var propMgr = new AiConfigProposalManager(cfgSvc, watcher, speech, null, null, static () => null, static () => { });
+                propMgr.EnqueueConfigProposal("EnableMcpWriteTools", "true", "Rejected?");
+                Assert(propMgr.GetPendingConfigProposals().Count == 0,
+                    "AiConfigProposalManager must reject EnableMcpWriteTools proposals.");
+                propMgr.EnqueueConfigProposal("RadioAutoContextEnabled", "true", "Auto-DJ?");
+                propMgr.EnqueueConfigProposal("RadioDspMode", "cockpit", "Radio DSP?");
+                propMgr.EnqueueConfigProposal("NightModeSetting", "on", "Night mode?");
+                propMgr.EnqueueConfigProposal("EnableRavenColonial", "true", "Raven?");
+                Assert(propMgr.GetPendingConfigProposals().Count == 4,
+                    $"Expected 4 queued COVAS proposals, got {propMgr.GetPendingConfigProposals().Count}.");
+                var (appliedCount, appliedMsg) = propMgr.ApplyAllConfigProposals();
+                Assert(appliedCount == 4 &&
+                       cfgSvc.Current.RadioAutoContextEnabled &&
+                       cfgSvc.Current.RadioDspMode == "cockpit" &&
+                       cfgSvc.Current.NightModeSetting == "on" &&
+                       cfgSvc.Current.EnableRavenColonial,
+                    $"Expected all 4 COVAS proposals to apply cleanly (count={appliedCount}, msg='{appliedMsg}').");
+
+                string actSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "AiCopilot", "AiCopilotService.Actions.cs");
+                foreach (string act in new[] { "case \"COMMS_REPLY\":", "case \"DISCOVERY_CARD\":", "case \"FLIGHT_RECORDER\":", "case \"MOBILE_PUSH\":", "\"ravencolonial\"", "\"autodj\"", "\"vulkan\"", "\"nightmode\"" })
+                {
+                    Assert(actSrc.Contains(act, StringComparison.Ordinal),
+                        $"AiCopilotService.Actions.cs must support '{act}'.");
+                }
+
+                // Block B + C: Expanded BuildDynamicEventCue across 6 languages + privacy redaction
+                using (var docInter = JsonDocument.Parse("""{"Submitted":true,"IsPlayer":true,"Interdictor":"CMDR SecretGanker"}"""))
+                using (var docCarrier = JsonDocument.Parse("""{"StationName":"ABC-123","StarSystem":"Sol"}"""))
+                using (var docTharg = JsonDocument.Parse("""{"Message":"Thargoid shutdown field detected"}"""))
+                {
+                    var evInter = new GameJournalEvent("Interdicted", DateTimeOffset.UtcNow, docInter.RootElement.Clone(), false);
+                    var evCarrier = new GameJournalEvent("CarrierJump", DateTimeOffset.UtcNow, docCarrier.RootElement.Clone(), false);
+                    var evTharg = new GameJournalEvent("ReceiveText", DateTimeOffset.UtcNow, docTharg.RootElement.Clone(), false);
+
+                    string? interRedacted = AiCopilotService.BuildDynamicEventCue(evInter, hideTargetsAndCmdr: true, language: "en-GB");
+                    string? carrierRedacted = AiCopilotService.BuildDynamicEventCue(evCarrier, hideLocation: true, hideCarrier: true, language: "es-ES");
+                    Assert(!string.IsNullOrWhiteSpace(interRedacted) && !interRedacted.Contains("SecretGanker", StringComparison.Ordinal) &&
+                           !string.IsNullOrWhiteSpace(carrierRedacted) && !carrierRedacted.Contains("ABC-123", StringComparison.Ordinal) && !carrierRedacted.Contains("Sol", StringComparison.Ordinal),
+                        $"Dynamic event cues must redact player/carrier/location under privacy (inter='{interRedacted}', carrier='{carrierRedacted}').");
+
+                    var distinctCues = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (string lang in new[] { "en-GB", "es-ES", "fr-FR", "de-DE", "ru-RU", "pt-BR" })
+                    {
+                        string? c = AiCopilotService.BuildDynamicEventCue(evTharg, language: lang);
+                        Assert(!string.IsNullOrWhiteSpace(c), $"BuildDynamicEventCue Thargoid cue missing for {lang}.");
+                        distinctCues.Add(c!);
+                    }
+                    Assert(distinctCues.Count == 6,
+                        $"BuildDynamicEventCue must produce 6 distinct localized cues (got {distinctCues.Count}).");
+                }
+
+                // Block B: Watchlist hostile cue via TacticalEncounterService
+                encounters.SetWatchlistTag("CMDR BadGuy", "hostile");
+                using (var docTarget = JsonDocument.Parse("""{"TargetLocked":true,"PilotName":"CMDR BadGuy","Ship":"FerDeLance"}"""))
+                {
+                    var evTgt = new GameJournalEvent("ShipTargeted", DateTimeOffset.UtcNow, docTarget.RootElement.Clone(), false);
+                    string? wlCue = AiCopilotService.BuildDynamicEventCue(evTgt, language: "en-GB", tacticalEncounters: encounters);
+                    string? wlHidden = AiCopilotService.BuildDynamicEventCue(evTgt, hideTargetsAndCmdr: true, language: "en-GB", tacticalEncounters: encounters);
+                    Assert(!string.IsNullOrWhiteSpace(wlCue) && wlCue.Contains("BadGuy", StringComparison.Ordinal) &&
+                           !string.IsNullOrWhiteSpace(wlHidden) && !wlHidden.Contains("BadGuy", StringComparison.Ordinal),
+                        $"Watchlist dynamic cue mismatch (visible='{wlCue}', hidden='{wlHidden}').");
+                }
+
+                // Block C: Multi-CMDR (FID) isolation + initial adoption + corrupt file safety (Rule #9)
+                cfgSvc.Current.AiCommanderMemory = new List<string> { "Prefers neutrons" };
+                covasCopilot.SwitchCommanderDirectory(cmdrADir, isInitialAdoption: true);
+                string cmdrAFile = Path.Combine(cmdrADir, AiCopilotService.StateFileName);
+                Assert(File.Exists(cmdrAFile) && File.ReadAllText(cmdrAFile).Contains("Prefers neutrons", StringComparison.Ordinal),
+                    "Initial adoption must persist legacy AiCommanderMemory to covas-state.json.");
+
+                // Switch to CMDR B (fresh dir) -> must clear CMDR A's memory
+                covasCopilot.SwitchCommanderDirectory(cmdrBDir, isInitialAdoption: false);
+                Assert(cfgSvc.Current.AiCommanderMemory.Count == 0,
+                    "Switching to a fresh commander directory must clear prior commander memory.");
+
+                // Switch back to CMDR A -> must restore CMDR A's memory
+                covasCopilot.SwitchCommanderDirectory(cmdrADir, isInitialAdoption: false);
+                Assert(cfgSvc.Current.AiCommanderMemory.Count == 1 && cfgSvc.Current.AiCommanderMemory[0] == "Prefers neutrons",
+                    "Switching back to CMDR A must restore CMDR A's persisted memory.");
+
+                // Switch to corrupt directory -> must clear memory without overwriting corrupt file
+                string corruptFile = Path.Combine(cmdrCorruptDir, AiCopilotService.StateFileName);
+                File.WriteAllText(corruptFile, "{not-valid-json");
+                covasCopilot.SwitchCommanderDirectory(cmdrCorruptDir, isInitialAdoption: false);
+                Assert(cfgSvc.Current.AiCommanderMemory.Count == 0 && File.ReadAllText(corruptFile) == "{not-valid-json",
+                    "Corrupt covas-state.json must clear in-memory state without overwriting the corrupt file.");
+            }
+            finally
+            {
+                try { if (Directory.Exists(tmpCovasDir)) Directory.Delete(tmpCovasDir, recursive: true); } catch { }
+            }
+        }
+
+        // 64. v1.4.0 COVAS AI Pass 2: complete QueryAppConfigAudit, 4 grouped LLM queries, JournalArchiver/HeadTracking wiring & localized actionLogs
+        {
+            string tmpAuditDir = Path.Combine(Path.GetTempPath(), $"hudnopy-covas-audit-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tmpAuditDir);
+            try
+            {
+                var cfgSvc = new ConfigService(Path.Combine(tmpAuditDir, "config.json"));
+                var hub = new GameEventHub();
+                var binds = new BindingsService(cfgSvc);
+                var input = new InputSimulatorService(binds, cfgSvc);
+                using var watcher = new EliteFileWatcherService(cfgSvc, input, hub, autoStart: false);
+                using var alerts = new AlertService(cfgSvc, watcher, hub);
+                using var piper = new PiperTtsService();
+                using var speech = new AlertSpeechService(alerts, cfgSvc, piper);
+                var propMgr = new AiConfigProposalManager(cfgSvc, watcher, speech, null, null, static () => null, static () => { });
+                string audit = propMgr.QueryAppConfigAudit(hideLocation: true);
+                foreach (string expected in new[] { "RadioAutoDJ=", "RadioDSP=", "Soundboard=", "Haptics=", "HeadTracking=", "WhisperVulkan=", "NightMode=", "ObsOverlay=", "Mcp=", "HardwareApi=", "HardwareActions=", "Prometheus=", "RavenColonial=", "MobilePush=", "WingSync=" })
+                {
+                    Assert(audit.Contains(expected, StringComparison.Ordinal),
+                        $"QueryAppConfigAudit must include '{expected}'. Got: {audit}");
+                }
+            }
+            finally
+            {
+                try { if (Directory.Exists(tmpAuditDir)) Directory.Delete(tmpAuditDir, recursive: true); } catch { }
+            }
+
+            string qExecSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "AiCopilot", "AiQueryExecutor.cs");
+            string pBuildSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "AiCopilot", "AiPromptBuilder.cs");
+            string appSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "ApplicationServices.cs");
+            string actSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "AiCopilot", "AiCopilotService.Actions.cs");
+
+            foreach (string grp in new[] { "FLIGHT_OPS", "SHIP_CARE", "COMBAT_EXT", "LORE_CODEX" })
+            {
+                Assert(qExecSrc.Contains($"\"{grp}\"", StringComparison.Ordinal) &&
+                       pBuildSrc.Contains(grp, StringComparison.Ordinal),
+                    $"Grouped COVAS query '{grp}' must be implemented in AiQueryExecutor and documented in AiPromptBuilder.");
+            }
+            Assert(appSrc.Contains("JournalArchiver = JournalArchiver", StringComparison.Ordinal) &&
+                   appSrc.Contains("HeadTracking = HeadTracking", StringComparison.Ordinal) &&
+                   qExecSrc.Contains("HeadTracking:", StringComparison.Ordinal) &&
+                   qExecSrc.Contains("JournalArchiver:", StringComparison.Ordinal),
+                "JournalArchiver and HeadTracking must be wired into AiCopilot and exposed in SYSTEM_HEALTH.");
+            Assert(!actSrc.Contains("está desactivado en Ajustes", StringComparison.Ordinal) &&
+                   !actSrc.Contains("Modo Streamer Privacy activo:", StringComparison.Ordinal) &&
+                   !actSrc.Contains("Seguridad manos libres:", StringComparison.Ordinal) &&
+                   actSrc.Contains("ActionHandsFreeBlocked", StringComparison.Ordinal),
+                "AiCopilotService.Actions.cs must localize disabled/privacy/hands-free actionLogs via AiCopilotLocalizer.");
+            foreach (string actionName in new[] { "ARDENT_SEARCH", "BGS_WATCH_ADD", "BGS_WATCH_REMOVE", "DSSA_FIND", "TOGGLE_INTEGRATION" })
+            {
+                Assert(pBuildSrc.Contains(actionName, StringComparison.Ordinal),
+                    $"AiPromptBuilder.cs must document existing action '{actionName}'.");
+            }
+        }
+
+        // 65. v1.4.0 UI i18n Blocks 1-3: FirstRunWizard, Crash Dialog, Desktop/OBS Overlays, XAML combos & Web HUD parity
+        {
+            string wizardSrc = ReadRepoTextCached("HUDnopy.Desktop", "UI", "Windows", "FirstRunWizardWindow.cs");
+            string appXamlSrc = ReadRepoTextCached("HUDnopy.Desktop", "App.xaml.cs");
+            string overlaySrc = ReadRepoTextCached("HUDnopy.Desktop", "UI", "Windows", "HudOverlayWindow.cs");
+            string wsEpSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "WebServer", "WebServerService.Endpoints.cs");
+            string obsJsSrc = ReadRepoTextCached("Web", "obs-overlay.js");
+            string obsHtmlSrc = ReadRepoTextCached("Web", "obs-overlay.html");
+            string mainOpsSrc = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Operations.cs");
+            string webHtmlSrc = ReadRepoTextCached("Web", "index.html");
+            string webRenderSrc = ReadRepoTextCached("Web", "js", "render-core.js");
+
+            Assert(wizardSrc.Contains("ApplyWizardLanguage", StringComparison.Ordinal) &&
+                   wizardSrc.Contains("SettingsTranslations.ForLanguage", StringComparison.Ordinal) &&
+                   wizardSrc.Contains("wizardStep1Title", StringComparison.Ordinal),
+                "FirstRunWizardWindow must localize all steps dynamically via SettingsTranslations.");
+            Assert(appXamlSrc.Contains("crashExportZipIssue", StringComparison.Ordinal) &&
+                   appXamlSrc.Contains("crashPrivacyNotice", StringComparison.Ordinal) &&
+                   appXamlSrc.Contains("TryGetSettingsText", StringComparison.Ordinal),
+                "App.xaml.cs crash dialog must use localized SettingsTranslations with safe fallback.");
+            Assert(overlaySrc.Contains("FlightTranslations.ForLanguage", StringComparison.Ordinal) &&
+                   overlaySrc.Contains("overlayDrag", StringComparison.Ordinal) &&
+                   overlaySrc.Contains("overlayNextJumps", StringComparison.Ordinal),
+                "HudOverlayWindow must localize telemetry labels, hints, and canopy status.");
+            Assert(wsEpSrc.Contains("obsLabelUnsoldData", StringComparison.Ordinal) &&
+                   obsHtmlSrc.Contains("id=\"obsLabelShip\"", StringComparison.Ordinal) &&
+                   obsJsSrc.Contains("d.labels", StringComparison.Ordinal),
+                "OBS overlay API, HTML, and JS must pass and apply localized labels.");
+            Assert(mainOpsSrc.Contains("item.Tag?.ToString()", StringComparison.Ordinal) &&
+                   mainOpsSrc.Contains("selectedItem.Tag?.ToString()", StringComparison.Ordinal),
+                "MainWindow.Operations must match and persist canonical CmbWatchlistTag.Tag values.");
+            Assert(webHtmlSrc.Contains("data-operations-key=\"watchlistTagHostile\"", StringComparison.Ordinal) &&
+                   webHtmlSrc.Contains("data-deck-key=\"waitingTitle\"", StringComparison.Ordinal) &&
+                   webHtmlSrc.Contains("data-flight-key=\"jumpBoostNeutron\"", StringComparison.Ordinal) &&
+                   webHtmlSrc.Contains("data-operations-key=\"sbPreviewFuelFull\"", StringComparison.Ordinal) &&
+                   webRenderSrc.Contains("getElementById('webCheatsheetCategory')", StringComparison.Ordinal),
+                "Web HUD HTML and render-core.js must localize Watchlist, Deck waiting state, Jump Boost, Soundboard, and Cheatsheet filter.");
+        }
+
+        // 66. v1.4.0 UI i18n Blocks 4-6: Desktop status bar messages, Core integrations/audio/web errors, ShipIntegrity & StoredModules
+        {
+            var modState = new ShipState
+            {
+                CurrentSystem = "Sol",
+                StationName = "Abraham Lincoln",
+                RawFlags = (uint)EliteStatusFlags.Docked,
+                StoredModules =
+                [
+                    new StoredModuleItem { Name = "FSD", DisplayName = "FSD", StarSystem = "Sol", StationName = "Abraham Lincoln" },
+                    new StoredModuleItem { Name = "Shield", DisplayName = "Shield", StarSystem = "Deciat", StationName = "Farseer Inc" },
+                    new StoredModuleItem { Name = "Thrusters", DisplayName = "Thrusters", StarSystem = "Sol", StationName = "Abraham Lincoln", InTransit = true }
+                ]
+            };
+            var modEs = StoredModulesOptimizerService.Analyze(modState, language: "es-ES");
+            Assert(modEs.FilteredRows.Any(r => r.TransferDisplay == "Aquí") &&
+                   modEs.FilteredRows.Any(r => r.TransferDisplay == "Remoto") &&
+                   modEs.FilteredRows.Any(r => r.TransferDisplay == "En tránsito"),
+                "StoredModulesOptimizerService must localize transfer labels to es-ES.");
+            var modEn = StoredModulesOptimizerService.Analyze(modState);
+            Assert(modEn.FilteredRows.Any(r => r.TransferDisplay == "Here") &&
+                   modEn.FilteredRows.Any(r => r.TransferDisplay == "Remote") &&
+                   modEn.FilteredRows.Any(r => r.TransferDisplay == "In Transit"),
+                "StoredModulesOptimizerService default language must remain en-GB.");
+
+            var (frFields, _) = UnifiedDataMerger.MergeRouteSystemRemoteFields(
+                new RouteSystemSpanshSummary("Sol", 40, 12, "", "Federation", "Democracy", "High Tech", "High", 1000, ""),
+                new RouteSystemEdsmSummary("Sol", true, "Federation", "Democracy", "High Tech", "High", 1000, "Mother Gaia", 40, 12, "", ""),
+                language: "fr-FR");
+            Assert(frFields.Any(f => f.Label == "Économie") &&
+                   frFields.Any(f => f.Label == "Découverte EDSM"),
+                "UnifiedDataMerger must localize route system labels to fr-FR.");
+
+            string spanshRoutes = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "SpanshSystemDataService.Routes.cs");
+            string spanshSearch = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "SpanshSystemDataService.Search.cs");
+            string commSync = ReadRepoTextCached("HUDnopy.Core", "Services", "CommunitySync", "CommunitySyncService.cs");
+            string capiSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "FrontierCapiService.cs");
+            string piperSrc = ReadRepoTextCached("HUDnopy.Core", "Audio", "PiperTtsService.cs");
+            string integritySrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Operations", "FleetAndEngineering", "ShipIntegrityService.cs");
+            string mwTel = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Telemetry.cs");
+            string mwAi = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.AiCopilot.cs");
+
+            Assert(!spanshRoutes.Contains("Spansh está desactivado", StringComparison.Ordinal) &&
+                   !spanshSearch.Contains("Spansh está desactivado", StringComparison.Ordinal),
+                "Spansh routes/search must not contain hardcoded Spanish error literals.");
+            Assert(!commSync.Contains("Modo Replay activo", StringComparison.Ordinal) &&
+                   !capiSrc.Contains("Frontier cAPI está desactivado", StringComparison.Ordinal),
+                "CommunitySync and Frontier cAPI must use SettingsTranslations.");
+            Assert(!mwTel.Contains("Refusing to write to a symlink", StringComparison.Ordinal) &&
+                   !mwAi.Contains("Refusing to write to a symlink", StringComparison.Ordinal),
+                "MainWindow status messages must use SettingsTranslations.");
+            Assert(piperSrc.Contains("SettingsTranslations.ForLanguage", StringComparison.Ordinal) &&
+                   integritySrc.Contains("paintGuardRepairedWarningFmt", StringComparison.Ordinal),
+                "PiperTtsService and ShipIntegrityService must localize runtime messages.");
+
+            // Pass-2 non-accented Spanish stragglers & Web tooltip parity
+            string edsmSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "CommunitySync", "EdsmSyncClient.cs");
+            string webHtml = ReadRepoTextCached("Web", "index.html");
+            Assert(!commSync.Contains("EDSM desactivado.", StringComparison.Ordinal) &&
+                   !commSync.Contains("Inara desactivado.", StringComparison.Ordinal) &&
+                   !capiSrc.Contains("Frontier cAPI no conectado.", StringComparison.Ordinal) &&
+                   !spanshRoutes.Contains("Tiempo de espera agotado en Spansh", StringComparison.Ordinal) &&
+                   !piperSrc.Contains("Motor Piper TTS instalado.", StringComparison.Ordinal) &&
+                   !edsmSrc.Contains("Distancia desde ", StringComparison.Ordinal),
+                "Core integration/audio services must not retain non-accented Spanish straggler literals.");
+            Assert(webHtml.Contains("data-operations-tooltip-key=\"galnetPrevTip\"", StringComparison.Ordinal) &&
+                   webHtml.Contains("data-operations-tooltip-key=\"closeModalTip\"", StringComparison.Ordinal) &&
+                   webHtml.Contains("data-flight-tooltip-key=\"processHealthTip\"", StringComparison.Ordinal),
+                "Web/index.html must localize GalNet player, status bar health/issues, and modal close tooltips.");
+
+            // Pass-3 final Core cooldowns, Piper TTS missing-voice prompt, and HttpAiProviderClient error messages
+            string ravenSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "RavenColonialService.cs");
+            string bgsSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "EliteBgsWatchlistService.cs");
+            string pushSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "MobilePushNotificationService.cs");
+            string httpAiSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "AiCopilot", "HttpAiProviderClient.cs");
+            Assert(!ravenSrc.Contains("antes de volver a", StringComparison.Ordinal) &&
+                   !bgsSrc.Contains("antes de volver a", StringComparison.Ordinal) &&
+                   !pushSrc.Contains("antes de volver a", StringComparison.Ordinal) &&
+                   !piperSrc.Contains("Voz Piper no descargada", StringComparison.Ordinal),
+                "Integration cooldowns and Piper missing-voice error must use SettingsTranslations.");
+            Assert(!httpAiSrc.Contains("Configura tu Gemini API Key", StringComparison.Ordinal) &&
+                   !httpAiSrc.Contains("Configura el endpoint y", StringComparison.Ordinal) &&
+                   !httpAiSrc.Contains("Error al consultar modelos", StringComparison.Ordinal) &&
+                   !httpAiSrc.Contains("Respuesta vacía del proveedor IA", StringComparison.Ordinal) &&
+                   !httpAiSrc.Contains("Error de conexión IA:", StringComparison.Ordinal),
+                "HttpAiProviderClient user-facing error messages must use SettingsTranslations.");
+
+            // Blocks 1 & 2: final Core Spanish stragglers and 6-language COVAS proactive/error localization
+            string webSrvSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "WebServer", "WebServerService.cs");
+            string discordSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "DiscordIntegrationService.cs");
+            string spanshFactionsSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "SpanshFactionsDumpService.cs");
+            string expSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Exploration", "ExpeditionAnalyticsService.cs");
+            string aiSvcSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "AiCopilot", "AiCopilotService.cs");
+            Assert(!webSrvSrc.Contains("Activo en puerto ", StringComparison.Ordinal) &&
+                   !piperSrc.Contains("Piper excepción:", StringComparison.Ordinal) &&
+                   !discordSrc.Contains("Discord: espera ", StringComparison.Ordinal) &&
+                   !spanshFactionsSrc.Contains("Spansh: espera ", StringComparison.Ordinal) &&
+                   !spanshRoutes.Contains("Introduce sistema de destino", StringComparison.Ordinal) &&
+                   !spanshRoutes.Contains("Sistema de origen desconocido", StringComparison.Ordinal) &&
+                   !capiSrc.Contains("Desconectado de Frontier cAPI.", StringComparison.Ordinal) &&
+                   !capiSrc.Contains("Token de Frontier caducado.", StringComparison.Ordinal) &&
+                   !capiSrc.Contains("Frontier cAPI sin datos nuevos", StringComparison.Ordinal) &&
+                   !expSrc.Contains("No se pudieron leer los diarios de vuelo en", StringComparison.Ordinal),
+                "Block 1 Core service messages must use SettingsTranslations/ExplorationTranslations.");
+            Assert(!aiSvcSrc.Contains("Copiloto IA cerrado.", StringComparison.Ordinal) &&
+                   !aiSvcSrc.Contains("Copiloto IA desactivado.", StringComparison.Ordinal) &&
+                   !aiSvcSrc.Contains("Activa el Copiloto IA en AJUSTES", StringComparison.Ordinal) &&
+                   !aiSvcSrc.Contains("No se detectó audio del micrófono.", StringComparison.Ordinal) &&
+                   !aiSvcSrc.Contains("No se pudo capturar la pantalla.", StringComparison.Ordinal) &&
+                   !aiSvcSrc.Contains("COVAS (Táctico)", StringComparison.Ordinal),
+                "Block 2 AiCopilotService errors and tactical speaker label must be localized.");
+
+            string[] sixLangs = ["en-GB", "es-ES", "fr-FR", "de-DE", "ru-RU", "pt-BR"];
+            Assert(sixLangs.Select(l => HUDnopy.Services.AiCopilot.AiCopilotLocalizer.ProactiveZeroLimpets(l)).Distinct(StringComparer.Ordinal).Count() == 6 &&
+                   sixLangs.Select(l => HUDnopy.Services.AiCopilot.AiCopilotLocalizer.ProactiveInterdiction(l, true, "Test")).Distinct(StringComparer.Ordinal).Count() == 6 &&
+                   sixLangs.Select(l => HUDnopy.Services.AiCopilot.AiCopilotLocalizer.DockedSummary(l, "Jameson", "1")).Distinct(StringComparer.Ordinal).Count() == 6 &&
+                   sixLangs.Select(l => HUDnopy.Services.AiCopilot.AiCopilotLocalizer.FssScanComplete(l, 12, "1,000,000", "")).Distinct(StringComparer.Ordinal).Count() == 6 &&
+                   sixLangs.Select(l => HUDnopy.Services.AiCopilot.AiCopilotLocalizer.SaaBioSignals(l, "Body 1", 3)).Distinct(StringComparer.Ordinal).Count() == 6 &&
+                   sixLangs.Select(l => HUDnopy.Services.AiCopilot.AiCopilotLocalizer.TacticalSpeakerLabel(l)).Distinct(StringComparer.Ordinal).Count() == 6,
+                "AiCopilotLocalizer proactive announcements and tactical speaker label must produce distinct strings across all 6 languages.");
+
+            // Blocks 3 & 4A: 6-language ExplorationAnomalyEngine, Desktop inspector/settings, and Web HUD JS dynamic labels
+            var anomParent = new ExplorationBodyItem
+            {
+                BodyId = 10,
+                PlanetClass = "Sudarsky class III gas giant",
+                AtmosphereComposition = [new ExplorationMaterialItem { Name = "Helium", Percent = 31.2 }],
+                Rings = [new ExplorationRingItem { Name = "Ring A", RingClass = "eRingClass_Metalic", InnerRadiusMeters = 80_000_000, OuterRadiusMeters = 180_000_000 }]
+            };
+            var anomMoon = new ExplorationBodyItem
+            {
+                BodyId = 11,
+                DirectParentBodyId = 10,
+                ParentPlanetBodyId = 10,
+                Landable = true,
+                SurfaceGravity = 3.5 * 9.80665,
+                SemiMajorAxisMeters = 120_000_000
+            };
+            var anomStar = new ExplorationBodyItem { StarType = "N" };
+            var anomOpts = ExplorationAnomalyEngine.AnomalyDetectionOptions.Default;
+            Assert(sixLangs.Select(l => ExplorationAnomalyEngine.EvaluateBodyAnomalies(anomMoon, [anomParent, anomMoon], anomOpts, l).First(h => h.Code == "extreme-gravity").DisplayText).Distinct(StringComparer.Ordinal).Count() == 6 &&
+                   sixLangs.Select(l => ExplorationAnomalyEngine.EvaluateBodyAnomalies(anomMoon, [anomParent, anomMoon], anomOpts, l).First(h => h.Code == "shepherd-moon").DisplayText).Distinct(StringComparer.Ordinal).Count() == 6 &&
+                   sixLangs.Select(l => ExplorationAnomalyEngine.EvaluateBodyAnomalies(anomParent, [anomParent, anomMoon], anomOpts, l).First(h => h.Code == "helium-rich-boxel").DisplayText).Distinct(StringComparer.Ordinal).Count() == 6 &&
+                   sixLangs.Select(l => ExplorationAnomalyEngine.EvaluateBodyAnomalies(anomStar, [anomStar], anomOpts, l).First(h => h.Code == "rare-star").DisplayText).Distinct(StringComparer.Ordinal).Count() == 6 &&
+                   sixLangs.Select(l => ExplorationAnomalyEngine.EvaluateHgeCandidate("Empire", "None", 5_000_000, l)!.SummaryText).Distinct(StringComparer.Ordinal).Count() == 6,
+                "ExplorationAnomalyEngine anomalies and HGE summaries must produce distinct strings across all 6 languages.");
+
+            string mwInspectorSrc = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.DetailInspector.cs");
+            string mwTacticalSrc = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.TacticalAndUtilities.cs");
+            string mwDiagSrc = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.DiagnosticsAndAbout.cs");
+            string webHelpersJs = ReadRepoTextCached("Web", "js", "render-helpers.js");
+            string webOpsExpJs = ReadRepoTextCached("Web", "js", "ops-exploration.js");
+            Assert(mwInspectorSrc.Contains("MaterialTranslations.ForLanguage(_uiLanguage)", StringComparison.Ordinal) &&
+                   mwTacticalSrc.Contains("bindsVaultStatusFmt", StringComparison.Ordinal) &&
+                   mwDiagSrc.Contains("updateAvailableSizeFmt", StringComparison.Ordinal) &&
+                   webHelpersJs.Contains("${state.sectionLanguage}|", StringComparison.Ordinal) &&
+                   webHelpersJs.Contains("webApisOff", StringComparison.Ordinal) &&
+                   webOpsExpJs.Contains("boxelSummaryFmt", StringComparison.Ordinal),
+                "Block 3 & 4A Desktop inspector/settings and Web HUD JS dynamic labels must use localized resources and language-keyed caches.");
+
+            // Block 4B-1: AFK Guardian, Anti-Xeno Tactical, Flight Checklist, Route Feeder, and GalNet Voice Reader
+            string chkDir = Path.Combine(Path.GetTempPath(), $"hudnopy_b4b1_chk_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(chkDir);
+            try
+            {
+                string chkLang = "es-ES";
+                var chkCfg = new ConfigService(Path.Combine(chkDir, "config.json"));
+                var chkBindings = new BindingsService(chkCfg);
+                using var chkInput = new InputSimulatorService(chkBindings, chkCfg);
+                var chkHub = new GameEventHub();
+                using var chkWatcher = new EliteFileWatcherService(chkCfg, chkInput, chkHub, autoStart: false);
+                using var chkSvc = new FlightChecklistService(chkWatcher, chkHub, chkDir, () => chkLang);
+                chkSvc.RefreshForLanguage();
+                string esProfile = chkSvc.Current.ProfileName;
+                string esLabel = chkSvc.Current.Items[0].Label;
+
+                chkLang = "fr-FR";
+                chkSvc.RefreshForLanguage();
+                string frProfile = chkSvc.Current.ProfileName;
+                string frLabel = chkSvc.Current.Items[0].Label;
+                Assert(esProfile != frProfile && esLabel != frLabel &&
+                       esLabel.Contains("Depósito", StringComparison.Ordinal) &&
+                       frLabel.Contains("Réservoir", StringComparison.Ordinal),
+                    $"FlightChecklistService must localize and invalidate cache on language change (es='{esLabel}', fr='{frLabel}').");
+
+                using var galnetSvc = new GalnetService();
+                using var galnetPlayer = new GalnetVoiceReaderService(galnetSvc, null, () => "de-DE");
+                Assert(galnetPlayer.CurrentSnapshot.SummaryText.Contains("GalNet-Sprachleser", StringComparison.Ordinal) &&
+                       galnetPlayer.BuildVoiceSummary().Contains("keine Artikel", StringComparison.Ordinal),
+                    $"GalnetVoiceReaderService must localize idle/no-article messages (got '{galnetPlayer.CurrentSnapshot.SummaryText}').");
+            }
+            finally
+            {
+                try { Directory.Delete(chkDir, recursive: true); } catch { }
+            }
+
+            string afkSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "TacticalAndSurvival", "AfkGuardianService.cs");
+            string axSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "TacticalAndSurvival", "AntiXenoTacticalService.cs");
+            string rfSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Exploration", "RouteFeederService.cs");
+            Assert(afkSrc.Contains("FlightTranslations.ForLanguage", StringComparison.Ordinal) &&
+                   axSrc.Contains("OperationsTranslations.ForLanguage", StringComparison.Ordinal) &&
+                   rfSrc.Contains("FlightTranslations.ForLanguage", StringComparison.Ordinal) &&
+                   !afkSrc.Contains("\"Shields offline (ShieldState)\"", StringComparison.Ordinal) &&
+                   !axSrc.Contains("\"ENERGY SURGE DETECTED", StringComparison.Ordinal) &&
+                   !rfSrc.Contains("\"Next hop copied:", StringComparison.Ordinal),
+                "Block 4B-1 services (AFK Guardian, Anti-Xeno, Route Feeder) must use localized dictionaries.");
+
+            // Block 4B-2A: Raven Colonial, Mobile Push, Discord, Spansh Factions Dump, and Specialized Vision
+            string specVisSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "AiCopilot", "SpecializedVisionService.cs");
+            Assert(ravenSrc.Contains("Loc(\"ravenDisabledMsg\")", StringComparison.Ordinal) &&
+                   !ravenSrc.Contains("\"Raven Colonial is disabled.\"", StringComparison.Ordinal) &&
+                   pushSrc.Contains("Loc(\"pushDisabledMsg\")", StringComparison.Ordinal) &&
+                   !pushSrc.Contains("\"No ntfy URL or Telegram bot configured.\"", StringComparison.Ordinal) &&
+                   discordSrc.Contains("Loc(\"discordDisabledMsg\")", StringComparison.Ordinal) &&
+                   !discordSrc.Contains("\"Empty screenshot buffer.\"", StringComparison.Ordinal) &&
+                   spanshFactionsSrc.Contains("Loc(\"spanshFactionsDisabledMsg\")", StringComparison.Ordinal) &&
+                   !spanshFactionsSrc.Contains("\"Downloading factions.json.gz...\"", StringComparison.Ordinal) &&
+                   specVisSrc.Contains("Loc(\"visionCovasDisabledMsg\")", StringComparison.Ordinal) &&
+                   !specVisSrc.Contains("\"Missing item identifier.\"", StringComparison.Ordinal),
+                "Block 4B-2A integration and vision services must use SettingsTranslations.");
+
+            // Block 4B-2B: Cockpit Radio, Binds Profile & Launcher, Whisper STT, and Flight Recorder
+            string recDir = Path.Combine(Path.GetTempPath(), $"hudnopy_b4b2b_rec_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(recDir);
+            try
+            {
+                var recCfg = new ConfigService(Path.Combine(recDir, "config.json"));
+                var recBindings = new BindingsService(recCfg);
+                using var recInput = new InputSimulatorService(recBindings, recCfg);
+                var recHub = new GameEventHub();
+                using var recWatcher = new EliteFileWatcherService(recCfg, recInput, recHub, autoStart: false);
+                using var recSvc = new FlightRecorderService(recWatcher, recHub, recDir, () => "es-ES");
+                var (repOk, repMsg) = await recSvc.StartReplayAsync(Path.Combine(recDir, "missing.hudrec.gz"));
+                Assert(recSvc.GetStatus().StatusText == "Grabadora en espera" &&
+                       !repOk && repMsg == "Archivo de grabación no encontrado.",
+                    $"FlightRecorderService must localize idle status and missing-file error (status='{recSvc.GetStatus().StatusText}', msg='{repMsg}').");
+            }
+            finally
+            {
+                try { Directory.Delete(recDir, recursive: true); } catch { }
+            }
+
+            string radioSrc = ReadRepoTextCached("HUDnopy.Core", "Audio", "CockpitRadioService.cs");
+            string bindsLauncherSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "HardwareAndInput", "BindsProfileLauncherService.cs");
+            string whisperSrc = ReadRepoTextCached("HUDnopy.Core", "Audio", "WhisperSttService.cs");
+            string recSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Telemetry", "FlightRecorderService.cs");
+            Assert(radioSrc.Contains("Loc(\"radioNoStationsMsg\")", StringComparison.Ordinal) &&
+                   !radioSrc.Contains("\"No stations.\"", StringComparison.Ordinal) &&
+                   bindsLauncherSrc.Contains("Loc(\"bindsProfileNameEmptyMsg\")", StringComparison.Ordinal) &&
+                   !bindsLauncherSrc.Contains("\"Profile name cannot be empty.\"", StringComparison.Ordinal) &&
+                   whisperSrc.Contains("Loc(\"whisperNotInstalledMsg\")", StringComparison.Ordinal) &&
+                   !whisperSrc.Contains("\"Invalid WAV audio buffer.\"", StringComparison.Ordinal) &&
+                   recSrc.Contains("Loc(\"recFileNotFoundMsg\")", StringComparison.Ordinal) &&
+                   !recSrc.Contains("\"Recording contains 0 telemetry frames.\"", StringComparison.Ordinal),
+                "Block 4B-2B services (Radio, Binds Launcher, Whisper STT, Flight Recorder) must use SettingsTranslations.");
+
+            // Final Localization Sweep: remaining Core stragglers, Desktop partials, and Web HUD JS modules
+            string navDir = Path.Combine(Path.GetTempPath(), $"hudnopy_final_nav_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(navDir);
+            try
+            {
+                var navCfg = new ConfigService(Path.Combine(navDir, "config.json"));
+                navCfg.Current.InterfaceLanguage = "es-ES";
+                var navBindings = new BindingsService(navCfg);
+                using var navInput = new InputSimulatorService(navBindings, navCfg);
+                var navHub = new GameEventHub();
+                using var navWatcher = new EliteFileWatcherService(navCfg, navInput, navHub, autoStart: false);
+                using var navSvc = new PlanetaryNavigationAssistService(navCfg, navWatcher);
+                var (navOk, navMsg) = navSvc.SetTarget(999, 0);
+                Assert(!navOk && navMsg.Contains("coordenadas", StringComparison.OrdinalIgnoreCase),
+                    $"PlanetaryNavigationAssistService.SetTarget must localize invalid coordinate errors (got '{navMsg}').");
+            }
+            finally
+            {
+                try { Directory.Delete(navDir, recursive: true); } catch { }
+            }
+
+            string finalWsSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "WebServer", "WebServerService.cs");
+            string finalHwSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "WebServer", "WebServerService.Endpoints.Hardware.cs");
+            string finalGalnetSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "GalnetService.cs");
+            string finalAiSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "AiCopilot", "AiCopilotService.cs");
+            string finalHttpAiSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "AiCopilot", "HttpAiProviderClient.cs");
+            string finalCapiSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "FrontierCapiService.cs");
+            string finalSyncSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "CommunitySync", "CommunitySyncService.cs");
+            string finalCarrierSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Operations", "Trade", "CarrierOperationsAnalyticsService.cs");
+            string finalCommsSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Operations", "CommsHubService.cs");
+            string finalInputSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "HardwareAndInput", "InputSimulatorService.cs");
+            string finalNavSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Exploration", "PlanetaryNavigationAssistService.cs");
+            string finalPiperSrc = ReadRepoTextCached("HUDnopy.Core", "Audio", "PiperTtsService.cs");
+            Assert(finalWsSrc.Contains("\"webStoppedStatus\"", StringComparison.Ordinal) &&
+                   finalWsSrc.Contains("\"webPortErrorFmt\"", StringComparison.Ordinal) &&
+                   !finalWsSrc.Contains("\"Detenido\"", StringComparison.Ordinal) &&
+                   finalHwSrc.Contains("\"hardwarePipSequenceBusyMsg\"", StringComparison.Ordinal) &&
+                   finalGalnetSrc.Contains("\"galnetCancelledMsg\"", StringComparison.Ordinal) &&
+                   finalGalnetSrc.Contains("\"galnetSupersededMsg\"", StringComparison.Ordinal) &&
+                   finalAiSrc.Contains("AiSettingsLoc(\"aiEnableInSettingsMsg\"", StringComparison.Ordinal) &&
+                   finalAiSrc.Contains("AiSettingsLoc(\"aiScreenCaptureFailedMsg\"", StringComparison.Ordinal) &&
+                   finalHttpAiSrc.Contains("\"aiWindowsSpeechWindowsOnlyMsg\"", StringComparison.Ordinal) &&
+                   finalCapiSrc.Contains("CapiLoc(\"capiReplayPausedMsg\")", StringComparison.Ordinal) &&
+                   finalSyncSrc.Contains("SyncLoc(\"syncCancelledMsg\")", StringComparison.Ordinal) &&
+                   finalSyncSrc.Contains("SyncLoc(\"edsmPrivacyPausedMsg\")", StringComparison.Ordinal) &&
+                   finalSyncSrc.Contains("SyncLoc(\"edsmCancelledMsg\")", StringComparison.Ordinal) &&
+                   finalCarrierSrc.Contains("SettingsLoc(\"carrierArdentDisabledMsg\")", StringComparison.Ordinal) &&
+                   finalCarrierSrc.Contains("SettingsLoc(\"carrierArbitragePrivacyPausedMsg\")", StringComparison.Ordinal) &&
+                   finalCarrierSrc.Contains("SettingsLoc(\"carrierNoActiveOrdersMsg\")", StringComparison.Ordinal) &&
+                   finalCommsSrc.Contains("SettingsLoc(\"commsMissingPresetIdMsg\")", StringComparison.Ordinal) &&
+                   finalCommsSrc.Contains("SettingsLocFmt(\"commsPresetNotFoundFmt\"", StringComparison.Ordinal) &&
+                   finalInputSrc.Contains("SettingsLoc(\"inputEmptyMessageMsg\")", StringComparison.Ordinal) &&
+                   finalInputSrc.Contains("\"inputUnsupportedPlatformMsg\"", StringComparison.Ordinal) &&
+                   finalInputSrc.Contains("\"inputCommsCancelledMsg\"", StringComparison.Ordinal) &&
+                   finalNavSrc.Contains("\"navInvalidCoordinatesMsg\"", StringComparison.Ordinal) &&
+                   finalPiperSrc.Contains("PiperLoc(\"piperUnsupportedPlatformMsg\")", StringComparison.Ordinal) &&
+                   finalPiperSrc.Contains("PiperLoc(\"piperSymlinkBlockedMsg\")", StringComparison.Ordinal) &&
+                   finalPiperSrc.Contains("PiperLoc(\"piperDownloadingEngineMsg\")", StringComparison.Ordinal) &&
+                   finalPiperSrc.Contains("PiperLoc(\"piperExtractingEngineMsg\")", StringComparison.Ordinal),
+                "Final sweep Core services must use localized dictionary keys with no remaining hardcoded Spanish/English stragglers.");
+
+            string finalMwDiagSrc = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.DiagnosticsAndAbout.cs");
+            string finalMwExplSrc = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.ExplorationAndLore.cs");
+            string finalMwTacSrc = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.TacticalAndUtilities.cs");
+            string finalMwTelSrc = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Telemetry.cs");
+            Assert(finalMwDiagSrc.Contains("st[\"updateDownloadingVersionFmt\"]", StringComparison.Ordinal) &&
+                   finalMwDiagSrc.Contains("st[\"updateDownloadedApplyPromptFmt\"]", StringComparison.Ordinal) &&
+                   finalMwDiagSrc.Contains("st[\"updateDownloadingAssetFmt\"]", StringComparison.Ordinal) &&
+                   finalMwDiagSrc.Contains("st[\"updateInstallerReadyPromptFmt\"]", StringComparison.Ordinal) &&
+                   finalMwExplSrc.Contains("\"buckyballDockMetaFmt\"", StringComparison.Ordinal) &&
+                   finalMwTacSrc.Contains("ops[\"cqcDetailsFmt\"]", StringComparison.Ordinal) &&
+                   finalMwTacSrc.Contains("ops[\"cqcLiveArenaSuffix\"]", StringComparison.Ordinal) &&
+                   finalMwTelSrc.Contains("flight[\"shipIntegrityLastRepairFmt\"]", StringComparison.Ordinal),
+                "Final sweep Desktop MainWindow partials must use localized dictionary keys.");
+
+            string finalAudioJs = ReadRepoTextCached("Web", "js", "audio-radio.js");
+            string finalCovasJs = ReadRepoTextCached("Web", "js", "covas.js");
+            string finalLayoutJs = ReadRepoTextCached("Web", "js", "layout-editor.js");
+            string finalOpsJs = ReadRepoTextCached("Web", "js", "operations.js");
+            string finalOpsImmJs = ReadRepoTextCached("Web", "js", "ops-immersion.js");
+            string finalOpsTacJs = ReadRepoTextCached("Web", "js", "ops-tactical.js");
+            string finalUtilsJs = ReadRepoTextCached("Web", "js", "utils.js");
+            Assert(finalAudioJs.Contains("webVoiceMirrorTapToast", StringComparison.Ordinal) &&
+                   finalAudioJs.Contains("webRadioPlaybackFailedToast", StringComparison.Ordinal) &&
+                   finalAudioJs.Contains("webRadioMirrorTapToast", StringComparison.Ordinal) &&
+                   finalCovasJs.Contains("webCovasStillAnsweringToast", StringComparison.Ordinal) &&
+                   finalCovasJs.Contains("webHandsFreePausedFmt", StringComparison.Ordinal) &&
+                   finalLayoutJs.Contains("webDesktopLayoutNotLoadedToast", StringComparison.Ordinal) &&
+                   finalOpsJs.Contains("webCsvTooLargeToast", StringComparison.Ordinal) &&
+                   finalOpsJs.Contains("webCsvReadErrorToast", StringComparison.Ordinal) &&
+                   finalOpsJs.Contains("webCsvEmptyToast", StringComparison.Ordinal) &&
+                   finalOpsJs.Contains("webCsvTooLargeFeederToast", StringComparison.Ordinal) &&
+                   finalOpsJs.Contains("webPasteRouteFirstToast", StringComparison.Ordinal) &&
+                   finalOpsImmJs.Contains("webLogbookRemovedToast", StringComparison.Ordinal) &&
+                   finalOpsImmJs.Contains("webMacroStoppedToast", StringComparison.Ordinal) &&
+                   finalOpsImmJs.Contains("webMacroTriggerStepsRequiredToast", StringComparison.Ordinal) &&
+                   finalOpsImmJs.Contains("webMacrosResetToast", StringComparison.Ordinal) &&
+                   finalOpsTacJs.Contains("webTargetBuildClearedToast", StringComparison.Ordinal) &&
+                   finalOpsTacJs.Contains("webHullSealsCopiedToast", StringComparison.Ordinal) &&
+                   finalOpsTacJs.Contains("webFuelRatsCopiedToast", StringComparison.Ordinal) &&
+                   finalOpsTacJs.Contains("webRepairSearchCompleteToast", StringComparison.Ordinal) &&
+                   finalOpsTacJs.Contains("webAxResetToast", StringComparison.Ordinal) &&
+                   finalOpsTacJs.Contains("webAxCausticClearedToast", StringComparison.Ordinal) &&
+                   finalOpsTacJs.Contains("webRareGoodsClearedToast", StringComparison.Ordinal) &&
+                   finalUtilsJs.Contains("webClipboardUnavailableToast", StringComparison.Ordinal),
+                "Final sweep Web HUD JS modules must reference localized translation keys.");
+
+            // Block A + B Pass: remaining Spanish stragglers, Web/Desktop parity, integrations & infrastructure
+            var (updOk, updMsg) = UpdateCheckService.LaunchDownloadedInstaller("", "", language: "es-ES");
+            Assert(!updOk && updMsg.Contains("ruta del instalador", StringComparison.OrdinalIgnoreCase),
+                $"UpdateCheckService.LaunchDownloadedInstaller must localize errors (got '{updMsg}').");
+
+            string bndDir = Path.Combine(Path.GetTempPath(), $"hudnopy_ab_binds_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(bndDir);
+            try
+            {
+                var bndCfg = new ConfigService(Path.Combine(bndDir, "config.json"));
+                bndCfg.Current.InterfaceLanguage = "fr-FR";
+                bndCfg.Current.BindingsFolderPath = bndDir;
+                var bndSvc = new BindingsService(bndCfg);
+                Assert(bndSvc.ActivePresetName == "Clavier par défaut ED" &&
+                       bndSvc.ActiveBindsFilePath.Contains("aucun fichier .binds", StringComparison.OrdinalIgnoreCase),
+                    $"BindingsService default profile must localize (preset='{bndSvc.ActivePresetName}', path='{bndSvc.ActiveBindsFilePath}').");
+            }
+            finally
+            {
+                try { Directory.Delete(bndDir, recursive: true); } catch { }
+            }
+
+            string abRenderCore = ReadRepoTextCached("Web", "js", "render-core.js");
+            string abRenderExpl = ReadRepoTextCached("Web", "js", "render-exploration.js");
+            string abIndexHtml = ReadRepoTextCached("Web", "index.html");
+            string abWizard = ReadRepoTextCached("HUDnopy.Desktop", "UI", "Windows", "FirstRunWizardWindow.cs");
+            string abPiper = ReadRepoTextCached("HUDnopy.Core", "Audio", "PiperTtsService.cs");
+            string abArdent = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "ArdentMarketService.cs");
+            string abDssa = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "EdastroCanonnService.cs");
+            string abBgs = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "EliteBgsWatchlistService.cs");
+            string abCmdr = ReadRepoTextCached("HUDnopy.Core", "Infrastructure", "CommanderProfileService.cs");
+            string abBundle = ReadRepoTextCached("HUDnopy.Core", "Infrastructure", "ProfileBundleService.cs");
+            string abArchiver = ReadRepoTextCached("HUDnopy.Core", "Infrastructure", "JournalArchiverService.cs");
+            string abProposal = ReadRepoTextCached("HUDnopy.Core", "Services", "AiCopilot", "AiConfigProposalManager.cs");
+            Assert(abRenderCore.Contains("shipIntegrityLastRepairFmt", StringComparison.Ordinal) &&
+                   abRenderExpl.Contains("buckyballIdleBadge", StringComparison.Ordinal) &&
+                   finalOpsTacJs.Contains("webSurvivalStandby", StringComparison.Ordinal) &&
+                   finalOpsTacJs.Contains("webSurvivalStatusFmt", StringComparison.Ordinal) &&
+                   finalOpsTacJs.Contains("webGczStatsFmt", StringComparison.Ordinal) &&
+                   abIndexHtml.Contains("data-operations-key=\"webRadioVolLabel\"", StringComparison.Ordinal) &&
+                   finalMwTacSrc.Contains("postMortemDetailsFmt", StringComparison.Ordinal) &&
+                   abWizard.Contains("\"theme.\" + preset.AccentHex", StringComparison.Ordinal) &&
+                   abPiper.Contains("piperInstallErrorFmt", StringComparison.Ordinal) &&
+                   abPiper.Contains("piperVoiceAlreadyInstalledFmt", StringComparison.Ordinal) &&
+                   abPiper.Contains("piperPackCompletedFmt", StringComparison.Ordinal) &&
+                   abPiper.Contains("piperDownloadingVoiceFmt", StringComparison.Ordinal) &&
+                   abPiper.Contains("piperSymlinkWriteBlockedMsg", StringComparison.Ordinal) &&
+                   abArdent.Contains("ardentDisabledMsg", StringComparison.Ordinal) &&
+                   abDssa.Contains("dssaNearestCarriersFmt", StringComparison.Ordinal) &&
+                   abBgs.Contains("eliteBgsDisabledMsg", StringComparison.Ordinal) &&
+                   abCmdr.Contains("cmdrInvalidFidMsg", StringComparison.Ordinal) &&
+                   abBundle.Contains("bundleExportSuccessFmt", StringComparison.Ordinal) &&
+                   abArchiver.Contains("archiverSuccessFmt", StringComparison.Ordinal) &&
+                   abProposal.Contains("aiProposalExpiredMsg", StringComparison.Ordinal),
+                "Block A + B localization pass must wire all target Web, Desktop, integration, and infrastructure keys.");
+
+            // Block C1: Tactical & Survival services (Emergency Rescue, Canopy Breach, GCZ, Powerplay 2.0, Wing Sync)
+            var rescueState = new ShipState
+            {
+                CommanderName = "CMDR Test",
+                CurrentSystem = "Sol",
+                HasFuelTelemetry = true,
+                FuelMain = 0,
+                FuelMax = 16,
+                FuelReservoir = 0,
+                CockpitBreached = true
+            };
+            var rescueEs = EmergencyRescueService.BuildSnapshot(rescueState, null, "es-ES");
+            Assert(rescueEs.DistressReason.Contains("CÓDIGO ROJO", StringComparison.Ordinal) &&
+                   rescueEs.FuelRatsText.Contains("CODE RED", StringComparison.Ordinal),
+                $"EmergencyRescueService must localize DistressReason while preserving English IRC dispatch text (reason='{rescueEs.DistressReason}').");
+
+            var ppDe = PowerplayTacticalService.BuildActivitySuggestions(PowerplaySystemStatus.Empty, null, null, "de-DE");
+            Assert(ppDe.Count == 1 && ppDe[0].Activity.Contains("Galaktischen Macht", StringComparison.Ordinal),
+                $"PowerplayTacticalService suggestions must localize to de-DE (got '{ppDe.FirstOrDefault()?.Activity}').");
+
+            var gczHub = new GameEventHub();
+            var gczCfg = new ConfigService(Path.Combine(Path.GetTempPath(), $"hudnopy_c1_gcz_{Guid.NewGuid():N}.json"));
+            using (var gczInput = new InputSimulatorService(new BindingsService(gczCfg), gczCfg))
+            using (var gczWatcher = new EliteFileWatcherService(gczCfg, gczInput, gczHub, autoStart: false))
+            {
+                string gczLang = "fr-FR";
+                using var gczSvc = new GroundConflictZoneService(gczWatcher, gczHub, () => gczLang);
+                gczSvc.RefreshForLanguage();
+                Assert(gczSvc.Current.StatusText == "Veille",
+                    $"GroundConflictZoneService.RefreshForLanguage must localize idle status to fr-FR (got '{gczSvc.Current.StatusText}').");
+            }
+
+            string c1Canopy = ReadRepoTextCached("HUDnopy.Core", "Services", "TacticalAndSurvival", "CanopyBreachProtocolService.cs");
+            string c1Wing = ReadRepoTextCached("HUDnopy.Core", "Services", "TacticalAndSurvival", "WingSyncService.cs");
+            Assert(c1Canopy.Contains("canopyActiveGuidanceFmt", StringComparison.Ordinal) &&
+                   c1Canopy.Contains("canopyStandbyGuidanceFmt", StringComparison.Ordinal) &&
+                   c1Canopy.Contains("canopySearchingRepair", StringComparison.Ordinal) &&
+                   c1Wing.Contains("wingStatusDisabled", StringComparison.Ordinal) &&
+                   c1Wing.Contains("wingStatusConnectedE2ee", StringComparison.Ordinal) &&
+                   c1Wing.Contains("wingStatusHostActiveFmt", StringComparison.Ordinal),
+                "Block C1 CanopyBreachProtocolService and WingSyncService must use localized keys.");
+
+            // Block C2: Fleet/Engineering, Trade, Exploration & Plugin services
+            bool okOutfit = OutfittingBuildComparatorService.TryImportTargetBuild("", out _, out _, out _, out string outfitErrEs, "es-ES");
+            Assert(!okOutfit && outfitErrEs.Contains("vacía", StringComparison.OrdinalIgnoreCase),
+                $"OutfittingBuildComparatorService must localize import errors to es-ES (got '{outfitErrEs}').");
+
+            var rebuyDe = RebuyAuditService.Evaluate(1_000_000, 0, 3, 0, 0, 0, 0, null, language: "de-DE");
+            Assert(rebuyDe.RiskLevel == "unknown" &&
+                   rebuyDe.SummaryText.Contains("Rückkaufkosten", StringComparison.Ordinal) &&
+                   rebuyDe.AtRiskSummary.Contains("Risikokapital", StringComparison.Ordinal),
+                $"RebuyAuditService must keep canonical RiskLevel while localizing summaries to de-DE (summary='{rebuyDe.SummaryText}', atRisk='{rebuyDe.AtRiskSummary}').");
+
+            var paxState = new ShipState
+            {
+                PassengerManifest = [new PassengerItem { Count = 4, Wanted = true, DestinationSystem = "Sol" }]
+            };
+            var paxFr = PassengerAdvisorService.Evaluate(paxState, language: "fr-FR");
+            Assert(paxFr.RiskBanner.Contains("RECHERCHÉ", StringComparison.Ordinal) &&
+                   paxFr.Summary.Contains("Missions :", StringComparison.Ordinal),
+                $"PassengerAdvisorService must localize risk banner and summary to fr-FR (banner='{paxFr.RiskBanner}', summary='{paxFr.Summary}').");
+
+            string c2Shop = ReadRepoTextCached("HUDnopy.Core", "Services", "Operations", "FleetAndEngineering", "EngineeringShoppingPlannerService.cs");
+            string c2Smuggle = ReadRepoTextCached("HUDnopy.Core", "Services", "Operations", "Trade", "SmugglingAndRareGoodsService.cs");
+            string c2Screen = ReadRepoTextCached("HUDnopy.Core", "Services", "Exploration", "ScreenshotManagerService.cs");
+            string c2Plugin = ReadRepoTextCached("HUDnopy.Core", "Infrastructure", "DeclarativePluginService.cs");
+            Assert(c2Shop.Contains("shopAddBlueprintFirstMsg", StringComparison.Ordinal) &&
+                   c2Shop.Contains("shopSummaryFmt", StringComparison.Ordinal) &&
+                   c2Smuggle.Contains("smuggleAdviceClean", StringComparison.Ordinal) &&
+                   c2Smuggle.Contains("rareBadgeOptimal", StringComparison.Ordinal) &&
+                   c2Screen.Contains("screenConvertedOkFmt", StringComparison.Ordinal) &&
+                   c2Screen.Contains("screenCardRendererUnavailableMsg", StringComparison.Ordinal) &&
+                   c2Plugin.Contains("pluginSummaryCountsFmt", StringComparison.Ordinal),
+                "Block C2 services (Shopping Planner, Smuggling/Rares, Screenshots, Plugins) must use localized keys.");
+        }
+    }
+
+    private sealed class ThrowingThenOkThemeApplier : IHudThemeApplier
+    {
+        public int Attempts { get; private set; }
+        public void ApplyTheme(string accentHex, string secondaryHex) => throw new InvalidOperationException("Simulated theme failure");
+        public void ApplyPalette(HudColorPalette palette)
+        {
+            Attempts++;
+            if (Attempts == 1)
+                throw new InvalidOperationException("Simulated palette failure");
         }
     }
 

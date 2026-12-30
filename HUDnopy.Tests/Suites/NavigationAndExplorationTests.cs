@@ -135,7 +135,7 @@ internal static partial class Program
             Assert(snap.MissionsCompleted == 1 && snap.TotalBountiesAndSalesCredits == 500_000, "Unexpected mission/earnings totals.");
 
             string logbook = ExpeditionAnalyticsService.QueryLogbookAsync(tempDir, "system:Colonia").GetAwaiter().GetResult();
-            Assert(logbook.Contains("Colonia", StringComparison.OrdinalIgnoreCase) && logbook.Contains("1 visita", StringComparison.OrdinalIgnoreCase),
+            Assert(logbook.Contains("Colonia", StringComparison.OrdinalIgnoreCase) && logbook.Contains("1 visit(s)", StringComparison.OrdinalIgnoreCase),
                 $"Unexpected logbook query output: {logbook}");
         }
     }
@@ -501,14 +501,14 @@ internal static partial class Program
                 $"Analytics must ignore non-numeric JumpDist cleanly (jumps={stats.TotalJumps}, dist={stats.TotalDistanceLy}).");
 
             string logbookExact = await ExpeditionAnalyticsService.QueryLogbookAsync(tempDir, "HIP 36601");
-            Assert(logbookExact.Contains("Sistema 'HIP 36601': 1 visita(s)", StringComparison.OrdinalIgnoreCase) &&
-                   logbookExact.Contains("detectados ahí: 1", StringComparison.OrdinalIgnoreCase) &&
+            Assert(logbookExact.Contains("System 'HIP 36601': 1 visit(s)", StringComparison.OrdinalIgnoreCase) &&
+                   logbookExact.Contains("detected there: 1", StringComparison.OrdinalIgnoreCase) &&
                    !logbookExact.Contains("HIP 366010", StringComparison.OrdinalIgnoreCase),
                 $"Exact logbook query must isolate HIP 36601 without merging HIP 366010, got '{logbookExact}'.");
 
             string logbookPartial = await ExpeditionAnalyticsService.QueryLogbookAsync(tempDir, "HIP 366");
-            Assert(logbookPartial.Contains("HIP 36601: 1 visita(s)", StringComparison.OrdinalIgnoreCase) &&
-                   logbookPartial.Contains("HIP 366010: 1 visita(s)", StringComparison.OrdinalIgnoreCase),
+            Assert(logbookPartial.Contains("HIP 36601: 1 visit(s)", StringComparison.OrdinalIgnoreCase) &&
+                   logbookPartial.Contains("HIP 366010: 1 visit(s)", StringComparison.OrdinalIgnoreCase),
                 $"Partial logbook query must list HIP 36601 and HIP 366010 as separate buckets, got '{logbookPartial}'.");
         }
 
@@ -740,7 +740,7 @@ internal static partial class Program
                 """{"timestamp":"2026-12-05T10:00:00Z","event":"FSDJump","StarSystem":"PartialSys Alpha","JumpDist":12.5}""" + "\n" +
                 """{"timestamp":"2026-12-05T10:01:00Z","event":"Scan","BodyName":"PartialSys Alpha 3","PlanetClass":"Earthlike body"}""" + "\n");
             string logbookAns = await ExpeditionAnalyticsService.QueryLogbookAsync(tempDir, "PartialSys");
-            Assert(logbookAns.Contains("Planetas tipo Tierra detectados ahí: 1", StringComparison.Ordinal),
+            Assert(logbookAns.Contains("Earth-like worlds detected there: 1", StringComparison.Ordinal),
                 $"Partial logbook match must include unassigned ELW bodies, got '{logbookAns}'.");
 
             CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("es-ES");

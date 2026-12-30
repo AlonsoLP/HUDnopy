@@ -11,6 +11,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Frozen;
+using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
 using System.Net;
@@ -20,6 +21,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services.Integrations;
@@ -94,6 +96,12 @@ public sealed partial class DiscordIntegrationService : IDisposable
     public bool IsIpcConnected => _ipcHandshaked && Volatile.Read(ref _ipcPipe) is { IsConnected: true };
     public event Action? StatusChanged;
 
+    private string Loc(string key) =>
+        SettingsTranslations.ForLanguage(_configService.Current.InterfaceLanguage)[key];
+
+    private string LocFmt(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, Loc(key), args);
+
     public int GetWebhookTestCooldownSeconds() =>
         HttpClientHeaderDefaults.GetCooldownRemainingSeconds(
             Interlocked.Read(ref _lastManualTestTicks),
@@ -103,10 +111,10 @@ public sealed partial class DiscordIntegrationService : IDisposable
     public Task<(bool Success, string Message)> SendTestWebhookAsync(string title, string description, CancellationToken ct = default)
     {
         if (!_configService.Current.EnableDiscord)
-            return Task.FromResult((false, "Discord integration is disabled."));
+            return Task.FromResult((false, Loc("discordDisabledMsg")));
         int waitSeconds = GetWebhookTestCooldownSeconds();
         if (waitSeconds > 0)
-            return Task.FromResult((false, $"Discord: espera {waitSeconds} s antes de volver a probar."));
+            return Task.FromResult((false, LocFmt("discordWaitCooldownFmt", waitSeconds)));
         Interlocked.Exchange(ref _lastManualTestTicks, DateTimeOffset.UtcNow.UtcTicks);
         return SendWebhookAsync(title, description, colorHex: 0xFF7100, ct: ct);
     }
@@ -415,9 +423,9 @@ public sealed partial class DiscordIntegrationService : IDisposable
         CancellationToken ct = default)
     {
         if (jpegBytes is null || jpegBytes.Length == 0)
-            return Task.FromResult((false, "Empty screenshot buffer."));
+            return Task.FromResult((false, Loc("discordEmptyScreenshotMsg")));
         if (jpegBytes.Length > MaxScreenshotAttachmentBytes)
-            return Task.FromResult((false, "Screenshot exceeds 8 MB Discord upload limit."));
+            return Task.FromResult((false, Loc("discordScreenshotTooLargeMsg")));
 
         string safeTitle = ClampText(title, 256);
         string safeDesc = ClampText(description, 4096);
@@ -473,10 +481,10 @@ public sealed partial class DiscordIntegrationService : IDisposable
             url = (cfg.DiscordWebhookUrl ?? "").Trim();
         }
         if (!enabledInitial)
-            return (false, "Discord integration is disabled.");
+            return (false, Loc("discordDisabledMsg"));
 
         if (!IsValidDiscordWebhookUrl(url, out var uri))
-            return (false, "Invalid Discord Webhook URL (requires https://discord.com/api/webhooks/...).");
+            return (false, Loc("discordInvalidWebhookMsg"));
 
         CancellationTokenSource? linkedCts = null;
         bool gateAcquired = false;
@@ -495,7 +503,7 @@ public sealed partial class DiscordIntegrationService : IDisposable
             lock (ConfigService.StateSyncRoot)
                 enabledAfterGate = _configService.Current.EnableDiscord;
             if (!enabledAfterGate)
-                return (false, "Discord integration is disabled.");
+                return (false, Loc("discordDisabledMsg"));
 
             long cooldownTicks = Interlocked.Read(ref _webhookCooldownUntilTicks);
             long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
@@ -504,7 +512,7 @@ public sealed partial class DiscordIntegrationService : IDisposable
                 TimeSpan wait = TimeSpan.FromTicks(cooldownTicks - nowTicks);
                 if (wait > TimeSpan.FromSeconds(15))
                 {
-                    LastStatus = $"{label} rate-limited ({(int)Math.Ceiling(wait.TotalSeconds)}s)";
+                    LastStatus = LocFmt("discordWebhookRateLimitedFmt", label, (int)Math.Ceiling(wait.TotalSeconds));
                     notifyStatus = true;
                     return (false, LastStatus);
                 }
@@ -520,9 +528,9 @@ public sealed partial class DiscordIntegrationService : IDisposable
                 currentUrl = (_configService.Current.DiscordWebhookUrl ?? "").Trim();
             }
             if (!enabledNow)
-                return (false, "Discord integration is disabled.");
+                return (false, Loc("discordDisabledMsg"));
             if (!IsValidDiscordWebhookUrl(currentUrl, out uri))
-                return (false, "Invalid Discord Webhook URL (requires https://discord.com/api/webhooks/...).");
+                return (false, Loc("discordInvalidWebhookMsg"));
 
             using HttpContent content = buildContent();
             using var resp = await HttpClientHeaderDefaults.PostHeadersReadAsync(_httpClient, uri, content, effectiveCt).ConfigureAwait(false);
@@ -540,7 +548,7 @@ public sealed partial class DiscordIntegrationService : IDisposable
                 return (false, LastStatus);
             }
 
-            LastStatus = $"{label} sent ({DateTime.Now:HH:mm:ss})";
+            LastStatus = LocFmt("discordWebhookSentFmt", label, DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture));
             notifyStatus = true;
             return (true, LastStatus);
         }
@@ -550,7 +558,7 @@ public sealed partial class DiscordIntegrationService : IDisposable
         }
         catch (OperationCanceledException)
         {
-            return (false, "Discord webhook cancelled.");
+            return (false, Loc("discordWebhookCancelledMsg"));
         }
         catch (ObjectDisposedException)
         {
@@ -558,7 +566,7 @@ public sealed partial class DiscordIntegrationService : IDisposable
         }
         catch (Exception ex)
         {
-            LastStatus = $"{label} error: {AppDiagnosticsLogger.SanitizeText(ex.Message)}";
+            LastStatus = LocFmt("discordWebhookErrorFmt", label, AppDiagnosticsLogger.SanitizeText(ex.Message));
             AppDiagnosticsLogger.Warn("Discord", LastStatus);
             notifyStatus = true;
             return (false, LastStatus);

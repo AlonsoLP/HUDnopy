@@ -595,7 +595,7 @@ public partial class MainWindow
             : (!string.IsNullOrWhiteSpace(st.ShipType) && st.ShipType != "---" ? st.ShipType.Trim() : "");
         if (string.IsNullOrWhiteSpace(key))
         {
-            SetStatusBarMessage("⚠ No active ship detected.");
+            SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["statusNoActiveShip"]}");
             return;
         }
         var profile = ReadShipCovasProfileFields(sv);
@@ -1176,7 +1176,7 @@ public partial class MainWindow
                         {
                             AppDiagnosticsLogger.Warn("AI.Mic", $"Failed to rebind hands-free microphone on default device change: {ex.Message}");
                             StopAiHandsFree();
-                            SetStatusBarMessage($"⚠ {string.Format(OperationsTranslations.ForLanguage(_uiLanguage)["micErrorPrefix"], ex.Message)}");
+                            SetStatusBarMessage($"⚠ {string.Format(OperationsTranslations.ForLanguage(_uiLanguage)["micErrorPrefix"], AppDiagnosticsLogger.SanitizeText(ex.Message))}");
                         }
                     }
                 };
@@ -1388,7 +1388,7 @@ public partial class MainWindow
             {
                 CleanupAiVoiceRecorder();
                 AppDiagnosticsLogger.Warn("AI.Mic", $"Microphone PTT initialization failed: {ex.Message}");
-                SetStatusBarMessage($"⚠ {string.Format(ops["micErrorPrefix"], ex.Message)}");
+                SetStatusBarMessage($"⚠ {string.Format(ops["micErrorPrefix"], AppDiagnosticsLogger.SanitizeText(ex.Message))}");
             }
             return;
         }
@@ -1607,7 +1607,7 @@ public partial class MainWindow
         {
             StopAiHandsFree();
             AppDiagnosticsLogger.Warn("AI.Mic", $"Hands-free VAD microphone initialization failed: {ex.Message}");
-            SetStatusBarMessage($"⚠ {string.Format(ops["micErrorPrefix"], ex.Message)}");
+            SetStatusBarMessage($"⚠ {string.Format(ops["micErrorPrefix"], AppDiagnosticsLogger.SanitizeText(ex.Message))}");
         }
     }
 
@@ -1648,10 +1648,17 @@ public partial class MainWindow
 
     private void OnDefaultAudioDeviceChanged(object? sender, NAudio.CoreAudioApi.DefaultDeviceChangedEventArgs e)
     {
-        if (e.Flow == NAudio.CoreAudioApi.DataFlow.Capture)
-            ScheduleDebouncedMicRefresh(rebindVadIfActive: _aiHandsFreeActive);
-        else if (e.Flow == NAudio.CoreAudioApi.DataFlow.Render)
-            ScheduleDebouncedMicRefresh(rebindVadIfActive: false);
+        try
+        {
+            if (e.Flow == NAudio.CoreAudioApi.DataFlow.Capture)
+                ScheduleDebouncedMicRefresh(rebindVadIfActive: _aiHandsFreeActive);
+            else if (e.Flow == NAudio.CoreAudioApi.DataFlow.Render)
+                ScheduleDebouncedMicRefresh(rebindVadIfActive: false);
+        }
+        catch (Exception ex) when (!AppDiagnosticsLogger.IsCorruptedStateException(ex))
+        {
+            AppDiagnosticsLogger.Warn("AI.Mic", $"Audio device change callback failed: {ex.Message}");
+        }
     }
 
     private void StopAiHandsFree()
@@ -1683,188 +1690,195 @@ public partial class MainWindow
 
     private void OnVadAudioDataAvailable(object? sender, NAudio.Wave.WaveInEventArgs args)
     {
-        if (!_aiHandsFreeActive || _isExplicitExit || args.BytesRecorded <= 0)
-            return;
-
-        var vadFeatures = AudioPlaybackHelper.AnalyzeVoiceFramePcm16(args.Buffer.AsSpan(0, args.BytesRecorded), 16000);
-        double rms = vadFeatures.VocalRms;
-
-        // While processing an LLM request, ignore audio; while TTS is speaking, allow sustained loud barge-in
-        if (_aiHandsFreeProcessing || _isAiBusy)
+        try
         {
-            ResetVadBufferState();
-            return;
-        }
-
-        byte[] chunk = new byte[args.BytesRecorded];
-        Buffer.BlockCopy(args.Buffer, 0, chunk, 0, args.BytesRecorded);
-
-        byte[]? readyPcm = null;
-        long readySessionGen = 0;
-        bool startedNow = false;
-        bool discardedShortNoise = false;
-        bool updateMicSpectrum = false;
-        bool stopTtsForBargeIn = false;
-
-        lock (_vadLock)
-        {
-            if (!_aiHandsFreeActive || _isExplicitExit)
+            if (!_aiHandsFreeActive || _isExplicitExit || args.BytesRecorded <= 0)
                 return;
 
-            bool bufferedInBargeIn = false;
-            // Only enter barge-in waiting mode when NOT already mid-utterance, so proactive TTS cannot freeze an utterance in progress
-            if (!_vadInSpeech && _alertSpeechService.IsSpeaking && Environment.TickCount64 >= _vadBargeInGraceUntilTick)
-            {
-                _vadPreBuffer.Enqueue(chunk);
-                while (_vadPreBuffer.Count > 8)
-                    _vadPreBuffer.Dequeue();
-                bufferedInBargeIn = true;
+            var vadFeatures = AudioPlaybackHelper.AnalyzeVoiceFramePcm16(args.Buffer.AsSpan(0, args.BytesRecorded), 16000);
+            double rms = vadFeatures.VocalRms;
 
-                double bargeThreshold = Math.Max(0.065, _vadNoiseFloor * 4.5);
-                if (AudioPlaybackHelper.IsVoiceActivityFrame(vadFeatures, bargeThreshold, minZcr: 0.03, maxZcr: 0.45, minVocalRatio: 0.25))
+            // While processing an LLM request, ignore audio; while TTS is speaking, allow sustained loud barge-in
+            if (_aiHandsFreeProcessing || _isAiBusy)
+            {
+                ResetVadBufferState();
+                return;
+            }
+
+            byte[] chunk = new byte[args.BytesRecorded];
+            Buffer.BlockCopy(args.Buffer, 0, chunk, 0, args.BytesRecorded);
+
+            byte[]? readyPcm = null;
+            long readySessionGen = 0;
+            bool startedNow = false;
+            bool discardedShortNoise = false;
+            bool updateMicSpectrum = false;
+            bool stopTtsForBargeIn = false;
+
+            lock (_vadLock)
+            {
+                if (!_aiHandsFreeActive || _isExplicitExit)
+                    return;
+
+                bool bufferedInBargeIn = false;
+                // Only enter barge-in waiting mode when NOT already mid-utterance, so proactive TTS cannot freeze an utterance in progress
+                if (!_vadInSpeech && _alertSpeechService.IsSpeaking && Environment.TickCount64 >= _vadBargeInGraceUntilTick)
                 {
-                    _vadBargeInFrames++;
-                    if (_vadBargeInFrames >= 3)
+                    _vadPreBuffer.Enqueue(chunk);
+                    while (_vadPreBuffer.Count > 8)
+                        _vadPreBuffer.Dequeue();
+                    bufferedInBargeIn = true;
+
+                    double bargeThreshold = Math.Max(0.065, _vadNoiseFloor * 4.5);
+                    if (AudioPlaybackHelper.IsVoiceActivityFrame(vadFeatures, bargeThreshold, minZcr: 0.03, maxZcr: 0.45, minVocalRatio: 0.25))
                     {
-                        _vadBargeInFrames = 0;
-                        _vadBargeInGraceUntilTick = Environment.TickCount64 + 900;
-                        stopTtsForBargeIn = true;
-                        updateMicSpectrum = true;
+                        _vadBargeInFrames++;
+                        if (_vadBargeInFrames >= 3)
+                        {
+                            _vadBargeInFrames = 0;
+                            _vadBargeInGraceUntilTick = Environment.TickCount64 + 900;
+                            stopTtsForBargeIn = true;
+                            updateMicSpectrum = true;
+                        }
+                        else
+                        {
+                            return;
+                        }
                     }
                     else
                     {
+                        _vadBargeInFrames = 0;
                         return;
                     }
                 }
                 else
                 {
                     _vadBargeInFrames = 0;
-                    return;
-                }
-            }
-            else
-            {
-                _vadBargeInFrames = 0;
-                updateMicSpectrum = true;
-            }
-
-            // Adaptive noise floor (EMA updated during non-speech frames) + ZCR filter to reject engine rumble
-            double dynamicThreshold = Math.Clamp(_vadNoiseFloor * 2.5, 0.015, 0.055);
-            bool isVoiceFrame = AudioPlaybackHelper.IsVoiceActivityFrame(vadFeatures, dynamicThreshold);
-            if (!isVoiceFrame && !_vadInSpeech)
-                _vadNoiseFloor = (_vadNoiseFloor * 0.94) + (Math.Min(rms, 0.04) * 0.06);
-
-            if (!_vadInSpeech)
-            {
-                if (!bufferedInBargeIn)
-                {
-                    _vadPreBuffer.Enqueue(chunk);
-                    while (_vadPreBuffer.Count > 6)
-                        _vadPreBuffer.Dequeue();
+                    updateMicSpectrum = true;
                 }
 
-                if (isVoiceFrame)
+                // Adaptive noise floor (EMA updated during non-speech frames) + ZCR filter to reject engine rumble
+                double dynamicThreshold = Math.Clamp(_vadNoiseFloor * 2.5, 0.015, 0.055);
+                bool isVoiceFrame = AudioPlaybackHelper.IsVoiceActivityFrame(vadFeatures, dynamicThreshold);
+                if (!isVoiceFrame && !_vadInSpeech)
+                    _vadNoiseFloor = (_vadNoiseFloor * 0.94) + (Math.Min(rms, 0.04) * 0.06);
+
+                if (!_vadInSpeech)
                 {
-                    _vadInSpeech = true;
-                    _vadSpeechFrames = 1;
-                    _vadSilenceFrames = 0;
-                    _vadUtterancePcm = new MemoryStream();
-                    while (_vadPreBuffer.Count > 0)
+                    if (!bufferedInBargeIn)
                     {
-                        byte[] pre = _vadPreBuffer.Dequeue();
-                        _vadUtterancePcm.Write(pre, 0, pre.Length);
+                        _vadPreBuffer.Enqueue(chunk);
+                        while (_vadPreBuffer.Count > 6)
+                            _vadPreBuffer.Dequeue();
                     }
-                    startedNow = true;
-                }
-            }
-            else
-            {
-                _vadUtterancePcm?.Write(chunk, 0, chunk.Length);
-                if (isVoiceFrame)
-                {
-                    _vadSpeechFrames++;
-                    _vadSilenceFrames = 0;
+
+                    if (isVoiceFrame)
+                    {
+                        _vadInSpeech = true;
+                        _vadSpeechFrames = 1;
+                        _vadSilenceFrames = 0;
+                        _vadUtterancePcm = new MemoryStream();
+                        while (_vadPreBuffer.Count > 0)
+                        {
+                            byte[] pre = _vadPreBuffer.Dequeue();
+                            _vadUtterancePcm.Write(pre, 0, pre.Length);
+                        }
+                        startedNow = true;
+                    }
                 }
                 else
                 {
-                    _vadSilenceFrames++;
-                }
-
-                // Faster endpointing: auto-send after 0.6 s of silence (6 x 100 ms chunks) or 15 s limit
-                bool endedBySilence = _vadSilenceFrames >= 6;
-                bool maxDurationReached = (_vadUtterancePcm?.Length ?? 0) >= 16000 * 2 * 15;
-                if (endedBySilence || maxDurationReached)
-                {
-                    if (_vadSpeechFrames >= 3 && _vadUtterancePcm is not null)
+                    _vadUtterancePcm?.Write(chunk, 0, chunk.Length);
+                    if (isVoiceFrame)
                     {
-                        byte[] rawPcm = _vadUtterancePcm.ToArray();
-                        // Trim excess trailing silence (keep ~200 ms tail = 6,400 bytes at 16 kHz 16-bit mono) to shrink WAV upload
-                        if (endedBySilence && _vadSilenceFrames > 2)
-                        {
-                            int trimBytes = Math.Max(0, (_vadSilenceFrames - 2) * 3200);
-                            int keepLen = Math.Max(6400, rawPcm.Length - trimBytes);
-                            keepLen -= keepLen % 2; // maintain 16-bit sample alignment
-                            if (keepLen < rawPcm.Length)
-                                rawPcm = rawPcm[..keepLen];
-                        }
-                        readyPcm = rawPcm;
-                        readySessionGen = Volatile.Read(ref _vadSessionGeneration);
-                        _aiHandsFreeProcessing = true;
+                        _vadSpeechFrames++;
+                        _vadSilenceFrames = 0;
                     }
                     else
                     {
-                        discardedShortNoise = true;
+                        _vadSilenceFrames++;
                     }
 
-                    _vadUtterancePcm?.Dispose();
-                    _vadUtterancePcm = null;
-                    _vadInSpeech = false;
-                    _vadSpeechFrames = 0;
-                    _vadSilenceFrames = 0;
+                    // Faster endpointing: auto-send after 0.6 s of silence (6 x 100 ms chunks) or 15 s limit
+                    bool endedBySilence = _vadSilenceFrames >= 6;
+                    bool maxDurationReached = (_vadUtterancePcm?.Length ?? 0) >= 16000 * 2 * 15;
+                    if (endedBySilence || maxDurationReached)
+                    {
+                        if (_vadSpeechFrames >= 3 && _vadUtterancePcm is not null)
+                        {
+                            byte[] rawPcm = _vadUtterancePcm.ToArray();
+                            // Trim excess trailing silence (keep ~200 ms tail = 6,400 bytes at 16 kHz 16-bit mono) to shrink WAV upload
+                            if (endedBySilence && _vadSilenceFrames > 2)
+                            {
+                                int trimBytes = Math.Max(0, (_vadSilenceFrames - 2) * 3200);
+                                int keepLen = Math.Max(6400, rawPcm.Length - trimBytes);
+                                keepLen -= keepLen % 2; // maintain 16-bit sample alignment
+                                if (keepLen < rawPcm.Length)
+                                    rawPcm = rawPcm[..keepLen];
+                            }
+                            readyPcm = rawPcm;
+                            readySessionGen = Volatile.Read(ref _vadSessionGeneration);
+                            _aiHandsFreeProcessing = true;
+                        }
+                        else
+                        {
+                            discardedShortNoise = true;
+                        }
+
+                        _vadUtterancePcm?.Dispose();
+                        _vadUtterancePcm = null;
+                        _vadInSpeech = false;
+                        _vadSpeechFrames = 0;
+                        _vadSilenceFrames = 0;
+                    }
                 }
             }
-        }
 
-        if (stopTtsForBargeIn)
-            _alertSpeechService.StopSpeaking();
-        if (updateMicSpectrum)
-            _alertSpeechService.UpdateMicSpectrumFromPcm16(args.Buffer, args.BytesRecorded);
+            if (stopTtsForBargeIn)
+                _alertSpeechService.StopSpeaking();
+            if (updateMicSpectrum)
+                _alertSpeechService.UpdateMicSpectrumFromPcm16(args.Buffer, args.BytesRecorded);
 
-        if (startedNow)
-        {
-            BeginUiDispatch(() =>
+            if (startedNow)
             {
-                if (_aiHandsFreeActive && ViewActivity.BtnAiHandsFree is not null)
+                BeginUiDispatch(() =>
                 {
-                    string tip = OperationsTranslations.ForLanguage(_uiLanguage)["aiHandsFreeSpeaking"];
-                    ViewActivity.BtnAiHandsFree.Content = "🗣";
-                    ViewActivity.BtnAiHandsFree.ToolTip = tip;
-                    System.Windows.Automation.AutomationProperties.SetName(ViewActivity.BtnAiHandsFree, tip);
-                }
-            });
-        }
-        else if (discardedShortNoise)
-        {
-            BeginUiDispatch(() =>
-            {
-                if (_aiHandsFreeActive && ViewActivity.BtnAiHandsFree is not null)
-                {
-                    string tip = OperationsTranslations.ForLanguage(_uiLanguage)["aiHandsFreeListening"];
-                    ViewActivity.BtnAiHandsFree.Content = "🟢";
-                    ViewActivity.BtnAiHandsFree.ToolTip = tip;
-                    System.Windows.Automation.AutomationProperties.SetName(ViewActivity.BtnAiHandsFree, tip);
-                }
-            });
-        }
-
-        if (readyPcm is { Length: > 0 })
-        {
-            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
-            {
-                _aiHandsFreeProcessing = false;
-                return;
+                    if (_aiHandsFreeActive && ViewActivity.BtnAiHandsFree is not null)
+                    {
+                        string tip = OperationsTranslations.ForLanguage(_uiLanguage)["aiHandsFreeSpeaking"];
+                        ViewActivity.BtnAiHandsFree.Content = "🗣";
+                        ViewActivity.BtnAiHandsFree.ToolTip = tip;
+                        System.Windows.Automation.AutomationProperties.SetName(ViewActivity.BtnAiHandsFree, tip);
+                    }
+                });
             }
-            BeginUiDispatch(() => ObserveBackgroundTask("COVAS Hands-Free VAD", HandleVadUtteranceAsync(readyPcm, readySessionGen)));
+            else if (discardedShortNoise)
+            {
+                BeginUiDispatch(() =>
+                {
+                    if (_aiHandsFreeActive && ViewActivity.BtnAiHandsFree is not null)
+                    {
+                        string tip = OperationsTranslations.ForLanguage(_uiLanguage)["aiHandsFreeListening"];
+                        ViewActivity.BtnAiHandsFree.Content = "🟢";
+                        ViewActivity.BtnAiHandsFree.ToolTip = tip;
+                        System.Windows.Automation.AutomationProperties.SetName(ViewActivity.BtnAiHandsFree, tip);
+                    }
+                });
+            }
+
+            if (readyPcm is { Length: > 0 })
+            {
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                {
+                    _aiHandsFreeProcessing = false;
+                    return;
+                }
+                BeginUiDispatch(() => ObserveBackgroundTask("COVAS Hands-Free VAD", HandleVadUtteranceAsync(readyPcm, readySessionGen)));
+            }
+        }
+        catch (Exception ex) when (!AppDiagnosticsLogger.IsCorruptedStateException(ex))
+        {
+            AppDiagnosticsLogger.Warn("AI.VAD", $"VAD audio callback failed: {ex.Message}");
         }
     }
 
@@ -2614,7 +2628,7 @@ public partial class MainWindow
         {
             if (JournalEventHelpers.HasReparsePointInPath(dialog.FileName))
             {
-                SetStatusBarMessage("⚠ Refusing to write to a symlink or reparse point.");
+                SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["statusSymlinkWriteBlocked"]}");
                 return;
             }
             JournalEventHelpers.AtomicWriteUtf8File(dialog.FileName, "# HUDnopy COVAS Chat Log\n\n" + string.Join("\n\n", _aiChatExportLines));
@@ -2623,7 +2637,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("AI.Export", $"Failed to export COVAS chat log: {ex.Message}");
-            SetStatusBarMessage($"⚠ {ex.Message}");
+            SetStatusBarMessage($"⚠ {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 
@@ -3138,6 +3152,7 @@ public partial class MainWindow
             hideLocation ? $"screenshot-{idx + 1} {StreamerPrivacyService.RedactedTag}" : s.OutputFileName,
             $"{s.ConvertedBytes / 1024} KB (-{s.SavedPercent}%)")).ToList();
         ViewActivity.GridRecentScreenshots.ItemsSource = rows;
+        RefreshOperationsAndActivityDeckBadges();
         if (ViewActivity.TxtScreenshotsStatus is not null)
         {
             ViewActivity.TxtScreenshotsStatus.Text = rows.Count == 0
@@ -3248,6 +3263,8 @@ public partial class MainWindow
 
     internal void BtnScanMissionBoard_Click(object sender, RoutedEventArgs e)
     {
+        if (ViewActivity.ActAiDeckTabs is not null)
+            ViewActivity.ActAiDeckTabs.SelectedIndex = 1;
         if (_isAiBusy)
             return;
         ObserveBackgroundTask("COVAS Mission Board Vision", RunAiQuickActionAsync(
@@ -3256,7 +3273,8 @@ public partial class MainWindow
             async ct =>
             {
                 var (ok, summary, _) = await _specializedVision.ScanMissionBoardAsync(speakSummary: true, ct).ConfigureAwait(false);
-                string shown = GetDesktopPrivacyFlags().HideLocation
+                var visionPrivacy = _streamerPrivacy.GetSettingsSnapshot();
+                string shown = visionPrivacy.HideLocation && visionPrivacy.Enabled
                     ? StreamerPrivacyService.RedactedTag
                     : _streamerPrivacy.RedactFreeText(summary, _fileWatcher.State, "desktop");
                 return (ok, shown);
@@ -3265,6 +3283,8 @@ public partial class MainWindow
 
     internal void BtnScanPioneerShop_Click(object sender, RoutedEventArgs e)
     {
+        if (ViewActivity.ActAiDeckTabs is not null)
+            ViewActivity.ActAiDeckTabs.SelectedIndex = 1;
         if (_isAiBusy)
             return;
         ObserveBackgroundTask("COVAS Pioneer Vision", RunAiQuickActionAsync(
@@ -3273,7 +3293,8 @@ public partial class MainWindow
             async ct =>
             {
                 var (ok, summary, _) = await _specializedVision.ScanPioneerOrBartenderAsync(speakSummary: true, ct).ConfigureAwait(false);
-                string shown = GetDesktopPrivacyFlags().HideLocation
+                var visionPrivacy = _streamerPrivacy.GetSettingsSnapshot();
+                string shown = visionPrivacy.HideLocation && visionPrivacy.Enabled
                     ? StreamerPrivacyService.RedactedTag
                     : _streamerPrivacy.RedactFreeText(summary, _fileWatcher.State, "desktop");
                 return (ok, shown);
@@ -3352,7 +3373,9 @@ public partial class MainWindow
         }
         else
         {
-            ViewActivity.MissionBoardVisionPanel.Visibility = Visibility.Collapsed;
+            ViewActivity.MissionBoardVisionPanel.Visibility = Visibility.Visible;
+            ViewActivity.TxtMissionBoardSummary.Text = "";
+            ViewActivity.GridMissionBoardScan.ItemsSource = null;
         }
 
         var finds = _specializedVision.SavedPioneerFinds;
@@ -3372,8 +3395,11 @@ public partial class MainWindow
         }
         else
         {
-            ViewActivity.PioneerFindsPanel.Visibility = Visibility.Collapsed;
+            ViewActivity.PioneerFindsPanel.Visibility = Visibility.Visible;
+            ViewActivity.TxtPioneerSummary.Text = "";
+            ViewActivity.GridPioneerFinds.ItemsSource = null;
         }
+        RefreshOperationsAndActivityDeckBadges();
     }
 }
 

@@ -12,6 +12,7 @@ using System;
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -23,6 +24,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using Whisper.net;
 using Whisper.net.LibraryLoader;
 
@@ -100,6 +102,7 @@ public sealed partial class WhisperSttService : IDisposable
     ];
 
     private readonly string _rootDir;
+    private readonly Func<string>? _getLanguage;
     private readonly HttpClient _http;
     private readonly SemaphoreSlim _installLock = new(1, 1);
     private readonly SemaphoreSlim _inferenceLock = new(1, 1);
@@ -120,13 +123,20 @@ public sealed partial class WhisperSttService : IDisposable
     [GeneratedRegex(@"\[[^\]]*\]|\([^\)]*\)", RegexOptions.CultureInvariant)]
     private static partial Regex BracketNoiseRegex();
 
-    public WhisperSttService(string? customRootDir = null)
+    public WhisperSttService(string? customRootDir = null, Func<string>? getLanguage = null)
     {
         _rootDir = string.IsNullOrWhiteSpace(customRootDir)
             ? HttpClientHeaderDefaults.GetLocalDataPath("whisper")
             : customRootDir;
+        _getLanguage = getLanguage;
         _http = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromMinutes(5), allowAutoRedirect: false);
     }
+
+    private string Loc(string key) =>
+        SettingsTranslations.ForLanguage(_getLanguage?.Invoke() ?? "en-GB")[key];
+
+    private string LocFmt(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, Loc(key), args);
 
     public string GetModelPath(string modelId)
     {
@@ -452,9 +462,9 @@ public sealed partial class WhisperSttService : IDisposable
             }
 
             if (!IsModelInstalled(model.Id))
-                return (false, "Whisper installation incomplete: model not found.");
+                return (false, Loc("whisperInstallIncompleteMsg"));
 
-            return (true, $"Whisper offline ready ({model.Id}).");
+            return (true, LocFmt("whisperOfflineReadyFmt", model.Id));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -467,7 +477,7 @@ public sealed partial class WhisperSttService : IDisposable
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("WhisperSttService", $"Install failed: {ex.Message}");
-            return (false, $"Whisper install error: {ex.Message}");
+            return (false, LocFmt("whisperInstallErrorFmt", AppDiagnosticsLogger.SanitizeText(ex.Message)));
         }
         finally
         {
@@ -489,7 +499,7 @@ public sealed partial class WhisperSttService : IDisposable
 
         string? rid = GetCurrentVulkanRid();
         if (rid is null)
-            return (false, "Vulkan GPU acceleration is not supported on this platform.");
+            return (false, Loc("whisperVulkanUnsupportedMsg"));
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
         var opCt = linkedCts.Token;
@@ -502,7 +512,7 @@ public sealed partial class WhisperSttService : IDisposable
             lockAcquired = true;
 
             if (JournalEventHelpers.HasReparsePointInPath(_rootDir))
-                return (false, "Whisper data directory cannot be a symbolic link or reparse point.");
+                return (false, Loc("whisperSymlinkBlockedMsg"));
 
             if (IsVulkanRuntimeInstalled())
             {
@@ -519,7 +529,7 @@ public sealed partial class WhisperSttService : IDisposable
             string baseDir = GetVulkanRuntimeBaseDirectory();
             string targetDir = GetVulkanRuntimeDirectory(rid);
             if (JournalEventHelpers.HasReparsePointInPath(targetDir))
-                return (false, "Whisper Vulkan target directory cannot traverse a symbolic link or reparse point.");
+                return (false, Loc("whisperSymlinkBlockedMsg"));
 
             Directory.CreateDirectory(baseDir);
             string url = BuildVulkanPackageDownloadUrl(version);
@@ -537,20 +547,20 @@ public sealed partial class WhisperSttService : IDisposable
                 label: label,
                 ct: opCt).ConfigureAwait(false);
 
-            progress?.Report($"Extracting Vulkan runtime ({rid})...");
+            progress?.Report(LocFmt("whisperVulkanExtractingFmt", rid));
             ExtractVulkanRuntimeFromNupkg(tmpNupkg, targetDir, rid);
             InvalidateVulkanInstalledCache();
             PruneOldVulkanRuntimeVersions(version);
 
             if (!IsVulkanRuntimeInstalled())
-                return (false, "Whisper Vulkan installation incomplete: expected binaries not found.");
+                return (false, Loc("whisperVulkanIncompleteMsg"));
 
             string suffix = RuntimeOptions.LoadedLibrary is RuntimeLibrary active && active != RuntimeLibrary.Vulkan
-                ? " Restart HUDnopy to switch from CPU to Vulkan GPU."
+                ? Loc("whisperVulkanRestartSuffix")
                 : "";
             if (!IsVulkanLoaderAvailable())
-                suffix += " System Vulkan loader not detected; CPU fallback will be used until GPU drivers/Vulkan loader are installed.";
-            return (true, $"Whisper Vulkan runtime ready ({version}, {rid}).{suffix}");
+                suffix += Loc("whisperVulkanNoLoaderSuffix");
+            return (true, LocFmt("whisperVulkanReadyFmt", version, rid, suffix));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -563,7 +573,7 @@ public sealed partial class WhisperSttService : IDisposable
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("WhisperSttService", $"Vulkan runtime install failed: {ex.Message}");
-            return (false, $"Whisper Vulkan install error: {ex.Message}");
+            return (false, LocFmt("whisperVulkanErrorFmt", AppDiagnosticsLogger.SanitizeText(ex.Message)));
         }
         finally
         {
@@ -761,10 +771,10 @@ public sealed partial class WhisperSttService : IDisposable
             if (IsDisposed)
                 return (false, "Whisper service is disposed.");
             if (!IsModelInstalled(normalizedModelId))
-                return (false, "Whisper offline is not installed yet. Click 'Install Whisper' in Settings -> COVAS AI.");
+                return (false, Loc("whisperNotInstalledMsg"));
 
             if (!TryExtractPcm16MonoFloats(wavBytes, out float[] samples16k))
-                return (false, "Invalid WAV audio buffer.");
+                return (false, Loc("whisperInvalidWavMsg"));
             if (samples16k.Length == 0)
                 return (true, "");
 
@@ -780,7 +790,7 @@ public sealed partial class WhisperSttService : IDisposable
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                return (false, "Whisper transcription timed out.");
+                return (false, Loc("whisperTimedOutMsg"));
             }
 
             try
@@ -895,7 +905,7 @@ public sealed partial class WhisperSttService : IDisposable
             }
             catch (OperationCanceledException)
             {
-                return (false, "Whisper transcription timed out.");
+                return (false, Loc("whisperTimedOutMsg"));
             }
             catch (Exception ex)
             {

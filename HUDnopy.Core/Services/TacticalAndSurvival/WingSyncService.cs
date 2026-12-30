@@ -26,6 +26,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -294,8 +295,19 @@ public sealed class WingSyncService : IDisposable
     private string _hostWsUrl = "";
     private string _hostCertFingerprint = "";
     private bool _clientConnected;
-    private string _runtimeStatus = "Disabled";
+    private string? _runtimeStatus;
     private string _lastRoomKey = "";
+
+    private string SettingsLoc(string key)
+    {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        return SettingsTranslations.ForLanguage(lang)[key];
+    }
+
+    private string SettingsLocFmt(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, SettingsLoc(key), args);
     private volatile bool _enabled;
     private CancellationTokenSource? _activeSessionCts;
     private CancellationTokenSource _hostSessionCts = new();
@@ -547,22 +559,22 @@ public sealed class WingSyncService : IDisposable
                 _replayNonces.Clear();
                 _replayNonceQueue.Clear();
                 _clientConnected = false;
-                _runtimeStatus = "Disabled";
+                _runtimeStatus = SettingsLoc("wingStatusDisabled");
             }
             else if (!HasValidCredentials(cfg))
             {
                 _peers.Clear();
                 _clientConnected = false;
-                _runtimeStatus = "Room ID and >=12-char secret key required";
+                _runtimeStatus = SettingsLoc("wingStatusCredsRequired");
             }
             else if (string.Equals(cfg.Mode, "host", StringComparison.OrdinalIgnoreCase))
             {
                 _clientConnected = false;
-                _runtimeStatus = _hostClients.IsEmpty ? "Host listening (/ws/wing)" : $"Host active ({_hostClients.Count} peers)";
+                _runtimeStatus = _hostClients.IsEmpty ? SettingsLoc("wingStatusHostListening") : SettingsLocFmt("wingStatusHostActiveFmt", _hostClients.Count);
             }
             else
             {
-                _runtimeStatus = "Connecting to relay...";
+                _runtimeStatus = SettingsLoc("wingStatusConnecting");
             }
 
             snap = BuildSnapshotLocked(cfg, DateTimeOffset.UtcNow);
@@ -665,7 +677,7 @@ public sealed class WingSyncService : IDisposable
                     client = new HostPeerClient(Guid.NewGuid(), socket);
                     _hostClients[client.Id] = client;
                     if (string.Equals(cfg.Mode, "host", StringComparison.OrdinalIgnoreCase))
-                        _runtimeStatus = $"Host active ({_hostClients.Count} peers)";
+                        _runtimeStatus = SettingsLocFmt("wingStatusHostActiveFmt", _hostClients.Count);
                     var joinSnap = BuildSnapshotLocked(cfg, DateTimeOffset.UtcNow);
                     Volatile.Write(ref _current, joinSnap);
                 }
@@ -808,7 +820,7 @@ public sealed class WingSyncService : IDisposable
                 // Client / Private Relay mode
                 if (!IsAllowedWingEndpointUrl(cfg.RelayUrl, out bool isPrivateNet, out string urlErr))
                 {
-                    UpdateClientState(connected: false, $"Blocked URL: {urlErr}");
+                    UpdateClientState(connected: false, SettingsLocFmt("wingStatusBlockedUrlFmt", urlErr));
                     await WaitWakeAsync(5000, token).ConfigureAwait(false);
                     continue;
                 }
@@ -836,7 +848,7 @@ public sealed class WingSyncService : IDisposable
         string pinnedFp = ConfigService.NormalizeSha256Fingerprint(cfg.CertFingerprint);
         if (!string.IsNullOrWhiteSpace(cfg.CertFingerprint) && string.IsNullOrEmpty(pinnedFp))
         {
-            UpdateClientState(connected: false, "Invalid TLS certificate fingerprint");
+            UpdateClientState(connected: false, SettingsLoc("wingStatusInvalidCertFp"));
             return false;
         }
         bool allowPrivateSelfSigned = cfg.AllowPrivateSelfSigned && isPrivateNet;
@@ -887,7 +899,7 @@ public sealed class WingSyncService : IDisposable
                     _activeSessionCts = null;
             }
             AppDiagnosticsLogger.Warn("WingSync", "Relay connect timed out.");
-            UpdateClientState(connected: false, "Connection timed out (retrying)");
+            UpdateClientState(connected: false, SettingsLoc("wingStatusTimedOut"));
             return false;
         }
         catch (Exception ex)
@@ -898,11 +910,11 @@ public sealed class WingSyncService : IDisposable
                     _activeSessionCts = null;
             }
             AppDiagnosticsLogger.Warn("WingSync", $"Relay connect failed: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
-            UpdateClientState(connected: false, "Connection failed (retrying)");
+            UpdateClientState(connected: false, SettingsLoc("wingStatusConnFailed"));
             return false;
         }
 
-        UpdateClientState(connected: true, "Connected (E2EE AES-256-GCM)");
+        UpdateClientState(connected: true, SettingsLoc("wingStatusConnectedE2ee"));
 
         var receiveTask = Task.Run(() => ClientReceiveLoopAsync(ws, sessionCts), sessionCts.Token);
 
@@ -943,7 +955,7 @@ public sealed class WingSyncService : IDisposable
             sessionCts.Cancel();
             try { await receiveTask.ConfigureAwait(false); } catch { }
             await CloseWebSocketQuietlyAsync(ws, WebSocketCloseStatus.NormalClosure, "Client closed").ConfigureAwait(false);
-            UpdateClientState(connected: false, SnapshotWingConfig().EnableWingSync ? "Disconnected" : "Disabled");
+            UpdateClientState(connected: false, SnapshotWingConfig().EnableWingSync ? SettingsLoc("wingStatusDisconnected") : SettingsLoc("wingStatusDisabled"));
             return true;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested || Volatile.Read(ref _reconnectNonce) != expectedNonce)
@@ -957,7 +969,7 @@ public sealed class WingSyncService : IDisposable
             sessionCts.Cancel();
             try { await receiveTask.ConfigureAwait(false); } catch { }
             AppDiagnosticsLogger.Warn("WingSync", $"Client loop ended: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
-            UpdateClientState(connected: false, "Reconnecting...");
+            UpdateClientState(connected: false, SettingsLoc("wingStatusReconnecting"));
             return false;
         }
         finally
@@ -1086,7 +1098,7 @@ public sealed class WingSyncService : IDisposable
                 IsLocal: false);
 
             if (isHostMode)
-                _runtimeStatus = $"Host active ({_hostClients.Count} peers)";
+                _runtimeStatus = SettingsLocFmt("wingStatusHostActiveFmt", _hostClients.Count);
 
             snap = BuildSnapshotLocked(cfg, DateTimeOffset.UtcNow);
             Volatile.Write(ref _current, snap);
@@ -1302,7 +1314,7 @@ public sealed class WingSyncService : IDisposable
             if (removedAny)
             {
                 if (string.Equals(cfg.Mode, "host", StringComparison.OrdinalIgnoreCase))
-                    _runtimeStatus = _hostClients.IsEmpty ? "Host listening (/ws/wing)" : $"Host active ({_hostClients.Count} peers)";
+                    _runtimeStatus = _hostClients.IsEmpty ? SettingsLoc("wingStatusHostListening") : SettingsLocFmt("wingStatusHostActiveFmt", _hostClients.Count);
                 snap = BuildSnapshotLocked(cfg, now);
                 Volatile.Write(ref _current, snap);
             }
@@ -1319,7 +1331,7 @@ public sealed class WingSyncService : IDisposable
         lock (_syncLock)
         {
             if (string.Equals(cfg.Mode, "host", StringComparison.OrdinalIgnoreCase))
-                _runtimeStatus = _hostClients.IsEmpty ? "Host listening (/ws/wing)" : $"Host active ({_hostClients.Count} peers)";
+                _runtimeStatus = _hostClients.IsEmpty ? SettingsLoc("wingStatusHostListening") : SettingsLocFmt("wingStatusHostActiveFmt", _hostClients.Count);
             snap = BuildSnapshotLocked(cfg, DateTimeOffset.UtcNow);
             Volatile.Write(ref _current, snap);
         }
@@ -1373,7 +1385,7 @@ public sealed class WingSyncService : IDisposable
             cfg.Mode,
             connected,
             cfg.RoomId,
-            _runtimeStatus,
+            _runtimeStatus ?? SettingsLoc("wingStatusDisabled"),
             _hostWsUrl,
             _hostCertFingerprint,
             peerCount,

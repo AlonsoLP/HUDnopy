@@ -323,7 +323,7 @@ export function renderWebBottomStatusBar(payload) {
   const healthGrid = document.getElementById('webServiceHealthCardsGrid');
   if (healthStrip && Array.isArray(payload.serviceHealth)) {
     const items = payload.serviceHealth;
-    const sig = items.map(i => `${i.Id}:${i.Enabled}:${i.Status}:${i.Detail}`).join('|');
+    const sig = `${state.sectionLanguage}|` + items.map(i => `${i.Id}:${i.Enabled}:${i.Status}:${i.Detail}`).join('|');
     if (sig !== state.lastWebServiceHealthSignature) {
       state.lastWebServiceHealthSignature = sig;
       const enabled = items.filter(i => i.Enabled);
@@ -331,7 +331,7 @@ export function renderWebBottomStatusBar(payload) {
       if (enabled.length === 0) {
         const offPill = document.createElement('span');
         offPill.className = 'service-health-pill status-off';
-        offPill.textContent = 'APIs: OFF';
+        offPill.textContent = state.flightTranslations?.webApisOff || 'APIs: OFF';
         healthStrip.append(offPill);
       } else {
         enabled.forEach(item => {

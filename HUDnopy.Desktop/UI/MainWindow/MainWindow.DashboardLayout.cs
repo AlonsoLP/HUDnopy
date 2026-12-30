@@ -29,12 +29,12 @@ public partial class MainWindow
 {
     private static readonly string[] DefaultDesktopDashboardOrder =
     [
-        "commander", "location", "vitals", "session", "plugins", "alerts", "route", "activity"
+        "commander", "location", "vitals", "alerts", "route", "activity", "session", "plugins"
     ];
 
     private static readonly string[] DefaultDesktopWideCards =
     [
-        "vitals", "session", "plugins", "activity"
+        "session", "plugins"
     ];
 
     private sealed record DesktopPresetSpec(string[] Order, string[] Hidden, string[] Wide, string LabelKey);
@@ -261,11 +261,7 @@ public partial class MainWindow
         if (DesktopLayoutEditorBar is not null)
             DesktopLayoutEditorBar.Visibility = _isDesktopLayoutEditMode ? Visibility.Visible : Visibility.Collapsed;
 
-        if (BtnDesktopLayoutEditor is not null)
-        {
-            BtnDesktopLayoutEditor.SetResourceReference(BorderBrushProperty, _isDesktopLayoutEditMode ? "HudAccentBrush" : "HudBorderBrush");
-            BtnDesktopLayoutEditor.SetResourceReference(ForegroundProperty, _isDesktopLayoutEditMode ? "HudAccentBrush" : "HudTextBrush");
-        }
+        RefreshQuickToolsIndicator();
 
         foreach (var tb in _dashCardToolbars.Values)
             tb.Toolbar.Visibility = _isDesktopLayoutEditMode ? Visibility.Visible : Visibility.Collapsed;
@@ -278,7 +274,7 @@ public partial class MainWindow
         if (twoCols)
         {
             DashboardCardsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            DashboardCardsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            DashboardCardsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
             DashboardCardsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         }
         else
@@ -513,6 +509,7 @@ public partial class MainWindow
 
     private void BtnDesktopLayoutEditor_Click(object sender, RoutedEventArgs e)
     {
+        CloseQuickToolsPopup();
         _isDesktopLayoutEditMode = !_isDesktopLayoutEditMode;
         if (_isDesktopLayoutEditMode && NavDashboard.IsChecked != true)
             SwitchView(0);

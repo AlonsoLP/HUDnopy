@@ -19,6 +19,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 using static HUDnopy.Services.JsonElementExtensions;
 
@@ -49,6 +50,17 @@ public sealed class EdastroCanonnService : IDisposable
     private readonly SemaphoreSlim _canonnGate = new(2, 2);
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly CancellationToken _lifetimeToken;
+
+    private string Loc(string key)
+    {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        return SettingsTranslations.ForLanguage(lang)[key];
+    }
+
+    private string LocFmt(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, Loc(key), args);
     private readonly Lock _dedupLock = new();
     private readonly HashSet<string> _uploadedCanonnKeys = new(StringComparer.Ordinal);
     private readonly Queue<string> _uploadedCanonnQueue = new();
@@ -202,7 +214,7 @@ public sealed class EdastroCanonnService : IDisposable
 
         if (!_configService.Current.EnableEdastroDssa)
         {
-            LastStatus = "EDAstro DSSA integration is disabled.";
+            LastStatus = Loc("dssaDisabledMsg");
             return (false, new List<DssaCarrierItem>(), LastStatus);
         }
 
@@ -228,7 +240,7 @@ public sealed class EdastroCanonnService : IDisposable
             return (false, new List<DssaCarrierItem>(), "Service disposed");
         if (!_configService.Current.EnableEdastroDssa)
         {
-            LastStatus = "EDAstro DSSA integration is disabled.";
+            LastStatus = Loc("dssaDisabledMsg");
             return (false, new List<DssaCarrierItem>(), LastStatus);
         }
 
@@ -257,7 +269,7 @@ public sealed class EdastroCanonnService : IDisposable
                     state.NearestDssaCarriers = copyForState;
             });
         }
-        LastStatus = $"DSSA: {sorted.Count} nearest carriers";
+        LastStatus = LocFmt("dssaNearestCarriersFmt", sorted.Count);
         RaiseStatusChanged();
         return (sorted.Count > 0, sorted, LastStatus);
     }

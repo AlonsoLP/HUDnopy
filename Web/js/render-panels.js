@@ -11,6 +11,7 @@ import { state } from './state.js';
 import { escapeHtml, filterCategoryKey, formatCount, formatText, isValidCssHexColor, marketCategoryKey, renderTableRows, safeHttpsUrl, updateFilterCategories, updateSectionTabs } from './utils.js';
 import { sendCmd } from './ws.js';
 import { renderMemoized } from './render-helpers.js';
+import { countTableBodyRows, setSubTabBadge } from './subtabs.js';
 
 export function renderCarrierTritium(s) {
   const routeLyEl = document.getElementById('webCarrierRouteLy');
@@ -378,6 +379,7 @@ export function renderMarket(payload) {
       row => marketFlags[row.index]
     ], marketEmptyText);
   });
+  setSubTabBadge('inv-market', 'station', countTableBodyRows('marketTableBody'));
 }
 
 export function renderProfile(payload) {
@@ -512,6 +514,8 @@ export function renderProfile(payload) {
       }
     });
   }
+  setSubTabBadge('act-profile', 'stats', countTableBodyRows('commanderProfileTableBody'));
+  setSubTabBadge('act-profile', 'notes', countTableBodyRows('webFieldNotesBody'));
 }
 
 export function renderMaterials(telemetryState) {
@@ -613,6 +617,7 @@ export function renderMaterials(telemetryState) {
       body.append(row);
     });
   });
+  setSubTabBadge('inv-materials', 'inventory', countTableBodyRows('materialsTableBody'));
 }
 
 function syncDeckButtonsById(btnId, fallbackBtn) {

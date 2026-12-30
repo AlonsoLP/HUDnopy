@@ -205,6 +205,30 @@ public partial class MainWindow
         UpdateGalaxyStatusUi(_galaxyStatus.Current);
         if (ViewNavigation.TxtSpanshFactionSearch is not null)
             ViewNavigation.TxtSpanshFactionSearch.ToolTip = text["spanshFactionSearchPlaceholder"];
+        string[] jumpBoostKeys = { "jumpBoostNormal", "jumpBoostFsd25", "jumpBoostFsd50", "jumpBoostFsd100", "jumpBoostNeutron" };
+        if (ViewNavigation.CmbJumpSandboxBoost is not null)
+        {
+            for (int i = 0; i < jumpBoostKeys.Length && i < ViewNavigation.CmbJumpSandboxBoost.Items.Count; i++)
+                ((System.Windows.Controls.ComboBoxItem)ViewNavigation.CmbJumpSandboxBoost.Items[i]).Content = text[jumpBoostKeys[i]];
+        }
+        if (ViewNavigation.CmbSpanshCarrierService is not null)
+        {
+            foreach (var item in ViewNavigation.CmbSpanshCarrierService.Items.OfType<System.Windows.Controls.ComboBoxItem>())
+            {
+                string? svcTag = item.Tag?.ToString();
+                if (string.Equals(svcTag, "Repair", StringComparison.OrdinalIgnoreCase)) item.Content = text["spanshSvcRepair"];
+                else if (string.Equals(svcTag, "Refuel", StringComparison.OrdinalIgnoreCase)) item.Content = text["spanshSvcRefuel"];
+                else if (string.Equals(svcTag, "Shipyard", StringComparison.OrdinalIgnoreCase)) item.Content = text["spanshSvcShipyard"];
+            }
+        }
+        if (ViewNavigation.ExoRadarControl is not null)
+            ViewNavigation.ExoRadarControl.SampleLabel = text["exoRadarSampleLabel"];
+        if (ViewNavigation.RouteStarMapControl is not null)
+            ViewNavigation.RouteStarMapControl.EmptyText = text["routeMapNoCoords"];
+        if (ViewActivity.AiAudioVisualizer is not null)
+            ViewActivity.AiAudioVisualizer.SetLocalization(text["vizStandby"], text["vizNoActiveStream"]);
+        if (ViewActivity.RadioSpectrumVisualizer is not null)
+            ViewActivity.RadioSpectrumVisualizer.SetLocalization(text["vizStandby"], text["vizNoActiveStream"]);
         RefreshDesktopDashboardLayoutLocalization();
     }
 
@@ -274,6 +298,20 @@ public partial class MainWindow
         System.Windows.Automation.AutomationProperties.SetName(BtnExitHeader, text["exit"]);
         BtnToggleFullscreen.ToolTip = text[_isFullscreen ? "windowed" : "fullscreen"];
         System.Windows.Automation.AutomationProperties.SetName(BtnToggleFullscreen, text["fullscreenName"]);
+        var flQt = FlightTranslations.ForLanguage(_uiLanguage);
+        if (BtnQuickToolsMenu is not null)
+        {
+            BtnQuickToolsMenu.ToolTip = flQt["quickToolsMenuTip"];
+            System.Windows.Automation.AutomationProperties.SetName(BtnQuickToolsMenu, flQt["quickToolsMenuTip"]);
+        }
+        if (TxtQuickNightModeLabel is not null) TxtQuickNightModeLabel.Text = flQt["quickToolsNightMode"];
+        if (TxtQuickPrivacyLabel is not null) TxtQuickPrivacyLabel.Text = flQt["quickToolsStreamerPrivacy"];
+        if (TxtQuickOverlayLabel is not null) TxtQuickOverlayLabel.Text = flQt["quickToolsOverlay"];
+        if (TxtQuickLayoutLabel is not null) TxtQuickLayoutLabel.Text = flQt["quickToolsLayoutEditor"];
+        if (TxtQuickOpenWebLabel is not null) TxtQuickOpenWebLabel.Text = flQt["quickToolsOpenWeb"];
+        if (TxtQuickFullscreenLabel is not null) TxtQuickFullscreenLabel.Text = flQt["quickToolsFullscreen"];
+        if (TxtQuickExitLabel is not null) TxtQuickExitLabel.Text = flQt["quickToolsExit"];
+        RefreshQuickToolsIndicator();
         if (_trayIcon is not null)
         {
             _trayIcon.ToolTipText = text["trayActive"];
@@ -331,6 +369,34 @@ public partial class MainWindow
         sv.ChkAnomalyRingGrazing.Content = text["anomalyRingGrazingLabel"];
         sv.ChkAnomalyHeliumBoxel.Content = text["anomalyHeliumLabel"];
         sv.ChkAnomalyHgePredictor.Content = text["anomalyHgeLabel"];
+        if (sv.CmbGameLaunchMode is not null)
+        {
+            foreach (var item in sv.CmbGameLaunchMode.Items.OfType<System.Windows.Controls.ComboBoxItem>())
+            {
+                if (string.Equals(item.Tag?.ToString(), "custom", StringComparison.OrdinalIgnoreCase))
+                    item.Content = text["launchModeCustom"];
+            }
+        }
+        if (sv.CmbWingSyncMode is not null)
+        {
+            foreach (var item in sv.CmbWingSyncMode.Items.OfType<System.Windows.Controls.ComboBoxItem>())
+            {
+                string? modeTag = item.Tag?.ToString();
+                if (string.Equals(modeTag, "client", StringComparison.OrdinalIgnoreCase)) item.Content = text["wingSyncModeClient"];
+                else if (string.Equals(modeTag, "host", StringComparison.OrdinalIgnoreCase)) item.Content = text["wingSyncModeHost"];
+            }
+        }
+        if (sv.TxtHeadTrackingStatus is not null &&
+            (string.IsNullOrWhiteSpace(sv.TxtHeadTrackingStatus.Text) || sv.ChkEnableHeadTrackingUdp?.IsChecked != true))
+        {
+            sv.TxtHeadTrackingStatus.Text = text["headTrackingOff"];
+        }
+        if (sv.TxtHealthMonitorPreview is not null &&
+            (string.IsNullOrWhiteSpace(sv.TxtHealthMonitorPreview.Text) ||
+             string.Equals(sv.TxtHealthMonitorPreview.Text, "Monitor OFF", StringComparison.OrdinalIgnoreCase)))
+        {
+            sv.TxtHealthMonitorPreview.Text = text["healthMonitorOff"];
+        }
         RefreshWhisperStatusUi();
         if (_installedVoiceNames is not null)
             ApplySpeechVoiceOptions(_configService.Current.SpeechVoiceName);
@@ -382,6 +448,27 @@ public partial class MainWindow
         {
             for (int i = 0; i < csvDatasets.Length && i < ViewActivity.CmbUniversalCsvDataset.Items.Count; i++)
                 ((System.Windows.Controls.ComboBoxItem)ViewActivity.CmbUniversalCsvDataset.Items[i]).Content = text[csvDatasets[i]];
+        }
+        if (CmbWatchlistTag is not null)
+        {
+            foreach (var item in CmbWatchlistTag.Items.OfType<System.Windows.Controls.ComboBoxItem>())
+            {
+                string? wTag = item.Tag?.ToString();
+                if (string.Equals(wTag, "Hostile", StringComparison.OrdinalIgnoreCase)) item.Content = text["watchlistTagHostile"];
+                else if (string.Equals(wTag, "Ganker", StringComparison.OrdinalIgnoreCase)) item.Content = text["watchlistTagGanker"];
+                else if (string.Equals(wTag, "Ally", StringComparison.OrdinalIgnoreCase)) item.Content = text["watchlistTagAlly"];
+            }
+        }
+        if (ViewActivity.CmbCommsChannel is not null)
+        {
+            foreach (var item in ViewActivity.CmbCommsChannel.Items.OfType<System.Windows.Controls.ComboBoxItem>())
+            {
+                string? chTag = item.Tag?.ToString();
+                if (chTag == "/l") item.Content = text["commsChannelLocal"];
+                else if (chTag == "/w") item.Content = text["commsChannelWing"];
+                else if (chTag == "/s") item.Content = text["commsChannelSquad"];
+                else if (chTag == "/sy") item.Content = text["commsChannelSystem"];
+            }
         }
         if (_fileWatcher is not null)
             UpdateSarCargoSummaryUi(GetDesktopSanitizedState());
@@ -781,11 +868,23 @@ public partial class MainWindow
             _suppressEvents = true;
             try { sv.CmbUiLanguage.SelectedValue = _uiLanguage; }
             finally { _suppressEvents = prevSuppress; }
-            SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["languageSaveError"], ex.Message)}");
+            SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["languageSaveError"], AppDiagnosticsLogger.SanitizeText(ex.Message))}");
             return;
         }
 
         _uiLanguage = language;
+        if (_shipIntegrity is not null) _shipIntegrity.UiLanguage = language;
+        if (_piperTts is not null) _piperTts.UiLanguage = language;
+        _flightChecklist?.RefreshForLanguage();
+        _antiXenoTactical?.RefreshForLanguage();
+        _powerplayTactical?.RefreshForLanguage();
+        _canopyBreach?.RefreshForLanguage();
+        _groundCz?.RefreshForLanguage();
+        _rebuyAudit?.RefreshForLanguage();
+        _smugglingAndRareGoods?.RefreshForLanguage();
+        _outfittingComparator?.RefreshForLanguage();
+        _galnetPlayer?.RefreshForLanguage();
+        _routeFeeder?.RefreshConfig();
         ApplyAllLocalizedLabels();
     }
 

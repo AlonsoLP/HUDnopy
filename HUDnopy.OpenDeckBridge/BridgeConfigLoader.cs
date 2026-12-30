@@ -68,6 +68,65 @@ internal static class BridgeConfigLoader
         return true;
     }
 
+    /// <summary>
+    /// Extracts host name, preferred language, and compatibility quirks from the OpenAction
+    /// <c>-info</c> JSON argument and plugin install path (enabling base64 SVG URIs and encoder
+    /// image fallbacks for StreamDock / Mirabox / Ajazz / VSDinside / Soomfon / Ulanzi clones
+    /// even when they spoof <c>application.name</c> as Elgato Stream Deck).
+    /// </summary>
+    public static BridgeHostProfile ParseHostInfo(string? infoJson, string? pluginBaseDir = null)
+    {
+        string hostName = "";
+        string hostLang = "en";
+        if (!string.IsNullOrWhiteSpace(infoJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(infoJson);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("application", out var app) &&
+                    app.ValueKind == JsonValueKind.Object)
+                {
+                    if (app.TryGetProperty("name", out var nameProp) && nameProp.ValueKind == JsonValueKind.String)
+                        hostName = nameProp.GetString() ?? "";
+                    if (app.TryGetProperty("language", out var langProp) && langProp.ValueKind == JsonValueKind.String)
+                        hostLang = langProp.GetString() ?? "en";
+                }
+            }
+            catch (JsonException) { }
+        }
+
+        string baseDir = pluginBaseDir ?? AppDomain.CurrentDomain.BaseDirectory;
+        bool isStreamDockClone =
+            hostName.Contains("streamdock", StringComparison.OrdinalIgnoreCase) ||
+            hostName.Contains("hotspot", StringComparison.OrdinalIgnoreCase) ||
+            hostName.Contains("mirabox", StringComparison.OrdinalIgnoreCase) ||
+            hostName.Contains("ajazz", StringComparison.OrdinalIgnoreCase) ||
+            hostName.Contains("vsd", StringComparison.OrdinalIgnoreCase) ||
+            hostName.Contains("soomfon", StringComparison.OrdinalIgnoreCase) ||
+            hostName.Contains("ulanzi", StringComparison.OrdinalIgnoreCase) ||
+            hostName.Contains("fifine", StringComparison.OrdinalIgnoreCase) ||
+            hostName.Contains("koorui", StringComparison.OrdinalIgnoreCase) ||
+            hostName.Contains("key123", StringComparison.OrdinalIgnoreCase) ||
+            hostName.Contains("redragon", StringComparison.OrdinalIgnoreCase) ||
+            baseDir.Contains("StreamDock", StringComparison.OrdinalIgnoreCase) ||
+            baseDir.Contains("HotSpot", StringComparison.OrdinalIgnoreCase) ||
+            baseDir.Contains("Mirabox", StringComparison.OrdinalIgnoreCase) ||
+            baseDir.Contains("Ajazz", StringComparison.OrdinalIgnoreCase) ||
+            baseDir.Contains("VSD", StringComparison.OrdinalIgnoreCase) ||
+            baseDir.Contains("Soomfon", StringComparison.OrdinalIgnoreCase) ||
+            baseDir.Contains("Ulanzi", StringComparison.OrdinalIgnoreCase);
+
+        return new BridgeHostProfile(
+            HostName: hostName,
+            HostLanguage: string.IsNullOrWhiteSpace(hostLang) ? "en" : hostLang,
+            PreferBase64Svg: isStreamDockClone,
+            SendDialImageFallback: isStreamDockClone);
+    }
+
+    public static string GetDefaultDiscoveryFilePath() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HUDnopy", "hardware-bridge.json");
+
     public static BridgeConfigFile LoadStaticConfig(string? pluginRootDir = null)
     {
         string root = ResolvePluginRoot(pluginRootDir);
@@ -96,16 +155,21 @@ internal static class BridgeConfigLoader
     private static readonly Lock DiscoveryCacheLock = new();
     private static DiscoveryCacheEntry? _discoveryCache;
 
-    public static BridgeEndpoint ResolveEndpoint(BridgeConfigFile staticConfig)
+    public static BridgeEndpoint ResolveEndpoint(BridgeConfigFile staticConfig, string? defaultDiscoveryOverride = null)
     {
         int port = staticConfig.Port is >= 1024 and <= 65535 ? staticConfig.Port : 5050;
         string certSha = NormalizeThumbprint(staticConfig.CertSha256);
 
-        if (!string.IsNullOrWhiteSpace(staticConfig.RuntimeDiscoveryPath))
+        string? discPath = !string.IsNullOrWhiteSpace(staticConfig.RuntimeDiscoveryPath)
+            ? staticConfig.RuntimeDiscoveryPath.Trim()
+            : (!string.IsNullOrWhiteSpace(defaultDiscoveryOverride)
+                ? defaultDiscoveryOverride.Trim()
+                : GetDefaultDiscoveryFilePath());
+
+        if (!string.IsNullOrWhiteSpace(discPath))
         {
             try
             {
-                string discPath = staticConfig.RuntimeDiscoveryPath.Trim();
                 if (!HasReparsePointInPath(discPath))
                 {
                     var fi = new FileInfo(discPath);
@@ -221,7 +285,15 @@ internal static class BridgeConfigLoader
 
     private static bool HasReparsePointInPath(string path)
     {
-        string? current = path;
+        string? current;
+        try
+        {
+            current = Path.GetFullPath(path);
+        }
+        catch
+        {
+            return true;
+        }
         for (int depth = 0; depth < 128 && !string.IsNullOrWhiteSpace(current); depth++)
         {
             if (IsReparsePoint(current))

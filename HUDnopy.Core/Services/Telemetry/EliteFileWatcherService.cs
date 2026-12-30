@@ -321,38 +321,60 @@ public partial class EliteFileWatcherService : IDisposable
 
     private void OnWatcherError(object sender, ErrorEventArgs e)
     {
-        if (Volatile.Read(ref _disposed) != 0)
-            return;
+        try
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
 
-        string message = e.GetException()?.Message ?? "unknown error";
-        AppDiagnosticsLogger.Warn("FileWatcher", $"FileSystemWatcher error (scheduling full rescan): {message}");
-        Volatile.Write(ref _journalDirectoryRescanNeeded, 1);
-        ScheduleDirtyRefresh(WatcherDirtyFlags.All);
+            string message = e.GetException()?.Message ?? "unknown error";
+            AppDiagnosticsLogger.Warn("FileWatcher", $"FileSystemWatcher error (scheduling full rescan): {message}");
+            Volatile.Write(ref _journalDirectoryRescanNeeded, 1);
+            ScheduleDirtyRefresh(WatcherDirtyFlags.All);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Normal shutdown race.
+        }
+        catch (Exception ex) when (!AppDiagnosticsLogger.IsCorruptedStateException(ex))
+        {
+            AppDiagnosticsLogger.Warn("FileWatcher", $"FileSystemWatcher callback failed: {ex.Message}");
+        }
     }
 
     private void OnFileChanged(object sender, FileSystemEventArgs e)
     {
-        if (Volatile.Read(ref _disposed) != 0 || e.Name == null)
-            return;
-
-        WatcherDirtyFlags flags = WatcherDirtyFlags.None;
-        if (e.Name.Equals("Status.json", StringComparison.OrdinalIgnoreCase))
-            flags = WatcherDirtyFlags.Status;
-        else if (e.Name.StartsWith("Journal.", StringComparison.OrdinalIgnoreCase))
+        try
         {
-            flags = WatcherDirtyFlags.Journal;
-            if (!string.Equals(e.FullPath, _currentJournalFile, StringComparison.OrdinalIgnoreCase))
-                Volatile.Write(ref _journalDirectoryRescanNeeded, 1);
+            if (Volatile.Read(ref _disposed) != 0 || e.Name == null)
+                return;
+
+            WatcherDirtyFlags flags = WatcherDirtyFlags.None;
+            if (e.Name.Equals("Status.json", StringComparison.OrdinalIgnoreCase))
+                flags = WatcherDirtyFlags.Status;
+            else if (e.Name.StartsWith("Journal.", StringComparison.OrdinalIgnoreCase))
+            {
+                flags = WatcherDirtyFlags.Journal;
+                if (!string.Equals(e.FullPath, _currentJournalFile, StringComparison.OrdinalIgnoreCase))
+                    Volatile.Write(ref _journalDirectoryRescanNeeded, 1);
+            }
+            else if (IsHandledSnapshotFileName(e.Name))
+                flags = WatcherDirtyFlags.Snapshots;
+            else if (ReadConfig(static c => c.CaptureUnhandledEvents) && e.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                flags = WatcherDirtyFlags.Unhandled;
+
+            if (flags == WatcherDirtyFlags.None)
+                return;
+
+            ScheduleDirtyRefresh(flags);
         }
-        else if (IsHandledSnapshotFileName(e.Name))
-            flags = WatcherDirtyFlags.Snapshots;
-        else if (ReadConfig(static c => c.CaptureUnhandledEvents) && e.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
-            flags = WatcherDirtyFlags.Unhandled;
-
-        if (flags == WatcherDirtyFlags.None)
-            return;
-
-        ScheduleDirtyRefresh(flags);
+        catch (ObjectDisposedException)
+        {
+            // Normal shutdown race.
+        }
+        catch (Exception ex) when (!AppDiagnosticsLogger.IsCorruptedStateException(ex))
+        {
+            AppDiagnosticsLogger.Warn("FileWatcher", $"FileSystemWatcher callback failed: {ex.Message}");
+        }
     }
 
     private void ScheduleDirtyRefresh(WatcherDirtyFlags flags)

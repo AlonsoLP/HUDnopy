@@ -556,7 +556,7 @@ public static class GameHudThemeImportService
         }
         catch (Exception ex)
         {
-            message = $"Failed to update GraphicsConfigurationOverride.xml: {ex.Message}";
+            message = $"Failed to update GraphicsConfigurationOverride.xml: {AppDiagnosticsLogger.SanitizeText(ex.Message)}";
             AppDiagnosticsLogger.Warn("ThemeSync", message);
             return false;
         }
@@ -616,7 +616,7 @@ public static class GameHudThemeImportService
         }
         catch (Exception ex)
         {
-            message = $"Failed restoring GraphicsConfigurationOverride.xml: {ex.Message}";
+            message = $"Failed restoring GraphicsConfigurationOverride.xml: {AppDiagnosticsLogger.SanitizeText(ex.Message)}";
             return false;
         }
     }

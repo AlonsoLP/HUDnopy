@@ -292,7 +292,8 @@ public partial class WebServerService
                     systemName,
                     safeStateIntel,
                     _configService.Current,
-                    spanshRoute: Volatile.Read(ref _activeSpanshRoute));
+                    spanshRoute: Volatile.Read(ref _activeSpanshRoute),
+                    language: GetConfigInterfaceLanguage());
 
                 var spanshTask = _spanshSystemDataService.LookupRouteSystemSpanshAsync(systemName, context.RequestAborted);
                 var edsmTask = _communitySync is not null
@@ -300,7 +301,7 @@ public partial class WebServerService
                     : Task.FromResult<RouteSystemEdsmSummary?>(null);
 
                 await Task.WhenAll(spanshTask, edsmTask);
-                var (remoteFields, remoteSources) = UnifiedDataMerger.MergeRouteSystemRemoteFields(spanshTask.Result, edsmTask.Result);
+                var (remoteFields, remoteSources) = UnifiedDataMerger.MergeRouteSystemRemoteFields(spanshTask.Result, edsmTask.Result, GetConfigInterfaceLanguage());
 
                 foreach (var src in remoteSources)
                 {

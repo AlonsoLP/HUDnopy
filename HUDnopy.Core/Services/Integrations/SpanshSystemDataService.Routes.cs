@@ -32,9 +32,9 @@ public sealed partial class SpanshSystemDataService
         if (Volatile.Read(ref _disposed) != 0)
             return (false, new List<SpanshRouteWaypoint>(), "Spansh service disposed.");
         if (!_configService.Current.EnableSpanshSystemData)
-            return (false, new List<SpanshRouteWaypoint>(), "Spansh está desactivado en Ajustes -> Integraciones.");
+            return (false, new List<SpanshRouteWaypoint>(), SpanshLoc("spanshDisabledMsg"));
         if (!HttpClientHeaderDefaults.IsValidSystemName(fromSystem))
-            return (false, new List<SpanshRouteWaypoint>(), "Sistema de origen desconocido");
+            return (false, new List<SpanshRouteWaypoint>(), SpanshLoc("spanshUnknownOriginMsg"));
 
         string clampedRange = FiniteClamp(jumpRange, 10, 120, 40).ToString("0.0", CultureInfo.InvariantCulture);
         string endpoint;
@@ -46,7 +46,7 @@ public sealed partial class SpanshSystemDataService
         {
             case "neutron":
                 if (!HttpClientHeaderDefaults.IsValidSystemName(toSystem))
-                    return (false, new List<SpanshRouteWaypoint>(), "Introduce sistema de destino");
+                    return (false, new List<SpanshRouteWaypoint>(), SpanshLoc("spanshEnterDestinationMsg"));
                 endpoint = "https://spansh.co.uk/api/route";
                 form.Add(new("to", toSystem.Trim()));
                 form.Add(new("range", clampedRange));
@@ -79,7 +79,7 @@ public sealed partial class SpanshSystemDataService
 
             case "carrier":
                 if (!HttpClientHeaderDefaults.IsValidSystemName(toSystem))
-                    return (false, new List<SpanshRouteWaypoint>(), "Introduce sistema de destino");
+                    return (false, new List<SpanshRouteWaypoint>(), SpanshLoc("spanshEnterDestinationMsg"));
                 endpoint = "https://spansh.co.uk/api/fleetcarrier/route";
                 form.Add(new("source", fromSystem.Trim()));
                 form.Add(new("destinations", toSystem.Trim()));
@@ -108,7 +108,7 @@ public sealed partial class SpanshSystemDataService
 
             case "galaxy":
                 if (!HttpClientHeaderDefaults.IsValidSystemName(toSystem))
-                    return (false, new List<SpanshRouteWaypoint>(), "Introduce sistema de destino");
+                    return (false, new List<SpanshRouteWaypoint>(), SpanshLoc("spanshEnterDestinationMsg"));
                 endpoint = "https://spansh.co.uk/api/generic/route";
                 form.Add(new("source", fromSystem.Trim()));
                 form.Add(new("destination", toSystem.Trim()));
@@ -117,11 +117,11 @@ public sealed partial class SpanshSystemDataService
                 break;
 
             default:
-                return (false, new List<SpanshRouteWaypoint>(), "Modo de ruta desconocido");
+                return (false, new List<SpanshRouteWaypoint>(), SpanshLoc("spanshUnknownRouteModeMsg"));
         }
 
         if (Interlocked.Read(ref _rateLimitCooldownUntilTicks) > _timeProvider.GetUtcNow().UtcTicks)
-            return (false, new List<SpanshRouteWaypoint>(), "Spansh en espera por límite de peticiones.");
+            return (false, new List<SpanshRouteWaypoint>(), SpanshLoc("spanshRateLimitedMsg"));
 
         try
         {
@@ -140,11 +140,11 @@ public sealed partial class SpanshSystemDataService
             using var postDoc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(postResp.Content, 1024 * 1024, effectiveCt).ConfigureAwait(false);
             string? jobId = GetStr(postDoc.RootElement, "job");
             if (string.IsNullOrWhiteSpace(jobId))
-                return (false, new List<SpanshRouteWaypoint>(), GetStr(postDoc.RootElement, "error") ?? "Spansh no devolvió job ID");
+                return (false, new List<SpanshRouteWaypoint>(), GetStr(postDoc.RootElement, "error") ?? SpanshLoc("spanshNoJobIdMsg"));
 
             var (resultDoc, pollError) = await PollSpanshJobAsync(jobId, effectiveCt).ConfigureAwait(false);
             if (resultDoc is null)
-                return (false, new List<SpanshRouteWaypoint>(), pollError ?? "Tiempo de espera agotado en Spansh");
+                return (false, new List<SpanshRouteWaypoint>(), pollError ?? SpanshLoc("spanshTimeoutMsg"));
 
             using (resultDoc)
             {
@@ -183,9 +183,9 @@ public sealed partial class SpanshSystemDataService
         if (Volatile.Read(ref _disposed) != 0)
             return (false, new List<SpanshTradeHopItem>(), "Spansh service disposed.");
         if (!_configService.Current.EnableSpanshSystemData)
-            return (false, new List<SpanshTradeHopItem>(), "Spansh está desactivado en Ajustes -> Integraciones.");
+            return (false, new List<SpanshTradeHopItem>(), SpanshLoc("spanshDisabledMsg"));
         if (!HttpClientHeaderDefaults.IsValidSystemName(fromSystem))
-            return (false, new List<SpanshTradeHopItem>(), "Sistema actual desconocido");
+            return (false, new List<SpanshTradeHopItem>(), SpanshLoc("spanshUnknownSystemMsg"));
 
         double clampedJump = FiniteClamp(jumpRange, 15, 80, 30);
         int clampedCargo = Math.Clamp(cargoCapacity > 0 ? cargoCapacity : 100, 1, 794);
@@ -211,7 +211,7 @@ public sealed partial class SpanshSystemDataService
             form.Add(new("station", fromStation.Trim()));
 
         if (Interlocked.Read(ref _rateLimitCooldownUntilTicks) > _timeProvider.GetUtcNow().UtcTicks)
-            return (false, new List<SpanshTradeHopItem>(), "Spansh en espera por límite de peticiones.");
+            return (false, new List<SpanshTradeHopItem>(), SpanshLoc("spanshRateLimitedMsg"));
 
         try
         {
@@ -230,11 +230,11 @@ public sealed partial class SpanshSystemDataService
             using var postDoc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(postResp.Content, 1024 * 1024, effectiveCt).ConfigureAwait(false);
             string? jobId = GetStr(postDoc.RootElement, "job");
             if (string.IsNullOrWhiteSpace(jobId))
-                return (false, new List<SpanshTradeHopItem>(), GetStr(postDoc.RootElement, "error") ?? "Spansh no devolvió job ID");
+                return (false, new List<SpanshTradeHopItem>(), GetStr(postDoc.RootElement, "error") ?? SpanshLoc("spanshNoJobIdMsg"));
 
             var (resultDoc, pollError) = await PollSpanshJobAsync(jobId, effectiveCt).ConfigureAwait(false);
             if (resultDoc is null)
-                return (false, new List<SpanshTradeHopItem>(), pollError ?? "Tiempo de espera agotado en Spansh");
+                return (false, new List<SpanshTradeHopItem>(), pollError ?? SpanshLoc("spanshTimeoutMsg"));
 
             using (resultDoc)
             {
@@ -316,7 +316,7 @@ public sealed partial class SpanshSystemDataService
     private async Task<(JsonDocument? Doc, string? Error)> PollSpanshJobAsync(string jobId, CancellationToken ct = default)
     {
         if (!IsSafeSpanshJobId(jobId))
-            return (null, "Spansh devolvió un job ID inválido.");
+            return (null, SpanshLoc("spanshInvalidJobIdMsg"));
 
         string url = $"https://spansh.co.uk/api/results/{Uri.EscapeDataString(jobId)}";
         using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -329,7 +329,7 @@ public sealed partial class SpanshSystemDataService
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(1200), _timeProvider, pollCt).ConfigureAwait(false);
                 if (!_configService.Current.EnableSpanshSystemData)
-                    return (null, "Spansh está desactivado en Ajustes -> Integraciones.");
+                    return (null, SpanshLoc("spanshDisabledMsg"));
                 HttpResponseMessage resp;
                 try
                 {
@@ -354,7 +354,7 @@ public sealed partial class SpanshSystemDataService
                                 ?? TimeSpan.FromSeconds(3);
                             await Task.Delay(wait, _timeProvider, pollCt).ConfigureAwait(false);
                             if (!_configService.Current.EnableSpanshSystemData)
-                                return (null, "Spansh está desactivado en Ajustes -> Integraciones.");
+                                return (null, SpanshLoc("spanshDisabledMsg"));
                             continue;
                         }
                         if (code >= 400 && code < 500)
@@ -391,7 +391,7 @@ public sealed partial class SpanshSystemDataService
                         if (status.Equals("error", StringComparison.OrdinalIgnoreCase) ||
                             status.Equals("failed", StringComparison.OrdinalIgnoreCase))
                         {
-                            return (null, "Spansh devolvió error al calcular la ruta.");
+                            return (null, SpanshLoc("spanshRouteErrorMsg"));
                         }
                     }
                     catch (OperationCanceledException) when (!ct.IsCancellationRequested && !deadlineCts.IsCancellationRequested)
@@ -404,11 +404,11 @@ public sealed partial class SpanshSystemDataService
                     }
                 }
             }
-            return (null, "Tiempo de espera agotado en Spansh");
+            return (null, SpanshLoc("spanshTimeoutMsg"));
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && deadlineCts.IsCancellationRequested)
         {
-            return (null, "Tiempo de espera agotado en Spansh");
+            return (null, SpanshLoc("spanshTimeoutMsg"));
         }
     }
 

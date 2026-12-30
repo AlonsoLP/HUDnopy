@@ -13,6 +13,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Net;
+using System.Text;
 
 namespace HUDnopy.Services;
 
@@ -54,7 +55,39 @@ public readonly record struct HardwareSvgData(
     int RadioVolume = 80,
     int SarPodsCount = 0,
     int ActiveAlertsCount = 0,
-    string HighestAlertSeverity = "none");
+    string HighestAlertSeverity = "none",
+    string RouteNextSystem = "",
+    int RouteRemaining = 0,
+    int CargoUsed = 0,
+    int CargoCapacity = 0,
+    double GravityG = 0,
+    bool CanopyBreached = false,
+    int CanopyOxygenSec = 0,
+    string CovasState = "off",
+    string RebuyRisk = "unknown",
+    int RebuyCount = -1,
+    bool NightMode = false);
+
+internal enum HardwareBarKind
+{
+    None = 0,
+    Horizontal = 1,
+    ExoSegments = 2,
+    Pips = 3
+}
+
+internal readonly record struct HardwareTileSpec(
+    string Label,
+    string Value,
+    string AccentHex,
+    string Sub,
+    bool NightMode,
+    HardwareBarKind BarKind,
+    int BarPercent,
+    int ExoFilled,
+    double PipsSys,
+    double PipsEng,
+    double PipsWep);
 
 /// <summary>
 /// Generates compact 144×144 SVG LCD icons and OpenAction-safe SVG data URIs
@@ -83,15 +116,22 @@ public static class HardwareTelemetrySvgRenderer
         "radio",
         "sar",
         "alerts",
+        "route",
+        "cargo",
+        "gravity",
+        "canopy",
+        "covas",
+        "rebuy",
         "led"
     ];
 
     private static double SafePip(double value) =>
         double.IsFinite(value) ? Math.Clamp(value, 0.0, 4.0) : 0.0;
 
-    public static string BuildSvgIcon(string? key, in HardwareSvgData snap)
+    internal static HardwareTileSpec ResolveTileSpec(string? key, in HardwareSvgData snap, string? customLabel = null)
     {
         string k = NormalizeKey(key);
+        double safeGrav = double.IsFinite(snap.GravityG) && snap.GravityG > 0 ? snap.GravityG : 0.0;
 
         (string label, string val, string accent, string sub) = k switch
         {
@@ -190,6 +230,41 @@ public static class HardwareTelemetrySvgRenderer
                 snap.ActiveAlertsCount > 0 ? $"{snap.ActiveAlertsCount}" : "0",
                 ResolveAlertAccent(snap.ActiveAlertsCount, snap.HighestAlertSeverity),
                 snap.ActiveAlertsCount > 0 ? "TAP DISMISS" : "ALL CLEAR"),
+            "route" => (
+                "ROUTE",
+                snap.RouteRemaining > 0 ? $"{snap.RouteRemaining} J" : "CLEAR",
+                snap.RouteRemaining > 0 ? "#38BDF8" : "#64748B",
+                snap.RouteRemaining > 0 ? TruncateUpper(string.IsNullOrWhiteSpace(snap.RouteNextSystem) ? "ACTIVE" : snap.RouteNextSystem, 12) : "NO ROUTE"),
+            "cargo" => (
+                "CARGO",
+                snap.CargoCapacity > 0 ? $"{Math.Max(0, snap.CargoUsed)}/{snap.CargoCapacity}" : $"{Math.Max(0, snap.CargoUsed)} T",
+                snap.CargoCapacity > 0 && snap.CargoUsed >= snap.CargoCapacity ? "#F59E0B" : (snap.CargoUsed > 0 ? "#38BDF8" : "#64748B"),
+                snap.CargoCapacity > 0 ? $"{(int)Math.Round(Math.Clamp(Math.Max(0, snap.CargoUsed) * 100.0 / snap.CargoCapacity, 0.0, 100.0))}% FULL" : "HOLD"),
+            "gravity" => (
+                "GRAV",
+                safeGrav > 0 ? string.Create(CultureInfo.InvariantCulture, $"{safeGrav:0.00}G") : "---",
+                safeGrav >= 2.0 ? "#FF1A1A" : (safeGrav >= 1.0 ? "#F59E0B" : (safeGrav > 0 ? "#34D399" : "#64748B")),
+                safeGrav >= 2.0 ? "HIGH-G" : (safeGrav >= 1.0 ? "CAUTION" : (safeGrav > 0 ? "SURFACE" : "SPACE"))),
+            "canopy" => (
+                "CANOPY",
+                snap.CanopyBreached ? FormatMmSs(snap.CanopyOxygenSec) : "INTACT",
+                snap.CanopyBreached ? (snap.CanopyOxygenSec <= 120 ? "#FF1A1A" : "#F97316") : "#22C55E",
+                snap.CanopyBreached ? "BREACH O2" : "SEALED"),
+            "covas" => (snap.CovasState ?? "").Trim().ToLowerInvariant() switch
+            {
+                "speaking" => ("COVAS", "SPEAK", "#A855F7", "VOICE"),
+                "thinking" => ("COVAS", "BUSY", "#38BDF8", "AI THINK"),
+                "ready" => ("COVAS", "READY", "#22C55E", "ONLINE"),
+                _ => ("COVAS", "OFF", "#64748B", "DISABLED")
+            },
+            "rebuy" => (snap.RebuyRisk ?? "").Trim().ToLowerInvariant() switch
+            {
+                "hidden" => ("REBUY", "HIDDEN", "#64748B", "PRIVACY"),
+                "critical" => ("REBUY", "RISK", "#FF1A1A", "NO REBUY"),
+                "warning" => ("REBUY", snap.RebuyCount >= 0 ? $"{snap.RebuyCount}x" : "LOW", "#F59E0B", "LOW COVER"),
+                "safe" => ("REBUY", snap.RebuyCount >= 0 ? $"{snap.RebuyCount}x" : "SAFE", "#22C55E", "COVERED"),
+                _ => ("REBUY", "---", "#64748B", "AUDIT")
+            },
             _ => (
                 "LED",
                 TruncateUpper(string.IsNullOrWhiteSpace(snap.LedReason) ? "NORMAL" : snap.LedReason, 10),
@@ -197,18 +272,166 @@ public static class HardwareTelemetrySvgRenderer
                 TruncateUpper(string.IsNullOrWhiteSpace(snap.ShipContext) ? "FLIGHT" : snap.ShipContext, 11))
         };
 
-        return RenderTile(label, val, accent, sub);
+        if (!string.IsNullOrWhiteSpace(customLabel))
+        {
+            string cleanCustom = TruncateUpper(customLabel, 10);
+            if (!string.IsNullOrEmpty(cleanCustom))
+            {
+                if (k == "led")
+                {
+                    label = "ACTION";
+                    val = cleanCustom;
+                }
+                else
+                {
+                    label = cleanCustom;
+                }
+            }
+        }
+
+        string effectiveAccent = snap.NightMode ? ApplyNightModeAccent(accent) : accent;
+        HardwareBarKind barKind = HardwareBarKind.None;
+        int barPct = 0;
+        int exoFilled = 0;
+        switch (k)
+        {
+            case "fuel" when snap.FuelPct >= 0:
+                barKind = HardwareBarKind.Horizontal;
+                barPct = Math.Clamp(snap.FuelPct, 0, 100);
+                break;
+            case "hull" when snap.HullPct >= 0:
+                barKind = HardwareBarKind.Horizontal;
+                barPct = Math.Clamp(snap.HullPct, 0, 100);
+                break;
+            case "cargo" when snap.CargoCapacity > 0:
+                barKind = HardwareBarKind.Horizontal;
+                barPct = (int)Math.Round(Math.Clamp(Math.Max(0, snap.CargoUsed) * 100.0 / snap.CargoCapacity, 0.0, 100.0));
+                break;
+            case "radio" when snap.RadioPlaying:
+                barKind = HardwareBarKind.Horizontal;
+                barPct = Math.Clamp(snap.RadioVolume, 0, 100);
+                break;
+            case "exo":
+                barKind = HardwareBarKind.ExoSegments;
+                exoFilled = Math.Clamp(snap.ExoSamples, 0, 3);
+                break;
+            case "pips":
+                barKind = HardwareBarKind.Pips;
+                break;
+        }
+
+        return new HardwareTileSpec(
+            Label: label,
+            Value: val,
+            AccentHex: effectiveAccent,
+            Sub: sub,
+            NightMode: snap.NightMode,
+            BarKind: barKind,
+            BarPercent: barPct,
+            ExoFilled: exoFilled,
+            PipsSys: SafePip(snap.PipsSys),
+            PipsEng: SafePip(snap.PipsEng),
+            PipsWep: SafePip(snap.PipsWep));
     }
 
-    public static string BuildOfflineSvgIcon(string? key)
+    internal static HardwareTileSpec ResolveOfflineTileSpec(string? key, string? customLabel = null)
     {
         string k = NormalizeKey(key);
-        string label = k switch
+        string label = !string.IsNullOrWhiteSpace(customLabel)
+            ? TruncateUpper(customLabel, 10)
+            : (k == "led" ? "HUDNOPY" : TruncateUpper(k, 8));
+        if (string.IsNullOrEmpty(label))
+            label = "HUDNOPY";
+        return new HardwareTileSpec(label, "OFFLINE", "#475569", "NO LINK", false, HardwareBarKind.None, 0, 0, 0, 0, 0);
+    }
+
+    internal static string ResolveEffectiveDialAccent(string? accentHex, bool nightMode)
+    {
+        string raw = SafeHex(accentHex, "#FF9E2C");
+        return nightMode ? ApplyNightModeAccent(raw) : raw;
+    }
+
+    public static string BuildSvgIcon(string? key, in HardwareSvgData snap, string? customLabel = null)
+    {
+        var spec = ResolveTileSpec(key, in snap, customLabel);
+        string trackHex = spec.NightMode ? "#2B0A0A" : "#1E293B";
+        string? barSvg = BuildTileBarSvg(in spec, trackHex);
+        return RenderTile(spec.Label, spec.Value, spec.AccentHex, spec.Sub, barSvg, spec.NightMode);
+    }
+
+    private static string FormatMmSs(int seconds)
+    {
+        int s = Math.Max(0, seconds);
+        int mins = Math.Min(99, s / 60);
+        int secs = s % 60;
+        return string.Create(CultureInfo.InvariantCulture, $"{mins}:{secs:00}");
+    }
+
+    private static string ApplyNightModeAccent(string hex)
+    {
+        string normalized = SafeHex(hex, "#FF7100");
+        return normalized switch
         {
-            "led" => "HUDNOPY",
-            _ => TruncateUpper(k, 8)
+            "#64748B" or "#475569" => "#6B2323",
+            "#FF1A1A" or "#FF2A2A" or "#FF0055" or "#EF4444" => "#FF1A1A",
+            "#F59E0B" or "#FFB300" or "#F97316" or "#FF9E2C" or "#FF5500" or "#FDE047" => "#FF5722",
+            _ => "#E53935"
         };
-        return RenderTile(label, "OFFLINE", "#475569", "NO LINK");
+    }
+
+    private static string BuildHorizontalBar(int percent, string accentHex, string trackHex)
+    {
+        int pct = Math.Clamp(percent, 0, 100);
+        int w = (int)Math.Round(104.0 * pct / 100.0);
+        string escAccent = WebUtility.HtmlEncode(accentHex);
+        string escTrack = WebUtility.HtmlEncode(trackHex);
+        return $"<rect x='20' y='96' width='104' height='10' rx='5' fill='{escTrack}'/>" +
+               (w > 0 ? $"<rect x='20' y='96' width='{w}' height='10' rx='5' fill='{escAccent}'/>" : "");
+    }
+
+    private static string? BuildTileBarSvg(in HardwareTileSpec spec, string trackHex)
+    {
+        string escTrack = WebUtility.HtmlEncode(trackHex);
+        switch (spec.BarKind)
+        {
+            case HardwareBarKind.Horizontal:
+                return BuildHorizontalBar(spec.BarPercent, spec.AccentHex, trackHex);
+            case HardwareBarKind.ExoSegments:
+            {
+                int filled = Math.Clamp(spec.ExoFilled, 0, 3);
+                string escAccent = WebUtility.HtmlEncode(spec.AccentHex);
+                var sb = new StringBuilder(192);
+                for (int i = 0; i < 3; i++)
+                {
+                    int x = 20 + i * 36;
+                    sb.Append($"<rect x='{x}' y='96' width='32' height='10' rx='4' fill='{(i < filled ? escAccent : escTrack)}'/>");
+                }
+                return sb.ToString();
+            }
+            case HardwareBarKind.Pips:
+            {
+                string cSys = spec.NightMode ? "#E53935" : "#38BDF8";
+                string cEng = spec.NightMode ? "#FF5722" : "#F59E0B";
+                string cWep = spec.NightMode ? "#FF1A1A" : "#EF4444";
+                int wSys = (int)Math.Round(32.0 * spec.PipsSys / 4.0);
+                int wEng = (int)Math.Round(32.0 * spec.PipsEng / 4.0);
+                int wWep = (int)Math.Round(32.0 * spec.PipsWep / 4.0);
+                return $"<rect x='20' y='96' width='32' height='10' rx='4' fill='{escTrack}'/>" +
+                       (wSys > 0 ? $"<rect x='20' y='96' width='{wSys}' height='10' rx='4' fill='{cSys}'/>" : "") +
+                       $"<rect x='56' y='96' width='32' height='10' rx='4' fill='{escTrack}'/>" +
+                       (wEng > 0 ? $"<rect x='56' y='96' width='{wEng}' height='10' rx='4' fill='{cEng}'/>" : "") +
+                       $"<rect x='92' y='96' width='32' height='10' rx='4' fill='{escTrack}'/>" +
+                       (wWep > 0 ? $"<rect x='92' y='96' width='{wWep}' height='10' rx='4' fill='{cWep}'/>" : "");
+            }
+            default:
+                return null;
+        }
+    }
+
+    public static string BuildOfflineSvgIcon(string? key, string? customLabel = null)
+    {
+        var spec = ResolveOfflineTileSpec(key, customLabel);
+        return RenderTile(spec.Label, spec.Value, spec.AccentHex, spec.Sub);
     }
 
     /// <summary>
@@ -231,10 +454,51 @@ public static class HardwareTelemetrySvgRenderer
         return "data:image/svg+xml;charset=utf-8," + Uri.EscapeDataString(compact);
     }
 
+    /// <summary>
+    /// Encodes SVG markup as a <c>data:image/svg+xml;base64,</c> URI for hosts such as
+    /// StreamDock / Mirabox / Ajazz / VSDinside clones whose Qt web/image engines mishandle
+    /// UTF-8 percent-encoded SVG data URIs.
+    /// </summary>
+    public static string ToSvgBase64DataUri(string svg)
+    {
+        if (string.IsNullOrEmpty(svg))
+            return "";
+        return "data:image/svg+xml;base64," + Convert.ToBase64String(Encoding.UTF8.GetBytes(svg));
+    }
+
+    /// <summary>
+    /// Renders a 144×144 encoder dial tile with a horizontal progress bar as an image fallback
+    /// for StreamDock / clone hosts that do not support the <c>$B1</c> <c>setFeedback</c> layout.
+    /// </summary>
+    public static string BuildDialSvgIcon(string? title, string? value, int indicatorPercent, string? accentHex = null, bool nightMode = false)
+    {
+        string safeTitle = StripXmlControlChars(title);
+        string safeVal = StripXmlControlChars(value);
+        string rawAccent = SafeHex(accentHex, "#FF9E2C");
+        string safeAccent = nightMode ? ApplyNightModeAccent(rawAccent) : rawAccent;
+        string bgHex = nightMode ? "#0E0303" : "#0B1018";
+        string valHex = nightMode ? "#FFCCBB" : "#F8FAFC";
+        string trackHex = nightMode ? "#2B0A0A" : "#1E293B";
+        string escTitle = WebUtility.HtmlEncode(safeTitle);
+        string escVal = WebUtility.HtmlEncode(safeVal);
+        string escAccent = WebUtility.HtmlEncode(safeAccent);
+        int pct = Math.Clamp(indicatorPercent, 0, 100);
+        int barWidth = (int)Math.Round(104.0 * pct / 100.0);
+        int valSize = safeVal.Length >= 8 ? 22 : (safeVal.Length >= 6 ? 25 : 29);
+
+        return $"<svg xmlns='http://www.w3.org/2000/svg' width='144' height='144' viewBox='0 0 144 144'>" +
+               $"<rect width='144' height='144' rx='18' fill='{bgHex}' stroke='{escAccent}' stroke-width='5'/>" +
+               $"<text x='72' y='44' text-anchor='middle' font-family='Segoe UI, Arial, sans-serif' font-size='18' font-weight='700' fill='{escAccent}'>{escTitle}</text>" +
+               $"<text x='72' y='90' text-anchor='middle' font-family='Consolas, monospace' font-size='{valSize}' font-weight='700' fill='{valHex}'>{escVal}</text>" +
+               $"<rect x='20' y='110' width='104' height='12' rx='6' fill='{trackHex}'/>" +
+               (barWidth > 0 ? $"<rect x='20' y='110' width='{barWidth}' height='12' rx='6' fill='{escAccent}'/>" : "") +
+               $"</svg>";
+    }
+
     private static string NormalizeKey(string? key)
     {
         string k = (key ?? "").Trim().ToLowerInvariant();
-        if (k.EndsWith(".svg", StringComparison.Ordinal))
+        if (k.EndsWith(".svg", StringComparison.Ordinal) || k.EndsWith(".png", StringComparison.Ordinal))
             k = k[..^4];
         return string.IsNullOrEmpty(k) ? "led" : k;
     }
@@ -335,7 +599,7 @@ public static class HardwareTelemetrySvgRenderer
         return cleaned[..len];
     }
 
-    private static string RenderTile(string label, string value, string accent, string sub)
+    private static string RenderTile(string label, string value, string accent, string sub, string? extraBarSvg = null, bool nightMode = false)
     {
         string safeLabel = StripXmlControlChars(label);
         string safeVal = StripXmlControlChars(value);
@@ -345,13 +609,20 @@ public static class HardwareTelemetrySvgRenderer
         string escVal = WebUtility.HtmlEncode(safeVal);
         string escAccent = WebUtility.HtmlEncode(safeAccent);
         string escSub = WebUtility.HtmlEncode(safeSub);
+        string bgHex = nightMode ? "#0E0303" : "#0B1018";
+        string valHex = nightMode ? "#FFCCBB" : "#F8FAFC";
+        string subHex = nightMode ? "#B85A5A" : "#94A3B8";
+        bool hasBar = !string.IsNullOrEmpty(extraBarSvg);
         int valSize = safeVal.Length >= 8 ? 22 : (safeVal.Length >= 6 ? 25 : 29);
+        int valY = hasBar ? 84 : 92;
+        int subY = hasBar ? 128 : 124;
 
         return $"<svg xmlns='http://www.w3.org/2000/svg' width='144' height='144' viewBox='0 0 144 144'>" +
-               $"<rect width='144' height='144' rx='18' fill='#0B1018' stroke='{escAccent}' stroke-width='5'/>" +
+               $"<rect width='144' height='144' rx='18' fill='{bgHex}' stroke='{escAccent}' stroke-width='5'/>" +
                $"<text x='72' y='44' text-anchor='middle' font-family='Segoe UI, Arial, sans-serif' font-size='20' font-weight='700' fill='{escAccent}'>{escLabel}</text>" +
-               $"<text x='72' y='92' text-anchor='middle' font-family='Consolas, monospace' font-size='{valSize}' font-weight='700' fill='#F8FAFC'>{escVal}</text>" +
-               $"<text x='72' y='124' text-anchor='middle' font-family='Segoe UI, Arial, sans-serif' font-size='13' font-weight='600' fill='#94A3B8'>{escSub}</text>" +
+               $"<text x='72' y='{valY}' text-anchor='middle' font-family='Consolas, monospace' font-size='{valSize}' font-weight='700' fill='{valHex}'>{escVal}</text>" +
+               (hasBar ? extraBarSvg : "") +
+               $"<text x='72' y='{subY}' text-anchor='middle' font-family='Segoe UI, Arial, sans-serif' font-size='13' font-weight='600' fill='{subHex}'>{escSub}</text>" +
                $"</svg>";
     }
 }

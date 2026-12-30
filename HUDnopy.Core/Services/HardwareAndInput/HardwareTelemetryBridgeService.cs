@@ -46,6 +46,8 @@ public sealed class HardwareTelemetryBridgeService : IDisposable
 
     public StreamerPrivacyService? StreamerPrivacy { get; set; }
 
+    public Func<ShipState, HardwareLiveContext>? LiveContextProvider { get; set; }
+
     public long PacketsSent => Volatile.Read(ref _packetsSent);
 
     /// <summary>
@@ -145,7 +147,9 @@ public sealed class HardwareTelemetryBridgeService : IDisposable
         var effectiveState = StreamerPrivacy is { } sp
             ? sp.CreateSanitizedSnapshot(state, "web")
             : state;
-        var dto = HardwareTelemetrySnapshotBuilder.Build(effectiveState, themeAccentHex);
+        HardwareLiveContext? live = null;
+        try { live = LiveContextProvider?.Invoke(effectiveState); } catch { }
+        var dto = HardwareTelemetrySnapshotBuilder.Build(effectiveState, themeAccentHex, live);
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(dto, CoreJsonContext.Default.HardwareTelemetrySnapshot);
 
         lock (_sendLock)

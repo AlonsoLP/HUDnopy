@@ -85,8 +85,7 @@ public partial class MainWindow
         var unifiedStations = privacy.HideLocation
             ? new List<UnifiedStationRow>()
             : UnifiedDataMerger.BuildUnifiedStations(desktopState, state.Snapshot);
-        ViewNavigation.SpanshSection.Visibility = _configService.Current.EnableSpanshSystemData || unifiedStations.Count > 0
-            ? Visibility.Visible : Visibility.Collapsed;
+        ViewNavigation.SpanshSection.Visibility = Visibility.Visible;
         SpanshSystemDisplay display = SpanshTranslations.Present(state, _uiLanguage);
         ViewNavigation.TxtSpanshTitle.Text = privacy.HideLocation ? StreamerPrivacyService.RedactedTag : display.Title;
         ViewNavigation.TxtSpanshStatus.Text = privacy.HideLocation ? StreamerPrivacyService.RedactedTag : display.Status;
@@ -113,6 +112,7 @@ public partial class MainWindow
         {
             _lastSpanshStationsSignature = stationsSig;
             ViewNavigation.GridSpanshStations.ItemsSource = unifiedStations;
+        RefreshNavigationDeckBadges();
         }
         ViewNavigation.GridSpanshStations.Visibility = unifiedStations.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdatePadSizeGuardUi(desktopState);
@@ -698,6 +698,7 @@ public partial class MainWindow
                         UpdatedAtUtc = i.UpdatedAtUtc
                     }).ToList()
                     : items.ToList();
+                RefreshNavigationDeckBadges();
             }
         }
     }
@@ -753,6 +754,7 @@ public partial class MainWindow
             {
                 _lastPpTacticalSignature = sig;
                 ViewNavigation.GridPowerplaySuggestions.ItemsSource = pp.SuggestedActivities;
+        RefreshNavigationDeckBadges();
             }
         }
     }
@@ -768,10 +770,20 @@ public partial class MainWindow
         _lastWingLang = _uiLanguage;
 
         bool visible = wing.Enabled || wing.Members.Count > 0;
-        ViewNavigation.WingSyncCard.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        ViewNavigation.WingSyncCard.Visibility = Visibility.Visible;
         RefreshWingSyncStatusUi(wing);
         if (!visible)
+        {
+            if (ViewNavigation.TxtWingCardStatus is not null)
+                ViewNavigation.TxtWingCardStatus.Text = "";
+            if (ViewNavigation.GridWingMembers is not null)
+            {
+                _lastWingSyncUiSignature = "";
+                ViewNavigation.GridWingMembers.ItemsSource = null;
+            }
+            RefreshNavigationDeckBadges();
             return;
+        }
 
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
         if (ViewNavigation.TxtWingCardStatus is not null)
@@ -791,6 +803,7 @@ public partial class MainWindow
             {
                 _lastWingSyncUiSignature = sig;
                 ViewNavigation.GridWingMembers.ItemsSource = wing.Members;
+                RefreshNavigationDeckBadges();
             }
         }
     }
@@ -907,7 +920,7 @@ public partial class MainWindow
         var masked = StreamerPrivacyService.MaskShipIntegrity(snap, _fileWatcher.State, privacySettings, hideTargets, "desktop");
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
         if (TxtShipIntegritySummary is not null)
-            TxtShipIntegritySummary.Text = $"{masked.StatusSummary} (Last repair: {masked.LastRepairedDisplay})";
+            TxtShipIntegritySummary.Text = string.Format(UiCulture, flight["shipIntegrityLastRepairFmt"], masked.StatusSummary, masked.LastRepairedDisplay);
 
         if (TxtShipIntegrityBadge is not null)
         {
@@ -982,6 +995,7 @@ public partial class MainWindow
             {
                 _lastOutfittingMatchSignature = sig;
                 ViewInventory.GridOutfittingMatches.ItemsSource = snap.StationMatches;
+        RefreshInventoryDeckBadges();
             }
         }
     }
@@ -1182,7 +1196,7 @@ public partial class MainWindow
                 return;
             if (JournalEventHelpers.HasReparsePointInPath(dlg.FileName))
             {
-                SetStatusBarMessage("⚠ Refusing to write to a symlink or reparse point.");
+                SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["statusSymlinkWriteBlocked"]}");
                 return;
             }
             bool hideCredits = GetDesktopPrivacyFlags().HideCredits;
@@ -1190,7 +1204,7 @@ public partial class MainWindow
                 ? _sessionLedger.ExportMarkdown(hideCredits)
                 : _sessionLedger.ExportCsv(hideCredits);
             JournalEventHelpers.AtomicWriteUtf8File(dlg.FileName, content);
-            SetStatusBarMessage($"⬇ Exported: {Path.GetFileName(dlg.FileName)}");
+            SetStatusBarMessage($"⬇ {string.Format(UiCulture, SettingsTranslations.ForLanguage(_uiLanguage)["statusExportedFileFmt"], Path.GetFileName(dlg.FileName))}");
         });
 
     private void RefreshJournalHistoryList()
@@ -1326,7 +1340,7 @@ public partial class MainWindow
             dataset, _fileWatcher.State, privacy.HideLocation, privacy.HideCarrier, privacy.HideCredits);
         if (!ok)
         {
-            SetStatusBarMessage("⚠ Unsupported CSV dataset.");
+            SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["statusUnsupportedCsvDataset"]}");
             return;
         }
 
@@ -1343,7 +1357,7 @@ public partial class MainWindow
         {
             if (JournalEventHelpers.HasReparsePointInPath(dialog.FileName))
             {
-                SetStatusBarMessage("⚠ Refusing to write to a symlink or reparse point.");
+                SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["statusSymlinkWriteBlocked"]}");
                 return;
             }
             // UniversalCsvExportService already prepends the single UTF-8 BOM required by Excel.
@@ -1353,7 +1367,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("CsvExport", $"Failed to export dataset '{dataset}': {ex.Message}");
-            SetStatusBarMessage($"⚠ {ex.Message}");
+            SetStatusBarMessage($"⚠ {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 
@@ -1373,7 +1387,7 @@ public partial class MainWindow
         {
             if (JournalEventHelpers.HasReparsePointInPath(dialog.FileName))
             {
-                SetStatusBarMessage("⚠ Refusing to write to a symlink or reparse point.");
+                SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["statusSymlinkWriteBlocked"]}");
                 return;
             }
             if (asJson)
@@ -1404,7 +1418,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("Journal.Export", $"Failed to export journal view: {ex.Message}");
-            SetStatusBarMessage($"⚠ {ex.Message}");
+            SetStatusBarMessage($"⚠ {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 
@@ -1653,7 +1667,8 @@ public partial class MainWindow
             ViewActivity.GridCareerTrophies.ItemsSource = null;
         ViewActivity.GalaxyHeatmapView?.SetHeatmap(null);
         if (ViewActivity.CareerTrophyHeatmapPanel is not null)
-            ViewActivity.CareerTrophyHeatmapPanel.Visibility = Visibility.Collapsed;
+            ViewActivity.CareerTrophyHeatmapPanel.Visibility = Visibility.Visible;
+        RefreshOperationsAndActivityDeckBadges();
 
         ApplyMultiCmdrToUi();
     }
@@ -1727,7 +1742,7 @@ public partial class MainWindow
         {
             if (JournalEventHelpers.HasReparsePointInPath(dialog.FileName))
             {
-                SetStatusBarMessage("⚠ Refusing to write to a symlink or reparse point.");
+                SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["statusSymlinkWriteBlocked"]}");
                 return;
             }
             var privacy = GetDesktopPrivacyFlags();
@@ -1746,7 +1761,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("Expedition.Export", $"Failed to export expedition Markdown report: {ex.Message}");
-            SetStatusBarMessage($"⚠ {ex.Message}");
+            SetStatusBarMessage($"⚠ {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 
@@ -1783,7 +1798,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("Loadout.Export", $"Failed to open external loadout URL: {ex.Message}");
-            SetStatusBarMessage($"⚠ {ex.Message}");
+            SetStatusBarMessage($"⚠ {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 
@@ -1808,7 +1823,7 @@ public partial class MainWindow
         if (TxtEmergencyStatus is null || TxtCanopyProtocol is null)
             return;
 
-        var rescue = EmergencyRescueService.BuildSnapshot(state, canopy);
+        var rescue = EmergencyRescueService.BuildSnapshot(state, canopy, _uiLanguage);
         var fl = FlightTranslations.ForLanguage(_uiLanguage);
         var culture = UiCulture;
         TxtEmergencyStatus.Text = rescue.IsDistress
@@ -1829,6 +1844,12 @@ public partial class MainWindow
                 ? Visibility.Collapsed
                 : Visibility.Visible;
         }
+
+        bool isDistress = rescue.IsDistress || canopy.Active;
+        UpdateDeckTabBadge(BadgeFlightRescue, TxtBadgeFlightRescue, isDistress ? 1 : 0, isAlert: isDistress, customText: isDistress ? "!" : null);
+        if (isDistress && !_wasFlightDistressActive && FlightResourcesDeckTabs is not null && TabFlightIntegrityRescue is not null)
+            FlightResourcesDeckTabs.SelectedItem = TabFlightIntegrityRescue;
+        _wasFlightDistressActive = isDistress;
     }
 
     private void UpdateGroundCzUi(GroundConflictZoneSnapshot gcz)
@@ -1855,6 +1876,8 @@ public partial class MainWindow
         TxtGczStatus.SetResourceReference(
             TextBlock.ForegroundProperty,
             gcz.Active ? "HudAccentBrush" : "HudSecondaryBrush");
+        _badgeGczActive = gcz.Active;
+        RefreshCombatCompositeBadges();
     }
 
     private bool _lastChecklistHiddenCredits;
@@ -1883,6 +1906,8 @@ public partial class MainWindow
             TextBlock.ForegroundProperty,
             snap.AutoWarningCount > 0 ? "HudDangerBrush" : (snap.CompletedCount == snap.TotalCount ? "HudOkBrush" : "HudSecondaryBrush"));
         LstFlightChecklist.ItemsSource = snap.Items;
+        int incompleteCount = Math.Max(0, snap.TotalCount - snap.CompletedCount);
+        UpdateDeckTabBadge(BadgeFlightChecklist, TxtBadgeFlightChecklist, incompleteCount, isAlert: snap.AutoWarningCount > 0);
     }
 
     internal void CmbChecklistProfile_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1919,6 +1944,8 @@ public partial class MainWindow
         {
             if (ViewActivity.BtnAnalyzeTrophies is null || ViewActivity.CareerTrophyHeatmapPanel is null)
                 return;
+            if (ViewActivity.ActJournalDeckTabs is not null)
+                ViewActivity.ActJournalDeckTabs.SelectedIndex = 1;
 
             ViewActivity.BtnAnalyzeTrophies.IsEnabled = false;
             try
@@ -1961,6 +1988,7 @@ public partial class MainWindow
             {
                 if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && ViewActivity.BtnAnalyzeTrophies is not null)
                     ViewActivity.BtnAnalyzeTrophies.IsEnabled = true;
+                RefreshOperationsAndActivityDeckBadges();
             }
         });
 }

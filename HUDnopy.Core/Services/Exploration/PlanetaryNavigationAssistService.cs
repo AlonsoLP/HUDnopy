@@ -11,6 +11,7 @@
 using System;
 using System.Globalization;
 using System.Threading;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -78,7 +79,10 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
         if (!double.IsFinite(latitude) || latitude < -90.0 || latitude > 90.0 ||
             !double.IsFinite(longitude) || longitude < -180.0 || longitude > 180.0)
         {
-            return (false, "Coordinates must be finite lat [-90..90] and lon [-180..180].");
+            string lang;
+            lock (ConfigService.StateSyncRoot)
+                lang = _configService.Current.InterfaceLanguage;
+            return (false, SettingsTranslations.ForLanguage(lang)["navInvalidCoordinatesMsg"]);
         }
 
         lock (_sync)

@@ -13,6 +13,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -26,10 +27,13 @@ public static partial class PassengerAdvisorService
     [GeneratedRegex(@"_size(\d+)_class(\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CabinSizeClassRegex();
 
-    public static PassengerMissionAdvisorSnapshot Evaluate(ShipState? state, DateTimeOffset? utcNowOverride = null, bool hideSensitiveLocation = false)
+    public static PassengerMissionAdvisorSnapshot Evaluate(ShipState? state, DateTimeOffset? utcNowOverride = null, bool hideSensitiveLocation = false, string? language = null)
     {
         if (state is null)
             return PassengerMissionAdvisorSnapshot.Empty;
+        var ops = OperationsTranslations.ForLanguage(string.IsNullOrWhiteSpace(language) ? "en-GB" : language);
+        string localMultiBeacon = ops["paxLocalMultiBeacon"];
+        string touristStation = ops["paxTouristBeaconStation"];
 
         var cabins = ParseInstalledCabins(state.ShipModules);
         int totalSeats = 0;
@@ -58,7 +62,7 @@ public static partial class PassengerAdvisorService
                 urgentCount++;
 
             string sys = string.IsNullOrWhiteSpace(pax.DestinationSystem)
-                ? "Local / Multi-Beacon"
+                ? localMultiBeacon
                 : pax.DestinationSystem.Trim();
             if (!bySystem.TryGetValue(sys, out var list))
                 bySystem[sys] = list = new List<PassengerItem>();
@@ -113,7 +117,7 @@ public static partial class PassengerAdvisorService
                         station = st;
                 }
             }
-            station ??= "Tourist Beacon / Station";
+            station ??= touristStation;
 
             double? distLy = null;
             if (starPos is not null && routeCoords is not null && routeCoords.TryGetValue(kv.Key, out var wp))
@@ -127,18 +131,18 @@ public static partial class PassengerAdvisorService
             }
 
             var riskParts = new List<string>(3);
-            if (stopWanted) riskParts.Add("WANTED");
-            if (stopSecretive) riskParts.Add("SECRETIVE");
+            if (stopWanted) riskParts.Add(ops["paxTagWanted"]);
+            if (stopSecretive) riskParts.Add(ops["paxTagSecretive"]);
             if (stopVip) riskParts.Add("VIP");
-            string riskSummary = riskParts.Count > 0 ? string.Join(" · ", riskParts) : "Standard";
+            string riskSummary = riskParts.Count > 0 ? string.Join(" · ", riskParts) : ops["paxTagStandard"];
 
             string displaySystem = hideSensitiveLocation &&
-                                   !string.Equals(kv.Key, "Local / Multi-Beacon", StringComparison.OrdinalIgnoreCase) &&
+                                   !string.Equals(kv.Key, localMultiBeacon, StringComparison.OrdinalIgnoreCase) &&
                                    !string.Equals(kv.Key, StreamerPrivacyService.RedactedTag, StringComparison.Ordinal)
                 ? StreamerPrivacyService.RedactedTag
                 : kv.Key;
             string displayStation = hideSensitiveLocation &&
-                                    !string.Equals(station, "Tourist Beacon / Station", StringComparison.OrdinalIgnoreCase) &&
+                                    !string.Equals(station, touristStation, StringComparison.OrdinalIgnoreCase) &&
                                     !string.Equals(station, StreamerPrivacyService.RedactedTag, StringComparison.Ordinal)
                 ? StreamerPrivacyService.RedactedTag
                 : station;
@@ -169,20 +173,19 @@ public static partial class PassengerAdvisorService
         });
 
         string riskBanner = anyWanted && anySecretive
-            ? "⚠ WANTED & SECRETIVE PASSENGERS ABOARD — Avoid station scans (Silent Running / Heat Sinks)."
+            ? ops["paxRiskWantedSecretive"]
             : anyWanted
-                ? "⚠ WANTED PASSENGER ABOARD — Security scans will trigger station hostility!"
+                ? ops["paxRiskWanted"]
                 : anySecretive
-                    ? "🕶 SECRETIVE VIP ABOARD — Ship scans reduce passenger satisfaction and risk mission failure."
+                    ? ops["paxRiskSecretive"]
                     : "";
 
+        string urgentSuffix = urgentCount > 0
+            ? string.Format(CultureInfo.InvariantCulture, ops["paxUrgentSuffixFmt"], urgentCount)
+            : "";
         string summary = cabins.Count > 0
-            ? string.Create(
-                CultureInfo.InvariantCulture,
-                $"Cabins: {cabins.Count} ({occupiedSeats}/{totalSeats} seats occupied, {freeSeats} free) · Missions: {manifest.Count} across {stops.Count} system(s){(urgentCount > 0 ? $" · Urgent (<2h): {urgentCount}" : "")}")
-            : string.Create(
-                CultureInfo.InvariantCulture,
-                $"Missions: {manifest.Count} ({occupiedSeats} pax) across {stops.Count} destination(s){(urgentCount > 0 ? $" · Urgent (<2h): {urgentCount}" : "")}");
+            ? string.Format(CultureInfo.InvariantCulture, ops["paxSummaryWithCabinsFmt"], cabins.Count, occupiedSeats, totalSeats, freeSeats, manifest.Count, stops.Count, urgentSuffix)
+            : string.Format(CultureInfo.InvariantCulture, ops["paxSummaryNoCabinsFmt"], manifest.Count, occupiedSeats, stops.Count, urgentSuffix);
 
         return new PassengerMissionAdvisorSnapshot(
             CabinCount: cabins.Count,

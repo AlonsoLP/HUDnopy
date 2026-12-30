@@ -15,6 +15,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services.AiCopilot;
@@ -555,8 +556,10 @@ internal static partial class AiTextUtilities
         string relativeSegment,
         string? apiKey,
         out Uri? uri,
-        out string error)
+        out string error,
+        string? language = null)
     {
+        var st = SettingsTranslations.ForLanguage(string.IsNullOrWhiteSpace(language) ? "en-GB" : language);
         uri = null;
         error = "";
         string trimmed = (baseUrl ?? "").Trim();
@@ -564,13 +567,13 @@ internal static partial class AiTextUtilities
             (!string.Equals(baseUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
              !string.Equals(baseUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
         {
-            error = "URL de endpoint inválida (usa http:// o https://).";
+            error = st["aiInvalidEndpointSchemeMsg"];
             return false;
         }
 
         if (!string.IsNullOrEmpty(baseUri.UserInfo))
         {
-            error = "URL de endpoint inválida (no se permiten credenciales en la URL).";
+            error = st["aiInvalidEndpointCredsMsg"];
             return false;
         }
 
@@ -578,7 +581,7 @@ internal static partial class AiTextUtilities
             string.Equals(baseUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
             !IsLoopbackHost(baseUri))
         {
-            error = "Por seguridad, no se permite enviar una API Key por HTTP sin cifrar a hosts remotos (usa HTTPS).";
+            error = st["aiInvalidEndpointHttpsKeyMsg"];
             return false;
         }
 

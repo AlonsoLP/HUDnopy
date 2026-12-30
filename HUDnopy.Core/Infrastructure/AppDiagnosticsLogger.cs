@@ -79,6 +79,85 @@ public static partial class AppDiagnosticsLogger
     private static DateOnly _lastPrunedDayUtc = DateOnly.MinValue;
     private static string _lastCreatedDirectory = "";
     private static int _suppressedDuplicates;
+    private static int _processHandlersRegistered;
+    private static string _registeredProcessName = "HUDnopy";
+    private static Action<Exception, string, bool>? _onUnhandledProcessException;
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="ex"/> (or any inner exception) represents
+    /// corrupted process state that should not be swallowed by recovery handlers.
+    /// </summary>
+    public static bool IsCorruptedStateException(Exception ex)
+    {
+        for (Exception? cur = ex; cur is not null; cur = cur.InnerException)
+        {
+            if (cur is OutOfMemoryException or StackOverflowException or AccessViolationException)
+                return true;
+            if (cur is AggregateException agg)
+            {
+                foreach (var inner in agg.InnerExceptions)
+                {
+                    if (IsCorruptedStateException(inner))
+                        return true;
+                }
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Executes a <see cref="Timer"/> callback safely so recoverable exceptions are logged instead of
+    /// terminating the process on the thread pool.
+    /// </summary>
+    public static void RunSafeTimerCallback(string category, string operation, Action callback)
+    {
+        try
+        {
+            callback();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Normal shutdown race.
+        }
+        catch (Exception ex) when (!IsCorruptedStateException(ex))
+        {
+            Error(category, $"{operation} failed.", ex);
+        }
+    }
+
+    /// <summary>
+    /// Registers process-wide <see cref="AppDomain.UnhandledException"/> and
+    /// <see cref="TaskScheduler.UnobservedTaskException"/> handlers once per process.
+    /// </summary>
+    public static void RegisterProcessExceptionHandlers(
+        string processName,
+        Action<Exception, string, bool>? onUnhandledException = null)
+    {
+        Volatile.Write(ref _registeredProcessName, string.IsNullOrWhiteSpace(processName) ? "HUDnopy" : processName);
+        Volatile.Write(ref _onUnhandledProcessException, onUnhandledException);
+        if (Interlocked.CompareExchange(ref _processHandlersRegistered, 1, 0) != 0)
+            return;
+
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            var ex = args.ExceptionObject as Exception ?? new Exception(args.ExceptionObject?.ToString() ?? "Unknown fatal error");
+            string proc = Volatile.Read(ref _registeredProcessName);
+            string source = $"{proc}.AppDomain(Terminating={args.IsTerminating})";
+            Error(source, "Unhandled process exception.", ex);
+            var callback = Volatile.Read(ref _onUnhandledProcessException);
+            if (callback is not null)
+            {
+                try { callback(ex, source, args.IsTerminating); } catch { }
+            }
+        };
+
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            Error("TaskScheduler", "Unobserved background task exception.", args.Exception);
+            args.SetObserved();
+        };
+    }
 
     /// <summary>
     /// Optional provider returning a privacy-safe one-line technical telemetry state summary

@@ -24,6 +24,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 
 namespace HUDnopy.Services;
 
@@ -91,6 +92,19 @@ public sealed class PiperTtsService : IDisposable
 
     public string BaseDirectory { get; }
     public string VoicesDirectory { get; }
+    private string _uiLanguage = "en-GB";
+
+    public string UiLanguage
+    {
+        get => Volatile.Read(ref _uiLanguage);
+        set => Volatile.Write(ref _uiLanguage, string.IsNullOrWhiteSpace(value) ? "en-GB" : value);
+    }
+
+    private string PiperLoc(string key) => SettingsTranslations.ForLanguage(UiLanguage)[key];
+
+    private string PiperLocFmt(string key, params object[] args) =>
+        string.Format(LanguageCatalog.GetCulture(UiLanguage), SettingsTranslations.ForLanguage(UiLanguage)[key], args);
+
     public string LastError { get => _lastError; private set => _lastError = value; }
 
     public PiperTtsService()
@@ -293,30 +307,30 @@ public sealed class PiperTtsService : IDisposable
             return (true, "Piper OK");
         if ((!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) ||
             System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture != System.Runtime.InteropServices.Architecture.X64)
-            return (false, "Automatic Piper engine download is currently supported on Windows and Linux x64 only.");
+            return (false, PiperLoc("piperUnsupportedPlatformMsg"));
 
         bool isWindows = OperatingSystem.IsWindows();
         string archiveUrl = isWindows ? PiperReleaseZipUrl : PiperLinuxReleaseTarGzUrl;
         string archiveName = isWindows ? "piper_windows_amd64.zip" : "piper_linux_x86_64.tar.gz";
 
         if (JournalEventHelpers.HasReparsePointInPath(BaseDirectory))
-            return (false, "Piper data directory cannot traverse a symbolic link or reparse point.");
+            return (false, PiperLoc("piperSymlinkBlockedMsg"));
         Directory.CreateDirectory(BaseDirectory);
         string tempArchive = Path.Combine(BaseDirectory, $"{archiveName}.{Environment.ProcessId}.{Guid.NewGuid():N}.part");
         string finalArchive = Path.Combine(BaseDirectory, archiveName);
         string stagingDir = Path.Combine(BaseDirectory, $".staging_{Guid.NewGuid():N}");
         if (JournalEventHelpers.HasReparsePointInPath(finalArchive))
-            return (false, "Piper archive destination cannot be a symbolic link or reparse point.");
+            return (false, PiperLoc("piperSymlinkBlockedMsg"));
 
         try
         {
-            progress?.Report("Descargando motor Piper TTS (~20 MB)...");
+            progress?.Report(PiperLoc("piperDownloadingEngineMsg"));
             var (ok, err) = await DownloadFileAtomicallyAsync(archiveUrl, tempArchive, finalArchive, minBytes: 2_000_000, MaxZipDownloadBytes, ct).ConfigureAwait(false);
             if (!ok)
                 return (false, err);
 
             StopDaemonProc();
-            progress?.Report("Extrayendo motor Piper TTS...");
+            progress?.Report(PiperLoc("piperExtractingEngineMsg"));
             await Task.Run(() =>
             {
                 Directory.CreateDirectory(stagingDir);
@@ -349,9 +363,9 @@ public sealed class PiperTtsService : IDisposable
             Volatile.Write(ref _lastMissingExeCheckTick, 0);
 
             if (!IsEngineInstalled())
-                return (false, $"No se encontró {PiperExecutableName} tras extraer el paquete descargado.");
+                return (false, PiperLocFmt("piperExeMissingFmt", PiperExecutableName));
 
-            return (true, "Motor Piper TTS instalado.");
+            return (true, PiperLoc("piperInstalledMsg"));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -364,7 +378,7 @@ public sealed class PiperTtsService : IDisposable
             try { if (File.Exists(tempArchive)) File.Delete(tempArchive); } catch { }
             try { if (File.Exists(finalArchive)) File.Delete(finalArchive); } catch { }
             AppDiagnosticsLogger.Warn("PiperTTS", $"Engine installation failed: {ex.Message}");
-            return (false, $"Error instalando Piper TTS: {ex.Message}");
+            return (false, PiperLocFmt("piperInstallErrorFmt", AppDiagnosticsLogger.SanitizeText(ex.Message)));
         }
         finally
         {
@@ -568,7 +582,7 @@ public sealed class PiperTtsService : IDisposable
 
         var voice = ResolveVoice(voiceId, interfaceLanguage);
         if (voice is null)
-            return (false, "Voz no encontrada en el catálogo.");
+            return (false, PiperLoc("piperVoiceNotFoundMsg"));
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
         var opCt = linkedCts.Token;
@@ -583,7 +597,7 @@ public sealed class PiperTtsService : IDisposable
                 return (false, engMsg);
 
             if (IsVoiceInstalled(voice.Id))
-                return (true, $"Voz ya instalada: {voice.DisplayName}");
+                return (true, PiperLocFmt("piperVoiceAlreadyInstalledFmt", voice.DisplayName));
 
             return await DownloadVoiceCoreAsync(voice, progress, opCt).ConfigureAwait(false);
         }
@@ -640,9 +654,9 @@ public sealed class PiperTtsService : IDisposable
             }
 
             if (errors.Count == 0)
-                return (true, $"Pack completado ({downloaded}/{primaryVoices.Count} idiomas listos).");
+                return (true, PiperLocFmt("piperPackCompletedFmt", downloaded, primaryVoices.Count));
 
-            return (downloaded > 0, $"Descargadas {downloaded}/{primaryVoices.Count}. Errores: {string.Join(" | ", errors)}");
+            return (downloaded > 0, PiperLocFmt("piperPackPartialFmt", downloaded, primaryVoices.Count, string.Join(" | ", errors)));
         }
         catch (OperationCanceledException) when (IsDisposed && !ct.IsCancellationRequested)
         {
@@ -661,18 +675,18 @@ public sealed class PiperTtsService : IDisposable
         CancellationToken ct)
     {
         if (JournalEventHelpers.HasReparsePointInPath(VoicesDirectory))
-            return (false, "Piper voices directory cannot traverse a symbolic link or reparse point.");
+            return (false, PiperLoc("piperSymlinkBlockedMsg"));
         Directory.CreateDirectory(VoicesDirectory);
         string onnxPath = GetVoiceModelPath(voice.Id);
         string jsonPath = onnxPath + ".json";
         if (JournalEventHelpers.HasReparsePointInPath(onnxPath) || JournalEventHelpers.HasReparsePointInPath(jsonPath))
-            return (false, "Piper voice destination cannot be a symbolic link or reparse point.");
+            return (false, PiperLoc("piperSymlinkBlockedMsg"));
         string onnxTempPath = $"{onnxPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.part";
         string jsonTempPath = $"{jsonPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.part";
         string onnxUrl = HuggingFaceVoicesBaseUrl + voice.HuggingFaceRelativePath;
         string jsonUrl = onnxUrl + ".json";
 
-        progress?.Report($"Descargando {voice.DisplayName} (~60 MB)...");
+        progress?.Report(PiperLocFmt("piperDownloadingVoiceFmt", voice.DisplayName));
         var (okOnnx, errOnnx) = await DownloadFileAtomicallyAsync(onnxUrl, onnxTempPath, onnxPath, minBytes: 1_000_000, MaxOnnxDownloadBytes, ct).ConfigureAwait(false);
         if (!okOnnx)
             return (false, errOnnx);
@@ -684,12 +698,12 @@ public sealed class PiperTtsService : IDisposable
         if (!ValidateAndSanitizeVoiceConfigJson(jsonTempPath))
         {
             try { File.Delete(jsonTempPath); } catch { }
-            return (false, "La configuración JSON de la voz descargada no es válida.");
+            return (false, PiperLoc("piperInvalidVoiceJsonMsg"));
         }
 
         File.Move(jsonTempPath, jsonPath, overwrite: true);
         _sanitizedConfigs.TryAdd(jsonPath, 0);
-        return (true, $"Voz instalada: {voice.DisplayName}");
+        return (true, PiperLocFmt("piperVoiceInstalledFmt", voice.DisplayName));
     }
 
     private static bool ValidateAndSanitizeVoiceConfigJson(string jsonPath)
@@ -788,15 +802,15 @@ public sealed class PiperTtsService : IDisposable
         try
         {
             if (JournalEventHelpers.HasReparsePointInPath(tempPath) || JournalEventHelpers.HasReparsePointInPath(finalPath))
-                return (false, "Refusing to write to a symbolic link path.");
+                return (false, PiperLoc("piperSymlinkWriteBlockedMsg"));
 
             using var resp = await GetWithValidatedRedirectsAsync(url, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
-                return (false, $"Servidor no disponible (HTTP {(int)resp.StatusCode})");
+                return (false, PiperLocFmt("piperServerUnavailableFmt", (int)resp.StatusCode));
 
             long? expectedLength = resp.Content.Headers.ContentLength;
             if (expectedLength > maxBytes)
-                return (false, "El archivo remoto supera el tamaño máximo permitido.");
+                return (false, PiperLoc("piperFileTooLargeMsg"));
 
             byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
             using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -831,7 +845,7 @@ public sealed class PiperTtsService : IDisposable
             if (size < minBytes || size > maxBytes || (expectedLength is > 0 && size != expectedLength.Value))
             {
                 try { File.Delete(tempPath); } catch { }
-                return (false, "El archivo descargado está incompleto o corrupto.");
+                return (false, PiperLoc("piperFileCorruptMsg"));
             }
 
             var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -865,14 +879,15 @@ public sealed class PiperTtsService : IDisposable
         string? exe = FindPiperExecutable();
         if (exe is null)
         {
-            LastError = "Motor Piper TTS no instalado. Pulsa «Descargar voz» o «Pack 6 idiomas» en Ajustes.";
+            LastError = PiperLoc("piperNotInstalledMsg");
             return null;
         }
 
         var voice = ResolveVoice(configuredVoiceId, interfaceLanguage);
         if (voice is null || !IsVoiceInstalled(voice.Id))
         {
-            LastError = $"Voz Piper no descargada ({voice?.DisplayName ?? configuredVoiceId}). Pulsa «Descargar voz» en Ajustes.";
+            string lang = string.IsNullOrWhiteSpace(interfaceLanguage) ? UiLanguage : interfaceLanguage;
+            LastError = string.Format(CultureInfo.InvariantCulture, SettingsTranslations.ForLanguage(lang)["piperVoiceNotDownloadedPromptFmt"], voice?.DisplayName ?? configuredVoiceId);
             return null;
         }
 
@@ -1044,7 +1059,7 @@ public sealed class PiperTtsService : IDisposable
             proc = Process.Start(CreatePiperStartInfo(exe, exeDir, modelPath, espeakDir, scaleStr, jsonInput: false, outputWavPath: tempWav));
             if (proc is null)
             {
-                LastError = "No se pudo iniciar piper.exe.";
+                LastError = PiperLoc("piperStartFailedMsg");
                 return null;
             }
 
@@ -1074,14 +1089,14 @@ public sealed class PiperTtsService : IDisposable
 
             if (proc.ExitCode != 0 || !File.Exists(tempWav))
             {
-                LastError = $"Piper error (código {proc.ExitCode}): {(string.IsNullOrWhiteSpace(stderr) ? "sin salida" : stderr.Trim())}";
+                LastError = PiperLocFmt("piperProcessErrorFmt", proc.ExitCode, string.IsNullOrWhiteSpace(stderr) ? PiperLoc("piperNoOutputLabel") : stderr.Trim());
                 return null;
             }
 
             byte[] bytes = await File.ReadAllBytesAsync(tempWav, ct).ConfigureAwait(false);
             if (bytes.Length <= 44)
             {
-                LastError = "Piper generó un archivo de audio vacío.";
+                LastError = PiperLoc("piperEmptyAudioMsg");
                 return null;
             }
             return bytes;
@@ -1094,7 +1109,7 @@ public sealed class PiperTtsService : IDisposable
         catch (Exception ex)
         {
             try { if (proc is { HasExited: false }) proc.Kill(entireProcessTree: true); } catch { }
-            LastError = $"Piper excepción: {ex.Message}";
+            LastError = PiperLocFmt("piperExceptionFmt", AppDiagnosticsLogger.SanitizeText(ex.Message));
             return null;
         }
         finally

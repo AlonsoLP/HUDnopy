@@ -22,6 +22,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using HUDnopy.Abstractions;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 using static HUDnopy.Services.JsonElementExtensions;
 
@@ -91,6 +92,22 @@ public sealed class FrontierCapiService : IDisposable
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
     }
 
+    private string CapiLoc(string key)
+    {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        return SettingsTranslations.ForLanguage(lang)[key];
+    }
+
+    private string CapiLocFmt(string key, params object[] args)
+    {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        return string.Format(LanguageCatalog.GetCulture(lang), SettingsTranslations.ForLanguage(lang)[key], args);
+    }
+
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
         if (Volatile.Read(ref _disposed) != 0)
@@ -156,9 +173,9 @@ public sealed class FrontierCapiService : IDisposable
             rawPort = cfg.FrontierCapiCallbackPort;
         }
         if (!enabled)
-            return (false, "Frontier cAPI está desactivado.");
+            return (false, CapiLoc("capiDisabledMsg"));
         if (Interlocked.CompareExchange(ref _authorizing, 1, 0) != 0)
-            return (false, "Autenticación Frontier cAPI ya en curso.");
+            return (false, CapiLoc("capiAuthInProgressMsg"));
 
         try
         {
@@ -193,17 +210,17 @@ public sealed class FrontierCapiService : IDisposable
             }
             catch (Exception ex)
             {
-                return (false, $"No se pudo abrir el puerto loopback {port}: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
+                return (false, CapiLocFmt("capiLoopbackPortErrorFmt", port, AppDiagnosticsLogger.SanitizeText(ex.Message)));
             }
 
-            UpdateStatus("Esperando inicio de sesión en el navegador (Frontier)...");
+            UpdateStatus(CapiLoc("capiWaitingBrowserMsg"));
             try
             {
                 Process.Start(new ProcessStartInfo { FileName = authUrl, UseShellExecute = true });
             }
             catch (Exception ex)
             {
-                return (false, $"No se pudo abrir el navegador: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
+                return (false, CapiLocFmt("capiOpenBrowserErrorFmt", AppDiagnosticsLogger.SanitizeText(ex.Message)));
             }
 
             string? receivedCode = null;
@@ -235,8 +252,8 @@ public sealed class FrontierCapiService : IDisposable
                         {
                             _ = contextTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
                             if (ct.IsCancellationRequested || _lifetimeToken.IsCancellationRequested)
-                                return (false, "Autenticación cancelada.");
-                            return (false, "Tiempo de espera agotado al autenticar con Frontier.");
+                                return (false, CapiLoc("capiAuthCancelledMsg"));
+                            return (false, CapiLoc("capiAuthTimeoutMsg"));
                         }
 
                         var context = await contextTask.ConfigureAwait(false);
@@ -264,7 +281,9 @@ public sealed class FrontierCapiService : IDisposable
                         {
                             try
                             {
-                                byte[] rejectBuf = Encoding.UTF8.GetBytes("<html><body style='background:#080a0e;color:#ff5555;font-family:sans-serif;padding:32px'><h2>HUDnopy — Petición inválida</h2><p>Estado OAuth no válido. Puedes cerrar esta pestaña.</p></body></html>");
+                                string invTitle = WebUtility.HtmlEncode(CapiLoc("capiOAuthInvalidTitle"));
+                                string invBody = WebUtility.HtmlEncode(CapiLoc("capiOAuthInvalidStateBody"));
+                                byte[] rejectBuf = Encoding.UTF8.GetBytes($"<html><body style='background:#080a0e;color:#ff5555;font-family:sans-serif;padding:32px'><h2>{invTitle}</h2><p>{invBody}</p></body></html>");
                                 context.Response.StatusCode = 400;
                                 context.Response.ContentType = "text/html; charset=utf-8";
                                 context.Response.ContentLength64 = rejectBuf.Length;
@@ -286,8 +305,8 @@ public sealed class FrontierCapiService : IDisposable
                                              !string.IsNullOrWhiteSpace(receivedCode);
 
                         string html = callbackValid
-                            ? "<html><body style='background:#080a0e;color:#ff7100;font-family:sans-serif;padding:32px'><h2>HUDnopy — Conectado con Frontier</h2><p>Autenticación completada correctamente. Ya puedes cerrar esta pestaña y volver a HUDnopy.</p></body></html>"
-                            : "<html><body style='background:#080a0e;color:#ff5555;font-family:sans-serif;padding:32px'><h2>HUDnopy — Autenticación cancelada</h2><p>Código o estado OAuth inválido. Ya puedes cerrar esta pestaña.</p></body></html>";
+                            ? $"<html><body style='background:#080a0e;color:#ff7100;font-family:sans-serif;padding:32px'><h2>{WebUtility.HtmlEncode(CapiLoc("capiOAuthSuccessTitle"))}</h2><p>{WebUtility.HtmlEncode(CapiLoc("capiOAuthSuccessBody"))}</p></body></html>"
+                            : $"<html><body style='background:#080a0e;color:#ff5555;font-family:sans-serif;padding:32px'><h2>{WebUtility.HtmlEncode(CapiLoc("capiOAuthCancelledTitle"))}</h2><p>{WebUtility.HtmlEncode(CapiLoc("capiOAuthInvalidCodeBody"))}</p></body></html>";
                         try
                         {
                             byte[] buf = Encoding.UTF8.GetBytes(html);
@@ -305,11 +324,11 @@ public sealed class FrontierCapiService : IDisposable
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested || _lifetimeToken.IsCancellationRequested)
                 {
-                    return (false, "Autenticación cancelada.");
+                    return (false, CapiLoc("capiAuthCancelledMsg"));
                 }
                 catch (Exception ex)
                 {
-                    return (false, $"Error recibiendo respuesta de Frontier: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
+                    return (false, CapiLocFmt("capiReceiveErrorFmt", AppDiagnosticsLogger.SanitizeText(ex.Message)));
                 }
                 finally
                 {
@@ -321,10 +340,10 @@ public sealed class FrontierCapiService : IDisposable
                     string safeErr = AppDiagnosticsLogger.SanitizeText(receivedError);
                     if (safeErr.Length > 128)
                         safeErr = safeErr[..128];
-                    return (false, $"Frontier devolvió error: {safeErr}");
+                    return (false, CapiLocFmt("capiFrontierErrorFmt", safeErr));
                 }
                 if (string.IsNullOrWhiteSpace(receivedCode) || !FixedTimeEqualsUtf8(receivedState, stateToken))
-                    return (false, "Código o estado OAuth inválido.");
+                    return (false, CapiLoc("capiInvalidCodeMsg"));
 
                 // Exchange authorization code for access_token + refresh_token
                 try
@@ -349,7 +368,7 @@ public sealed class FrontierCapiService : IDisposable
                     try
                     {
                         if (Volatile.Read(ref _disposed) != 0 || Interlocked.Read(ref _authEpoch) != authEpochAtStart)
-                            return (false, "Sesión desconectada durante la autenticación.");
+                            return (false, CapiLoc("capiDisconnectedDuringAuthMsg"));
                         saved = ParseAndSaveTokens(body, authEpochAtStart, allowFallbackRefreshToken: false, out persistedToDisk);
                         if (saved)
                             _hasSyncedFleetCarrier = false;
@@ -359,19 +378,19 @@ public sealed class FrontierCapiService : IDisposable
                         try { _tokenRefreshLock.Release(); } catch (ObjectDisposedException) { }
                     }
                     if (!saved)
-                        return (false, "Respuesta de token inválida de Frontier.");
+                        return (false, CapiLoc("capiInvalidTokenMsg"));
                     if (Volatile.Read(ref _disposed) != 0 || Interlocked.Read(ref _authEpoch) != authEpochAtStart)
-                        return (false, "Sesión desconectada durante la autenticación.");
+                        return (false, CapiLoc("capiDisconnectedDuringAuthMsg"));
 
                     string encLabel = OperatingSystem.IsWindows() ? "DPAPI" : "AES-256-GCM";
                     string authStatus = persistedToDisk
-                        ? $"Conectado con Frontier cAPI (tokens cifrados con {encLabel})."
-                        : "Conectado con Frontier cAPI (aviso: no se pudieron guardar los tokens en disco; solo activos en esta sesión).";
+                        ? CapiLocFmt("capiConnectedEncryptedFmt", encLabel)
+                        : CapiLoc("capiConnectedMemoryOnlyMsg");
                     UpdateStatus(authStatus);
                 }
                 catch (Exception ex)
                 {
-                    return (false, $"Error obteniendo token de Frontier: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
+                    return (false, CapiLocFmt("capiTokenErrorFmt", AppDiagnosticsLogger.SanitizeText(ex.Message)));
                 }
             }
 
@@ -409,7 +428,7 @@ public sealed class FrontierCapiService : IDisposable
             }
             catch { }
         }
-        UpdateStatus("Desconectado de Frontier cAPI.");
+        UpdateStatus(CapiLoc("capiDisconnectedMsg"));
     }
 
     private async Task<string?> EnsureValidAccessTokenAsync(CancellationToken ct, string? failedAccessToken = null)
@@ -492,7 +511,7 @@ public sealed class FrontierCapiService : IDisposable
                             catch { }
                         }
                     }
-                    pendingStatus = "Frontier cAPI: sesión expirada (reconecta en Ajustes).";
+                    pendingStatus = CapiLoc("capiSessionExpiredMsg");
                 }
                 return null;
             }
@@ -596,19 +615,19 @@ public sealed class FrontierCapiService : IDisposable
             return (false, "Frontier cAPI disposed.");
 
         if (_fileWatcher.IsReplayMode)
-            return (false, "Frontier cAPI sync paused during Replay Mode.");
+            return (false, CapiLoc("capiReplayPausedMsg"));
 
         if (!_configService.Current.EnableFrontierCapi || !IsConnected)
-            return (false, "Frontier cAPI no conectado.");
+            return (false, CapiLoc("capiNotConnectedMsg"));
 
         if (DateTimeOffset.UtcNow.UtcTicks < Interlocked.Read(ref _maintenanceUntilTicks))
-            return (false, "Servidores Frontier cAPI en mantenimiento (pausa automática).");
+            return (false, CapiLoc("capiMaintenanceMsg"));
 
         if (!bypassCooldown)
         {
             int waitSeconds = GetSyncCooldownSeconds();
             if (waitSeconds > 0)
-                return (false, $"Frontier cAPI: espera {waitSeconds} s antes de volver a sincronizar.");
+                return (false, CapiLocFmt("capiWaitCooldownFmt", waitSeconds));
         }
 
         bool acquired = false;
@@ -625,22 +644,22 @@ public sealed class FrontierCapiService : IDisposable
             if (Volatile.Read(ref _disposed) != 0)
                 return (false, "Frontier cAPI disposed.");
             if (_fileWatcher.IsReplayMode)
-                return (false, "Frontier cAPI sync paused during Replay Mode.");
+                return (false, CapiLoc("capiReplayPausedMsg"));
             if (!_configService.Current.EnableFrontierCapi || !IsConnected)
-                return (false, "Frontier cAPI no conectado.");
+                return (false, CapiLoc("capiNotConnectedMsg"));
             if (DateTimeOffset.UtcNow.UtcTicks < Interlocked.Read(ref _maintenanceUntilTicks))
-                return (false, "Servidores Frontier cAPI en mantenimiento (pausa automática).");
+                return (false, CapiLoc("capiMaintenanceMsg"));
             if (!bypassCooldown)
             {
                 int waitSeconds = GetSyncCooldownSeconds();
                 if (waitSeconds > 0)
-                    return (false, $"Frontier cAPI: espera {waitSeconds} s antes de volver a sincronizar.");
+                    return (false, CapiLocFmt("capiWaitCooldownFmt", waitSeconds));
             }
 
             string? token = await EnsureValidAccessTokenAsync(effectiveCt).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(token))
             {
-                pendingStatus = "Token de Frontier caducado. Vuelve a conectar.";
+                pendingStatus = CapiLoc("capiTokenExpiredMsg");
                 return (false, pendingStatus);
             }
             if (!bypassCooldown)
@@ -681,16 +700,16 @@ public sealed class FrontierCapiService : IDisposable
                                 {
                                     var (_, _, hideCmdr, _) = CommunitySyncHelpers.CaptureGlobalPrivacyFlags(_configService);
                                     pendingStatus = hideCmdr
-                                        ? $"Frontier cAPI account mismatch ({StreamerPrivacyService.RedactedTag}) — skipping sync."
-                                        : $"Frontier cAPI account mismatch ({cleanCapi} vs {cleanLive}) — skipping sync.";
+                                        ? CapiLocFmt("capiAccountMismatchRedactedMsg", StreamerPrivacyService.RedactedTag)
+                                        : CapiLocFmt("capiAccountMismatchFmt", cleanCapi, cleanLive);
                                     return (false, pendingStatus);
                                 }
                             }
                         }
                         if (_fileWatcher.IsReplayMode)
-                            return (false, "Frontier cAPI sync paused during Replay Mode.");
+                            return (false, CapiLoc("capiReplayPausedMsg"));
                         ApplyProfileJson(profileRoot);
-                        syncedParts.Add("Perfil/Flota");
+                        syncedParts.Add(CapiLoc("capiPartProfileFleet"));
                     }
                 }
             }
@@ -730,10 +749,10 @@ public sealed class FrontierCapiService : IDisposable
                     if (fcDoc.RootElement.ValueKind == JsonValueKind.Object)
                     {
                         if (_fileWatcher.IsReplayMode)
-                            return (false, "Frontier cAPI sync paused during Replay Mode.");
+                            return (false, CapiLoc("capiReplayPausedMsg"));
                         ApplyFleetCarrierJson(fcDoc.RootElement);
                         _hasSyncedFleetCarrier = true;
-                        syncedParts.Add("Portanaves");
+                        syncedParts.Add(CapiLoc("capiPartCarrier"));
                     }
                 }
             }
@@ -764,7 +783,7 @@ public sealed class FrontierCapiService : IDisposable
                     if (cgDoc.RootElement.ValueKind == JsonValueKind.Object)
                     {
                         if (_fileWatcher.IsReplayMode)
-                            return (false, "Frontier cAPI sync paused during Replay Mode.");
+                            return (false, CapiLoc("capiReplayPausedMsg"));
                         ApplyCommunityGoalsJson(cgDoc.RootElement);
                         syncedParts.Add("CGs");
                     }
@@ -791,9 +810,9 @@ public sealed class FrontierCapiService : IDisposable
                         if (mDoc.RootElement.ValueKind == JsonValueKind.Object)
                         {
                             if (_fileWatcher.IsReplayMode)
-                                return (false, "Frontier cAPI sync paused during Replay Mode.");
+                                return (false, CapiLoc("capiReplayPausedMsg"));
                             ApplyMarketJson(mDoc.RootElement);
-                            syncedParts.Add("Mercado");
+                            syncedParts.Add(CapiLoc("capiPartMarket"));
                         }
                     }
                 }
@@ -815,9 +834,9 @@ public sealed class FrontierCapiService : IDisposable
                         if (sDoc.RootElement.ValueKind == JsonValueKind.Object)
                         {
                             if (_fileWatcher.IsReplayMode)
-                                return (false, "Frontier cAPI sync paused during Replay Mode.");
+                                return (false, CapiLoc("capiReplayPausedMsg"));
                             ApplyShipyardJson(sDoc.RootElement);
-                            syncedParts.Add("Astillero");
+                            syncedParts.Add(CapiLoc("capiPartShipyard"));
                         }
                     }
                 }
@@ -832,7 +851,7 @@ public sealed class FrontierCapiService : IDisposable
 
             string summary = syncedParts.Count > 0
                 ? $"Frontier cAPI OK: {string.Join(", ", syncedParts)} ({DateTime.Now:HH:mm:ss})"
-                : $"Frontier cAPI sin datos nuevos ({DateTime.Now:HH:mm:ss})";
+                : CapiLocFmt("capiNoNewDataFmt", DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture));
             pendingStatus = summary;
             return (syncedParts.Count > 0, summary);
         }
@@ -842,7 +861,7 @@ public sealed class FrontierCapiService : IDisposable
         }
         catch (OperationCanceledException)
         {
-            return (false, "Frontier cAPI sync cancelled.");
+            return (false, CapiLoc("capiSyncCancelledMsg"));
         }
         catch (ObjectDisposedException)
         {

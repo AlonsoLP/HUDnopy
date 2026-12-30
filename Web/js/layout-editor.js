@@ -9,12 +9,12 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { formatText, navigateToTabSection, safeStorageGet, safeStorageSet, showToast, switchTab } from './utils.js';
+import { formatText, navigateToTabSection, safeStorageGet, safeStorageSet, showToast, switchTab, syncWebQuickToolsBadge } from './utils.js';
 
 const STORAGE_KEY = 'hudnopy_web_mfd_layout_v1';
 
 const DEFAULT_ORDER = [
-  'commander', 'location', 'vitals', 'session', 'capi', 'plugins', 'recorder', 'alerts', 'route', 'activity'
+  'commander', 'location', 'vitals', 'alerts', 'route', 'activity', 'session', 'capi', 'plugins', 'recorder'
 ];
 
 const CARD_DOM_FALLBACKS = {
@@ -326,6 +326,7 @@ export function toggleWebLayoutEditor(forceState) {
     btn.classList.toggle('active', _editMode);
     btn.setAttribute('aria-pressed', _editMode ? 'true' : 'false');
   }
+  syncWebQuickToolsBadge();
   if (_editMode) {
     const dashTab = document.querySelector('.tabs button[data-arg="dashboard"]');
     if (dashTab && !dashTab.classList.contains('active')) {
@@ -377,7 +378,7 @@ export function resetWebLayout() {
 export function copyDesktopLayoutToWeb() {
   const desk = state.lastPayload?.desktopDashboardLayout;
   if (!desk || typeof desk !== 'object') {
-    showToast('⚠ Desktop layout not loaded yet.');
+    showToast(state.flightTranslations?.webDesktopLayoutNotLoadedToast || '⚠ Desktop layout not loaded yet.');
     return false;
   }
   const preset = typeof desk.preset === 'string' && desk.preset ? desk.preset : 'default';

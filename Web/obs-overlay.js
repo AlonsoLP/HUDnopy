@@ -60,20 +60,31 @@ function applySnapshot(d) {
     rootStyle.setProperty('--obs-secondary', d.secondaryHex);
   }
 
+  const lbl = d.labels && typeof d.labels === 'object' ? d.labels : {};
+  if (typeof d.language === 'string' && d.language && document.documentElement.lang !== d.language) {
+    document.documentElement.lang = d.language;
+  }
+  setText('obsLabelShip', lbl.ship || 'SHIP');
+  setText('obsLabelSystem', lbl.system || 'SYSTEM');
+  setText('obsLabelExobio', lbl.unsoldData || 'UNSOLD DATA');
+  setText('obsLabelSession', lbl.session || 'SESSION');
+  setText('obsLabelRadio', lbl.radio || 'RADIO');
+  setText('obsLabelCovas', lbl.covas || 'COVAS');
+
   const rawShipName = String(d.shipName || '').trim();
   const isStandbyName = !rawShipName || rawShipName === 'SIN SEÑAL' || rawShipName === 'NO SIGNAL' || rawShipName === '---';
   const cleanShipType = String(d.shipType || '').trim();
   const shipTitle = !isStandbyName
     ? (cleanShipType ? `${rawShipName} (${cleanShipType})` : rawShipName)
-    : (cleanShipType || '---');
+    : (cleanShipType || (!d.isGameDetected ? (lbl.standby || '---') : '---'));
   setText('obsShipMain', shipTitle);
   const hull = typeof d.hullPercent === 'number' && Number.isFinite(d.hullPercent) && d.hullPercent >= 0 ? `${d.hullPercent}%` : '---';
   const fuel = typeof d.fuelPercent === 'number' && Number.isFinite(d.fuelPercent) && d.fuelPercent >= 0 ? `${d.fuelPercent}%` : '---';
-  const shdLabel = (!d.isGameDetected && hull === '---') ? '---' : (d.shieldsUp ? 'UP' : 'DOWN');
-  setText('obsShipSub', `HULL ${hull} · FUEL ${fuel} · SHD ${shdLabel}`);
+  const shdLabel = (!d.isGameDetected && hull === '---') ? '---' : (d.shieldsUp ? (lbl.up || 'UP') : (lbl.down || 'DOWN'));
+  setText('obsShipSub', `${lbl.hull || 'HULL'} ${hull} · ${lbl.fuel || 'FUEL'} ${fuel} · ${lbl.shd || 'SHD'} ${shdLabel}`);
 
   setText('obsSystemMain', d.privacyActive ? `🕶 ${d.currentSystem || '[HIDDEN]'}` : (d.currentSystem || '---'));
-  setText('obsSystemSub', d.stationName || d.bodyName || (d.isGameDetected ? 'Deep Space' : 'Standby'));
+  setText('obsSystemSub', d.stationName || d.bodyName || (d.isGameDetected ? (lbl.deepSpace || 'Deep Space') : (lbl.standby || 'Standby')));
 
   setText('obsExobioMain', `🧬 ${fmtCredits(d.unsoldExobiologyCredits)}`);
   setText('obsExobioSub', `🗺 ${fmtCredits(d.unsoldCartographyCredits)}`);
@@ -82,12 +93,14 @@ function applySnapshot(d) {
   const prefix = net > 0 ? '+' : '';
   setText('obsSessionMain', `${prefix}${fmtCredits(net)}`);
   const sysVisited = Number(d.sessionSystemsVisited);
-  setText('obsSessionSub', `Systems: ${Number.isFinite(sysVisited) ? Math.max(0, Math.round(sysVisited)) : 0}`);
+  const sysCount = Number.isFinite(sysVisited) ? Math.max(0, Math.round(sysVisited)) : 0;
+  setText('obsSessionSub', String(lbl.systems || 'Systems: {0}').replace('{0}', String(sysCount)));
 
-  setText('obsRadioMain', d.radioStation || 'Standby');
+  const rawRadio = String(d.radioStation || '').trim();
+  setText('obsRadioMain', (!rawRadio || rawRadio === 'Standby') ? (lbl.standby || 'Standby') : rawRadio);
   setText('obsRadioSub', d.radioNowPlaying || '---');
 
-  setText('obsCovasPrompt', d.lastCovasPrompt ? `CMDR: ${d.lastCovasPrompt}` : 'COVAS ready');
+  setText('obsCovasPrompt', d.lastCovasPrompt ? `${lbl.cmdr || 'CMDR'}: ${d.lastCovasPrompt}` : (lbl.covasReady || 'COVAS ready'));
   setText('obsCovasReply', d.lastCovasReply || '---');
 }
 
@@ -99,6 +112,8 @@ function setText(id, text) {
 let pollDelayMs = 1500;
 let _pollTimer = null;
 let _pollAbort = null;
+let _pollInFlight = false;
+let _abortedByVisibility = false;
 let _disposed = false;
 
 function scheduleNextPoll(delayMs) {
@@ -108,8 +123,10 @@ function scheduleNextPoll(delayMs) {
 }
 
 async function pollLoop() {
-  if (_disposed || document.hidden) return;
+  if (_disposed || document.hidden || _pollInFlight) return;
   _pollTimer = null;
+  _pollInFlight = true;
+  _abortedByVisibility = false;
   _pollAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const ac = _pollAbort;
   const timeout = ac ? window.setTimeout(() => ac.abort(), 4000) : null;
@@ -123,8 +140,14 @@ async function pollLoop() {
       pollDelayMs = Math.min(6000, pollDelayMs * 2);
     }
   } catch {
+    if (ac && ac.signal.aborted && (_abortedByVisibility || document.hidden || _disposed)) {
+      pollDelayMs = 1500;
+      if (!_disposed && !document.hidden) scheduleNextPoll(pollDelayMs);
+      return;
+    }
     pollDelayMs = Math.min(6000, pollDelayMs * 2);
   } finally {
+    _pollInFlight = false;
     if (timeout !== null) window.clearTimeout(timeout);
     if (_pollAbort === ac) _pollAbort = null;
   }
@@ -134,8 +157,12 @@ async function pollLoop() {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     if (_pollTimer !== null) { window.clearTimeout(_pollTimer); _pollTimer = null; }
-    if (_pollAbort) { try { _pollAbort.abort(); } catch {} _pollAbort = null; }
-  } else if (!_disposed && _pollTimer === null) {
+    if (_pollAbort) {
+      _abortedByVisibility = true;
+      try { _pollAbort.abort(); } catch {}
+      _pollAbort = null;
+    }
+  } else if (!_disposed && _pollTimer === null && !_pollInFlight) {
     pollDelayMs = 1500;
     pollLoop();
   }
@@ -146,5 +173,14 @@ window.addEventListener('pagehide', () => {
   if (_pollTimer !== null) { window.clearTimeout(_pollTimer); _pollTimer = null; }
   if (_pollAbort) { try { _pollAbort.abort(); } catch {} _pollAbort = null; }
 });
+
+function recoverFromOverlayError() {
+  if (_disposed || document.hidden || _pollTimer !== null || _pollInFlight) return;
+  pollDelayMs = Math.min(6000, pollDelayMs * 2);
+  scheduleNextPoll(pollDelayMs);
+}
+
+window.addEventListener('error', recoverFromOverlayError);
+window.addEventListener('unhandledrejection', recoverFromOverlayError);
 
 pollLoop();

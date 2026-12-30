@@ -40,11 +40,7 @@ public partial class MainWindow
                 _isOverlayOpen = false;
                 UnregisterOverlayHotkey();
                 _overlayWindow = null;
-                if (BtnToggleOverlay is not null)
-                {
-                    BtnToggleOverlay.SetResourceReference(BackgroundProperty, "HudPanelAltBrush");
-                    BtnToggleOverlay.SetResourceReference(ForegroundProperty, "HudTextBrush");
-                }
+                RefreshQuickToolsIndicator();
                 if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
                 {
                     bool hideMain;
@@ -77,8 +73,7 @@ public partial class MainWindow
             if (hideMainOnOpen && IsVisible)
                 Hide();
 
-            BtnToggleOverlay.SetResourceReference(BackgroundProperty, "HudAccentBrush");
-            BtnToggleOverlay.SetResourceReference(ForegroundProperty, "HudBgBrush");
+            RefreshQuickToolsIndicator();
             var st = SettingsTranslations.ForLanguage(_uiLanguage);
             string overlayMode = _overlayWindow.IsClickThrough ? st["overlayModeLocked"] : st["overlayModeUnlocked"];
             if (hotkeyOk)

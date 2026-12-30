@@ -108,7 +108,7 @@ public static class ExplorationAnomalyEngine
         bool checkHelium = options.EnableHeliumRichBoxel;
 
         var culture = ResolveCulture(language);
-        bool isEs = IsSpanish(language);
+        string lang = ResolveShortLang(language);
 
         // 1. High gravity on landable bodies
         if (body.Landable == true && body.SurfaceGravity is double gravMs2 && double.IsFinite(gravMs2))
@@ -116,20 +116,30 @@ public static class ExplorationAnomalyEngine
             double g = gravMs2 / JournalEventHelpers.StandardGravityMs2;
             if (enabled && g >= highGThreshold)
             {
+                string gStr = g.ToString("0.00", culture);
                 hits.Add(new BodyAnomalyHit(
                     "extreme-gravity",
-                    isEs
-                        ? $"Gravedad extrema ({g.ToString("0.00", culture)} G)"
-                        : $"Extreme Gravity ({g.ToString("0.00", culture)} G)",
+                    Pick(lang,
+                        $"Extreme Gravity ({gStr} G)",
+                        $"Gravedad extrema ({gStr} G)",
+                        $"Gravité extrême ({gStr} G)",
+                        $"Extreme Schwerkraft ({gStr} G)",
+                        $"Экстремальная гравитация ({gStr} G)",
+                        $"Gravidade extrema ({gStr} G)"),
                     IsCritical: true));
             }
             else if (g >= 2.0)
             {
+                string gStr = g.ToString("0.0", culture);
                 hits.Add(new BodyAnomalyHit(
                     "high-gravity",
-                    isEs
-                        ? $"Alta gravedad ({g.ToString("0.0", culture)} G)"
-                        : $"High Gravity ({g.ToString("0.0", culture)} G)",
+                    Pick(lang,
+                        $"High Gravity ({gStr} G)",
+                        $"Alta gravedad ({gStr} G)",
+                        $"Forte gravité ({gStr} G)",
+                        $"Hohe Schwerkraft ({gStr} G)",
+                        $"Высокая гравитация ({gStr} G)",
+                        $"Alta gravidade ({gStr} G)"),
                     IsCritical: false));
             }
         }
@@ -137,11 +147,16 @@ public static class ExplorationAnomalyEngine
         // 2. Eccentric orbit
         if (body.Eccentricity is double ecc && double.IsFinite(ecc) && ecc >= eccThreshold)
         {
+            string eccStr = ecc.ToString("0.00", culture);
             hits.Add(new BodyAnomalyHit(
                 "high-eccentricity",
-                isEs
-                    ? $"Órbita excéntrica ({ecc.ToString("0.00", culture)})"
-                    : $"Eccentric Orbit ({ecc.ToString("0.00", culture)})",
+                Pick(lang,
+                    $"Eccentric Orbit ({eccStr})",
+                    $"Órbita excéntrica ({eccStr})",
+                    $"Orbite excentrique ({eccStr})",
+                    $"Exzentrische Umlaufbahn ({eccStr})",
+                    $"Эксцентричная орбита ({eccStr})",
+                    $"Órbita excêntrica ({eccStr})"),
                 IsCritical: enabled && ecc >= 0.90));
         }
 
@@ -154,7 +169,13 @@ public static class ExplorationAnomalyEngine
                 {
                     hits.Add(new BodyAnomalyHit(
                         "giant-ring",
-                        isEs ? "Anillo gigante" : "Giant Ring",
+                        Pick(lang,
+                            "Giant Ring",
+                            "Anillo gigante",
+                            "Anneau géant",
+                            "Riesenring",
+                            "Гигантское кольцо",
+                            "Anel gigante"),
                         IsCritical: false));
                     break;
                 }
@@ -165,11 +186,16 @@ public static class ExplorationAnomalyEngine
         if (body.OrbitalPeriodSeconds is double orbSec && double.IsFinite(orbSec) && orbSec > 0 && orbSec <= 28_800)
         {
             double hours = orbSec / 3600.0;
+            string hoursStr = hours.ToString("0.0", culture);
             hits.Add(new BodyAnomalyHit(
                 "fast-orbit",
-                isEs
-                    ? $"Órbita ultrarrápida ({hours.ToString("0.0", culture)} h)"
-                    : $"Ultra-Fast Orbit ({hours.ToString("0.0", culture)} h)",
+                Pick(lang,
+                    $"Ultra-Fast Orbit ({hoursStr} h)",
+                    $"Órbita ultrarrápida ({hoursStr} h)",
+                    $"Orbite ultra-rapide ({hoursStr} h)",
+                    $"Ultraschnelle Umlaufbahn ({hoursStr} Std.)",
+                    $"Сверхбыстрая орбита ({hoursStr} ч)",
+                    $"Órbita ultrarrápida ({hoursStr} h)"),
                 IsCritical: enabled && hours <= 2.0));
         }
 
@@ -180,7 +206,13 @@ public static class ExplorationAnomalyEngine
         {
             hits.Add(new BodyAnomalyHit(
                 "landable-terraformable",
-                isEs ? "Terraformable aterrizable" : "Landable Terraformable",
+                Pick(lang,
+                    "Landable Terraformable",
+                    "Terraformable aterrizable",
+                    "Terraformable atterrissable",
+                    "Landbar & terraformierbar",
+                    "Терраформируемый (посадка)",
+                    "Terraformável pousável"),
                 IsCritical: false));
         }
 
@@ -191,18 +223,29 @@ public static class ExplorationAnomalyEngine
         {
             hits.Add(new BodyAnomalyHit(
                 "close-star-orbit",
-                isEs ? "Órbita muy cercana a estrella" : "Close Stellar Orbit",
+                Pick(lang,
+                    "Close Stellar Orbit",
+                    "Órbita muy cercana a estrella",
+                    "Orbite très proche de l'étoile",
+                    "Sehr sternennahe Umlaufbahn",
+                    "Близкая орбита у звезды",
+                    "Órbita muito próxima da estrela"),
                 IsCritical: false));
         }
 
         // 7. Extreme orbital inclination / axial tilt
         if (enabled && body.OrbitalInclination is double inc && double.IsFinite(inc) && Math.Abs(inc) >= 60.0)
         {
+            string incStr = inc.ToString("0", culture);
             hits.Add(new BodyAnomalyHit(
                 "extreme-inclination",
-                isEs
-                    ? $"Inclinación extrema ({inc.ToString("0", culture)}°)"
-                    : $"High Inclination ({inc.ToString("0", culture)}°)",
+                Pick(lang,
+                    $"High Inclination ({incStr}°)",
+                    $"Inclinación extrema ({incStr}°)",
+                    $"Inclinaison extrême ({incStr}°)",
+                    $"Extreme Bahnneigung ({incStr}°)",
+                    $"Экстремальное наклонение ({incStr}°)",
+                    $"Inclinação extrema ({incStr}°)"),
                 IsCritical: false));
         }
 
@@ -254,7 +297,13 @@ public static class ExplorationAnomalyEngine
                             matchedShepherd = true;
                             hits.Add(new BodyAnomalyHit(
                                 "shepherd-moon",
-                                isEs ? "Luna pastora dentro/junto a anillo" : "Shepherd Moon Inside Ring",
+                                Pick(lang,
+                                    "Shepherd Moon Inside Ring",
+                                    "Luna pastora dentro/junto a anillo",
+                                    "Lune bergère dans l'anneau",
+                                    "Schäfermond im Ring",
+                                    "Луна-пастух внутри кольца",
+                                    "Lua pastora dentro do anel"),
                                 IsCritical: true));
                         }
                     }
@@ -265,7 +314,13 @@ public static class ExplorationAnomalyEngine
                         {
                             hits.Add(new BodyAnomalyHit(
                                 "ring-grazing",
-                                isEs ? "Órbita rasante al anillo" : "Ring-Grazing Orbit",
+                                Pick(lang,
+                                    "Ring-Grazing Orbit",
+                                    "Órbita rasante al anillo",
+                                    "Orbite rasant l'anneau",
+                                    "Ringstreifende Umlaufbahn",
+                                    "Орбита у края кольца",
+                                    "Órbita rasante ao anel"),
                                 IsCritical: true));
                         }
                     }
@@ -275,7 +330,13 @@ public static class ExplorationAnomalyEngine
                 {
                     hits.Add(new BodyAnomalyHit(
                         "close-parent-orbit",
-                        isEs ? "Órbita rasante al padre" : "Close Parent Orbit",
+                        Pick(lang,
+                            "Close Parent Orbit",
+                            "Órbita rasante al padre",
+                            "Orbite très proche du corps parent",
+                            "Sehr enge Umlaufbahn um Hauptkörper",
+                            "Тесная орбита у родительского тела",
+                            "Órbita muito próxima do astro pai"),
                         IsCritical: true));
                 }
             }
@@ -299,11 +360,16 @@ public static class ExplorationAnomalyEngine
             }
             if (double.IsFinite(hePct) && hePct >= HeliumRichBoxelThresholdPercent)
             {
+                string heStr = hePct.ToString("0.0", culture);
                 hits.Add(new BodyAnomalyHit(
                     "helium-rich-boxel",
-                    isEs
-                        ? $"Boxel rico en Helio ({hePct.ToString("0.0", culture)}% He)"
-                        : $"Helium-Rich Boxel ({hePct.ToString("0.0", culture)}% He)",
+                    Pick(lang,
+                        $"Helium-Rich Boxel ({heStr}% He)",
+                        $"Boxel rico en Helio ({heStr}% He)",
+                        $"Boxel riche en hélium ({heStr}% He)",
+                        $"Heliumreicher Boxel ({heStr}% He)",
+                        $"Боксель, богатый гелием ({heStr}% He)",
+                        $"Boxel rico em Hélio ({heStr}% He)"),
                     IsCritical: true,
                     IsHeliumRichBoxel: true));
             }
@@ -314,7 +380,13 @@ public static class ExplorationAnomalyEngine
         {
             hits.Add(new BodyAnomalyHit(
                 "rare-star",
-                isEs ? $"Estrella rara ({body.StarType})" : $"Rare Star ({body.StarType})",
+                Pick(lang,
+                    $"Rare Star ({body.StarType})",
+                    $"Estrella rara ({body.StarType})",
+                    $"Étoile rare ({body.StarType})",
+                    $"Seltener Stern ({body.StarType})",
+                    $"Редкая звезда ({body.StarType})",
+                    $"Estrela rara ({body.StarType})"),
                 IsCritical: false));
         }
 
@@ -335,7 +407,7 @@ public static class ExplorationAnomalyEngine
 
         string all = (allegiance ?? "").Trim();
         string st = (systemState ?? "").Trim();
-        bool isEs = IsSpanish(language);
+        string lang = ResolveShortLang(language);
 
         string? mat = null;
         if (st.Contains("Outbreak", StringComparison.OrdinalIgnoreCase))
@@ -359,9 +431,13 @@ public static class ExplorationAnomalyEngine
 
         string stateLabel = string.IsNullOrEmpty(st) ? "None" : st;
         string context = string.IsNullOrEmpty(all) ? stateLabel : $"{all} · {stateLabel}";
-        string summary = isEs
-            ? $"HGE probable ({context}): {mat}"
-            : $"Likely HGE ({context}): {mat}";
+        string summary = Pick(lang,
+            $"Likely HGE ({context}): {mat}",
+            $"HGE probable ({context}): {mat}",
+            $"HGE probable ({context}) : {mat}",
+            $"Wahrscheinliche HGE ({context}): {mat}",
+            $"Вероятный HGE ({context}): {mat}",
+            $"HGE provável ({context}): {mat}");
         return new HgeCandidateResult(mat, stateLabel, all, summary);
     }
 
@@ -402,9 +478,27 @@ public static class ExplorationAnomalyEngine
                s.Equals("N", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsSpanish(string? language) =>
-        !string.IsNullOrWhiteSpace(language) &&
-        language.StartsWith("es", StringComparison.OrdinalIgnoreCase);
+    private static string ResolveShortLang(string? language)
+    {
+        if (string.IsNullOrWhiteSpace(language))
+            return "en";
+        if (language.StartsWith("es", StringComparison.OrdinalIgnoreCase)) return "es";
+        if (language.StartsWith("fr", StringComparison.OrdinalIgnoreCase)) return "fr";
+        if (language.StartsWith("de", StringComparison.OrdinalIgnoreCase)) return "de";
+        if (language.StartsWith("ru", StringComparison.OrdinalIgnoreCase)) return "ru";
+        if (language.StartsWith("pt", StringComparison.OrdinalIgnoreCase)) return "pt";
+        return "en";
+    }
+
+    private static string Pick(string lang, string en, string es, string fr, string de, string ru, string pt) => lang switch
+    {
+        "es" => es,
+        "fr" => fr,
+        "de" => de,
+        "ru" => ru,
+        "pt" => pt,
+        _ => en
+    };
 
     private static CultureInfo ResolveCulture(string? language) =>
         LanguageCatalog.GetCulture(language);

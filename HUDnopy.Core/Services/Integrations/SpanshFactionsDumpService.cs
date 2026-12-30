@@ -23,6 +23,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 using HUDnopy.Storage.Caches;
 
@@ -161,6 +162,12 @@ public sealed class SpanshFactionsDumpService : IDisposable
 
     private readonly ConfigService _configService;
     private readonly TimeProvider _timeProvider;
+
+    private string Loc(string key) =>
+        SettingsTranslations.ForLanguage(_configService.Current.InterfaceLanguage)[key];
+
+    private string LocFmt(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, Loc(key), args);
     private readonly HttpClient _httpClient;
     private readonly string _cacheDir;
     private readonly string _indexPath;
@@ -347,16 +354,16 @@ public sealed class SpanshFactionsDumpService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return (false, GetStatus(), "Service disposed.");
         if (!_configService.Current.EnableSpanshFactionsDump)
-            return (false, GetStatus(), "Spansh factions dump is disabled in Settings.");
+            return (false, GetStatus(), Loc("spanshFactionsDisabledMsg"));
 
         if (enforceManualCooldown)
         {
             int waitSeconds = GetDownloadCooldownSeconds();
             if (waitSeconds > 0)
-                return (false, GetStatus(), $"Spansh: espera {waitSeconds} s antes de volver a descargar.");
+                return (false, GetStatus(), LocFmt("spanshFactionsWaitCooldownFmt", waitSeconds));
         }
         if (Interlocked.Read(ref _cooldownUntilTicks) > _timeProvider.GetUtcNow().UtcTicks)
-            return (false, GetStatus(), "Spansh rate-limited (cooldown active).");
+            return (false, GetStatus(), Loc("spanshFactionsRateLimitedMsg"));
 
         CancellationTokenSource? downloadCts = null;
         bool lockTaken = false;
@@ -367,7 +374,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
             using var linkedOuter = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             lockTaken = await _downloadLock.WaitAsync(0, linkedOuter.Token).ConfigureAwait(false);
             if (!lockTaken)
-                return (false, GetStatus(), "Factions dump download already in progress.");
+                return (false, GetStatus(), Loc("spanshFactionsInProgressMsg"));
 
             downloadCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             lock (_indexLock)
@@ -376,13 +383,13 @@ public sealed class SpanshFactionsDumpService : IDisposable
                 {
                     downloadCts.Dispose();
                     downloadCts = null;
-                    resultMsg = "Spansh factions dump is disabled in Settings.";
+                    resultMsg = Loc("spanshFactionsDisabledMsg");
                     return (false, GetStatus(), resultMsg);
                 }
                 _activeDownloadCts = downloadCts;
             }
             _isDownloading = true;
-            _lastMessage = "Downloading factions.json.gz...";
+            _lastMessage = Loc("spanshFactionsDownloadingMsg");
             RaiseStatusChanged();
 
             var prevSqlMeta = GetSqliteStore(createIfMissing: false)?.GetFactionsMeta();
@@ -403,19 +410,19 @@ public sealed class SpanshFactionsDumpService : IDisposable
                 if (prevSqlMeta is { FactionCount: > 0 })
                 {
                     GetSqliteStore(createIfMissing: false)?.UpdateFactionsMetaTimestamp(now);
-                    _lastMessage = $"Up to date ({refreshedMeta.FactionCount:N0} factions)";
+                    _lastMessage = LocFmt("spanshFactionsUpToDateFmt", refreshedMeta.FactionCount.ToString("N0", CultureInfo.InvariantCulture));
                     success = true;
                     resultMsg = _lastMessage;
                 }
                 else if (WriteMetadata(refreshedMeta, downloadCts.Token))
                 {
-                    _lastMessage = $"Up to date ({refreshedMeta.FactionCount:N0} factions)";
+                    _lastMessage = LocFmt("spanshFactionsUpToDateFmt", refreshedMeta.FactionCount.ToString("N0", CultureInfo.InvariantCulture));
                     success = true;
                     resultMsg = _lastMessage;
                 }
                 else
                 {
-                    _lastMessage = "Cancelled";
+                    _lastMessage = Loc("spanshFactionsCancelledMsg");
                     resultMsg = _lastMessage;
                 }
             }
@@ -428,7 +435,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
             }
             else if (response.Content.Headers.ContentLength is long cl && cl > MaxCompressedDumpBytes)
             {
-                _lastMessage = $"Dump too large ({cl} bytes)";
+                _lastMessage = LocFmt("spanshFactionsTooLargeFmt", cl);
                 resultMsg = _lastMessage;
             }
             else
@@ -459,7 +466,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
 
                 if (records.Count == 0)
                 {
-                    _lastMessage = "Factions dump contained no valid records.";
+                    _lastMessage = Loc("spanshFactionsNoValidRecordsMsg");
                     resultMsg = _lastMessage;
                 }
                 else
@@ -467,7 +474,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
                     downloadCts.Token.ThrowIfCancellationRequested();
                     if (!_configService.Current.EnableSpanshFactionsDump || Volatile.Read(ref _disposed) != 0)
                     {
-                        _lastMessage = "Cancelled";
+                        _lastMessage = Loc("spanshFactionsCancelledMsg");
                         resultMsg = _lastMessage;
                     }
                     else
@@ -482,7 +489,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
                         {
                             if (downloadCts.IsCancellationRequested || Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableSpanshFactionsDump)
                             {
-                                _lastMessage = "Cancelled";
+                                _lastMessage = Loc("spanshFactionsCancelledMsg");
                                 resultMsg = _lastMessage;
                             }
                             else
@@ -495,7 +502,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
                                 }
                                 DeleteLegacyFilesBestEffort();
                                 Interlocked.Exchange(ref _lastManualDownloadTicks, _timeProvider.GetUtcNow().UtcTicks);
-                                _lastMessage = $"Indexed {records.Count:N0} factions";
+                                _lastMessage = LocFmt("spanshFactionsIndexedFmt", records.Count.ToString("N0", CultureInfo.InvariantCulture));
                                 success = true;
                                 resultMsg = _lastMessage;
                             }
@@ -506,13 +513,13 @@ public sealed class SpanshFactionsDumpService : IDisposable
                             long indexBytes = await WriteCompactIndexAndMetadataAsync(records, pendingMeta, downloadCts.Token).ConfigureAwait(false);
                             if (indexBytes < 0)
                             {
-                                _lastMessage = "Cancelled";
+                                _lastMessage = Loc("spanshFactionsCancelledMsg");
                                 resultMsg = _lastMessage;
                             }
                             else
                             {
                                 Interlocked.Exchange(ref _lastManualDownloadTicks, _timeProvider.GetUtcNow().UtcTicks);
-                                _lastMessage = $"Indexed {records.Count:N0} factions";
+                                _lastMessage = LocFmt("spanshFactionsIndexedFmt", records.Count.ToString("N0", CultureInfo.InvariantCulture));
                                 success = true;
                                 resultMsg = _lastMessage;
                             }
@@ -523,12 +530,12 @@ public sealed class SpanshFactionsDumpService : IDisposable
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested || _lifetimeToken.IsCancellationRequested || (downloadCts?.IsCancellationRequested ?? false))
         {
-            _lastMessage = "Cancelled";
+            _lastMessage = Loc("spanshFactionsCancelledMsg");
             resultMsg = _lastMessage;
         }
         catch (ObjectDisposedException)
         {
-            _lastMessage = "Cancelled";
+            _lastMessage = Loc("spanshFactionsCancelledMsg");
             resultMsg = _lastMessage;
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidDataException or IOException or UnauthorizedAccessException or UriFormatException or OperationCanceledException or Microsoft.Data.Sqlite.SqliteException)

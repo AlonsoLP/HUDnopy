@@ -197,7 +197,17 @@ public partial class MainWindow
         if (item is MaterialItem matItem)
         {
             AddFieldIfNew(dp["capacity"], matItem.CountWithCapacityDisplay);
-            AddFieldIfNew(dp["rarity"], matItem.Grade.HasValue ? $"G{matItem.Grade.Value} · {matItem.Rarity}" : matItem.Rarity);
+            var matTrans = MaterialTranslations.ForLanguage(_uiLanguage);
+            string localizedRarity = matItem.Grade switch
+            {
+                1 => matTrans["veryCommon"],
+                2 => matTrans["common"],
+                3 => matTrans["standard"],
+                4 => matTrans["rare"],
+                5 => matTrans["veryRare"],
+                _ => matTrans["unclassified"]
+            };
+            AddFieldIfNew(dp["rarity"], matItem.Grade.HasValue ? $"G{matItem.Grade.Value} · {localizedRarity}" : localizedRarity);
             if (matItem.WishlistTarget > 0)
                 AddFieldIfNew(dp["wishlist"], matItem.WishlistDisplay);
             string matName = string.IsNullOrWhiteSpace(matItem.DisplayName) ? matItem.Name : matItem.DisplayName;
@@ -435,7 +445,7 @@ public partial class MainWindow
             if (ct.IsCancellationRequested || _isExplicitExit)
                 return;
 
-            var (remoteFields, remoteSources) = UnifiedDataMerger.MergeRouteSystemRemoteFields(await spanshTask, await edsmTask);
+            var (remoteFields, remoteSources) = UnifiedDataMerger.MergeRouteSystemRemoteFields(await spanshTask, await edsmTask, _uiLanguage);
             var mergedFields = new List<(string Label, string Value)>(baseFields);
             mergedFields.AddRange(remoteFields);
 
@@ -1303,7 +1313,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("UI.ExternalUrl", $"Failed to open URL '{uri.AbsoluteUri}': {ex.Message}");
-            SetStatusBarMessage($"⚠ {ex.Message}");
+            SetStatusBarMessage($"⚠ {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 

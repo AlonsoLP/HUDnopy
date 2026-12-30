@@ -315,7 +315,7 @@ internal static partial class Program
                    "Web/index.html must use mobile-web-app-capable without deprecated apple-mobile-web-app-capable.");
             foreach (string dashId in new[] { "commander", "location", "vitals", "session", "alerts", "route", "activity" })
                 Assert(html.Contains($"data-dash-card=\"{dashId}\"", StringComparison.Ordinal), $"Web/index.html missing data-dash-card='{dashId}'.");
-            Assert(html.Contains("id=\"btnWebFullscreen\"", StringComparison.Ordinal) && html.Contains(">⛶</button>", StringComparison.Ordinal),
+            Assert(html.Contains("id=\"btnWebFullscreen\"", StringComparison.Ordinal) && html.Contains(">⛶<", StringComparison.Ordinal),
                 "Web/index.html missing fullscreen button with Desktop icon '⛶'.");
             Assert(html.Contains("id=\"btnWebWakeLock\"", StringComparison.Ordinal), "Web/index.html missing Wake Lock button.");
             foreach (string fn in new[] { "function formatNumber(", "function openWebDashboardCardDetail(", "function toggleWebFullscreen(", "function toggleWebWakeLock(", "function toggleWebHaptics(", "function applyWebCovasProposalPopup(", "function applyAllWebCovasProposals(", "function dismissWebCovasProposalPopup(" })
@@ -550,11 +550,11 @@ internal static partial class Program
                 return (true, "[[WAKE]] Radio set to forty five percent. [[PROPOSAL_CONFIRM]]");
             };
             var (wakeOk, wakeTr, wakeRep) = await ai.AskWithAudioWavAsync(wavDummy, isHandsFree: true);
-            Assert(wakeOk && wakeTr.Contains("Comando", StringComparison.Ordinal) &&
+            Assert(wakeOk && wakeTr.Contains("Voice command", StringComparison.Ordinal) &&
                    wakeRep == "Radio set to forty five percent." &&
                    cfg.Current.RadioVolumePercent == 45 &&
                    ai.GetPendingConfigProposals().Count == 0,
-                $"[[WAKE]] + [[PROPOSAL_CONFIRM]] failed: ok={wakeOk}, reply='{wakeRep}', vol={cfg.Current.RadioVolumePercent}.");
+                $"[[WAKE]] + [[PROPOSAL_CONFIRM]] failed: ok={wakeOk}, transcript='{wakeTr}', reply='{wakeRep}', vol={cfg.Current.RadioVolumePercent}.");
 
             // Follow-up window should now be active -> requiredWakeWord == null on immediate next hands-free utterance
             stub.OnGeminiAudio = (_, _, _, wake, _, _, _) =>
@@ -1186,8 +1186,8 @@ internal static partial class Program
                 stub.OnText = (_, _, _, _, _) => (true, "Executing. [[ACTION:SPANSH_ROUTE|neutron|Colonia]] [[ACTION:SPANSH_ITEM|FSD|true]] [[ACTION:SPANSH_TRADE|now]] [[ACTION:SPANSH_MINING|Platinum]] [[ACTION:COLONISATION_SUPPLIER|now]] [[ACTION:INARA_OPEN|system|Sol]]");
                 var (b4ActOk, b4ActReply) = await fx.Ai.AskAsync("run disabled actions");
                 Assert(b4ActOk && b4OptInLeaks == 0 &&
-                       b4ActReply.Contains("Spansh está desactivado", StringComparison.OrdinalIgnoreCase) &&
-                       b4ActReply.Contains("Inara está desactivado", StringComparison.OrdinalIgnoreCase),
+                       b4ActReply.Contains("Spansh is disabled", StringComparison.OrdinalIgnoreCase) &&
+                       b4ActReply.Contains("Inara is disabled", StringComparison.OrdinalIgnoreCase),
                     $"Disabled Spansh/Inara actions leaked events or omitted opt-in block: leaks={b4OptInLeaks}, reply='{b4ActReply}'.");
             }
             finally
@@ -1705,7 +1705,7 @@ internal static partial class Program
                 var emptyModelCfg = new AppConfig { AiActiveProvider = "gemini", AiGeminiApiKey = "test-key", AiGeminiModel = "models/" };
                 using var emptyModelClient = new HttpAiProviderClient();
                 var (emOk, emErr) = await emptyModelClient.SendTextRequestAsync(emptyModelCfg, "sys", new List<(string, string)> { ("user", "hi") });
-                Assert(!emOk && emErr.Contains("modelo", StringComparison.OrdinalIgnoreCase),
+                Assert(!emOk && emErr.Contains("model", StringComparison.OrdinalIgnoreCase),
                     $"Gemini model 'models/' must be rejected cleanly after normalization, got ok={emOk}, err='{emErr}'.");
 
                 // CadetTutorService must NOT overwrite an existing corrupt file during initial adoption AND must clear prior in-memory milestones
@@ -1752,6 +1752,135 @@ internal static partial class Program
                 var resolvedGlobal = ShipCovasProfileResolver.ResolveActiveProfile(resolverCfg, resolverState);
                 Assert(resolvedGlobal.Source == "global",
                     $"ShipCovasProfileResolver must fall back to 'global' for all-whitespace profiles (got Source='{resolvedGlobal.Source}').");
+
+                // v1.4.0 Audit Fix Pass — Bloque B: SwitchCommanderDirectory corrupt non-overwrite & v1.3.1 profile.json memory migration
+                string covasDir = Path.Combine(Path.GetTempPath(), $"hudnopy_b_covas_{Guid.NewGuid():N}");
+                string covasCorruptDir = Path.Combine(covasDir, "corrupt");
+                string covasMigrateDir = Path.Combine(covasDir, "migrate");
+                Directory.CreateDirectory(covasCorruptDir);
+                Directory.CreateDirectory(covasMigrateDir);
+                try
+                {
+                    string corruptFile = Path.Combine(covasCorruptDir, "covas-state.json");
+                    const string corruptCovasJson = "{NOT_VALID_JSON";
+                    File.WriteAllText(corruptFile, corruptCovasJson);
+                    lock (ConfigService.StateSyncRoot)
+                        cfg.Current.AiCommanderMemory = new List<string> { "Prior commander note" };
+                    fx.Ai.SwitchCommanderDirectory(covasCorruptDir, isInitialAdoption: false);
+                    Assert(cfg.Current.AiCommanderMemory.Count == 0,
+                        "SwitchCommanderDirectory must clear prior commander memory when covas-state.json is corrupt.");
+                    fx.Ai.ClearHistory();
+                    Assert(File.ReadAllText(corruptFile) == corruptCovasJson,
+                        "SwitchCommanderDirectory must null _commanderStatePath so corrupt covas-state.json is never overwritten.");
+
+                    File.WriteAllText(Path.Combine(covasMigrateDir, "profile.json"), "{}");
+                    lock (ConfigService.StateSyncRoot)
+                        cfg.Current.AiCommanderMemory = new List<string> { "Migrated v1.3.1 preference" };
+                    fx.Ai.SwitchCommanderDirectory(covasMigrateDir, isInitialAdoption: false);
+                    string migratedFile = Path.Combine(covasMigrateDir, "covas-state.json");
+                    Assert(cfg.Current.AiCommanderMemory.Count == 1 &&
+                           File.Exists(migratedFile) &&
+                           File.ReadAllText(migratedFile).Contains("Migrated v1.3.1 preference", StringComparison.Ordinal),
+                        "SwitchCommanderDirectory must preserve migrated profile.json AiCommanderMemory when covas-state.json is absent.");
+                }
+                finally
+                {
+                    try { Directory.Delete(covasDir, recursive: true); } catch { }
+                }
+
+                // Bloque B source-contract assertions across Core, COVAS & Privacy
+                string aiSvcSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "AiCopilot", "AiCopilotService.cs");
+                string aiActionsSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "AiCopilot", "AiCopilotService.Actions.cs");
+                string aiQuerySrc = ReadRepoTextCached("HUDnopy.Core", "Services", "AiCopilot", "AiQueryExecutor.cs");
+                string aiPropSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "AiCopilot", "AiConfigProposalManager.cs");
+                Assert(aiSvcSrc.Contains("Interlocked.Increment(ref _commanderGeneration)", StringComparison.Ordinal) &&
+                       aiSvcSrc.Contains("() => WingSync", StringComparison.Ordinal) &&
+                       aiSvcSrc.Contains("hideLocation ? \"\" : GetStr(data, \"Faction\")", StringComparison.Ordinal) &&
+                       aiSvcSrc.Contains("string.Equals(channel, \"npc\", StringComparison.OrdinalIgnoreCase)", StringComparison.Ordinal),
+                    "Bloque B: AiCopilotService must guard commander generation, pass WingSync getter, and restrict Interdicted/ReceiveText cues.");
+                Assert(aiActionsSrc.Contains("isHandsFree", StringComparison.Ordinal) &&
+                       aiQuerySrc.Contains("CurrentSco", StringComparison.Ordinal) &&
+                       aiQuerySrc.Contains("CurrentSrv", StringComparison.Ordinal) &&
+                       aiPropSrc.Contains("\"wingsync\"", StringComparison.Ordinal) &&
+                       aiPropSrc.Contains("\"radio_dsp\"", StringComparison.Ordinal) &&
+                       aiPropSrc.Contains("EnableHardwareActions", StringComparison.Ordinal),
+                    "Bloque B: AiCopilotService.Actions, AiQueryExecutor, and AiConfigProposalManager fixes must stay present.");
+
+                string[] langCultureFiles =
+                [
+                    "HUDnopy.Core/Services/AiCopilot/HttpAiProviderClient.cs",
+                    "HUDnopy.Core/Audio/PiperTtsService.cs",
+                    "HUDnopy.Core/Services/Exploration/ExpeditionAnalyticsService.cs",
+                    "HUDnopy.Core/Services/Telemetry/UnifiedDataMerger.cs",
+                    "HUDnopy.Core/Services/TacticalAndSurvival/EmergencyRescueService.cs",
+                    "HUDnopy.Core/Services/Operations/FleetAndEngineering/ShipIntegrityService.cs",
+                    "HUDnopy.Core/Services/CommunitySync/CommunitySyncService.cs",
+                    "HUDnopy.Core/Services/CommunitySync/EdsmSyncClient.cs",
+                    "HUDnopy.Core/Services/CommunitySync/InaraSyncClient.cs",
+                    "HUDnopy.Core/Services/Integrations/FrontierCapiService.cs"
+                ];
+                foreach (string rel in langCultureFiles)
+                {
+                    string src = ReadRepoTextCached(rel.Split('/'));
+                    Assert(!src.Contains("CultureInfo.GetCultureInfo(", StringComparison.Ordinal) &&
+                           src.Contains("LanguageCatalog.GetCulture(", StringComparison.Ordinal),
+                        $"Bloque B (#31): {rel} must use LanguageCatalog.GetCulture instead of CultureInfo.GetCultureInfo.");
+                }
+
+                // v1.4.0 Pass-2 Audit Fixes: multi-CMDR action gen guard, parent/child proposal cascade, culture helper & lock parity
+                Assert(aiActionsSrc.Contains("long? expectedCommanderGen = null", StringComparison.Ordinal) &&
+                       aiActionsSrc.Contains("IsCommanderStale()", StringComparison.Ordinal) &&
+                       aiActionsSrc.Contains("PersistCommanderState(expectedCommanderGen)", StringComparison.Ordinal) &&
+                       aiSvcSrc.Contains("expectedCommanderGen: cmdrGen", StringComparison.Ordinal) &&
+                       aiPropSrc.Contains("SetBool(cfg.EnableHardwareActions, v => cfg.EnableHardwareActions = v, false);", StringComparison.Ordinal),
+                    "Pass-2: ProcessEmbeddedActionsAsync must guard commander generation and AiConfigProposalManager must cascade-disable EnableHardwareActions.");
+
+                // Behavioral check: disabling EnableHardwareApi / EnableMcpServer via COVAS proposal cascades child flags
+                lock (ConfigService.StateSyncRoot)
+                {
+                    cfg.Current.EnableHardwareApi = true;
+                    cfg.Current.EnableHardwareActions = true;
+                    cfg.Current.EnableMcpServer = true;
+                    cfg.Current.EnableMcpWriteTools = true;
+                }
+                string hwPropReply = "[[PROPOSE_CONFIG|EnableHardwareApi|false|Disable Hardware API?]]";
+                fx.Ai.ExtractConfigProposals(ref hwPropReply);
+                var hwProp = fx.Ai.GetPendingConfigProposals().Last();
+                Assert(fx.Ai.ApplyConfigProposal(hwProp.Id).Success &&
+                       !cfg.Current.EnableHardwareApi &&
+                       !cfg.Current.EnableHardwareActions,
+                    "Pass-2: Disabling EnableHardwareApi via COVAS proposal must cascade-disable EnableHardwareActions.");
+                string mcpPropReply = "[[PROPOSE_CONFIG|EnableMcpServer|false|Disable MCP?]]";
+                fx.Ai.ExtractConfigProposals(ref mcpPropReply);
+                var mcpProp = fx.Ai.GetPendingConfigProposals().Last();
+                Assert(fx.Ai.ApplyConfigProposal(mcpProp.Id).Success &&
+                       !cfg.Current.EnableMcpServer &&
+                       !cfg.Current.EnableMcpWriteTools,
+                    "Pass-2: Disabling EnableMcpServer via COVAS proposal must cascade-disable EnableMcpWriteTools.");
+
+                string[] pass2CultureFiles =
+                [
+                    "HUDnopy.Core/Services/WebServer/WebServerService.Snapshot.cs",
+                    "HUDnopy.Desktop/MainWindow.xaml.cs",
+                    "HUDnopy.Desktop/UI/MainWindow/MainWindow.TacticalAndUtilities.cs",
+                    "HUDnopy.Desktop/UI/Windows/FirstRunWizardWindow.cs",
+                    "HUDnopy.Desktop/UI/Windows/HudOverlayWindow.cs"
+                ];
+                foreach (string rel in pass2CultureFiles)
+                {
+                    string src = ReadRepoTextCached(rel.Split('/'));
+                    Assert(!src.Contains("CultureInfo.GetCultureInfo(", StringComparison.Ordinal) &&
+                           src.Contains("LanguageCatalog.GetCulture(", StringComparison.Ordinal),
+                        $"Pass-2: {rel} must use LanguageCatalog.GetCulture instead of CultureInfo.GetCultureInfo.");
+                }
+
+                string bindsLaunchSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "HardwareAndInput", "BindsProfileLauncherService.cs");
+                string eliteBgsSrc = ReadRepoTextCached("HUDnopy.Core", "Services", "Integrations", "EliteBgsWatchlistService.cs");
+                Assert(bindsLaunchSrc.Contains("lock (ConfigService.StateSyncRoot)\n            lang = _configService.Current.InterfaceLanguage;", StringComparison.Ordinal) ||
+                       bindsLaunchSrc.Contains("lock (ConfigService.StateSyncRoot)\r\n            lang = _configService.Current.InterfaceLanguage;", StringComparison.Ordinal),
+                    "Pass-2: BindsProfileLauncherService.Loc must read InterfaceLanguage under ConfigService.StateSyncRoot.");
+                Assert(eliteBgsSrc.Contains("LocFmt(\"eliteBgsWaitCooldownFmt\", waitSeconds)", StringComparison.Ordinal),
+                    "Pass-2: EliteBgsWatchlistService must reuse locked LocFmt for cooldown status.");
             }
         }
     }

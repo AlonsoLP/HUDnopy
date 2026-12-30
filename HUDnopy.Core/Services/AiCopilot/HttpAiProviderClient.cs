@@ -21,6 +21,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services.AiCopilot;
@@ -37,6 +38,15 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
     private readonly HttpClient _httpClient;
     private readonly bool _ownsHttpClient;
     private int _disposed;
+
+    private static string Loc(string? interfaceLanguage, string key) =>
+        SettingsTranslations.ForLanguage(string.IsNullOrWhiteSpace(interfaceLanguage) ? "en-GB" : interfaceLanguage)[key];
+
+    private static string LocFmt(string? interfaceLanguage, string key, params object[] args)
+    {
+        string lang = string.IsNullOrWhiteSpace(interfaceLanguage) ? "en-GB" : interfaceLanguage;
+        return string.Format(CultureInfo.InvariantCulture, SettingsTranslations.ForLanguage(lang)[key], args);
+    }
 
     private sealed class BoundedReadStream(Stream inner, long maxBytes, bool leaveOpen = false) : Stream
     {
@@ -128,7 +138,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         _ownsHttpClient = ownsHttpClient;
     }
 
-    private static bool TryNormalizeApiKey(string? rawKey, out string cleanKey, out string error)
+    private static bool TryNormalizeApiKey(string? rawKey, out string cleanKey, out string error, string? language = null)
     {
         error = "";
         if (string.IsNullOrWhiteSpace(rawKey))
@@ -146,7 +156,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             if (char.IsControl(c) || char.IsWhiteSpace(c) || c > 0x7E)
             {
                 cleanKey = "";
-                error = "Formato de API Key inválido (contiene espacios o caracteres no válidos).";
+                error = SettingsTranslations.ForLanguage(string.IsNullOrWhiteSpace(language) ? "en-GB" : language)["aiInvalidApiKeyFormatMsg"];
                 return false;
             }
         }
@@ -233,6 +243,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         string ollamaModel;
         string geminiKey;
         string geminiModel;
+        string? interfaceLanguage;
         int defaultMaxTokens;
         lock (ConfigService.StateSyncRoot)
         {
@@ -244,13 +255,14 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             ollamaModel = cfg.AiOllamaModel;
             geminiKey = cfg.AiGeminiApiKey;
             geminiModel = cfg.AiGeminiModel;
+            interfaceLanguage = cfg.InterfaceLanguage;
             defaultMaxTokens = AiTextUtilities.GetVerbosityMaxTokens(cfg);
         }
         return provider switch
         {
             "gemini" => await SendGeminiAsync(cfg, geminiKey, geminiModel, systemPrompt, messages, thinkingBudget, streamSpeaker, maxTokensOverride ?? defaultMaxTokens, ct).ConfigureAwait(false),
-            "openai" => await SendOpenAiCompatibleAsync(openAiEndpoint, openAiKey, openAiModel, defaultMaxTokens, systemPrompt, messages, isOllama: false, streamSpeaker: streamSpeaker, maxTokensOverride: maxTokensOverride, ct: ct).ConfigureAwait(false),
-            _ => await SendOpenAiCompatibleAsync(ollamaEndpoint, "", ollamaModel, defaultMaxTokens, systemPrompt, messages, isOllama: true, streamSpeaker: streamSpeaker, maxTokensOverride: maxTokensOverride, ct: ct).ConfigureAwait(false)
+            "openai" => await SendOpenAiCompatibleAsync(openAiEndpoint, openAiKey, openAiModel, defaultMaxTokens, systemPrompt, messages, isOllama: false, streamSpeaker: streamSpeaker, maxTokensOverride: maxTokensOverride, ct: ct, interfaceLanguage: interfaceLanguage).ConfigureAwait(false),
+            _ => await SendOpenAiCompatibleAsync(ollamaEndpoint, "", ollamaModel, defaultMaxTokens, systemPrompt, messages, isOllama: true, streamSpeaker: streamSpeaker, maxTokensOverride: maxTokensOverride, ct: ct, interfaceLanguage: interfaceLanguage).ConfigureAwait(false)
         };
     }
 
@@ -286,7 +298,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         {
             string normalizedGeminiModel = NormalizeGeminiModelName(geminiModel);
             if (string.IsNullOrWhiteSpace(geminiKey) || string.IsNullOrWhiteSpace(normalizedGeminiModel))
-                return (false, "Configura tu Gemini API Key y modelo en AJUSTES.");
+                return (false, Loc(cfg.InterfaceLanguage, "aiConfigGeminiKeyModelMsg"));
 
             string base64Gemini = Convert.ToBase64String(jpegBytes);
             var contents = new object[]
@@ -307,12 +319,12 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         // OpenAI / OpenRouter / Ollama vision-capable models (OpenAI multimodal schema)
         bool isOllama = !string.Equals(provider, "openai", StringComparison.Ordinal);
         if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(model))
-            return (false, "Configura el endpoint y el modelo del proveedor IA en AJUSTES.");
+            return (false, Loc(cfg.InterfaceLanguage, "aiConfigEndpointModelMsg"));
 
-        if (!TryNormalizeApiKey(apiKey, out string cleanKey, out string keyErr))
+        if (!TryNormalizeApiKey(apiKey, out string cleanKey, out string keyErr, cfg.InterfaceLanguage))
             return (false, keyErr);
 
-        if (!AiTextUtilities.TryBuildAiEndpointUri(baseUrl, "/chat/completions", cleanKey, out Uri? endpointUri, out string uriErr) || endpointUri is null)
+        if (!AiTextUtilities.TryBuildAiEndpointUri(baseUrl, "/chat/completions", cleanKey, out Uri? endpointUri, out string uriErr, cfg.InterfaceLanguage) || endpointUri is null)
             return (false, uriErr);
 
         string base64 = Convert.ToBase64String(jpegBytes);
@@ -343,7 +355,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         try
         {
             byte[] payloadBytes = JsonSerializer.SerializeToUtf8Bytes(payload);
-            return await ExecuteOpenAiChatCompletionsAsync(endpointUri, cleanKey, payloadBytes, streamSpeaker, useStream, "Vision HTTP", ct).ConfigureAwait(false);
+            return await ExecuteOpenAiChatCompletionsAsync(endpointUri, cleanKey, payloadBytes, streamSpeaker, useStream, "Vision HTTP", ct, cfg.InterfaceLanguage).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -353,7 +365,8 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         {
             string safeErr = SafeMessage(ex.Message, cleanKey);
             AppDiagnosticsLogger.Warn("AI.Vision", $"Vision provider request failed: {safeErr}");
-            return (false, $"Error de visión IA: {safeErr}");
+            string lang = string.IsNullOrWhiteSpace(cfg.InterfaceLanguage) ? "en-GB" : cfg.InterfaceLanguage;
+            return (false, string.Format(LanguageCatalog.GetCulture(lang), SettingsTranslations.ForLanguage(lang)["aiVisionErrorFmt"], safeErr));
         }
     }
 
@@ -384,7 +397,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         }
         string model = NormalizeGeminiModelName(geminiModel);
         if (string.IsNullOrWhiteSpace(geminiKey) || string.IsNullOrWhiteSpace(model))
-            return (false, "Configura tu Gemini API Key y modelo en AJUSTES.");
+            return (false, Loc(cfg.InterfaceLanguage, "aiConfigGeminiKeyModelMsg"));
         // Voice audio path defaults to fast thinking budget unless user explicitly forced "yes"
         int thinkingBudget = thinkingBudgetOverride ?? (string.Equals(thinkingMode, "yes", StringComparison.OrdinalIgnoreCase)
             ? (verbosity == "detailed" ? 1024 : 512)
@@ -462,12 +475,12 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             macroSnapshot = cfg.AiVoiceMacros?.ToList();
         }
         if (string.IsNullOrWhiteSpace(openAiEndpoint) || string.IsNullOrWhiteSpace(openAiKey))
-            return (false, "Configura el endpoint y la API Key en AJUSTES.");
+            return (false, Loc(interfaceLanguage, "aiConfigEndpointApiKeyMsg"));
 
-        if (!TryNormalizeApiKey(openAiKey, out string cleanKey, out string keyErr))
+        if (!TryNormalizeApiKey(openAiKey, out string cleanKey, out string keyErr, interfaceLanguage))
             return (false, keyErr);
 
-        if (!AiTextUtilities.TryBuildAiEndpointUri(openAiEndpoint, "/audio/transcriptions", cleanKey, out Uri? endpointUri, out string uriErr) || endpointUri is null)
+        if (!AiTextUtilities.TryBuildAiEndpointUri(openAiEndpoint, "/audio/transcriptions", cleanKey, out Uri? endpointUri, out string uriErr, interfaceLanguage) || endpointUri is null)
             return (false, uriErr);
 
         string whisperModel = endpointUri.Host.Equals("api.groq.com", StringComparison.OrdinalIgnoreCase) ||
@@ -528,7 +541,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         {
             string safeErr = SafeMessage(ex.Message, cleanKey);
             AppDiagnosticsLogger.Warn("AI.Whisper", $"Cloud Whisper transcription failed: {safeErr}");
-            return (false, $"Error Whisper: {safeErr}");
+            return (false, LocFmt(interfaceLanguage, "aiWhisperErrorFmt", safeErr));
         }
     }
 
@@ -539,7 +552,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         CancellationToken ct = default)
     {
         if (!OperatingSystem.IsWindows())
-            return (false, "Windows Speech recognition is only available on Windows.");
+            return (false, Loc(cfg?.InterfaceLanguage ?? language, "aiWindowsSpeechWindowsOnlyMsg"));
 
         return TranscribeWithWindowsSpeechCore(wavBytes, language, cfg, ct);
     }
@@ -555,17 +568,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         {
             ct.ThrowIfCancellationRequested();
 
-            CultureInfo culture;
-            try
-            {
-                culture = string.IsNullOrWhiteSpace(language)
-                    ? CultureInfo.GetCultureInfo("en-GB")
-                    : CultureInfo.GetCultureInfo(language.Trim());
-            }
-            catch (CultureNotFoundException)
-            {
-                culture = CultureInfo.GetCultureInfo("en-GB");
-            }
+            CultureInfo culture = LanguageCatalog.GetCulture(language);
 
             var installed = SpeechRecognitionEngine.InstalledRecognizers();
             var recognizerInfo = installed
@@ -573,7 +576,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
                 ?? installed.FirstOrDefault();
 
             if (recognizerInfo is null)
-                return (false, "No hay reconocedor de voz de Windows instalado para dictado local. Usa Gemini/Groq o escribe tu consulta.");
+                return (false, Loc(language, "aiWindowsSpeechUnavailableMsg"));
 
             using var ms = new MemoryStream(wavBytes);
             using var engine = new SpeechRecognitionEngine(recognizerInfo);
@@ -680,7 +683,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             if (capturedErr is not null)
                 throw capturedErr;
             if (!completed || string.IsNullOrWhiteSpace(capturedText))
-                return (false, "No se entendió el audio. Intenta hablar más claro y cerca del micrófono.");
+                return (false, Loc(language, "aiAudioNotUnderstoodMsg"));
             return (true, capturedText);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -690,7 +693,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("AI.WindowsSpeech", $"Windows Speech recognition failed: {ex.Message}");
-            return (false, $"Reconocimiento local no disponible: {SafeMessage(ex.Message)}");
+            return (false, LocFmt(language, "aiLocalSpeechUnavailableFmt", SafeMessage(ex.Message)));
         }
     }
 
@@ -698,7 +701,8 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         string provider,
         string endpoint,
         string apiKey,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? interfaceLanguage = null)
     {
         string? activeKeyForRedaction = string.IsNullOrWhiteSpace(apiKey) ? null : apiKey.Trim();
         try
@@ -706,11 +710,11 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             string normalizedProvider = (provider ?? "").Trim().ToLowerInvariant();
             if (normalizedProvider == "gemini")
             {
-                if (!TryNormalizeApiKey(apiKey, out string cleanKey, out string keyErr))
+                if (!TryNormalizeApiKey(apiKey, out string cleanKey, out string keyErr, interfaceLanguage))
                     return (false, new List<string>(), keyErr);
                 activeKeyForRedaction = cleanKey;
                 if (string.IsNullOrWhiteSpace(cleanKey))
-                    return (false, new List<string>(), "Introduce primero tu Gemini API Key.");
+                    return (false, new List<string>(), Loc(interfaceLanguage, "aiEnterGeminiApiKeyMsg"));
 
                 const string url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000";
                 using var req = new HttpRequestMessage(HttpMethod.Get, url);
@@ -778,13 +782,13 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             else
             {
                 if (string.IsNullOrWhiteSpace(endpoint))
-                    return (false, new List<string>(), "Introduce la URL del endpoint.");
+                    return (false, new List<string>(), Loc(interfaceLanguage, "aiEnterEndpointUrlMsg"));
 
-                if (!TryNormalizeApiKey(apiKey, out string cleanKey, out string keyErr))
+                if (!TryNormalizeApiKey(apiKey, out string cleanKey, out string keyErr, interfaceLanguage))
                     return (false, new List<string>(), keyErr);
                 activeKeyForRedaction = cleanKey;
 
-                if (!AiTextUtilities.TryBuildAiEndpointUri(endpoint, "/models", cleanKey, out Uri? modelsUri, out string uriErr) || modelsUri is null)
+                if (!AiTextUtilities.TryBuildAiEndpointUri(endpoint, "/models", cleanKey, out Uri? modelsUri, out string uriErr, interfaceLanguage) || modelsUri is null)
                     return (false, new List<string>(), uriErr);
 
                 using var req = new HttpRequestMessage(HttpMethod.Get, modelsUri);
@@ -841,7 +845,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         {
             string safeErr = SafeMessage(ex.Message, activeKeyForRedaction);
             AppDiagnosticsLogger.Warn("AI.Models", $"Failed to fetch available models for provider '{provider}': {safeErr}");
-            return (false, new List<string>(), $"Error al consultar modelos: {safeErr}");
+            return (false, new List<string>(), LocFmt(interfaceLanguage, "aiModelsQueryErrorFmt", safeErr));
         }
     }
 
@@ -855,15 +859,16 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         bool isOllama,
         SentenceStreamSpeaker? streamSpeaker = null,
         int? maxTokensOverride = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? interfaceLanguage = null)
     {
         if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(model))
-            return (false, "Configura el endpoint y el modelo del proveedor IA en AJUSTES.");
+            return (false, Loc(interfaceLanguage, "aiConfigEndpointModelMsg"));
 
-        if (!TryNormalizeApiKey(apiKey, out string cleanKey, out string keyErr))
+        if (!TryNormalizeApiKey(apiKey, out string cleanKey, out string keyErr, interfaceLanguage))
             return (false, keyErr);
 
-        if (!AiTextUtilities.TryBuildAiEndpointUri(baseUrl, "/chat/completions", cleanKey, out Uri? endpointUri, out string uriErr) || endpointUri is null)
+        if (!AiTextUtilities.TryBuildAiEndpointUri(baseUrl, "/chat/completions", cleanKey, out Uri? endpointUri, out string uriErr, interfaceLanguage) || endpointUri is null)
             return (false, uriErr);
 
         var msgList = new List<object> { new { role = "system", content = systemPrompt } };
@@ -885,7 +890,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         try
         {
             byte[] payloadBytes = JsonSerializer.SerializeToUtf8Bytes(payload);
-            return await ExecuteOpenAiChatCompletionsAsync(endpointUri, cleanKey, payloadBytes, streamSpeaker, useStream, "Error HTTP", ct).ConfigureAwait(false);
+            return await ExecuteOpenAiChatCompletionsAsync(endpointUri, cleanKey, payloadBytes, streamSpeaker, useStream, "HTTP", ct, interfaceLanguage).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -895,7 +900,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         {
             string safeErr = SafeMessage(ex.Message, cleanKey);
             AppDiagnosticsLogger.Warn("AI.OpenAI", $"Provider request failed ({endpointUri.GetLeftPart(UriPartial.Path)}): {safeErr}");
-            return (false, $"Error de conexión IA: {safeErr}");
+            return (false, LocFmt(interfaceLanguage, "aiConnectionErrorFmt", safeErr));
         }
     }
 
@@ -906,7 +911,8 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         SentenceStreamSpeaker? streamSpeaker,
         bool useStream,
         string httpErrorPrefix,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? interfaceLanguage = null)
     {
         HttpResponseMessage? resp = null;
         for (int attempt = 0; attempt < 2; attempt++)
@@ -999,14 +1005,14 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             if (!string.IsNullOrEmpty(streamed))
                 return (true, streamed);
             if (!string.IsNullOrWhiteSpace(streamError))
-                return (false, $"Error del proveedor IA: {AiTextUtilities.Truncate(SafeMessage(streamError, cleanKey), 180)}");
-            return (false, "Respuesta vacía del proveedor IA.");
+                return (false, LocFmt(interfaceLanguage, "aiProviderErrorFmt", AiTextUtilities.Truncate(SafeMessage(streamError, cleanKey), 180)));
+            return (false, Loc(interfaceLanguage, "aiEmptyReplyMsg"));
         }
 
         string body = await ReadBoundedWithTimeoutAsync(finalResp.Content, 2 * 1024 * 1024, ct).ConfigureAwait(false);
         using var nonStreamDoc = JsonDocument.Parse(body);
         if (TryExtractJsonErrorMessage(nonStreamDoc.RootElement) is { } nonStreamErr && !string.IsNullOrWhiteSpace(nonStreamErr))
-            return (false, $"Error del proveedor IA: {AiTextUtilities.Truncate(SafeMessage(nonStreamErr, cleanKey), 180)}");
+            return (false, LocFmt(interfaceLanguage, "aiProviderErrorFmt", AiTextUtilities.Truncate(SafeMessage(nonStreamErr, cleanKey), 180)));
 
         if (nonStreamDoc.RootElement.ValueKind == JsonValueKind.Object &&
             nonStreamDoc.RootElement.TryGetProperty("choices", out var choices) &&
@@ -1024,7 +1030,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             }
         }
 
-        return (false, "Respuesta vacía del proveedor IA.");
+        return (false, Loc(interfaceLanguage, "aiEmptyReplyMsg"));
     }
 
     private async Task<(bool Success, string Reply)> SendGeminiAsync(
@@ -1040,7 +1046,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
     {
         string model = NormalizeGeminiModelName(rawGeminiModel);
         if (string.IsNullOrWhiteSpace(rawGeminiKey) || string.IsNullOrWhiteSpace(model))
-            return (false, "Configura tu Gemini API Key y modelo en AJUSTES.");
+            return (false, Loc(cfg.InterfaceLanguage, "aiConfigGeminiKeyModelMsg"));
         var contents = messages.Select(m => new
         {
             role = m.Role == "assistant" ? "model" : "user",
@@ -1067,10 +1073,10 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         int? maxTokensOverride = null,
         CancellationToken ct = default)
     {
-        if (!TryNormalizeApiKey(rawGeminiKey, out string geminiKey, out string keyErr))
+        if (!TryNormalizeApiKey(rawGeminiKey, out string geminiKey, out string keyErr, cfg.InterfaceLanguage))
             return (false, keyErr);
         if (string.IsNullOrWhiteSpace(model))
-            return (false, "Configura tu Gemini API Key y modelo en AJUSTES.");
+            return (false, Loc(cfg.InterfaceLanguage, "aiConfigGeminiKeyModelMsg"));
 
         string url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(model)}:streamGenerateContent?alt=sse";
         string prefix = isAudio ? "Gemini Audio" : "Gemini";
@@ -1201,7 +1207,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
 
             return !string.IsNullOrWhiteSpace(result.textOrErr)
                 ? (true, result.textOrErr)
-                : (false, $"Respuesta vacía de {prefix}.");
+                : (false, LocFmt(cfg.InterfaceLanguage, "aiNamedEmptyReplyFmt", prefix));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -1211,7 +1217,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         {
             string safeErr = SafeMessage(ex.Message, geminiKey);
             AppDiagnosticsLogger.Warn("AI.Gemini", $"{prefix} stream failed: {safeErr}");
-            return (false, $"Error de conexión {prefix}: {safeErr}");
+            return (false, LocFmt(cfg.InterfaceLanguage, "aiNamedConnectionErrorFmt", prefix, safeErr));
         }
     }
 

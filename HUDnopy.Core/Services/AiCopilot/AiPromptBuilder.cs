@@ -207,6 +207,10 @@ internal sealed class AiPromptBuilder
         if (cfg.EnableGalpedia)
             sb.AppendLine("- Historia estación Galpedia: [[QUERY:GALPEDIA|<Estación>]]");
         sb.AppendLine($"- Bitácora Journals: [[QUERY:LOGBOOK|<summary|system:Nombre>]]{(cfg.EnableFrontierCapi ? " | Diario oficial Frontier: [[QUERY:CAPI_JOURNAL|<today|YYYY-MM-DD>]]" : "")} | Estación local: [[QUERY:STATION|<shipyard|outfitting|market>|<filtro>]]");
+        sb.AppendLine("- Seguridad/Emergencia/GCZ/Encuentros: [[QUERY:FLIGHT_SAFETY|now]] | [[QUERY:EMERGENCY|now]] | [[QUERY:GROUND_CZ|now]] | [[QUERY:TACTICAL_ENCOUNTERS|<recent|nombre>]] | [[QUERY:WING_SYNC|now]]");
+        sb.AppendLine("- Nave/Construcción/Riesgo/Comercio: [[QUERY:BUILD_COMPARE|now]] | [[QUERY:AT_RISK|now]] | [[QUERY:JUMP_SANDBOX|<empty|toneladas>]] | [[QUERY:AUTONOMY|now]] | [[QUERY:PAD_GUARD|now]] | [[QUERY:BULK_TAX|now]] | [[QUERY:QUICK_FLIP|now]] | [[QUERY:STORED_MODULES|now]] | [[QUERY:UNLOCK_ROADMAP|now]] | [[QUERY:RARE_GOODS|now]]");
+        sb.AppendLine("- Controles/Guías/Sistema/Colonización: [[QUERY:CONTROLS|<all|flight|combat|srv|onfoot|fss|camera|filtro>]] | [[QUERY:SURFACE_GUIDE|<especie|sitio>]] | [[QUERY:ASTROPHOTOGRAPHY|now]] | [[QUERY:RAVEN_COLONIAL|now]] | [[QUERY:SYSTEM_HEALTH|now]]");
+        sb.AppendLine("- Operaciones/Mantenimiento/Combate/Lore: [[QUERY:FLIGHT_OPS|<all|checklist|glide|route|buckyball>]] | [[QUERY:SHIP_CARE|<all|integrity|carrier|asteroids|smuggling|notes>]] | [[QUERY:COMBAT_EXT|<all|ax|notoriety|slf|postmortem|afk|cqc|comms>]] | [[QUERY:LORE_CODEX|<all|codex|lore|cadet|profiles|vision>]]");
 
         if (allowActions && cfg.AiAllowActions)
         {
@@ -219,25 +223,32 @@ internal sealed class AiPromptBuilder
                 sb.AppendLine("- Ruta Spansh: [[ACTION:SPANSH_ROUTE|<neutron|riches|exomastery|carrier|ammonia|tourist|galaxy>|<Destino>]] | Ítem: [[ACTION:SPANSH_ITEM|<Nombre>|<true|false LYR>]]");
                 sb.AppendLine("- Comercio/Minería/Colonización: [[ACTION:SPANSH_TRADE|now]] | [[ACTION:SPANSH_MINING|<Mineral>]] | [[ACTION:COLONISATION_SUPPLIER|now]]");
             }
-            var intActions = new List<string> { "[[ACTION:GALAXY_REFRESH|now]]", "[[ACTION:ALERTS_CLEAR|now]]" };
+            var intActions = new List<string> { "[[ACTION:GALAXY_REFRESH|now]]", "[[ACTION:ALERTS_CLEAR|now]]", "[[ACTION:TOGGLE_INTEGRATION|<api>|<on|off>]]" };
             if (cfg.EnableFrontierCapi) { intActions.Add("[[ACTION:CAPI_SYNC|now]]"); intActions.Add("[[ACTION:CAPI_JOURNAL|today]]"); }
-            if (cfg.EnableEliteBgsWatchlist) intActions.Add("[[ACTION:BGS_REFRESH|now]]");
+            if (cfg.EnableEliteBgsWatchlist)
+            {
+                intActions.Add("[[ACTION:BGS_REFRESH|now]]");
+                intActions.Add("[[ACTION:BGS_WATCH_ADD|<Facción>]]");
+                intActions.Add("[[ACTION:BGS_WATCH_REMOVE|<Facción>]]");
+            }
             if (cfg.EnableInaraSync) intActions.Add("[[ACTION:INARA_OPEN|<system|station|commodity|commander>|<Objetivo>]]");
+            if (cfg.EnableArdentMarketApi) intActions.Add("[[ACTION:ARDENT_SEARCH|<Mercancía>|<sell|buy>]]");
+            if (cfg.EnableEdastroDssa) intActions.Add("[[ACTION:DSSA_FIND|now]]");
             sb.AppendLine($"- Integraciones y alertas: {string.Join(" | ", intActions)}");
-            sb.AppendLine("- Radio de cabina: [[ACTION:RADIO|<play|stop|volume:0..100|NombreEmisora>]]");
+            sb.AppendLine("- Radio de cabina: [[ACTION:RADIO|<play|stop|volume:0..100|autodj:on|off|dsp:hifi|cockpit|comms|NombreEmisora>]]");
             sb.AppendLine("- Wishlist: [[ACTION:WISHLIST_ADD|<fsd_range_g5|fsd_mass_manager|thrusters_dirty_g5|pp_armoured_g5|pp_overcharged_g5|pd_charge_g5|shield_thermal_g5|mc_overcharged_g5|hull_heavy_g5|odyssey_suit_g5|odyssey_weapon_g5>]] | [[ACTION:WISHLIST_CLEAR|now]]");
             sb.AppendLine("- Pips/Minería/Sesión/Superficie: [[ACTION:PIP_PRESET|<combat|tank|escape|explore|mining|balanced>]] | [[ACTION:MINING_FILTER|<minerales>|<porcentaje>]] | [[ACTION:RESET_SESSION|<combat|mining>]] | [[ACTION:SURFACE_TARGET|<lat>|<lon>]]");
             string discordActions = cfg.EnableDiscord
                 ? " | [[ACTION:DISCORD|<Mensaje>]] | [[ACTION:DISCORD_SUMMARY|<session|ship>]] | [[ACTION:DISCORD_EXPEDITION|now]] | [[ACTION:DISCORD_SCREENSHOT|<Pie de foto>]] | [[ACTION:DISCORD_CARRIER|now]] | [[ACTION:DISCORD_BUILD|now]]"
                 : "";
             sb.AppendLine($"- Memoria/Timer/Voz/Pausa: [[ACTION:REMEMBER|<dato>]] | [[ACTION:FORGET|<texto>]] | [[ACTION:TIMER|<min>|<motivo>]] | [[ACTION:TRITIUM_CALC|<AL>]] | [[ACTION:VOICE_RATE|<+1|-1|0>]]{discordActions} | [[ACTION:DELAY|<ms>]]");
-            sb.AppendLine("- Utilidades/Ventana: [[ACTION:NOTE|<texto>]] | [[ACTION:COPY|<Sistema>]] | [[ACTION:BOOKMARK|<Etiqueta>]] | [[ACTION:NAV_BOOKMARK|<Etiqueta|EXO>]] | [[ACTION:EXPORT_SHIP|<edsy|coriolis>]] | [[ACTION:HUD_MODE|<overlay|fullscreen|normal>]] | [[ACTION:UI|<dashboard|flight|navigation|operations|inventory|activity|controls|overlay>]] | [[ACTION:LOGBOOK_GENERATE|<session|7d|30d|expedition>]]");
+            sb.AppendLine("- Utilidades/Ventana: [[ACTION:NOTE|<texto>]] | [[ACTION:COPY|<Sistema>]] | [[ACTION:BOOKMARK|<Etiqueta>]] | [[ACTION:NAV_BOOKMARK|<Etiqueta|EXO>]] | [[ACTION:EXPORT_SHIP|<edsy|coriolis>]] | [[ACTION:HUD_MODE|<overlay|fullscreen|normal>]] | [[ACTION:UI|<dashboard|flight|navigation|operations|inventory|activity|controls|overlay>]] | [[ACTION:LOGBOOK_GENERATE|<session|7d|30d|expedition>]] | [[ACTION:COMMS_REPLY|<presetId|canal|mensaje>]] | [[ACTION:DISCOVERY_CARD|now]] | [[ACTION:FLIGHT_RECORDER|<start|stop|status>]] | [[ACTION:MOBILE_PUSH|<mensaje>]]");
         }
         if (allowActions)
         {
             sb.AppendLine("CAMBIOS DE CONFIGURACIÓN (SIEMPRE CON CONFIRMACIÓN TÁCTIL): NUNCA digas que ya has aplicado un cambio de configuración por tu cuenta; di brevemente que lo propones y añade OBLIGATORIAMENTE al final de tu respuesta la etiqueta exacta [[PROPOSE_CONFIG|<Clave>|<Valor>|<Pregunta breve de confirmación>]] (HUDnopy mostrará botones ✓/✕ al comandante). IMPORTANTE: SOLO emite [[PROPOSE_CONFIG|...]] cuando conozcas el valor concreto en dígitos/booleano (p. ej. 50, true, false; NUNCA vacío ni en palabras). Si el comandante no ha especificado un valor concreto, pregúntale primero SIN emitir la etiqueta.");
             sb.AppendLine("Ejemplos: [[PROPOSE_CONFIG|RemoveBgsFaction|Jerome Archer|¿Quitar a Jerome Archer del seguimiento BGS?]] | [[PROPOSE_CONFIG|AudioVoiceVolumePercent|80|¿Poner el volumen de voz COVAS al 80%?]] | [[PROPOSE_CONFIG|FuelLowThresholdPercent|30|¿Cambiar aviso de combustible bajo al 30%?]]");
-            sb.AppendLine("Claves permitidas: EnableEliteBgsWatchlist, AddBgsFaction, RemoveBgsFaction, EnableEdsmSync, EnableInaraSync, EnableEddnUpload, EnableFrontierCapi, EnableSpanshSystemData, EnableArdentMarketApi, EnableGalpedia, EnableEdastroDssa, EnableCanonnUpload, EnableDiscord, AiRequireWakeWord, AiWakeWord, AiWakeWordFollowUpEnabled, AiWakeWordFollowUpSeconds, AiPttAutoStopOnSilence, AiAutoDisableWhenNoMic, AiSpeakReplies, WhisperModelId (tiny|base|small), AudioMasterVolumePercent (0..100), AudioMasterMuted, AudioVoiceVolumePercent (0..100), AudioVoiceMuted, AlertSoundVolumePercent (0..100), AudioAlertsMuted, RadioVolumePercent (0..100), AudioRadioMuted, SpeechRate (-5..5), AudioVoiceDspMode (natural|covas|eva), AudioRogerBeepEnabled, FuelLowThresholdPercent (10..60), FuelCriticalThresholdPercent (5..30, menor que FuelLowThresholdPercent), HullCriticalThresholdPercent (15..80), HighGravityThresholdG (0.5..5.0).");
+            sb.AppendLine("Claves permitidas: EnableEliteBgsWatchlist, AddBgsFaction, RemoveBgsFaction, EnableEdsmSync, EnableInaraSync, EnableEddnUpload, EnableFrontierCapi, EnableSpanshSystemData, EnableArdentMarketApi, EnableGalpedia, EnableEdastroDssa, EnableCanonnUpload, EnableDiscord, EnableRavenColonial, EnableMobilePush, EnableWingSync, EnableObsOverlay, EnableMcpServer, EnableHardwareApi, EnableHardwareActions, EnablePrometheusMetrics, RadioAutoContextEnabled, RadioDspMode (hifi|cockpit|comms), WhisperUseGpuVulkan, NightModeSetting (off|on|auto), AiRequireWakeWord, AiWakeWord, AiWakeWordFollowUpEnabled, AiWakeWordFollowUpSeconds, AiPttAutoStopOnSilence, AiAutoDisableWhenNoMic, AiSpeakReplies, WhisperModelId (tiny|base|small), AudioMasterVolumePercent (0..100), AudioMasterMuted, AudioVoiceVolumePercent (0..100), AudioVoiceMuted, AlertSoundVolumePercent (0..100), AudioAlertsMuted, RadioVolumePercent (0..100), AudioRadioMuted, SpeechRate (-5..5), AudioVoiceDspMode (natural|covas|eva), AudioRogerBeepEnabled, FuelLowThresholdPercent (10..60), FuelCriticalThresholdPercent (5..30, menor que FuelLowThresholdPercent), HullCriticalThresholdPercent (15..80), HighGravityThresholdG (0.5..5.0).");
         }
 
         string normalizedPrompt = AiTextUtilities.NormalizeVoiceMatchText(userPrompt ?? "", null);

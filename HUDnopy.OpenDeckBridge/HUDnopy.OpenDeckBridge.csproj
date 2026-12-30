@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <Compile Include="..\HUDnopy.Core\Services\HardwareAndInput\HardwareTelemetrySvgRenderer.cs" Link="HardwareTelemetrySvgRenderer.cs" />
+    <Compile Include="..\HUDnopy.Core\Services\HardwareAndInput\HardwareTelemetryPngRenderer.cs" Link="HardwareTelemetryPngRenderer.cs" />
   </ItemGroup>
 
 </Project>

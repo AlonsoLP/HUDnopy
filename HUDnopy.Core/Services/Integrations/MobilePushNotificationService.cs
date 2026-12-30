@@ -10,6 +10,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -19,6 +20,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services.Integrations;
@@ -39,6 +41,12 @@ public sealed partial class MobilePushNotificationService : IDisposable
 
     private readonly ConfigService _configService;
     private readonly EliteFileWatcherService _fileWatcher;
+
+    private string Loc(string key) =>
+        SettingsTranslations.ForLanguage(_configService.Current.InterfaceLanguage)[key];
+
+    private string LocFmt(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, Loc(key), args);
     private readonly GameEventHub _gameEvents;
     private readonly EliteBgsWatchlistService? _bgsWatchlist;
     private readonly AiCopilotService? _aiCopilot;
@@ -383,11 +391,11 @@ public sealed partial class MobilePushNotificationService : IDisposable
     public Task<(bool Success, string Message)> TestPushAsync(CancellationToken ct = default)
     {
         if (!_configService.Current.EnableMobilePush)
-            return Task.FromResult((false, "Mobile Push is disabled."));
+            return Task.FromResult((false, Loc("pushDisabledMsg")));
 
         int waitSeconds = GetTestCooldownSeconds();
         if (waitSeconds > 0)
-            return Task.FromResult((false, $"Push: espera {waitSeconds} s antes de volver a probar."));
+            return Task.FromResult((false, LocFmt("pushWaitCooldownFmt", waitSeconds)));
 
         Interlocked.Exchange(ref _lastManualTestTicks, DateTimeOffset.UtcNow.UtcTicks);
         var (hideLocation, _, hideCmdr) = GetGlobalPrivacyFlags();
@@ -438,12 +446,12 @@ public sealed partial class MobilePushNotificationService : IDisposable
             }
 
             if (!enabled)
-                return (false, "Mobile push is disabled.");
+                return (false, Loc("pushDisabledMsg"));
 
             bool hasNtfy = !string.IsNullOrWhiteSpace(ntfyUrl);
             bool hasTelegram = !string.IsNullOrWhiteSpace(tgToken) || !string.IsNullOrWhiteSpace(tgChatId);
             if (!hasNtfy && !hasTelegram)
-                return (false, "No ntfy URL or Telegram bot configured.");
+                return (false, Loc("pushNoChannelConfiguredMsg"));
 
             var results = new List<string>(2);
             bool anySuccess = false;
@@ -477,7 +485,7 @@ public sealed partial class MobilePushNotificationService : IDisposable
                 if (!stillEnabled)
                 {
                     if (results.Count == 0)
-                        return (false, "Mobile push is disabled.");
+                        return (false, Loc("pushDisabledMsg"));
                 }
                 else
                 {
@@ -486,7 +494,7 @@ public sealed partial class MobilePushNotificationService : IDisposable
                     {
                         if (!TryValidateTelegram(tgToken, tgChatId, out string tgErr))
                         {
-                            results.Add(string.IsNullOrEmpty(tgErr) ? "Telegram configuration incomplete." : tgErr);
+                            results.Add(string.IsNullOrEmpty(tgErr) ? Loc("pushTelegramIncompleteMsg") : tgErr);
                             anyFailure = true;
                         }
                         else
@@ -533,7 +541,7 @@ public sealed partial class MobilePushNotificationService : IDisposable
         CancellationToken ct)
     {
         if (Interlocked.Read(ref _ntfyCooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
-            return (false, "ntfy rate-limited (cooldown active)");
+            return (false, Loc("pushNtfyRateLimitedMsg"));
 
         try
         {
@@ -549,7 +557,7 @@ public sealed partial class MobilePushNotificationService : IDisposable
             if (!string.IsNullOrEmpty(cleanTok))
             {
                 if (!IsValidBearerToken(cleanTok))
-                    return (false, "ntfy error: Bearer token contains invalid whitespace or non-ASCII characters.");
+                    return (false, Loc("pushNtfyInvalidTokenCharsMsg"));
                 req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cleanTok);
             }
 
@@ -571,13 +579,13 @@ public sealed partial class MobilePushNotificationService : IDisposable
         }
         catch (FormatException)
         {
-            return (false, "ntfy error: Invalid bearer token format.");
+            return (false, Loc("pushNtfyInvalidTokenFmtMsg"));
         }
         catch (Exception ex)
         {
             string safeErr = AppDiagnosticsLogger.SanitizeText(ex.Message);
             AppDiagnosticsLogger.Warn("MobilePush", $"ntfy send failed: {safeErr}");
-            return (false, $"ntfy error: {safeErr}");
+            return (false, LocFmt("pushNtfyErrorFmt", safeErr));
         }
     }
 
@@ -589,7 +597,7 @@ public sealed partial class MobilePushNotificationService : IDisposable
         CancellationToken ct)
     {
         if (Interlocked.Read(ref _telegramCooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
-            return (false, "Telegram rate-limited (cooldown active)");
+            return (false, Loc("pushTelegramRateLimitedMsg"));
 
         try
         {
@@ -632,7 +640,7 @@ public sealed partial class MobilePushNotificationService : IDisposable
         {
             string safeErr = AppDiagnosticsLogger.SanitizeText(ex.Message);
             AppDiagnosticsLogger.Warn("MobilePush", $"Telegram send failed: {safeErr}");
-            return (false, $"Telegram error: {safeErr}");
+            return (false, LocFmt("pushTelegramErrorFmt", safeErr));
         }
     }
 

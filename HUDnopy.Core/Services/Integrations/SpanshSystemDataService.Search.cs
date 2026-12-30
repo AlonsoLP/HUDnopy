@@ -139,7 +139,7 @@ public sealed partial class SpanshSystemDataService
         if (Volatile.Read(ref _disposed) != 0)
             return (false, new List<SpanshServiceStationItem>(), "Spansh service disposed.");
         if (!_configService.Current.EnableSpanshSystemData)
-            return (false, new List<SpanshServiceStationItem>(), "Spansh está desactivado en Ajustes -> Integraciones.");
+            return (false, new List<SpanshServiceStationItem>(), SpanshLoc("spanshDisabledMsg"));
         var filters = new Dictionary<string, object>();
         switch (serviceKey)
         {
@@ -208,9 +208,9 @@ public sealed partial class SpanshSystemDataService
         if (Volatile.Read(ref _disposed) != 0)
             return (false, new List<SpanshServiceStationItem>(), "Spansh service disposed.");
         if (!_configService.Current.EnableSpanshSystemData)
-            return (false, new List<SpanshServiceStationItem>(), "Spansh está desactivado en Ajustes -> Integraciones.");
+            return (false, new List<SpanshServiceStationItem>(), SpanshLoc("spanshDisabledMsg"));
         if (string.IsNullOrWhiteSpace(commodityName))
-            return (false, new List<SpanshServiceStationItem>(), "Mercancía vacía");
+            return (false, new List<SpanshServiceStationItem>(), SpanshLoc("spanshEmptyCommodityMsg"));
 
         int startGen = Volatile.Read(ref _cacheGeneration);
         long clampedSupply = Math.Clamp(minSupply, 1, 10_000_000);
@@ -246,9 +246,9 @@ public sealed partial class SpanshSystemDataService
         if (Volatile.Read(ref _disposed) != 0)
             return (false, new List<SpanshServiceStationItem>(), "Spansh service disposed.");
         if (!_configService.Current.EnableSpanshSystemData)
-            return (false, new List<SpanshServiceStationItem>(), "Spansh está desactivado en Ajustes -> Integraciones.");
+            return (false, new List<SpanshServiceStationItem>(), SpanshLoc("spanshDisabledMsg"));
         if (string.IsNullOrWhiteSpace(query))
-            return (false, new List<SpanshServiceStationItem>(), "Introduce un nombre de nave o módulo");
+            return (false, new List<SpanshServiceStationItem>(), SpanshLoc("spanshEnterItemNameMsg"));
 
         int startGen = Volatile.Read(ref _cacheGeneration);
         string cacheKey = BuildSearchCacheKey("item", $"{(isShip ? "S" : "M")}|{query.Trim()}|{(liYongRuiDiscount ? 1 : 0)}", referenceSystem, referenceCoords);
@@ -286,7 +286,7 @@ public sealed partial class SpanshSystemDataService
         SetReferenceLocation(payload, referenceSystem, referenceCoords);
 
         if (Interlocked.Read(ref _rateLimitCooldownUntilTicks) > _timeProvider.GetUtcNow().UtcTicks)
-            return (false, new List<SpanshServiceStationItem>(), "Spansh en espera por límite de peticiones.");
+            return (false, new List<SpanshServiceStationItem>(), SpanshLoc("spanshRateLimitedMsg"));
 
         try
         {
@@ -370,9 +370,9 @@ public sealed partial class SpanshSystemDataService
         if (Volatile.Read(ref _disposed) != 0)
             return (false, new List<SpanshMiningRingItem>(), "Spansh service disposed.");
         if (!_configService.Current.EnableSpanshSystemData)
-            return (false, new List<SpanshMiningRingItem>(), "Spansh está desactivado en Ajustes -> Integraciones.");
+            return (false, new List<SpanshMiningRingItem>(), SpanshLoc("spanshDisabledMsg"));
         if (string.IsNullOrWhiteSpace(mineralName))
-            return (false, new List<SpanshMiningRingItem>(), "Mineral vacío");
+            return (false, new List<SpanshMiningRingItem>(), SpanshLoc("spanshEmptyMineralMsg"));
 
         int startGen = Volatile.Read(ref _cacheGeneration);
         string cleanMineral = mineralName.Trim();
@@ -405,7 +405,7 @@ public sealed partial class SpanshSystemDataService
         SetReferenceLocation(payload, referenceSystem, referenceCoords);
 
         if (Interlocked.Read(ref _rateLimitCooldownUntilTicks) > _timeProvider.GetUtcNow().UtcTicks)
-            return (false, new List<SpanshMiningRingItem>(), "Spansh en espera por límite de peticiones.");
+            return (false, new List<SpanshMiningRingItem>(), SpanshLoc("spanshRateLimitedMsg"));
 
         try
         {
@@ -540,7 +540,7 @@ public sealed partial class SpanshSystemDataService
         SetReferenceLocation(payload, referenceSystem, starPos);
 
         if (Interlocked.Read(ref _rateLimitCooldownUntilTicks) > _timeProvider.GetUtcNow().UtcTicks)
-            return (false, new List<SpanshBodySearchItem>(), "Spansh en espera por límite de peticiones.");
+            return (false, new List<SpanshBodySearchItem>(), SpanshLoc("spanshRateLimitedMsg"));
 
         try
         {
@@ -653,7 +653,7 @@ public sealed partial class SpanshSystemDataService
         SetReferenceLocation(payload, referenceSystem, starPos);
 
         if (Interlocked.Read(ref _rateLimitCooldownUntilTicks) > _timeProvider.GetUtcNow().UtcTicks)
-            return (false, new List<SpanshCarrierSearchItem>(), "Spansh en espera por límite de peticiones.");
+            return (false, new List<SpanshCarrierSearchItem>(), SpanshLoc("spanshRateLimitedMsg"));
 
         try
         {

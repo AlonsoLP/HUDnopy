@@ -15,6 +15,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -51,6 +52,17 @@ public sealed class CanopyBreachProtocolService : IDisposable
 
     public CanopyBreachSnapshot Current => Volatile.Read(ref _current);
 
+    private string OpsLoc(string key)
+    {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        return OperationsTranslations.ForLanguage(lang)[key];
+    }
+
+    private string OpsLocFmt(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, OpsLoc(key), args);
+
     public CanopyBreachSnapshot GetSnapshot(bool hideLocation)
     {
         var snap = Volatile.Read(ref _current);
@@ -62,7 +74,7 @@ public sealed class CanopyBreachProtocolService : IDisposable
         string sys = !string.IsNullOrWhiteSpace(snap.NearestRepairSystem) ? StreamerPrivacyService.RedactedTag : snap.NearestRepairSystem;
         string st = !string.IsNullOrWhiteSpace(snap.NearestRepairStation) ? StreamerPrivacyService.RedactedTag : snap.NearestRepairStation;
         string guidance = snap.Active
-            ? $"O2 {snap.RemainingDisplay} (Life Support {snap.LifeSupportGrade}) · Synth x{snap.SynthesisChargesAvailable} ({snap.IronCount} Fe / {snap.NickelCount} Ni) · {StreamerPrivacyService.RedactedTag}"
+            ? OpsLocFmt("canopyActiveGuidanceFmt", snap.RemainingDisplay, snap.LifeSupportGrade, snap.SynthesisChargesAvailable, snap.IronCount, snap.NickelCount, StreamerPrivacyService.RedactedTag)
             : snap.GuidanceText;
         return snap with
         {
@@ -423,6 +435,13 @@ public sealed class CanopyBreachProtocolService : IDisposable
     public void EvaluateNow(DateTimeOffset? utcNow = null) =>
         BuildAndPublishSnapshot(utcNow ?? DateTimeOffset.UtcNow);
 
+    public void RefreshForLanguage()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        BuildAndPublishSnapshot(DateTimeOffset.UtcNow);
+    }
+
     private CanopyBreachSnapshot BuildAndPublishSnapshot(DateTimeOffset utcNow)
     {
         var state = _fileWatcher.State;
@@ -447,11 +466,11 @@ public sealed class CanopyBreachProtocolService : IDisposable
                 ? (_nearestRepairDistLy.HasValue
                     ? string.Create(CultureInfo.InvariantCulture, $"{_nearestRepairSystem} · {_nearestRepairStation} ({_nearestRepairDistLy.Value:0.0} Ly)")
                     : $"{_nearestRepairSystem} · {_nearestRepairStation}")
-                : (spanshEnabled ? "Searching repair dock..." : "Enable Spansh for remote repair dock");
+                : (spanshEnabled ? OpsLoc("canopySearchingRepair") : OpsLoc("canopyEnableSpansh"));
 
             string guidance = _active
-                ? $"O2 {remainingDisplay} (Life Support {grade}) · Synth x{charges} ({iron} Fe / {nickel} Ni) · {stationLabel}"
-                : $"Life Support {grade} ({remainingDisplay}) · O2 Synth x{charges} ({iron} Fe / {nickel} Ni)";
+                ? OpsLocFmt("canopyActiveGuidanceFmt", remainingDisplay, grade, charges, iron, nickel, stationLabel)
+                : OpsLocFmt("canopyStandbyGuidanceFmt", grade, remainingDisplay, charges, iron, nickel);
 
             next = new CanopyBreachSnapshot(
                 Active: _active,

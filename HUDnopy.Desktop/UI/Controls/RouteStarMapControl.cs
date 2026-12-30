@@ -53,6 +53,24 @@ public sealed class RouteStarMapControl : Border
         return pts;
     }
 
+    private string _emptyLabel = "No 3D star coordinates yet (jump or load NavRoute).";
+
+    public string EmptyText
+    {
+        get => _emptyLabel;
+        set
+        {
+            string next = string.IsNullOrWhiteSpace(value)
+                ? "No 3D star coordinates yet (jump or load NavRoute)."
+                : value;
+            if (string.Equals(_emptyLabel, next, StringComparison.Ordinal))
+                return;
+            _emptyLabel = next;
+            if (_cachedPoints.Count == 0 && _emptyText is not null)
+                _emptyText.Text = _emptyLabel;
+        }
+    }
+
     private readonly Canvas _canvas;
     private readonly TextBlock _summaryText;
     private readonly TextBlock _emptyText;
@@ -416,7 +434,7 @@ public sealed class RouteStarMapControl : Border
         if (points.Count == 0)
         {
             _summaryText.Text = "";
-            _emptyText.Text = "No 3D star coordinates yet (jump or load NavRoute).";
+            _emptyText.Text = _emptyLabel;
             return;
         }
 

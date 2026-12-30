@@ -497,7 +497,7 @@ public sealed class HudnopyMcpServerService : IDisposable
                             static state =>
                             {
                                 var (self, uri, firingEntry) = ((HudnopyMcpServerService, string, TrailingTimerEntry))state!;
-                                self.FlushTrailingResourceNotification(uri, firingEntry);
+                                AppDiagnosticsLogger.RunSafeTimerCallback("MCP", "FlushTrailingResourceNotification", () => self.FlushTrailingResourceNotification(uri, firingEntry));
                             },
                             (this, resourceUri, entry),
                             Timeout.Infinite,

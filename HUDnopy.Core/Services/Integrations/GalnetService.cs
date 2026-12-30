@@ -14,6 +14,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 
 namespace HUDnopy.Services;
 
@@ -78,11 +79,11 @@ public sealed partial class GalnetService : IDisposable
         }
         catch (OperationCanceledException)
         {
-            return (false, "GalNet: cancelado");
+            return (false, SettingsTranslations.ForLanguage(interfaceLanguage)["galnetCancelledMsg"]);
         }
         catch (ObjectDisposedException)
         {
-            return (false, "GalNet: servicio cerrado");
+            return (false, SettingsTranslations.ForLanguage(interfaceLanguage)["galnetServiceClosedMsg"]);
         }
 
         if (result.Success)
@@ -93,7 +94,7 @@ public sealed partial class GalnetService : IDisposable
                 if (Volatile.Read(ref _disposed) != 0)
                     return (false, "Service disposed");
                 if (seq != Interlocked.Read(ref _refreshSeq))
-                    return (false, "GalNet: superseded by newer refresh");
+                    return (false, SettingsTranslations.ForLanguage(interfaceLanguage)["galnetSupersededMsg"]);
 
                 GalnetArticle[] current = Volatile.Read(ref _articles);
                 shouldUpdate = result.Articles.Count > 0 || current.Length == 0;

@@ -8,7 +8,7 @@
 // -----------------------------------------------------------------------------
 
 import { state, hooks } from './state.js';
-import { copyWebQuickText, fetchWithTimeout, postWebJson, showToast } from './utils.js';
+import { copyWebQuickText, fetchWithTimeout, formatText, postWebJson, showToast } from './utils.js';
 import { triggerWebHaptic } from './audio-radio.js';
 
 export async function refreshWebGalnet() {
@@ -402,7 +402,7 @@ async function startWebOfflineVoiceCapture() {
     return;
   }
   if (state.webAiBusy) {
-    showToast('⏳ COVAS is still answering...');
+    showToast(state.operationsTranslations?.webCovasStillAnsweringToast || '⏳ COVAS is still answering...');
     return;
   }
   const myEpoch = ++_offlineRecEpoch;
@@ -462,7 +462,7 @@ async function startWebOfflineVoiceCapture() {
     if (myEpoch === _offlineRecEpoch) {
       _offlineRecStarting = false;
       cleanupWebOfflineCapture(false);
-      showToast(`⚠ ${err?.message || 'Microphone access denied'}`);
+      showToast(`⚠ ${err?.message || state.inputTranslations?.webMicDenied || 'Microphone access denied'}`);
     }
   }
 }
@@ -560,7 +560,7 @@ function startWebAiHandsFreeLoop() {
       if (!hasWake && !explicitProposalCmd) return;
     }
     if (state.webAiBusy) {
-      showToast('⏳ COVAS is still answering...');
+      showToast(state.operationsTranslations?.webCovasStillAnsweringToast || '⏳ COVAS is still answering...');
       return;
     }
     if (requireWake && followUpEnabled) {
@@ -600,7 +600,7 @@ function startWebAiHandsFreeLoop() {
     if (hfConsecutiveErrors > 5) {
       hfConsecutiveErrors = 0;
       if (state.webAiHandsFreeActive) toggleWebAiHandsFree();
-      showToast(`⚠ Hands-free paused (${errCode || 'speech error'})`);
+      showToast(formatText(state.operationsTranslations?.webHandsFreePausedFmt || '⚠ Hands-free paused ({0})', errCode || 'speech error'));
       return;
     }
     if (state.webAiHandsFreeActive && !document.hidden) {
@@ -613,7 +613,7 @@ function startWebAiHandsFreeLoop() {
   } catch (err) {
     if (state.webAiRecognition === rec) state.webAiRecognition = null;
     if (state.webAiHandsFreeActive) toggleWebAiHandsFree();
-    showToast(`⚠ ${err?.message || 'Speech recognition failed'}`);
+    showToast(`⚠ ${err?.message || state.inputTranslations?.webSpeechFailed || 'Speech recognition failed'}`);
   }
 }
 
@@ -667,7 +667,7 @@ export function toggleWebAiVoice() {
   }
   if (state.webAiHandsFreeActive) toggleWebAiHandsFree();
   if (state.webAiBusy) {
-    showToast('⏳ COVAS is still answering...');
+    showToast(state.operationsTranslations?.webCovasStillAnsweringToast || '⏳ COVAS is still answering...');
     return;
   }
   const rec = new SR();
@@ -701,7 +701,7 @@ export function toggleWebAiVoice() {
     if (state.webAiRecognition === rec) state.webAiRecognition = null;
     if (btn) btn.textContent = '🎤';
     if (!state.webAiHandsFreeActive) setWebAiVisualizerListening(false);
-    showToast(`⚠ ${err?.message || 'Speech recognition failed'}`);
+    showToast(`⚠ ${err?.message || state.inputTranslations?.webSpeechFailed || 'Speech recognition failed'}`);
   }
 }
 

@@ -213,7 +213,8 @@ internal static partial class Program
             string provider,
             string endpoint,
             string apiKey,
-            CancellationToken ct = default) =>
+            CancellationToken ct = default,
+            string? interfaceLanguage = null) =>
             Task.FromResult((true, new List<string> { "stub-model" }, "1"));
 
         public void Dispose() => Disposed = true;

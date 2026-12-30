@@ -55,10 +55,11 @@ public sealed class HeadTrackingService : IDisposable
         _configService = configService;
         _fileWatcher = fileWatcher;
         _signalExpiryTimer = new Timer(_ =>
-        {
-            if (Volatile.Read(ref _disposed) == 0)
-                ReevaluateState(DateTimeOffset.UtcNow);
-        }, null, Timeout.Infinite, Timeout.Infinite);
+            AppDiagnosticsLogger.RunSafeTimerCallback("HeadTracking", "SignalExpiryTimer", () =>
+            {
+                if (Volatile.Read(ref _disposed) == 0)
+                    ReevaluateState(DateTimeOffset.UtcNow);
+            }), null, Timeout.Infinite, Timeout.Infinite);
         _fileWatcher.StateUpdated += OnShipStateUpdated;
         ConfigureFromConfig();
     }

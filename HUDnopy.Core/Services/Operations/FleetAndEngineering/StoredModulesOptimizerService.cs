@@ -12,6 +12,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text.RegularExpressions;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -32,10 +33,12 @@ public static partial class StoredModulesOptimizerService
         string? query = null,
         bool onlyEngineered = false,
         bool onlyDuplicates = false,
-        bool hideSensitiveLocation = false)
+        bool hideSensitiveLocation = false,
+        string? language = null)
     {
         if (state?.StoredModules is not { Count: > 0 })
             return StoredModulesAnalysisSnapshot.Empty;
+        var opT = OperationsTranslations.ForLanguage(string.IsNullOrWhiteSpace(language) ? "en-GB" : language);
 
         var items = state.StoredModules;
         var groups = new Dictionary<(string Key, string Eng), List<StoredModuleItem>>();
@@ -124,7 +127,7 @@ public static partial class StoredModulesOptimizerService
             string transferDisplay;
             if (item.InTransit)
             {
-                transferDisplay = "In Transit";
+                transferDisplay = opT["storedModInTransit"];
             }
             else if (item.TransferCost > 0 || item.TransferTimeSeconds > 0)
             {
@@ -132,11 +135,11 @@ public static partial class StoredModulesOptimizerService
             }
             else if (!hideSensitiveLocation && isHere)
             {
-                transferDisplay = "Here";
+                transferDisplay = opT["storedModHere"];
             }
             else
             {
-                transferDisplay = "Remote";
+                transferDisplay = opT["storedModRemote"];
             }
 
             string dupBadge = !isDup

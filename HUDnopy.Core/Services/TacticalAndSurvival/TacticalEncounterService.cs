@@ -64,7 +64,7 @@ public sealed class TacticalEncounterService : ICommanderScopedService, IDisposa
         _storagePath = string.IsNullOrWhiteSpace(storageFilePath)
             ? HttpClientHeaderDefaults.GetRoamingDataPath(LegacyFileName)
             : storageFilePath;
-        _saveTimer = new Timer(_ => FlushPendingSave(), null, Timeout.Infinite, Timeout.Infinite);
+        _saveTimer = new Timer(_ => AppDiagnosticsLogger.RunSafeTimerCallback("TacticalEncounters", "FlushPendingSave", FlushPendingSave), null, Timeout.Infinite, Timeout.Infinite);
 
         LoadFromDisk();
         _gameEvents.JournalEventReceived += OnJournalEventReceived;

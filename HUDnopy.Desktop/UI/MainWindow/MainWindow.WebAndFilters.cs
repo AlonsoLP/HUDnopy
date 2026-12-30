@@ -112,7 +112,7 @@ public partial class MainWindow
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
         {
             AppDiagnosticsLogger.Warn("Paths", $"Failed to save game paths: {ex.Message}");
-            SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["pathsSaveError"], ex.Message)}");
+            SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["pathsSaveError"], AppDiagnosticsLogger.SanitizeText(ex.Message))}");
             return false;
         }
         if (reloadBindings)
@@ -125,6 +125,7 @@ public partial class MainWindow
     internal void BtnOpenWeb_Click(object sender, RoutedEventArgs e) =>
         RunUi("Open Web HUD Browser", () =>
         {
+            CloseQuickToolsPopup();
             if (!_webServer.IsRunning)
             {
                 var text = SettingsTranslations.ForLanguage(_uiLanguage);
@@ -364,7 +365,7 @@ public partial class MainWindow
                 try { sv.CmbWebAccessMode.SelectedValue = _configService.Current.WebAccessMode; }
                 finally { _suppressEvents = prevSuppress; }
                 AppDiagnosticsLogger.Warn("WebHUD", $"Failed to save web settings: {ex.Message}");
-                SetStatusBarMessage($"⚠ {string.Format(text["webSaveError"], ex.Message)}");
+                SetStatusBarMessage($"⚠ {string.Format(text["webSaveError"], AppDiagnosticsLogger.SanitizeText(ex.Message))}");
                 return;
             }
             if (_configService.Current.AutoStartWebServer)
@@ -499,6 +500,7 @@ public partial class MainWindow
             (category.Length == 0 || MarketCategoryKey(commodity) == category) &&
             (!colonisationOnly || commodity.ColonisationNeeded > 0);
         ViewInventory.TxtMarketFilterStatus.Text = string.Format(UiCulture, format, ViewInventory.GridMarket.Items.Count, market.Count());
+        RefreshInventoryDeckBadges();
     }
 
     private void ApplyProfileFilter()
@@ -519,6 +521,7 @@ public partial class MainWindow
              Contains(row.Value, search) || Contains(row.Item.Name, search)) &&
             (category.Length == 0 || CategoryKey(row.CategoryId) == category);
         ViewActivity.TxtProfileFilterStatus.Text = string.Format(UiCulture, format, ViewActivity.GridCommanderProfile.Items.Count, profile.Count());
+        RefreshOperationsAndActivityDeckBadges();
     }
 
     private void ApplyMaterialFilters()
@@ -563,6 +566,7 @@ public partial class MainWindow
             ?? _fileWatcher.State.MaterialsInventory.Count;
         ViewInventory.TxtMaterialFilterStatus.Text = string.Format(UiCulture,
             MaterialTranslations.ForLanguage(_uiLanguage)["filtered"], ViewInventory.GridMaterials.Items.Count, totalMaterials);
+        RefreshInventoryDeckBadges();
     }
 
     private sealed record AlertPreferenceTag(string AlertId, string Channel);

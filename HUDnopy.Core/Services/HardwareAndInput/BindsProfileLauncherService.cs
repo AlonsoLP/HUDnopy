@@ -18,6 +18,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -47,6 +48,17 @@ public sealed class BindsProfileLauncherService : IDisposable
 
     private readonly ConfigService _configService;
     private readonly BindingsService _bindingsService;
+
+    private string Loc(string key)
+    {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        return SettingsTranslations.ForLanguage(lang)[key];
+    }
+
+    private string LocFmt(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, Loc(key), args);
     private readonly string _vaultRoot;
     private readonly string _backupsRoot;
     private readonly string _profilesRoot;
@@ -143,10 +155,11 @@ public sealed class BindsProfileLauncherService : IDisposable
         var files = CollectBindsSourceFiles(folder);
         if (files.Count == 0)
         {
-            var emptySnap = RefreshSnapshotLockedWithStatus("No .binds files found to back up.");
+            string noFilesMsg = Loc("bindsNoFilesToBackupMsg");
+            var emptySnap = RefreshSnapshotLockedWithStatus(noFilesMsg);
             if (emptySnap is not null)
                 RaiseSnapshotUpdated(emptySnap);
-            return (false, "No .binds files found to back up.", null);
+            return (false, noFilesMsg, null);
         }
 
         var fileContents = ReadFilesWithHash(files, out string hash, out long totalBytes);
@@ -230,12 +243,12 @@ public sealed class BindsProfileLauncherService : IDisposable
 
         string cleanName = (profileName ?? "").Trim();
         if (string.IsNullOrWhiteSpace(cleanName))
-            return (false, "Profile name cannot be empty.", null);
+            return (false, Loc("bindsProfileNameEmptyMsg"), null);
 
         string folder = GetBindingsFolder();
         var files = CollectBindsSourceFiles(folder);
         if (files.Count == 0)
-            return (false, "No .binds files found in Bindings folder.", null);
+            return (false, Loc("bindsNoFilesInFolderMsg"), null);
 
         var fileContents = ReadFilesWithHash(files, out string hash, out long totalBytes);
         string slug = MakeSafeProfileId(cleanName);
@@ -350,7 +363,7 @@ public sealed class BindsProfileLauncherService : IDisposable
         _configService.Save();
 
         RaiseSnapshotUpdated(published);
-        return (true, $"Profile '{cleanName}' saved.", profileEntry);
+        return (true, LocFmt("bindsProfileSavedFmt", cleanName), profileEntry);
     }
 
     /// <summary>
@@ -363,11 +376,11 @@ public sealed class BindsProfileLauncherService : IDisposable
 
         string cleanId = (profileId ?? "").Trim();
         if (string.IsNullOrWhiteSpace(cleanId))
-            return (false, "No profile selected.");
+            return (false, Loc("bindsNoProfileSelectedMsg"));
 
         string targetFolder = GetBindingsFolder();
         if (string.IsNullOrWhiteSpace(targetFolder))
-            return (false, "Bindings folder path is empty.");
+            return (false, Loc("bindsFolderPathEmptyMsg"));
 
         string validatedSrcDir;
         try
@@ -380,9 +393,9 @@ public sealed class BindsProfileLauncherService : IDisposable
         }
 
         if (!Directory.Exists(validatedSrcDir))
-            return (false, $"Profile '{cleanId}' not found.");
+            return (false, LocFmt("bindsProfileNotFoundFmt", cleanId));
         if (CollectBindsSourceFiles(validatedSrcDir).Count == 0)
-            return (false, $"Profile '{cleanId}' contains no .binds files.");
+            return (false, LocFmt("bindsProfileNoFilesFmt", cleanId));
 
         // Always snapshot active bindings before overwriting them.
         CreateBackupIfChanged("pre-profile-switch", force: false);
@@ -404,11 +417,11 @@ public sealed class BindsProfileLauncherService : IDisposable
             }
 
             if (!Directory.Exists(srcDir))
-                return (false, $"Profile '{cleanId}' not found.");
+                return (false, LocFmt("bindsProfileNotFoundFmt", cleanId));
 
             var sourceFiles = CollectBindsSourceFiles(srcDir);
             if (sourceFiles.Count == 0)
-                return (false, $"Profile '{cleanId}' contains no .binds files.");
+                return (false, LocFmt("bindsProfileNoFilesFmt", cleanId));
 
             Directory.CreateDirectory(targetFolder);
             SuppressWatcherTemporarilyLocked(true);
@@ -433,14 +446,15 @@ public sealed class BindsProfileLauncherService : IDisposable
 
         _bindingsService.ReloadBindings();
 
+        string appliedMsg = LocFmt("bindsProfileAppliedFmt", displayName);
         BindsLauncherSnapshot published;
         lock (_sync)
         {
-            published = BuildSnapshotLocked($"Applied profile '{displayName}'.");
+            published = BuildSnapshotLocked(appliedMsg);
             _current = published;
         }
         RaiseSnapshotUpdated(published);
-        return (true, $"Applied profile '{displayName}'.");
+        return (true, appliedMsg);
     }
 
     /// <summary>
@@ -453,8 +467,9 @@ public sealed class BindsProfileLauncherService : IDisposable
 
         string cleanId = (profileId ?? "").Trim();
         if (string.IsNullOrWhiteSpace(cleanId))
-            return (false, "No profile selected.");
+            return (false, Loc("bindsNoProfileSelectedMsg"));
 
+        string deletedMsg = LocFmt("bindsProfileDeletedFmt", cleanId);
         BindsLauncherSnapshot published;
         lock (_sync)
         {
@@ -469,10 +484,10 @@ public sealed class BindsProfileLauncherService : IDisposable
             }
 
             if (!Directory.Exists(dir))
-                return (false, $"Profile '{cleanId}' not found.");
+                return (false, LocFmt("bindsProfileNotFoundFmt", cleanId));
 
             Directory.Delete(dir, recursive: true);
-            published = BuildSnapshotLocked($"Deleted profile '{cleanId}'.");
+            published = BuildSnapshotLocked(deletedMsg);
             _current = published;
         }
 
@@ -484,7 +499,7 @@ public sealed class BindsProfileLauncherService : IDisposable
         _configService.Save();
 
         RaiseSnapshotUpdated(published);
-        return (true, $"Deleted profile '{cleanId}'.");
+        return (true, deletedMsg);
     }
 
     /// <summary>
@@ -497,11 +512,11 @@ public sealed class BindsProfileLauncherService : IDisposable
 
         string cleanId = (backupId ?? "").Trim();
         if (string.IsNullOrWhiteSpace(cleanId))
-            return (false, "No backup selected.");
+            return (false, Loc("bindsNoBackupSelectedMsg"));
 
         string targetFolder = GetBindingsFolder();
         if (string.IsNullOrWhiteSpace(targetFolder))
-            return (false, "Bindings folder path is empty.");
+            return (false, Loc("bindsFolderPathEmptyMsg"));
 
         string validatedBackupDir;
         try
@@ -514,9 +529,9 @@ public sealed class BindsProfileLauncherService : IDisposable
         }
 
         if (!Directory.Exists(validatedBackupDir))
-            return (false, $"Backup '{cleanId}' not found.");
+            return (false, LocFmt("bindsBackupNotFoundFmt", cleanId));
         if (CollectBindsSourceFiles(validatedBackupDir).Count == 0)
-            return (false, $"Backup '{cleanId}' contains no .binds files.");
+            return (false, LocFmt("bindsBackupNoFilesFmt", cleanId));
 
         CreateBackupIfChanged("pre-restore", force: false);
 
@@ -536,11 +551,11 @@ public sealed class BindsProfileLauncherService : IDisposable
             }
 
             if (!Directory.Exists(srcDir))
-                return (false, $"Backup '{cleanId}' not found.");
+                return (false, LocFmt("bindsBackupNotFoundFmt", cleanId));
 
             var sourceFiles = CollectBindsSourceFiles(srcDir);
             if (sourceFiles.Count == 0)
-                return (false, $"Backup '{cleanId}' contains no .binds files.");
+                return (false, LocFmt("bindsBackupNoFilesFmt", cleanId));
 
             Directory.CreateDirectory(targetFolder);
             SuppressWatcherTemporarilyLocked(true);
@@ -556,14 +571,15 @@ public sealed class BindsProfileLauncherService : IDisposable
 
         _bindingsService.ReloadBindings();
 
+        string restoredMsg = LocFmt("bindsBackupRestoredFmt", cleanId);
         BindsLauncherSnapshot published;
         lock (_sync)
         {
-            published = BuildSnapshotLocked($"Restored backup '{cleanId}'.");
+            published = BuildSnapshotLocked(restoredMsg);
             _current = published;
         }
         RaiseSnapshotUpdated(published);
-        return (true, $"Restored backup '{cleanId}'.");
+        return (true, restoredMsg);
     }
 
     /// <summary>
@@ -622,7 +638,7 @@ public sealed class BindsProfileLauncherService : IDisposable
                 psi.WorkingDirectory = Path.GetDirectoryName(target.Target) ?? "";
 
             using var _ = Process.Start(psi);
-            string msg = $"Launched Elite Dangerous ({target.Mode}).";
+            string msg = LocFmt("bindsLaunchedGameFmt", target.Mode);
             var snap = RefreshSnapshotLockedWithStatus(msg);
             if (snap is not null)
                 RaiseSnapshotUpdated(snap);
@@ -635,7 +651,7 @@ public sealed class BindsProfileLauncherService : IDisposable
         }
     }
 
-    private static GameLaunchTargetResult ResolveFrontierLauncher(string customHint)
+    private GameLaunchTargetResult ResolveFrontierLauncher(string customHint)
     {
         if (!string.IsNullOrWhiteSpace(customHint))
         {
@@ -670,17 +686,17 @@ public sealed class BindsProfileLauncherService : IDisposable
             "frontier",
             "",
             false,
-            "EDLaunch.exe not found in default Frontier folders. Set custom launcher path.");
+            Loc("bindsEdLaunchNotFoundMsg"));
     }
 
-    private static GameLaunchTargetResult ValidateCustomExecutable(string rawPath, string mode)
+    private GameLaunchTargetResult ValidateCustomExecutable(string rawPath, string mode)
     {
         string clean = (rawPath ?? "").Trim().Trim('"');
         if (string.IsNullOrWhiteSpace(clean))
-            return new GameLaunchTargetResult(false, mode, "", false, "Custom executable path is empty.");
+            return new GameLaunchTargetResult(false, mode, "", false, Loc("bindsCustomPathEmptyMsg"));
 
         if (!Path.IsPathFullyQualified(clean))
-            return new GameLaunchTargetResult(false, mode, "", false, "Custom launcher must be a local absolute .exe path.");
+            return new GameLaunchTargetResult(false, mode, "", false, Loc("bindsCustomPathInvalidMsg"));
 
         string full;
         try
@@ -693,13 +709,13 @@ public sealed class BindsProfileLauncherService : IDisposable
         }
 
         if (full.StartsWith(@"\\", StringComparison.Ordinal) || clean.StartsWith("//", StringComparison.Ordinal))
-            return new GameLaunchTargetResult(false, mode, "", false, "Custom launcher must be a local absolute .exe path.");
+            return new GameLaunchTargetResult(false, mode, "", false, Loc("bindsCustomPathInvalidMsg"));
 
         if (OperatingSystem.IsWindows() && !string.Equals(Path.GetExtension(full), ".exe", StringComparison.OrdinalIgnoreCase))
-            return new GameLaunchTargetResult(false, mode, "", false, "Custom launcher must point to an .exe executable.");
+            return new GameLaunchTargetResult(false, mode, "", false, Loc("bindsCustomPathInvalidMsg"));
 
         if (!File.Exists(full))
-            return new GameLaunchTargetResult(false, mode, "", false, $"Executable not found: {full}");
+            return new GameLaunchTargetResult(false, mode, "", false, LocFmt("bindsExeNotFoundFmt", full));
 
         return new GameLaunchTargetResult(true, mode, full, false, "");
     }
@@ -735,7 +751,7 @@ public sealed class BindsProfileLauncherService : IDisposable
 
             _watcher = watcher;
             _watchedFolder = fullFolder;
-            _debounceTimer ??= new Timer(OnAutoBackupTimerElapsed, null, Timeout.Infinite, Timeout.Infinite);
+            _debounceTimer ??= new Timer(_ => AppDiagnosticsLogger.RunSafeTimerCallback("BindsVault", "OnAutoBackupTimerElapsed", OnAutoBackupTimerElapsed), null, Timeout.Infinite, Timeout.Infinite);
         }
         catch (Exception ex)
         {
@@ -783,31 +799,54 @@ public sealed class BindsProfileLauncherService : IDisposable
 
     private void OnWatchedError(object sender, ErrorEventArgs e)
     {
-        if (Volatile.Read(ref _disposed) != 0)
-            return;
-        AppDiagnosticsLogger.Warn("BindsVault", $"FileSystemWatcher error (scheduling snapshot check): {e.GetException().Message}");
-        lock (_sync)
-            _debounceTimer?.Change(1500, Timeout.Infinite);
+        try
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+            string message = e.GetException()?.Message ?? "unknown error";
+            AppDiagnosticsLogger.Warn("BindsVault", $"FileSystemWatcher error (scheduling snapshot check): {message}");
+            lock (_sync)
+                _debounceTimer?.Change(1500, Timeout.Infinite);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Normal shutdown race.
+        }
+        catch (Exception ex) when (!AppDiagnosticsLogger.IsCorruptedStateException(ex))
+        {
+            AppDiagnosticsLogger.Warn("BindsVault", $"FileSystemWatcher error callback failed: {ex.Message}");
+        }
     }
 
     private void OnWatchedFileEvent(object sender, FileSystemEventArgs e)
     {
-        if (Volatile.Read(ref _disposed) != 0)
-            return;
-        if (Environment.TickCount64 < Volatile.Read(ref _suppressWatcherUntilTickMs))
-            return;
-
-        string name = Path.GetFileName(e.FullPath);
-        if (!IsRelevantBindsFilename(name))
-            return;
-
-        lock (_sync)
+        try
         {
-            _debounceTimer?.Change(1500, Timeout.Infinite);
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+            if (Environment.TickCount64 < Volatile.Read(ref _suppressWatcherUntilTickMs))
+                return;
+
+            string name = Path.GetFileName(e.FullPath);
+            if (!IsRelevantBindsFilename(name))
+                return;
+
+            lock (_sync)
+            {
+                _debounceTimer?.Change(1500, Timeout.Infinite);
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            // Normal shutdown race.
+        }
+        catch (Exception ex) when (!AppDiagnosticsLogger.IsCorruptedStateException(ex))
+        {
+            AppDiagnosticsLogger.Warn("BindsVault", $"FileSystemWatcher event callback failed: {ex.Message}");
         }
     }
 
-    private void OnAutoBackupTimerElapsed(object? _)
+    private void OnAutoBackupTimerElapsed()
     {
         if (Volatile.Read(ref _disposed) != 0)
             return;

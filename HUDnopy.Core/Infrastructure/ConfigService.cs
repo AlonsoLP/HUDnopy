@@ -589,7 +589,7 @@ public class ConfigService
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or CryptographicException)
         {
-            message = $"Invalid portable config: {ex.Message}";
+            message = $"Invalid portable config: {AppDiagnosticsLogger.SanitizeText(ex.Message)}";
             return false;
         }
     }
@@ -961,7 +961,15 @@ public class ConfigService
             }
         }
 
-        applier.ApplyPalette(palette);
+        try
+        {
+            applier.ApplyPalette(palette);
+        }
+        catch (Exception ex) when (!AppDiagnosticsLogger.IsCorruptedStateException(ex))
+        {
+            AppDiagnosticsLogger.Warn("ConfigService", $"Theme applier failed: {ex.Message}");
+            return;
+        }
 
         lock (_themeApplyLock)
         {

@@ -72,5 +72,6 @@ internal interface IAiProviderClient : IDisposable
         string provider,
         string endpoint,
         string apiKey,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        string? interfaceLanguage = null);
 }

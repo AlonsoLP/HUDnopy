@@ -20,6 +20,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services.Integrations;
@@ -42,6 +43,12 @@ public sealed partial class RavenColonialService : IDisposable
     private readonly GameEventHub _gameEvents;
     private readonly HttpClient _httpClient;
     private readonly SemaphoreSlim _syncGate = new(1, 1);
+
+    private string Loc(string key) =>
+        SettingsTranslations.ForLanguage(_configService.Current.InterfaceLanguage)[key];
+
+    private string LocFmt(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, Loc(key), args);
     private readonly SemaphoreSlim _contribGate = new(2, 2);
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly CancellationToken _lifetimeToken;
@@ -106,7 +113,7 @@ public sealed partial class RavenColonialService : IDisposable
             return (false, "Raven Colonial service disposed.");
 
         if (_fileWatcher.IsReplayMode)
-            return SetStatus(false, "Raven Colonial sync paused during Replay Mode.");
+            return SetStatus(false, Loc("ravenReplayPausedMsg"));
 
         bool enabled;
         string buildId;
@@ -119,10 +126,10 @@ public sealed partial class RavenColonialService : IDisposable
             apiKey = cfg.RavenColonialApiKey ?? "";
         }
         if (!enabled)
-            return SetStatus(false, "Raven Colonial is disabled.");
+            return SetStatus(false, Loc("ravenDisabledMsg"));
 
         if (!IsValidBuildId(buildId))
-            return SetStatus(false, "Invalid Raven Colonial Build ID.");
+            return SetStatus(false, Loc("ravenInvalidBuildIdMsg"));
 
         CancellationTokenSource? linked = null;
         bool gateAcquired = false;
@@ -138,7 +145,7 @@ public sealed partial class RavenColonialService : IDisposable
 
             if (_fileWatcher.IsReplayMode)
             {
-                outcome = StoreStatus(false, "Raven Colonial sync paused during Replay Mode.");
+                outcome = StoreStatus(false, Loc("ravenReplayPausedMsg"));
             }
             else
             {
@@ -151,19 +158,19 @@ public sealed partial class RavenColonialService : IDisposable
                 }
                 if (!enabled)
                 {
-                    outcome = StoreStatus(false, "Raven Colonial is disabled.");
+                    outcome = StoreStatus(false, Loc("ravenDisabledMsg"));
                 }
                 else if (!IsValidBuildId(buildId))
                 {
-                    outcome = StoreStatus(false, "Invalid Raven Colonial Build ID.");
+                    outcome = StoreStatus(false, Loc("ravenInvalidBuildIdMsg"));
                 }
                 else if (force && GetSyncCooldownSeconds() is int waitSeconds && waitSeconds > 0)
                 {
-                    outcome = StoreStatus(false, $"Raven Colonial: espera {waitSeconds} s antes de volver a sincronizar.");
+                    outcome = StoreStatus(false, LocFmt("ravenWaitCooldownFmt", waitSeconds));
                 }
                 else if (!force && Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
                 {
-                    outcome = StoreStatus(false, "Raven Colonial rate-limited (cooldown active).");
+                    outcome = StoreStatus(false, Loc("ravenRateLimitedMsg"));
                 }
                 else
                 {
@@ -200,7 +207,7 @@ public sealed partial class RavenColonialService : IDisposable
 
                     if (alreadyUpToDate)
                     {
-                        outcome = StoreStatus(true, "Raven Colonial up to date.");
+                        outcome = StoreStatus(true, Loc("ravenUpToDateMsg"));
                     }
                     else
                     {
@@ -218,19 +225,19 @@ public sealed partial class RavenColonialService : IDisposable
                             var snapshot = ParseProjectSnapshot(doc.RootElement, buildId);
                             if (snapshot is null)
                             {
-                                outcome = StoreStatus(false, "Could not parse Raven Colonial project response.");
+                                outcome = StoreStatus(false, Loc("ravenParseErrorMsg"));
                             }
                             else if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableRavenColonial)
                             {
-                                outcome = StoreStatus(false, "Raven Colonial is disabled.");
+                                outcome = StoreStatus(false, Loc("ravenDisabledMsg"));
                             }
                             else if (_fileWatcher.IsReplayMode)
                             {
-                                outcome = StoreStatus(false, "Raven Colonial sync paused during Replay Mode.");
+                                outcome = StoreStatus(false, Loc("ravenReplayPausedMsg"));
                             }
                             else if (!string.Equals((_configService.Current.RavenColonialBuildId ?? "").Trim(), buildId, StringComparison.Ordinal))
                             {
-                                outcome = StoreStatus(false, "Raven Colonial Build ID changed during sync.");
+                                outcome = StoreStatus(false, Loc("ravenBuildChangedMsg"));
                             }
                             else
                             {
@@ -243,7 +250,7 @@ public sealed partial class RavenColonialService : IDisposable
                                         Volatile.Write(ref _lastRemoteStamp, "");
                                 }
                                 string label = string.IsNullOrWhiteSpace(snapshot.ProjectName) ? buildId : snapshot.ProjectName;
-                                outcome = StoreStatus(true, $"Raven synced: {label} ({snapshot.Resources.Count} items)");
+                                outcome = StoreStatus(true, LocFmt("ravenSyncedFmt", label, snapshot.Resources.Count));
                             }
                         }
                     }
@@ -256,7 +263,7 @@ public sealed partial class RavenColonialService : IDisposable
         }
         catch (OperationCanceledException) when (!_lifetimeToken.IsCancellationRequested)
         {
-            outcome = StoreStatus(false, "Raven Colonial timed out.");
+            outcome = StoreStatus(false, Loc("ravenTimedOutMsg"));
         }
         catch (OperationCanceledException)
         {
@@ -393,7 +400,7 @@ public sealed partial class RavenColonialService : IDisposable
                 long totalTons = 0;
                 foreach (long v in cargo.Values)
                     totalTons = JournalEventHelpers.SaturatingAdd(totalTons, Math.Max(0L, v), 0, 0);
-                SetStatus(true, $"Raven contribution sent ({totalTons:N0} t).");
+                SetStatus(true, LocFmt("ravenContributionSentFmt", totalTons.ToString("N0", CultureInfo.InvariantCulture)));
             }
             else
             {

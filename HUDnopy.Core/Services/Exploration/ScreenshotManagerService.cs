@@ -18,6 +18,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 using HUDnopy.Services.Integrations;
 
@@ -37,6 +38,17 @@ public sealed class ScreenshotManagerService : IDisposable
     private static readonly int[] FileReadyDelaysMs = [120, 250, 400, 700, 1000, 1400, 1800];
 
     private readonly ConfigService _configService;
+
+    private string SettingsLoc(string key)
+    {
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
+        return SettingsTranslations.ForLanguage(lang)[key];
+    }
+
+    private string SettingsLocFmt(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, SettingsLoc(key), args);
     private readonly EliteFileWatcherService _fileWatcher;
     private readonly GameEventHub _gameEvents;
     private readonly IScreenshotImageConverter? _converter;
@@ -144,7 +156,7 @@ public sealed class ScreenshotManagerService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return new DiscoveryCardResult(false, "", "", "Screenshot manager disposed.", now);
         if (_discoveryCardRenderer is null)
-            return new DiscoveryCardResult(false, "", "", "Discovery card renderer unavailable.", now);
+            return new DiscoveryCardResult(false, "", "", SettingsLoc("screenCardRendererUnavailableMsg"), now);
 
         string srcFolder;
         string outFolder;
@@ -176,7 +188,7 @@ public sealed class ScreenshotManagerService : IDisposable
 
         string source = await Task.Run(() => ResolveSourceImageForDiscoveryCard(sourceImagePath, outFolder, srcFolder), cardCt).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(source) || JournalEventHelpers.HasReparsePointInPath(source))
-            return new DiscoveryCardResult(false, "", "", "No source screenshot found yet.", now);
+            return new DiscoveryCardResult(false, "", "", SettingsLoc("screenNoSourceFoundMsg"), now);
 
         ShipState state = _fileWatcher.State;
         string sys = hideLoc ? StreamerPrivacyService.RedactedTag : (string.IsNullOrWhiteSpace(state.CurrentSystem) ? "---" : state.CurrentSystem.Trim());
@@ -217,7 +229,7 @@ public sealed class ScreenshotManagerService : IDisposable
             : (Path.GetDirectoryName(source) ?? Path.GetDirectoryName(HttpClientHeaderDefaults.GetRoamingDataPath("DiscoveryCards")) ?? Path.GetTempPath());
         string cardsDir = Path.Combine(targetDirRoot, "DiscoveryCards");
         if (JournalEventHelpers.HasReparsePointInPath(targetDirRoot) || JournalEventHelpers.HasReparsePointInPath(cardsDir))
-            return new DiscoveryCardResult(false, "", "", "Refusing to write discovery card into a reparse-point directory.", now);
+            return new DiscoveryCardResult(false, "", "", SettingsLoc("screenCardDirReparseMsg"), now);
         try
         {
             Directory.CreateDirectory(cardsDir);
@@ -225,13 +237,13 @@ public sealed class ScreenshotManagerService : IDisposable
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("ScreenshotManager", $"Failed creating DiscoveryCards folder '{cardsDir}': {ex.Message}");
-            return new DiscoveryCardResult(false, "", "", $"Failed creating output directory: {ex.Message}", now);
+            return new DiscoveryCardResult(false, "", "", SettingsLocFmt("screenCreateOutDirFailedFmt", AppDiagnosticsLogger.SanitizeText(ex.Message)), now);
         }
 
         string safeSys = SanitizePathSegment(hideLoc ? "REDACTED" : sys, 32);
         string cardPath = ResolveUniqueTargetPath(cardsDir, $"HUDnopy_Discovery_{now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture)}_{safeSys}", ".png");
         if (JournalEventHelpers.HasReparsePointInPath(cardPath))
-            return new DiscoveryCardResult(false, "", "", "Refusing to overwrite reparse-point discovery card.", now);
+            return new DiscoveryCardResult(false, "", "", SettingsLoc("screenCardOverwriteReparseMsg"), now);
 
         var overlay = new DiscoveryCardOverlayData(sys, body, bodyClass, gravityG, distSol, species, cmdr, ship, accentHex, now);
         (bool Ok, string ErrMsg) renderOutcome;
@@ -263,7 +275,7 @@ public sealed class ScreenshotManagerService : IDisposable
         if (!renderOutcome.Ok || cardLen <= 0)
         {
             TryDeleteSilently(cardPath);
-            return new DiscoveryCardResult(false, "", "", string.IsNullOrWhiteSpace(renderOutcome.ErrMsg) ? "Failed rendering discovery card." : renderOutcome.ErrMsg, now);
+            return new DiscoveryCardResult(false, "", "", string.IsNullOrWhiteSpace(renderOutcome.ErrMsg) ? SettingsLoc("screenCardRenderFailedMsg") : renderOutcome.ErrMsg, now);
         }
 
         lock (_historyLock)
@@ -489,37 +501,37 @@ public sealed class ScreenshotManagerService : IDisposable
         }
 
         if (!enabled)
-            return (false, null, "Screenshot manager is disabled.");
+            return (false, null, SettingsLoc("screenManagerDisabledMsg"));
         if (_converter is null)
-            return (false, null, "No image converter is registered.");
+            return (false, null, SettingsLoc("screenNoConverterMsg"));
 
         string rawFilename = JsonElementExtensions.GetStr(data, "Filename") ?? "";
         string safeSourceName = ExtractSafeFileName(rawFilename);
         if (string.IsNullOrWhiteSpace(safeSourceName))
-            return (false, null, "Invalid or empty screenshot filename.");
+            return (false, null, SettingsLoc("screenInvalidFilenameMsg"));
 
         if (!safeSourceName.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase))
-            return (false, null, $"Skipped non-BMP screenshot '{safeSourceName}'.");
+            return (false, null, SettingsLocFmt("screenSkippedNonBmpFmt", safeSourceName));
 
         string sourceFolder = string.IsNullOrWhiteSpace(cfgSourceFolder)
             ? AppConfig.GetDefaultScreenshotsPath()
             : cfgSourceFolder.Trim();
 
         if (!Directory.Exists(sourceFolder) || JournalEventHelpers.HasReparsePointInPath(sourceFolder))
-            return (false, null, $"Screenshot source folder does not exist or is a reparse point: {sourceFolder}");
+            return (false, null, SettingsLocFmt("screenSourceFolderInvalidFmt", sourceFolder));
 
         StringComparison pathCmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         string sourceRootFull = EnsureTrailingSlash(Path.GetFullPath(sourceFolder));
         string sourcePath = Path.GetFullPath(Path.Combine(sourceRootFull, safeSourceName));
         if (!sourcePath.StartsWith(sourceRootFull, pathCmp))
-            return (false, null, "Rejected screenshot path outside source directory.");
+            return (false, null, SettingsLoc("screenPathOutsideSourceMsg"));
         if (JournalEventHelpers.HasReparsePointInPath(sourcePath))
-            return (false, null, "Rejected reparse-point screenshot file.");
+            return (false, null, SettingsLoc("screenFileReparseMsg"));
 
         if (!await WaitForFileReadyAsync(sourcePath, ct).ConfigureAwait(false))
-            return (false, null, $"Source BMP file not ready or missing: {safeSourceName}");
+            return (false, null, SettingsLocFmt("screenSourceMissingFmt", safeSourceName));
         if (JournalEventHelpers.HasReparsePointInPath(sourcePath))
-            return (false, null, "Rejected reparse-point screenshot file.");
+            return (false, null, SettingsLoc("screenFileReparseMsg"));
 
         var state = stateSnapshot ?? _fileWatcher.State;
         string? evSystem = JsonElementExtensions.GetStr(data, "System");
@@ -558,12 +570,12 @@ public sealed class ScreenshotManagerService : IDisposable
             ? sourceFolder
             : cfgOutputFolder.Trim();
         if (JournalEventHelpers.HasReparsePointInPath(baseOutputDir))
-            return (false, null, "Rejected reparse-point screenshot output directory.");
+            return (false, null, SettingsLoc("screenOutDirReparseMsg"));
         string targetDir = cfgSubfolderBySystem
             ? Path.Combine(baseOutputDir, SanitizePathSegment(fileSystemName, 48))
             : baseOutputDir;
         if (JournalEventHelpers.HasReparsePointInPath(targetDir))
-            return (false, null, "Rejected reparse-point screenshot target directory.");
+            return (false, null, SettingsLoc("screenTargetDirReparseMsg"));
         try
         {
             Directory.CreateDirectory(targetDir);
@@ -571,7 +583,7 @@ public sealed class ScreenshotManagerService : IDisposable
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("ScreenshotManager", $"Failed creating output directory '{targetDir}': {ex.Message}");
-            return (false, null, $"Failed creating output directory: {ex.Message}");
+            return (false, null, SettingsLocFmt("screenCreateOutDirFailedFmt", AppDiagnosticsLogger.SanitizeText(ex.Message)));
         }
 
         string baseName = FormatTemplateFilename(
@@ -585,7 +597,7 @@ public sealed class ScreenshotManagerService : IDisposable
             fileShip);
         string targetPath = ResolveUniqueTargetPath(targetDir, baseName, ext);
         if (JournalEventHelpers.HasReparsePointInPath(targetPath))
-            return (false, null, "Rejected reparse-point screenshot target file.");
+            return (false, null, SettingsLoc("screenTargetFileReparseMsg"));
 
         long originalBytes;
         try
@@ -594,7 +606,7 @@ public sealed class ScreenshotManagerService : IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return (false, null, $"Source BMP file unavailable: {ex.Message}");
+            return (false, null, SettingsLocFmt("screenSourceUnavailableFmt", AppDiagnosticsLogger.SanitizeText(ex.Message)));
         }
         var metadata = new ScreenshotMetadata(
             privacyHideLocation ? StreamerPrivacyService.RedactedTag : systemName,
@@ -622,13 +634,13 @@ public sealed class ScreenshotManagerService : IDisposable
         if (!converted)
         {
             TryDeleteSilently(targetPath);
-            string err = string.IsNullOrWhiteSpace(convertErr) ? "Image conversion failed." : convertErr;
+            string err = string.IsNullOrWhiteSpace(convertErr) ? SettingsLoc("screenConvertFailedMsg") : convertErr;
             AppDiagnosticsLogger.Warn("ScreenshotManager", $"Failed to convert '{safeSourceName}': {err}");
             return (false, null, err);
         }
 
         if (!File.Exists(targetPath))
-            return (false, null, "Converted file was not created.");
+            return (false, null, SettingsLoc("screenConvertedNotCreatedMsg"));
 
         long convertedBytes;
         try
@@ -638,12 +650,12 @@ public sealed class ScreenshotManagerService : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             TryDeleteSilently(targetPath);
-            return (false, null, $"Converted file unavailable: {ex.Message}");
+            return (false, null, SettingsLocFmt("screenConvertedUnavailableFmt", AppDiagnosticsLogger.SanitizeText(ex.Message)));
         }
         if (convertedBytes <= 0)
         {
             TryDeleteSilently(targetPath);
-            return (false, null, "Converted file is empty.");
+            return (false, null, SettingsLoc("screenConvertedEmptyMsg"));
         }
 
         bool deletedOriginal = false;
@@ -696,7 +708,7 @@ public sealed class ScreenshotManagerService : IDisposable
         if (cfgSendToDiscord && cfgEnableDiscord && _discord is not null && Volatile.Read(ref _disposed) == 0)
             StartTrackedDiscordUpload(item, cmdr, privacyHideLocation, privacyHideCmdr, ct);
 
-        return (true, item, $"Converted to {item.OutputFileName}");
+        return (true, item, SettingsLocFmt("screenConvertedOkFmt", item.OutputFileName));
     }
 
     private void StartTrackedDiscordUpload(

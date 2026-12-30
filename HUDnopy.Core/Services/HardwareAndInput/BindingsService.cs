@@ -14,6 +14,7 @@ using System.Linq;
 using System.Threading;
 using System.Xml;
 using System.Xml.Linq;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -229,8 +230,12 @@ public class BindingsService
             else
             {
                 usingDefaults = true;
-                activePath = "Usando perfil estándar (sin archivo .binds detectado)";
-                activePreset = "Teclado Estándar ED";
+                string lang;
+                lock (ConfigService.StateSyncRoot)
+                    lang = _configService.Current.InterfaceLanguage;
+                var bindsLoc = SettingsTranslations.ForLanguage(lang);
+                activePath = bindsLoc["bindsDefaultProfilePathMsg"];
+                activePreset = bindsLoc["bindsDefaultProfileName"];
             }
 
             foreach (var macro in customMacrosSnapshot)

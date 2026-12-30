@@ -43,10 +43,222 @@ public partial class MainWindow
             FilterBindingsDeck();
     }
 
+    private bool _wasFlightDistressActive;
+    private int _badgeCombatFactionsCount;
+    private int _badgeCombatMassacresCount;
+    private int _badgeAxKillsCount;
+    private bool _badgeAxAlert;
+    private bool _badgeGczActive;
+    private int _badgeSlfCrewCount;
+    private bool _badgeSlfWarning;
+    private int _badgeNotorietyLevel;
+    private bool _badgeAfkAlarm;
+    private bool _badgeAfkEnabled;
+    private int _badgePostMortemCount;
+    private bool _badgePostMortemHasReport;
+    private int _badgeCqcMatchesCount;
+
+    private static void UpdateDeckTabBadge(Border? badge, TextBlock? label, int count, bool isAlert = false, string? customText = null)
+    {
+        if (badge is null || label is null)
+            return;
+
+        string text = customText ?? count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        bool visible = count > 0 || isAlert || !string.IsNullOrEmpty(customText);
+        badge.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (!visible)
+            return;
+
+        label.Text = text;
+        if (isAlert)
+        {
+            badge.SetResourceReference(Border.BackgroundProperty, "HudDangerBrush");
+            badge.SetResourceReference(Border.BorderBrushProperty, "HudDangerBrush");
+            label.SetResourceReference(TextBlock.ForegroundProperty, "HudBgBrush");
+        }
+        else if (count > 0)
+        {
+            badge.SetResourceReference(Border.BackgroundProperty, "HudAccentDimBrush");
+            badge.SetResourceReference(Border.BorderBrushProperty, "HudAccentBrush");
+            label.SetResourceReference(TextBlock.ForegroundProperty, "HudAccentBrush");
+        }
+        else
+        {
+            badge.SetResourceReference(Border.BackgroundProperty, "HudPanelBrush");
+            badge.SetResourceReference(Border.BorderBrushProperty, "HudBorderBrush");
+            label.SetResourceReference(TextBlock.ForegroundProperty, "HudMutedBrush");
+        }
+    }
+
+    private void RefreshCombatCompositeBadges()
+    {
+        UpdateDeckTabBadge(BadgeCombatFactions, TxtBadgeCombatFactions, _badgeCombatFactionsCount + _badgeCombatMassacresCount);
+        int axGczCount = _badgeAxKillsCount + (_badgeGczActive ? 1 : 0);
+        UpdateDeckTabBadge(BadgeCombatAxGcz, TxtBadgeCombatAxGcz, axGczCount, isAlert: _badgeAxAlert, customText: _badgeAxAlert ? "!" : null);
+        int slfSecCount = _badgeSlfCrewCount + _badgeNotorietyLevel + (_badgeAfkEnabled ? 1 : 0);
+        bool slfAlert = _badgeSlfWarning || _badgeAfkAlarm || _badgeNotorietyLevel > 0;
+        UpdateDeckTabBadge(BadgeCombatSlfSecurity, TxtBadgeCombatSlfSecurity, slfSecCount, isAlert: slfAlert, customText: _badgeAfkAlarm ? "!" : null);
+        int pmCqcCount = _badgePostMortemCount + _badgeCqcMatchesCount;
+        UpdateDeckTabBadge(BadgeCombatPostMortemCqc, TxtBadgeCombatPostMortemCqc, pmCqcCount, isAlert: _badgePostMortemHasReport);
+    }
+
+    private void RefreshNavigationDeckBadges()
+    {
+        if (ViewNavigation is null)
+            return;
+
+        static int CountItems(System.Windows.Controls.DataGrid? grid) => grid?.Items.Count ?? 0;
+
+        int bgsCount = CountItems(ViewNavigation.GridSystemFactions)
+            + CountItems(ViewNavigation.GridBgsWatchDeltas)
+            + CountItems(ViewNavigation.GridSpanshFactionSearch);
+        UpdateDeckTabBadge(ViewNavigation.BadgeNavBgs, ViewNavigation.TxtBadgeNavBgs, bgsCount);
+        UpdateDeckTabBadge(ViewNavigation.BadgeNavPowerplay, ViewNavigation.TxtBadgeNavPowerplay, CountItems(ViewNavigation.GridPowerplaySuggestions));
+        UpdateDeckTabBadge(ViewNavigation.BadgeNavStationsWing, ViewNavigation.TxtBadgeNavStationsWing,
+            CountItems(ViewNavigation.GridSpanshStations) + CountItems(ViewNavigation.GridWingMembers));
+
+        UpdateDeckTabBadge(ViewNavigation.BadgeNavCarrierUpkeep, ViewNavigation.TxtBadgeNavCarrierUpkeep, CountItems(ViewNavigation.GridCarrierUpkeepServices));
+        UpdateDeckTabBadge(ViewNavigation.BadgeNavCarrierMarket, ViewNavigation.TxtBadgeNavCarrierMarket,
+            CountItems(ViewNavigation.GridCarrierMarketOrders) + CountItems(ViewNavigation.GridCarrierCargo));
+        UpdateDeckTabBadge(ViewNavigation.BadgeNavCarrierBartender, ViewNavigation.TxtBadgeNavCarrierBartender, CountItems(ViewNavigation.GridCarrierMaterials));
+
+        UpdateDeckTabBadge(ViewNavigation.BadgeNavActiveRoute, ViewNavigation.TxtBadgeNavActiveRoute, CountItems(ViewNavigation.GridNavRoute));
+        UpdateDeckTabBadge(ViewNavigation.BadgeNavSpanshRoute, ViewNavigation.TxtBadgeNavSpanshRoute, CountItems(ViewNavigation.GridSpanshRoute));
+        UpdateDeckTabBadge(ViewNavigation.BadgeNavBuckyball, ViewNavigation.TxtBadgeNavBuckyball,
+            CountItems(ViewNavigation.GridBuckyballSplits) + CountItems(ViewNavigation.GridDockingPbs));
+        int padConflicts = CountItems(ViewNavigation.GridPadConflicts);
+        UpdateDeckTabBadge(ViewNavigation.BadgeNavSandboxPads, ViewNavigation.TxtBadgeNavSandboxPads,
+            padConflicts, isAlert: padConflicts > 0, customText: padConflicts > 0 ? padConflicts.ToString(System.Globalization.CultureInfo.InvariantCulture) : null);
+
+        UpdateDeckTabBadge(ViewNavigation.BadgeNavBodiesMap, ViewNavigation.TxtBadgeNavBodiesMap, CountItems(ViewNavigation.GridExplorationBodies));
+        UpdateDeckTabBadge(ViewNavigation.BadgeNavBoxelAstro, ViewNavigation.TxtBadgeNavBoxelAstro,
+            CountItems(ViewNavigation.GridBoxelCandidates) + CountItems(ViewNavigation.GridAstrophotography));
+        UpdateDeckTabBadge(ViewNavigation.BadgeNavCodex, ViewNavigation.TxtBadgeNavCodex, CountItems(ViewNavigation.GridCodexRegions));
+        bool loreAlert = ViewNavigation.TxtLoreAlertBanner?.Visibility == Visibility.Visible &&
+                         !string.IsNullOrWhiteSpace(ViewNavigation.TxtLoreAlertBanner.Text);
+        UpdateDeckTabBadge(ViewNavigation.BadgeNavLore, ViewNavigation.TxtBadgeNavLore,
+            CountItems(ViewNavigation.GridLoreRadar), isAlert: loreAlert, customText: loreAlert ? "!" : null);
+
+        UpdateDeckTabBadge(ViewNavigation.BadgeNavBookmarks, ViewNavigation.TxtBadgeNavBookmarks, CountItems(ViewNavigation.GridSurfaceBookmarks));
+        UpdateDeckTabBadge(ViewNavigation.BadgeNavSurfaceEvents, ViewNavigation.TxtBadgeNavSurfaceEvents, CountItems(ViewNavigation.GridSurfaceEvents));
+
+        UpdateDeckTabBadge(ViewNavigation.BadgeNavSpanshServices, ViewNavigation.TxtBadgeNavSpanshServices, CountItems(ViewNavigation.GridSpanshServices));
+        UpdateDeckTabBadge(ViewNavigation.BadgeNavSpanshDeep, ViewNavigation.TxtBadgeNavSpanshDeep,
+            CountItems(ViewNavigation.GridSpanshBodiesSearch) + CountItems(ViewNavigation.GridSupportCarriers));
+    }
+
+    private void RefreshInventoryDeckBadges()
+    {
+        if (ViewInventory is null)
+            return;
+
+        static int CountItems(System.Windows.Controls.DataGrid? grid) => grid?.Items.Count ?? 0;
+
+        string smuggleBadge = ViewInventory.TxtSmugglingRiskBadge?.Text ?? "";
+        bool cargoAlert = ViewInventory.BulkSalesTaxCard?.Visibility == Visibility.Visible
+            || smuggleBadge.Contains("HIGH", StringComparison.OrdinalIgnoreCase)
+            || smuggleBadge.Contains("CRITICAL", StringComparison.OrdinalIgnoreCase);
+        UpdateDeckTabBadge(ViewInventory.BadgeInvCargoHold, ViewInventory.TxtBadgeInvCargoHold,
+            CountItems(ViewInventory.GridCargo), isAlert: cargoAlert);
+        UpdateDeckTabBadge(ViewInventory.BadgeInvCargoRaresActive, ViewInventory.TxtBadgeInvCargoRaresActive,
+            CountItems(ViewInventory.GridRareGoods));
+        UpdateDeckTabBadge(ViewInventory.BadgeInvCargoRaresFinder, ViewInventory.TxtBadgeInvCargoRaresFinder,
+            CountItems(ViewInventory.GridNearbyRareGoods));
+
+        UpdateDeckTabBadge(ViewInventory.BadgeInvMatInventory, ViewInventory.TxtBadgeInvMatInventory,
+            CountItems(ViewInventory.GridMaterials));
+        UpdateDeckTabBadge(ViewInventory.BadgeInvMatFarming, ViewInventory.TxtBadgeInvMatFarming,
+            CountItems(ViewInventory.GridMaterialCheatsheet));
+        bool synthAlert = ViewInventory.TxtSynthesisEdgeWarning?.Visibility == Visibility.Visible
+            && !string.IsNullOrWhiteSpace(ViewInventory.TxtSynthesisEdgeWarning.Text);
+        UpdateDeckTabBadge(ViewInventory.BadgeInvMatSynthesis, ViewInventory.TxtBadgeInvMatSynthesis,
+            CountItems(ViewInventory.GridSynthesisAdvisor), isAlert: synthAlert);
+
+        UpdateDeckTabBadge(ViewInventory.BadgeInvEngProgress, ViewInventory.TxtBadgeInvEngProgress,
+            CountItems(ViewInventory.GridEngineers));
+        UpdateDeckTabBadge(ViewInventory.BadgeInvEngWishlist, ViewInventory.TxtBadgeInvEngWishlist,
+            CountItems(ViewInventory.GridEngineeringWishlist) + CountItems(ViewInventory.GridShoppingTripStops));
+        UpdateDeckTabBadge(ViewInventory.BadgeInvEngRoadmap, ViewInventory.TxtBadgeInvEngRoadmap,
+            CountItems(ViewInventory.GridUnlockRoadmap));
+
+        UpdateDeckTabBadge(ViewInventory.BadgeInvMarketStation, ViewInventory.TxtBadgeInvMarketStation,
+            CountItems(ViewInventory.GridMarket));
+        UpdateDeckTabBadge(ViewInventory.BadgeInvMarketQuickFlip, ViewInventory.TxtBadgeInvMarketQuickFlip,
+            CountItems(ViewInventory.GridQuickFlips));
+        UpdateDeckTabBadge(ViewInventory.BadgeInvMarketSpanshTrade, ViewInventory.TxtBadgeInvMarketSpanshTrade,
+            CountItems(ViewInventory.GridSpanshTrade));
+        UpdateDeckTabBadge(ViewInventory.BadgeInvMarketArdent, ViewInventory.TxtBadgeInvMarketArdent,
+            CountItems(ViewInventory.GridArdentMarket));
+
+        UpdateDeckTabBadge(ViewInventory.BadgeInvOutfittingStation, ViewInventory.TxtBadgeInvOutfittingStation,
+            CountItems(ViewInventory.GridOutfitting));
+        UpdateDeckTabBadge(ViewInventory.BadgeInvOutfittingComparator, ViewInventory.TxtBadgeInvOutfittingComparator,
+            CountItems(ViewInventory.GridOutfittingMatches));
+        UpdateDeckTabBadge(ViewInventory.BadgeInvOutfittingStored, ViewInventory.TxtBadgeInvOutfittingStored,
+            CountItems(ViewInventory.GridStoredModules));
+
+        UpdateDeckTabBadge(ViewInventory.BadgeInvShipyardStation, ViewInventory.TxtBadgeInvShipyardStation,
+            CountItems(ViewInventory.GridShipyard));
+        UpdateDeckTabBadge(ViewInventory.BadgeInvShipyardStored, ViewInventory.TxtBadgeInvShipyardStored,
+            CountItems(ViewInventory.GridStoredShips));
+    }
+
+    private void RefreshOperationsAndActivityDeckBadges()
+    {
+        static int CountItems(System.Windows.Controls.DataGrid? grid) => grid?.Items.Count ?? 0;
+
+        if (ViewOperations is not null)
+        {
+            UpdateDeckTabBadge(ViewOperations.BadgeOpsMissionsActive, ViewOperations.TxtBadgeOpsMissionsActive,
+                CountItems(ViewOperations.GridMissions));
+            UpdateDeckTabBadge(ViewOperations.BadgeOpsMissionsCg, ViewOperations.TxtBadgeOpsMissionsCg,
+                CountItems(ViewOperations.GridCommunityGoals));
+            UpdateDeckTabBadge(ViewOperations.BadgeOpsPaxMissions, ViewOperations.TxtBadgeOpsPaxMissions,
+                CountItems(ViewOperations.GridPassengers));
+            bool paxAlert = ViewOperations.TxtPassengerRiskBanner?.Visibility == Visibility.Visible
+                && !string.IsNullOrWhiteSpace(ViewOperations.TxtPassengerRiskBanner.Text);
+            UpdateDeckTabBadge(ViewOperations.BadgeOpsPaxAdvisor, ViewOperations.TxtBadgeOpsPaxAdvisor,
+                CountItems(ViewOperations.GridPassengerStops), isAlert: paxAlert);
+            UpdateDeckTabBadge(ViewOperations.BadgeOpsMiningSession, ViewOperations.TxtBadgeOpsMiningSession,
+                CountItems(ViewOperations.GridMiningRefined));
+            UpdateDeckTabBadge(ViewOperations.BadgeOpsMiningRings, ViewOperations.TxtBadgeOpsMiningRings,
+                CountItems(ViewOperations.GridSpanshMiningRings));
+            UpdateDeckTabBadge(ViewOperations.BadgeOpsMiningRespawns, ViewOperations.TxtBadgeOpsMiningRespawns,
+                CountItems(ViewOperations.GridAsteroidRespawns));
+            UpdateDeckTabBadge(ViewOperations.BadgeOpsColResources, ViewOperations.TxtBadgeOpsColResources,
+                CountItems(ViewOperations.GridColonisationResources));
+            UpdateDeckTabBadge(ViewOperations.BadgeOpsColSuppliers, ViewOperations.TxtBadgeOpsColSuppliers,
+                CountItems(ViewOperations.GridColonisationSuppliers));
+        }
+
+        if (ViewActivity is not null)
+        {
+            UpdateDeckTabBadge(ViewActivity.BadgeActAiVision, ViewActivity.TxtBadgeActAiVision,
+                CountItems(ViewActivity.GridMissionBoardScan) + CountItems(ViewActivity.GridPioneerFinds));
+            UpdateDeckTabBadge(ViewActivity.BadgeActAiComms, ViewActivity.TxtBadgeActAiComms,
+                CountItems(ViewActivity.GridCommsFeed));
+            UpdateDeckTabBadge(ViewActivity.BadgeActAiCadet, ViewActivity.TxtBadgeActAiCadet,
+                CountItems(ViewActivity.GridCadetTips));
+            UpdateDeckTabBadge(ViewActivity.BadgeActLogbookScreenshots, ViewActivity.TxtBadgeActLogbookScreenshots,
+                CountItems(ViewActivity.GridRecentScreenshots));
+            UpdateDeckTabBadge(ViewActivity.BadgeActJournalEvents, ViewActivity.TxtBadgeActJournalEvents,
+                CountItems(ViewActivity.GridJournal));
+            UpdateDeckTabBadge(ViewActivity.BadgeActJournalTrophies, ViewActivity.TxtBadgeActJournalTrophies,
+                CountItems(ViewActivity.GridCareerTrophies));
+            UpdateDeckTabBadge(ViewActivity.BadgeActProfileStats, ViewActivity.TxtBadgeActProfileStats,
+                CountItems(ViewActivity.GridCommanderProfile));
+            UpdateDeckTabBadge(ViewActivity.BadgeActProfileNotes, ViewActivity.TxtBadgeActProfileNotes,
+                CountItems(ViewActivity.GridFieldNotes));
+        }
+
+        if (BadgeControlsTrainer is not null && TxtBadgeControlsTrainer is not null)
+            UpdateDeckTabBadge(BadgeControlsTrainer, TxtBadgeControlsTrainer, CountItems(GridBindsTrainer));
+    }
+
     private void FilterBindingsDeck()
     {
         RenderResolvedDesktopDeck();
-        if (BindsTrainerPanel?.Visibility == Visibility.Visible)
+        if (ControlsDeckTabs?.SelectedIndex == 1)
             RefreshDesktopBindsTrainer();
     }
 
@@ -301,6 +513,7 @@ public partial class MainWindow
 
         ViewOperations.TxtAsteroidRespawnSummary.Text = snap.Summary;
         ViewOperations.GridAsteroidRespawns.ItemsSource = snap.Entries;
+        RefreshOperationsAndActivityDeckBadges();
 
         var ops = OperationsTranslations.ForLanguage(_uiLanguage);
         if (ViewOperations.TxtRespawnRing is not null && ops.TryGetValue("asteroidRespawnRingPh", out var ringPh))
@@ -375,6 +588,7 @@ public partial class MainWindow
         {
             _lastCommsMessagesSig = msgSig;
             ViewActivity.GridCommsFeed.ItemsSource = snap.Messages;
+        RefreshOperationsAndActivityDeckBadges();
         }
 
         string presetsSig = $"{_uiLanguage}|" + string.Join('|', snap.QuickReplies.Select(static p => $"{p.Id}:{p.Channel}:{p.Label}:{p.Message}"));
@@ -407,36 +621,26 @@ public partial class MainWindow
             ViewActivity.TxtCommsCustomMsg.ToolTip = msgPh;
     }
 
-    private async void BtnCommsPreset_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string presetId)
-            return;
-        btn.IsEnabled = false;
-        try
+    private async void BtnCommsPreset_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Comms Quick Reply", async () =>
         {
-            var (ok, status) = await _commsHub.SendQuickReplyByIdAsync(presetId, _windowLifetimeCts.Token);
-            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+            if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string presetId)
                 return;
-            var ops = OperationsTranslations.ForLanguage(_uiLanguage);
-            SetStatusBarMessage(ok ? string.Format(ops["commsSentToast"], status) : status);
-        }
-        catch (OperationCanceledException)
-        {
-            // Cancelled on shutdown
-        }
-        catch (Exception ex)
-        {
-            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
-                return;
-            AppDiagnosticsLogger.Warn("CommsHub", $"Quick-reply send failed: {ex.Message}");
-            SetStatusBarMessage($"⚠ {ex.Message}");
-        }
-        finally
-        {
-            if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
-                btn.IsEnabled = true;
-        }
-    }
+            btn.IsEnabled = false;
+            try
+            {
+                var (ok, status) = await _commsHub.SendQuickReplyByIdAsync(presetId, _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+                SetStatusBarMessage(ok ? string.Format(ops["commsSentToast"], status) : status);
+            }
+            finally
+            {
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                    btn.IsEnabled = true;
+            }
+        });
 
     internal void ChkCommsTranslator_Click(object sender, RoutedEventArgs e)
     {
@@ -455,39 +659,29 @@ public partial class MainWindow
         _commsHub.ClearMessages();
     }
 
-    internal async void BtnSendCommsCustom_Click(object sender, RoutedEventArgs e)
-    {
-        if (ViewActivity.BtnSendCommsCustom is not null)
-            ViewActivity.BtnSendCommsCustom.IsEnabled = false;
-        try
+    internal async void BtnSendCommsCustom_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Comms Custom Chat", async () =>
         {
-            string channel = (ViewActivity.CmbCommsChannel?.SelectedValue as string) ?? "/l";
-            string msg = ViewActivity.TxtCommsCustomMsg?.Text ?? "";
-            var (ok, status) = await _commsHub.SendCustomChatAsync(channel, msg, _windowLifetimeCts.Token);
-            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
-                return;
-            if (ok && ViewActivity.TxtCommsCustomMsg is not null)
-                ViewActivity.TxtCommsCustomMsg.Text = "";
-            var ops = OperationsTranslations.ForLanguage(_uiLanguage);
-            SetStatusBarMessage(ok ? string.Format(ops["commsSentToast"], status) : status);
-        }
-        catch (OperationCanceledException)
-        {
-            // Cancelled on shutdown
-        }
-        catch (Exception ex)
-        {
-            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
-                return;
-            AppDiagnosticsLogger.Warn("CommsHub", $"Custom chat send failed: {ex.Message}");
-            SetStatusBarMessage($"⚠ {ex.Message}");
-        }
-        finally
-        {
-            if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && ViewActivity.BtnSendCommsCustom is not null)
-                ViewActivity.BtnSendCommsCustom.IsEnabled = true;
-        }
-    }
+            if (ViewActivity.BtnSendCommsCustom is not null)
+                ViewActivity.BtnSendCommsCustom.IsEnabled = false;
+            try
+            {
+                string channel = (ViewActivity.CmbCommsChannel?.SelectedValue as string) ?? "/l";
+                string msg = ViewActivity.TxtCommsCustomMsg?.Text ?? "";
+                var (ok, status) = await _commsHub.SendCustomChatAsync(channel, msg, _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                if (ok && ViewActivity.TxtCommsCustomMsg is not null)
+                    ViewActivity.TxtCommsCustomMsg.Text = "";
+                var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+                SetStatusBarMessage(ok ? string.Format(ops["commsSentToast"], status) : status);
+            }
+            finally
+            {
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && ViewActivity.BtnSendCommsCustom is not null)
+                    ViewActivity.BtnSendCommsCustom.IsEnabled = true;
+            }
+        });
 
     internal void BtnSaveCommsPreset_Click(object sender, RoutedEventArgs e)
     {
@@ -554,12 +748,20 @@ public partial class MainWindow
         ViewInventory.TxtQuickFlipSummary.Text = snap.Summary;
         ViewInventory.GridQuickFlips.ItemsSource = snap.Items;
         if (ViewInventory.BtnQuickFlipFindArdent is not null)
+        {
+            ViewInventory.BtnQuickFlipFindArdent.Visibility = _configService.Current.EnableArdentMarketApi ? Visibility.Visible : Visibility.Collapsed;
             ViewInventory.BtnQuickFlipFindArdent.IsEnabled = _topQuickFlipItem is not null;
+        }
     }
 
     internal async void BtnQuickFlipFindArdent_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Ardent Quick-Flip Buyer Search", async () =>
         {
+            if (!_configService.Current.EnableArdentMarketApi)
+            {
+                SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["ardentDisabledMsg"]}");
+                return;
+            }
             var item = ViewInventory.GridQuickFlips?.SelectedItem as StationQuickFlipItem ?? _topQuickFlipItem;
             if (item is null)
                 return;
@@ -568,6 +770,8 @@ public partial class MainWindow
                 ViewInventory.TxtArdentCommodity.Text = item.DisplayName;
             if (ViewInventory.CmbArdentMode is not null)
                 ViewInventory.CmbArdentMode.SelectedIndex = 0;
+            if (ViewInventory.TabInvMarketArdent?.Visibility == Visibility.Visible && ViewInventory.InvMarketDeckTabs is not null)
+                ViewInventory.InvMarketDeckTabs.SelectedIndex = 3;
 
             await SearchArdentMarketAsync(item.RecommendedMinDemand);
         });
@@ -644,12 +848,14 @@ public partial class MainWindow
                         TxtTargetTacticalBadge.Text = string.Join("  ·  ", badges);
                         TxtTargetTacticalBadge.Visibility = badges.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
                     }
+                    UpdateDeckTabBadge(BadgeFlightTactical, TxtBadgeFlightTactical, 1, isAlert: t.IsWanted);
                 }
                 else
                 {
                     TargetShipCard.Visibility = Visibility.Collapsed;
                     if (TxtTargetTacticalBadge is not null)
                         TxtTargetTacticalBadge.Visibility = Visibility.Collapsed;
+                    UpdateDeckTabBadge(BadgeFlightTactical, TxtBadgeFlightTactical, 0);
                 }
             }
         }
@@ -694,6 +900,8 @@ public partial class MainWindow
                     GridCombatFactions.ItemsSource = combat.ByFaction;
                 }
                 _lastCombatHideCredits = hideCredits;
+                _badgeCombatFactionsCount = combat.ByFaction.Count;
+                RefreshCombatCompositeBadges();
             }
         }
 
@@ -743,6 +951,8 @@ public partial class MainWindow
             {
                 GridMassacreStacks.ItemsSource = s.MassacreStacks;
             }
+            _badgeCombatMassacresCount = s.MassacreStacks.Count;
+            RefreshCombatCompositeBadges();
         }
     }
 
@@ -789,7 +999,12 @@ public partial class MainWindow
         if (GridTacticalEncounters is null)
             return;
         var p = GetDesktopPrivacyFlags();
-        GridTacticalEncounters.ItemsSource = _tacticalEncounters.GetRecent(30, p.HideLocation, p.HideTargetsAndCmdr);
+        var recent = _tacticalEncounters.GetRecent(30, p.HideLocation, p.HideTargetsAndCmdr);
+        GridTacticalEncounters.ItemsSource = recent;
+        bool hasHostile = recent.Any(static r =>
+            string.Equals(r.WatchlistTag, "Hostile", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(r.WatchlistTag, "Ganker", StringComparison.OrdinalIgnoreCase));
+        UpdateDeckTabBadge(BadgeCombatWatchlist, TxtBadgeCombatWatchlist, recent.Count, isAlert: hasHostile);
     }
 
     private void GridTacticalEncounters_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -804,7 +1019,8 @@ public partial class MainWindow
         {
             foreach (var item in CmbWatchlistTag.Items.OfType<ComboBoxItem>())
             {
-                if (string.Equals(item.Content?.ToString() ?? "", rec.WatchlistTag ?? "", StringComparison.OrdinalIgnoreCase))
+                string itemTag = item.Tag?.ToString() ?? item.Content?.ToString() ?? "";
+                if (string.Equals(itemTag, rec.WatchlistTag ?? "", StringComparison.OrdinalIgnoreCase))
                 {
                     CmbWatchlistTag.SelectedItem = item;
                     break;
@@ -818,14 +1034,17 @@ public partial class MainWindow
         string pilot = TxtWatchlistPilot?.Text.Trim() ?? "";
         if (string.IsNullOrWhiteSpace(pilot))
             return;
-        string tag = (CmbWatchlistTag?.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "";
+        string tag = (CmbWatchlistTag?.SelectedItem as ComboBoxItem) is { } selectedItem
+            ? (selectedItem.Tag?.ToString() ?? selectedItem.Content?.ToString() ?? "")
+            : "";
         string notes = TxtWatchlistNotes?.Text.Trim() ?? "";
         if (_tacticalEncounters.SetWatchlistTag(pilot, tag, notes))
         {
             RefreshTacticalEncountersUi();
             UpdateTargetAndCombatUi(GetDesktopSanitizedState());
             string shownPilot = GetDesktopPrivacyFlags().HideTargetsAndCmdr ? StreamerPrivacyService.RedactedTag : pilot;
-            SetStatusBarMessage($"🏷 Watchlist updated: {shownPilot} [{(string.IsNullOrEmpty(tag) ? "cleared" : tag)}]");
+            var st = SettingsTranslations.ForLanguage(_uiLanguage);
+            SetStatusBarMessage($"🏷 {string.Format(UiCulture, st["statusWatchlistUpdatedFmt"], shownPilot, string.IsNullOrEmpty(tag) ? st["statusWatchlistClearedTag"] : tag)}");
         }
     }
 
@@ -841,12 +1060,12 @@ public partial class MainWindow
                 return;
             if (JournalEventHelpers.HasReparsePointInPath(dlg.FileName))
             {
-                SetStatusBarMessage("⚠ Refusing to write to a symlink or reparse point.");
+                SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["statusSymlinkWriteBlocked"]}");
                 return;
             }
             var p = GetDesktopPrivacyFlags();
             JournalEventHelpers.AtomicWriteUtf8File(dlg.FileName, _tacticalEncounters.ExportCsv(p.HideLocation, p.HideTargetsAndCmdr));
-            SetStatusBarMessage($"⬇ Exported CSV: {Path.GetFileName(dlg.FileName)}");
+            SetStatusBarMessage($"⬇ {string.Format(UiCulture, SettingsTranslations.ForLanguage(_uiLanguage)["statusExportedCsvFmt"], Path.GetFileName(dlg.FileName))}");
         });
 
     private async void ChkAutoContextDeck_Click(object sender, RoutedEventArgs e) =>
@@ -1144,6 +1363,8 @@ public partial class MainWindow
                 ViewInventory.TxtArdentCommodity.Text = item.DisplayName;
             if (ViewInventory.CmbArdentMode is not null)
                 ViewInventory.CmbArdentMode.SelectedIndex = 0;
+            if (ViewInventory.TabInvMarketArdent?.Visibility == Visibility.Visible && ViewInventory.InvMarketDeckTabs is not null)
+                ViewInventory.InvMarketDeckTabs.SelectedIndex = 3;
 
             await SearchArdentMarketAsync(item.RecommendedMinDemand);
         });
@@ -1165,8 +1386,11 @@ public partial class MainWindow
         if (s.StoredModules.Count == 0)
         {
             _lastStoredModsUiSig = "";
-            ViewInventory.StoredModulesCard.Visibility = Visibility.Collapsed;
+            ViewInventory.StoredModulesCard.Visibility = Visibility.Visible;
+            if (ViewInventory.TxtStoredModulesOptimizerSummary is not null)
+                ViewInventory.TxtStoredModulesOptimizerSummary.Text = "";
             ViewInventory.GridStoredModules.ItemsSource = null;
+            RefreshInventoryDeckBadges();
             return;
         }
 
@@ -1181,11 +1405,12 @@ public partial class MainWindow
             return;
         _lastStoredModsUiSig = sig;
 
-        var analysis = StoredModulesOptimizerService.Analyze(s, q, engOnly, dupOnly, hideSensitiveLocation: hideLocation || hideCarrier);
+        var analysis = StoredModulesOptimizerService.Analyze(s, q, engOnly, dupOnly, hideSensitiveLocation: hideLocation || hideCarrier, language: _uiLanguage);
         ViewInventory.StoredModulesCard.Visibility = Visibility.Visible;
         if (ViewInventory.TxtStoredModulesOptimizerSummary is not null)
             ViewInventory.TxtStoredModulesOptimizerSummary.Text = analysis.Summary;
         ViewInventory.GridStoredModules.ItemsSource = analysis.FilteredRows;
+        RefreshInventoryDeckBadges();
     }
 
     private (IReadOnlyList<PassengerItem> Pax, IReadOnlyList<ShipModuleItem> Mods, double[]? StarPos, IReadOnlyList<RouteWaypoint> NavRoute, int MinuteBucket, bool HideLoc, string Lang)? _lastPaxAdvisorInputKey;
@@ -1211,7 +1436,7 @@ public partial class MainWindow
         }
         _lastPaxAdvisorInputKey = inputKey;
 
-        var snap = PassengerAdvisorService.Evaluate(s, hideSensitiveLocation: hideLocation);
+        var snap = PassengerAdvisorService.Evaluate(s, hideSensitiveLocation: hideLocation, language: _uiLanguage);
         bool visible = snap.CabinCount > 0 || snap.ActivePassengerMissions > 0;
         string stopsSig = visible
             ? string.Join('|', snap.GroupedStops.Select(static st => $"{st.DestinationSystem}:{st.DestinationStation}:{st.EstimatedDistanceLy}:{st.TimeRemainingDisplay}"))
@@ -1223,10 +1448,18 @@ public partial class MainWindow
             return;
         _lastPassengerAdvisorUiSig = sig;
 
-        ViewOperations.PassengerAdvisorCard.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        ViewOperations.PassengerAdvisorCard.Visibility = Visibility.Visible;
         if (!visible)
         {
+            if (ViewOperations.TxtPassengerCabinsSummary is not null)
+                ViewOperations.TxtPassengerCabinsSummary.Text = "";
+            if (ViewOperations.TxtPassengerRiskBanner is not null)
+            {
+                ViewOperations.TxtPassengerRiskBanner.Visibility = Visibility.Collapsed;
+                ViewOperations.TxtPassengerRiskBanner.Text = "";
+            }
             ViewOperations.GridPassengerStops.ItemsSource = null;
+            RefreshOperationsAndActivityDeckBadges();
             return;
         }
 
@@ -1383,6 +1616,8 @@ public partial class MainWindow
     internal async void BtnPlanShoppingTrip_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Plan Shopping Trip", async () =>
         {
+            if (ViewInventory.InvEngineersDeckTabs is not null)
+                ViewInventory.InvEngineersDeckTabs.SelectedIndex = 1;
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
             if (GetDesktopPrivacyFlags().HideLocation)
             {
@@ -1405,7 +1640,8 @@ public partial class MainWindow
                     blueprintIds,
                     _fileWatcher.State,
                     _spanshSystemDataService,
-                    _windowLifetimeCts.Token);
+                    _windowLifetimeCts.Token,
+                    language: _uiLanguage);
                 if (_isExplicitExit || Dispatcher.HasShutdownStarted)
                     return;
                 _lastShoppingTripPlan = plan;
@@ -1442,6 +1678,7 @@ public partial class MainWindow
             {
                 if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && ViewInventory.BtnPlanShoppingTrip is not null)
                     ViewInventory.BtnPlanShoppingTrip.IsEnabled = true;
+                RefreshInventoryDeckBadges();
             }
         });
 

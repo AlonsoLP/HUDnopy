@@ -11,6 +11,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -345,7 +346,8 @@ public partial class WebServerService : IDisposable
         "render-exploration.js",
         "render-operations.js",
         "render-core.js",
-        "layout-editor.js"
+        "layout-editor.js",
+        "subtabs.js"
     ];
 
     private sealed record StaticAssetBundle(
@@ -408,8 +410,8 @@ public partial class WebServerService : IDisposable
     private sealed record ActiveSpanshRouteCache(SpanshRouteWaypoint[] Source, PreSerializedJson Serialized);
     private sealed record UnlockRoadmapCache(IReadOnlyList<MaterialItem>? Mats, IReadOnlyList<CargoItem>? Cargo, IReadOnlyList<BackpackItem>? Locker, IReadOnlyList<BackpackItem>? Backpack, IReadOnlyList<EngineerProgressItem>? Engineers, bool HasCredits500k, bool HasBounty100k, string Language, PreSerializedJson Serialized);
     private sealed record SynthesisAdvisorCache(IReadOnlyList<MaterialItem>? Mats, bool IsLowDensityOrEdge, string Language, PreSerializedJson Serialized);
-    private sealed record StoredModulesAnalysisCache(IReadOnlyList<StoredModuleItem>? Modules, string System, string Station, bool Docked, string? CarrierCallsign, bool HideLocation, PreSerializedJson Serialized);
-    private sealed record PassengerAdvisorCache(IReadOnlyList<ShipModuleItem>? ShipModules, IReadOnlyList<PassengerItem>? Manifest, double[]? StarPos, IReadOnlyList<RouteWaypoint>? NavRoute, long MinuteEpoch, bool HideLocation, PreSerializedJson Serialized);
+    private sealed record StoredModulesAnalysisCache(IReadOnlyList<StoredModuleItem>? Modules, string System, string Station, bool Docked, string? CarrierCallsign, bool HideLocation, string Language, PreSerializedJson Serialized);
+    private sealed record PassengerAdvisorCache(IReadOnlyList<ShipModuleItem>? ShipModules, IReadOnlyList<PassengerItem>? Manifest, double[]? StarPos, IReadOnlyList<RouteWaypoint>? NavRoute, long MinuteEpoch, bool HideLocation, string Language, PreSerializedJson Serialized);
     private sealed record ResolvedDeckCache(long Revision, bool UseCustom, bool HideUnassigned, string Language, int ActiveMask, int TabCount, List<ResolvedDeckTab> Tabs, PreSerializedJson SerializedTabs);
     private sealed record BoxelViewCache(string System, bool HeliumRich, int RecentCount, WebBoxelViewDto? View);
     private sealed record BindingsProjectionCache(IReadOnlyList<GameBinding>? Source, long Revision, PreSerializedJson SerializedItems);
@@ -1293,7 +1295,7 @@ public partial class WebServerService : IDisposable
         private set => _isRunning = value;
     }
     private volatile int _currentPort;
-    private volatile string _statusMessage = "Detenido";
+    private volatile string? _statusMessage;
 
     public int CurrentPort
     {
@@ -1303,7 +1305,7 @@ public partial class WebServerService : IDisposable
 
     public string StatusMessage
     {
-        get => _statusMessage;
+        get => _statusMessage ?? SettingsTranslations.ForLanguage(GetConfigInterfaceLanguage())["webStoppedStatus"];
         private set => _statusMessage = value;
     }
     public string? SessionCode => _accessControl?.Code;
@@ -1470,8 +1472,11 @@ public partial class WebServerService : IDisposable
         {
             _alertSpeech.HasExternalAudioSink = () => !_sockets.IsEmpty;
             _alertSpeech.SpeechAudioReady += OnSpeechAudioReady;
+            _alertSpeech.SpeakingStateChanged += OnAlertSpeakingStateChanged;
         }
     }
+
+    private void OnAlertSpeakingStateChanged(bool _) => OnBroadcastRequested();
 
     private const int MaxTtsClips = 8;
     private const int MaxTtsClipBytes = 4 * 1024 * 1024;
@@ -1638,13 +1643,13 @@ public partial class WebServerService : IDisposable
             var webUiCss = assets.Css;
             var webUiJs = assets.Js;
             if (mode is not ("local" or "open" or "code" or "vpn"))
-                throw new InvalidOperationException("Modo de acceso web no válido.");
+                throw new InvalidOperationException(SettingsTranslations.ForLanguage(GetConfigInterfaceLanguage())["webInvalidAccessModeMsg"]);
             var interfaces = GetNetworkInterfaces();
             var selectedInterface = mode == "vpn"
                 ? interfaces.FirstOrDefault(item => item.Id == vpnInterfaceId)
                 : null;
             if (mode == "vpn" && selectedInterface is null)
-                throw new InvalidOperationException("La interfaz VPN seleccionada no está disponible.");
+                throw new InvalidOperationException(SettingsTranslations.ForLanguage(GetConfigInterfaceLanguage())["webVpnUnavailableMsg"]);
 
             var allAddresses = interfaces.SelectMany(item => item.Addresses).Distinct().ToArray();
             AcquireCertLease();
@@ -1732,7 +1737,7 @@ public partial class WebServerService : IDisposable
             }
             if (Volatile.Read(ref _disposed) == 0)
                 StartRadioSpectrumTimer();
-            StatusMessage = $"Activo en puerto {port}";
+            StatusMessage = string.Format(CultureInfo.InvariantCulture, SettingsTranslations.ForLanguage(GetConfigInterfaceLanguage())["webActiveOnPortFmt"], port);
             RaiseServerStatusChanged();
         }
         catch (Exception ex)
@@ -1757,7 +1762,11 @@ public partial class WebServerService : IDisposable
             try { Interlocked.Exchange(ref _cts, null)?.Dispose(); } catch { }
             CurrentPort = 0;
             IsRunning = false;
-            StatusMessage = $"Error en puerto {port}: {ex.Message}";
+            StatusMessage = string.Format(
+                CultureInfo.InvariantCulture,
+                SettingsTranslations.ForLanguage(GetConfigInterfaceLanguage())["webPortErrorFmt"],
+                port,
+                AppDiagnosticsLogger.SanitizeText(ex.Message));
             AppDiagnosticsLogger.Error("WebServer", $"Failed to start Kestrel on port {port}.", ex);
             RaiseServerStatusChanged();
         }
@@ -1840,7 +1849,7 @@ public partial class WebServerService : IDisposable
             try { Interlocked.Exchange(ref _cts, null)?.Dispose(); } catch { }
             CurrentPort = 0;
             IsRunning = false;
-            StatusMessage = "Detenido";
+            _statusMessage = null;
             RaiseServerStatusChanged();
         }
     }
@@ -1902,15 +1911,29 @@ public partial class WebServerService : IDisposable
     public static IReadOnlyList<WebNetworkInterfaceOption> GetNetworkInterfaces()
     {
         var interfaces = new List<WebNetworkInterfaceOption>();
-        foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+        try
         {
-            if (ni.OperationalStatus != OperationalStatus.Up || ni.NetworkInterfaceType == NetworkInterfaceType.Loopback)
-                continue;
-            var addresses = ni.GetIPProperties().UnicastAddresses.Select(item => item.Address)
-                .Where(address => address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(address))
-                .Distinct().ToArray();
-            if (addresses.Length > 0)
-                interfaces.Add(new WebNetworkInterfaceOption(ni.Id, $"{ni.Name} ({string.Join(", ", addresses.Select(a => a.ToString()))})", addresses));
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up || ni.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                    continue;
+                try
+                {
+                    var addresses = ni.GetIPProperties().UnicastAddresses.Select(item => item.Address)
+                        .Where(address => address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(address))
+                        .Distinct().ToArray();
+                    if (addresses.Length > 0)
+                        interfaces.Add(new WebNetworkInterfaceOption(ni.Id, $"{ni.Name} ({string.Join(", ", addresses.Select(a => a.ToString()))})", addresses));
+                }
+                catch (Exception ex) when (ex is NetworkInformationException or PlatformNotSupportedException or UnauthorizedAccessException)
+                {
+                    // Skip transient or inaccessible adapters without hiding healthy interfaces.
+                }
+            }
+        }
+        catch (Exception ex) when (!AppDiagnosticsLogger.IsCorruptedStateException(ex))
+        {
+            AppDiagnosticsLogger.Warn("WebServer", $"Failed to enumerate network interfaces: {ex.Message}");
         }
         return interfaces;
     }
@@ -1935,6 +1958,7 @@ public partial class WebServerService : IDisposable
         if (_alertSpeech is not null)
         {
             _alertSpeech.SpeechAudioReady -= OnSpeechAudioReady;
+            _alertSpeech.SpeakingStateChanged -= OnAlertSpeakingStateChanged;
             _alertSpeech.HasExternalAudioSink = null;
         }
         ClearTtsClips();

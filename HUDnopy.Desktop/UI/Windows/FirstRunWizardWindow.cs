@@ -8,6 +8,8 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -24,6 +26,7 @@ namespace HUDnopy.UI;
 
 /// <summary>
 /// Sleek 4-step dark HUD onboarding modal shown on fresh installs (or reopened from Settings -> About).
+/// Supports live 6-language switching right from Step 1.
 /// </summary>
 public sealed class FirstRunWizardWindow : Window
 {
@@ -33,17 +36,41 @@ public sealed class FirstRunWizardWindow : Window
     private readonly System.Windows.Controls.TextBox _txtJournal;
     private readonly System.Windows.Controls.TextBox _txtBinds;
     private readonly System.Windows.Controls.ComboBox _cmbTheme;
+    private readonly ComboBoxItem? _customThemeItem;
+    private readonly string _initialAccentHex;
+    private readonly string _initialSecondaryHex;
     private readonly System.Windows.Controls.CheckBox _chkWebHud;
+    private readonly TextBlock _txtWebHudLabel;
     private readonly System.Windows.Controls.CheckBox _chkUpdateCheck;
+    private readonly TextBlock _txtUpdateCheckLabel;
     private readonly System.Windows.Controls.CheckBox _chkAiCopilot;
+    private readonly TextBlock _txtAiCopilotLabel;
     private readonly TextBlock _txtStepTitle;
+    private readonly TextBlock _txtStep1Intro;
+    private readonly TextBlock _txtStep3Intro;
+    private readonly TextBlock _txtStep4Intro;
+    private readonly TextBlock _lblJournal;
+    private readonly TextBlock _lblBinds;
+    private readonly System.Windows.Controls.Button _btnBrowseJournal;
+    private readonly System.Windows.Controls.Button _btnBrowseBinds;
+    private readonly System.Windows.Controls.Button _btnImportGame;
+    private readonly System.Windows.Controls.Button _btnTrustCert;
+    private readonly TextBlock _txtCertStatus;
     private readonly TextBlock _txtThemeImportStatus;
     private readonly UIElement[] _steps;
     private readonly System.Windows.Controls.Button _btnBack;
     private readonly System.Windows.Controls.Button _btnNext;
     private int _stepIndex;
+    private string _wizardLang;
+    private bool _pathsChecked;
+    private bool _journalOk;
+    private bool _bindsOk;
     private bool _importedGameTheme;
+    private bool _themeImportAttempted;
+    private string? _importedSource;
     private readonly Func<(string? Accent, string? Secondary)>? _importedThemeGetter;
+    private bool _certTrusted;
+    private bool _hasCustomCertStatus;
     private readonly DispatcherTimer _pathCheckTimer;
     private int _pathCheckSeq;
 
@@ -73,8 +100,10 @@ public sealed class FirstRunWizardWindow : Window
             initialAiCopilot = cfg.EnableAiCopilot;
             initialAutoUpdateCheck = cfg.EnableAutoUpdateCheck;
         }
+        _wizardLang = string.IsNullOrWhiteSpace(initialLanguage) ? "en-GB" : initialLanguage;
+        _initialAccentHex = initialAccentHex;
+        _initialSecondaryHex = initialSecondaryHex;
 
-        Title = $"HUDnopy v{HttpClientHeaderDefaults.ProductVersion} — Setup Wizard";
         Width = 620;
         Height = 500;
         MinWidth = 560;
@@ -93,12 +122,12 @@ public sealed class FirstRunWizardWindow : Window
 
         // Navigation footer
         var footer = new DockPanel { Margin = new Thickness(0, 14, 0, 0) };
-        _btnBack = new System.Windows.Controls.Button { Content = "← Back", MinWidth = 96, MinHeight = 38, Padding = new Thickness(12, 6, 12, 6) };
+        _btnBack = new System.Windows.Controls.Button { MinWidth = 96, MinHeight = 38, Padding = new Thickness(12, 6, 12, 6) };
         _btnBack.SetResourceReference(StyleProperty, "HudButtonStyle");
         _btnBack.Click += (_, _) => ShowStep(_stepIndex - 1);
         DockPanel.SetDock(_btnBack, Dock.Left);
 
-        _btnNext = new System.Windows.Controls.Button { Content = "Next →", MinWidth = 110, MinHeight = 38, Padding = new Thickness(12, 6, 12, 6), HorizontalAlignment = System.Windows.HorizontalAlignment.Right };
+        _btnNext = new System.Windows.Controls.Button { MinWidth = 110, MinHeight = 38, Padding = new Thickness(12, 6, 12, 6), HorizontalAlignment = System.Windows.HorizontalAlignment.Right };
         _btnNext.SetResourceReference(StyleProperty, "HudButtonStyle");
         _btnNext.Click += (_, _) =>
         {
@@ -134,15 +163,16 @@ public sealed class FirstRunWizardWindow : Window
         _cmbLang.SelectedValue = initialLanguage;
         if (_cmbLang.SelectedIndex < 0)
             _cmbLang.SelectedIndex = 1;
-        var step1 = BuildStepPanel(
-            "Select your preferred interface and COVAS language:",
-            _cmbLang);
+        _txtStep1Intro = MakeMutedLabel("");
+        var step1 = new StackPanel();
+        step1.Children.Add(_txtStep1Intro);
+        step1.Children.Add(_cmbLang);
 
         // Step 2: Elite Dangerous paths with native FolderBrowserDialog pickers
         _txtJournal = MakeTextBox(initialJournalPath);
         _txtBinds = MakeTextBox(initialBindingsPath);
-        var lblJournal = MakeMutedLabel("Elite Dangerous Journal folder (Checking...):");
-        var lblBinds = MakeMutedLabel("Bindings folder (Checking...):");
+        _lblJournal = MakeMutedLabel("");
+        _lblBinds = MakeMutedLabel("");
         async Task RefreshPathStatusAsync()
         {
             int seq = Interlocked.Increment(ref _pathCheckSeq);
@@ -155,8 +185,10 @@ public sealed class FirstRunWizardWindow : Window
                      !string.IsNullOrWhiteSpace(bPath) && Directory.Exists(bPath)));
                 if (seq != Volatile.Read(ref _pathCheckSeq) || Dispatcher.HasShutdownStarted)
                     return;
-                lblJournal.Text = $"Elite Dangerous Journal folder ({(jOk ? "✓ Detected" : "⚠ Folder not found yet")}):";
-                lblBinds.Text = $"Bindings folder ({(bOk ? "✓ Detected" : "⚠ Folder not found yet")}):";
+                _pathsChecked = true;
+                _journalOk = jOk;
+                _bindsOk = bOk;
+                UpdatePathStatusLabels();
             }
             catch (Exception ex)
             {
@@ -183,13 +215,15 @@ public sealed class FirstRunWizardWindow : Window
         _txtBinds.TextChanged += (_, _) => SchedulePathCheck();
         _ = RefreshPathStatusAsync();
 
-        var journalRow = BuildFolderPickerRow(_txtJournal, "Select Elite Dangerous Journal folder", () => _ = RefreshPathStatusAsync());
-        var bindsRow = BuildFolderPickerRow(_txtBinds, "Select Elite Dangerous Bindings folder", () => _ = RefreshPathStatusAsync());
+        var (journalRow, btnBrowseJournal) = BuildFolderPickerRow(_txtJournal, () => Text("wizardPickJournal"), () => _ = RefreshPathStatusAsync());
+        var (bindsRow, btnBrowseBinds) = BuildFolderPickerRow(_txtBinds, () => Text("wizardPickBinds"), () => _ = RefreshPathStatusAsync());
+        _btnBrowseJournal = btnBrowseJournal;
+        _btnBrowseBinds = btnBrowseBinds;
 
         var step2 = new StackPanel();
-        step2.Children.Add(lblJournal);
+        step2.Children.Add(_lblJournal);
         step2.Children.Add(journalRow);
-        step2.Children.Add(lblBinds);
+        step2.Children.Add(_lblBinds);
         step2.Children.Add(bindsRow);
 
         // Step 3: Theme + Web HUD (ComboBoxItem pattern so closed state shows clean theme name)
@@ -212,11 +246,8 @@ public sealed class FirstRunWizardWindow : Window
         }
         if (matchedPresetIdx < 0)
         {
-            _cmbTheme.Items.Add(new ComboBoxItem
-            {
-                Content = $"Custom ({initialAccentHex} / {initialSecondaryHex})",
-                Tag = null
-            });
+            _customThemeItem = new ComboBoxItem { Tag = null };
+            _cmbTheme.Items.Add(_customThemeItem);
             matchedPresetIdx = 0;
         }
         foreach (var preset in ConfigService.Presets)
@@ -227,45 +258,50 @@ public sealed class FirstRunWizardWindow : Window
         _cmbTheme.SelectionChanged += (_, _) =>
         {
             _importedGameTheme = false;
+            _themeImportAttempted = false;
+            _importedSource = null;
             importedAccentHex = null;
             importedSecondaryHex = null;
+            if (_txtThemeImportStatus is not null)
+                _txtThemeImportStatus.Text = "";
         };
         _txtThemeImportStatus = MakeMutedLabel("");
-        var btnImportGame = new System.Windows.Controls.Button { Content = "🎨 Import from Elite HUD / EDHM", MinHeight = 38, Padding = new Thickness(12, 6, 12, 6), HorizontalAlignment = System.Windows.HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 4) };
-        btnImportGame.SetResourceReference(StyleProperty, "HudButtonStyle");
-        btnImportGame.Click += (_, _) =>
+        _btnImportGame = new System.Windows.Controls.Button { MinHeight = 38, Padding = new Thickness(12, 6, 12, 6), HorizontalAlignment = System.Windows.HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 4) };
+        _btnImportGame.SetResourceReference(StyleProperty, "HudButtonStyle");
+        _btnImportGame.Click += (_, _) =>
         {
+            _themeImportAttempted = true;
             if (GameHudThemeImportService.TryImportGameTheme(out string acc, out string sec, out string src))
             {
                 _importedGameTheme = true;
+                _importedSource = src;
                 importedAccentHex = acc;
                 importedSecondaryHex = sec;
-                _txtThemeImportStatus.Text = $"✓ Imported {acc} / {sec} from {src} (will apply on Finish)";
+                UpdateThemeImportStatusLabel();
             }
             else
             {
                 _importedGameTheme = false;
+                _importedSource = null;
                 importedAccentHex = null;
                 importedSecondaryHex = null;
-                _txtThemeImportStatus.Text = "No GraphicsConfigurationOverride.xml or EDHM UI profile found.";
+                UpdateThemeImportStatusLabel();
             }
         };
         _importedThemeGetter = () => (importedAccentHex, importedSecondaryHex);
-        _chkWebHud = MakeCheckBox(
-            "Auto-start embedded Web HUD server (for tablet / second monitor)",
-            initialAutoStartWeb,
-            new Thickness(0, 12, 0, 0));
+        var (chkWebHud, txtWebHudLabel) = MakeCheckBox("", initialAutoStartWeb, new Thickness(0, 12, 0, 0));
+        _chkWebHud = chkWebHud;
+        _txtWebHudLabel = txtWebHudLabel;
 
-        var txtCertStatus = MakeMutedLabel("");
-        var btnTrustCert = new System.Windows.Controls.Button
+        _txtCertStatus = MakeMutedLabel("");
+        _btnTrustCert = new System.Windows.Controls.Button
         {
-            Content = "🔒 Trust HTTPS Cert (PWA)",
             MinHeight = 38,
             Padding = new Thickness(12, 6, 12, 6),
             HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
             Margin = new Thickness(0, 8, 0, 2)
         };
-        btnTrustCert.SetResourceReference(StyleProperty, "HudButtonStyle");
+        _btnTrustCert.SetResourceReference(StyleProperty, "HudButtonStyle");
         void RefreshWizardCertUi(bool updateStatusText = true)
         {
             bool trusted;
@@ -289,12 +325,16 @@ public sealed class FirstRunWizardWindow : Window
             {
                 trusted = false;
             }
-            btnTrustCert.Content = trusted ? "🔓 Remove Trusted HTTPS Cert" : "🔒 Trust HTTPS Cert (PWA)";
+            _certTrusted = trusted;
+            _btnTrustCert.Content = Text(trusted ? "wizardUntrustCert" : "wizardTrustCert");
             if (updateStatusText && trusted)
-                txtCertStatus.Text = "✓ Local HTTPS certificate is trusted in Windows (PWA ready).";
+            {
+                _hasCustomCertStatus = false;
+                _txtCertStatus.Text = Text("wizardCertTrusted");
+            }
         }
         RefreshWizardCertUi();
-        btnTrustCert.Click += (_, _) =>
+        _btnTrustCert.Click += (_, _) =>
         {
             try
             {
@@ -317,29 +357,39 @@ public sealed class FirstRunWizardWindow : Window
                         ? WebHttpsCertificate.UntrustFromCurrentUserRoot(cert, out msg)
                         : WebHttpsCertificate.TrustInCurrentUserRoot(cert, out msg);
                 }
-                txtCertStatus.Text = ok ? $"✓ {msg}" : $"⚠ {msg}";
+                _hasCustomCertStatus = true;
+                _txtCertStatus.Text = ok ? $"✓ {msg}" : $"⚠ {msg}";
                 RefreshWizardCertUi(updateStatusText: false);
             }
             catch (Exception ex)
             {
                 AppDiagnosticsLogger.Warn("Wizard.Cert", $"Failed to update HTTPS certificate trust: {ex.Message}");
-                txtCertStatus.Text = $"⚠ {ex.Message}";
+                _hasCustomCertStatus = true;
+                _txtCertStatus.Text = $"⚠ {AppDiagnosticsLogger.SanitizeText(ex.Message)}";
             }
         };
-        var step3 = BuildStepPanel("Choose a cockpit HUD theme or import your in-game colors:", _cmbTheme, btnImportGame, _txtThemeImportStatus, _chkWebHud, btnTrustCert, txtCertStatus);
+        _txtStep3Intro = MakeMutedLabel("");
+        var step3 = new StackPanel();
+        step3.Children.Add(_txtStep3Intro);
+        step3.Children.Add(_cmbTheme);
+        step3.Children.Add(_btnImportGame);
+        step3.Children.Add(_txtThemeImportStatus);
+        step3.Children.Add(_chkWebHud);
+        step3.Children.Add(_btnTrustCert);
+        step3.Children.Add(_txtCertStatus);
 
         // Step 4: Optional AI & Updates (100% opt-in)
-        _chkAiCopilot = MakeCheckBox(
-            "Enable COVAS AI Copilot (configure Ollama/Gemini/OpenAI later in Settings)",
-            initialAiCopilot,
-            new Thickness(0, 8, 0, 8));
-        _chkUpdateCheck = MakeCheckBox(
-            "Check GitHub Releases on startup for new HUDnopy versions (opt-in)",
-            initialAutoUpdateCheck,
-            new Thickness(0, 4, 0, 0));
-        var step4 = BuildStepPanel(
-            "All external integrations (Spansh, EDSM, Inara, Frontier cAPI, Discord, AI) are strictly opt-in and can be toggled anytime in Settings:",
-            _chkAiCopilot, _chkUpdateCheck);
+        var (chkAiCopilot, txtAiCopilotLabel) = MakeCheckBox("", initialAiCopilot, new Thickness(0, 8, 0, 8));
+        _chkAiCopilot = chkAiCopilot;
+        _txtAiCopilotLabel = txtAiCopilotLabel;
+        var (chkUpdateCheck, txtUpdateCheckLabel) = MakeCheckBox("", initialAutoUpdateCheck, new Thickness(0, 4, 0, 0));
+        _chkUpdateCheck = chkUpdateCheck;
+        _txtUpdateCheckLabel = txtUpdateCheckLabel;
+        _txtStep4Intro = MakeMutedLabel("");
+        var step4 = new StackPanel();
+        step4.Children.Add(_txtStep4Intro);
+        step4.Children.Add(_chkAiCopilot);
+        step4.Children.Add(_chkUpdateCheck);
 
         _steps = [step1, step2, step3, step4];
         var bodyHost = new Grid();
@@ -354,24 +404,96 @@ public sealed class FirstRunWizardWindow : Window
         root.Children.Add(bodyScroll);
 
         Content = root;
+        _cmbLang.SelectionChanged += (_, _) =>
+        {
+            if (_cmbLang.SelectedValue is string selected && !string.IsNullOrWhiteSpace(selected))
+                ApplyWizardLanguage(selected);
+        };
+        ApplyWizardLanguage(_wizardLang);
         ShowStep(0);
+    }
+
+    private string Text(string key) => SettingsTranslations.ForLanguage(_wizardLang)[key];
+
+    private string FormatText(string key, params object[] args) =>
+        string.Format(LanguageCatalog.GetCulture(_wizardLang), Text(key), args);
+
+    private void ApplyWizardLanguage(string lang)
+    {
+        _wizardLang = string.IsNullOrWhiteSpace(lang) ? "en-GB" : lang;
+        Title = FormatText("wizardTitle", HttpClientHeaderDefaults.ProductVersion);
+        _btnBack.Content = Text("wizardBack");
+        _txtStep1Intro.Text = Text("wizardStep1Intro");
+        _txtStep3Intro.Text = Text("wizardStep3Intro");
+        _txtStep4Intro.Text = Text("wizardStep4Intro");
+        _btnBrowseJournal.ToolTip = Text("wizardPickJournal");
+        _btnBrowseBinds.ToolTip = Text("wizardPickBinds");
+        if (_customThemeItem is not null)
+            _customThemeItem.Content = FormatText("wizardThemeCustom", _initialAccentHex, _initialSecondaryHex);
+        var themeText = SettingsTranslations.ForLanguage(_wizardLang);
+        foreach (var item in _cmbTheme.Items)
+        {
+            if (item is ComboBoxItem { Tag: HudThemePreset preset } cbi &&
+                themeText.TryGetValue("theme." + preset.AccentHex, out var presetName))
+            {
+                cbi.Content = presetName;
+            }
+        }
+        _btnImportGame.Content = Text("wizardImportGameTheme");
+        _txtWebHudLabel.Text = Text("wizardAutoStartWeb");
+        _btnTrustCert.Content = Text(_certTrusted ? "wizardUntrustCert" : "wizardTrustCert");
+        if (_certTrusted && !_hasCustomCertStatus)
+            _txtCertStatus.Text = Text("wizardCertTrusted");
+        _txtAiCopilotLabel.Text = Text("wizardEnableCovas");
+        _txtUpdateCheckLabel.Text = Text("wizardEnableUpdates");
+        UpdatePathStatusLabels();
+        UpdateThemeImportStatusLabel();
+        if (_steps is not null)
+            ShowStep(_stepIndex);
+    }
+
+    private void UpdatePathStatusLabels()
+    {
+        string jStatus = _pathsChecked
+            ? Text(_journalOk ? "wizardDetected" : "wizardNotFound")
+            : Text("wizardChecking");
+        string bStatus = _pathsChecked
+            ? Text(_bindsOk ? "wizardDetected" : "wizardNotFound")
+            : Text("wizardChecking");
+        _lblJournal.Text = FormatText("wizardJournalLabel", jStatus);
+        _lblBinds.Text = FormatText("wizardBindsLabel", bStatus);
+    }
+
+    private void UpdateThemeImportStatusLabel()
+    {
+        if (!_themeImportAttempted)
+            return;
+        if (_importedGameTheme && _importedThemeGetter is not null)
+        {
+            var (acc, sec) = _importedThemeGetter();
+            _txtThemeImportStatus.Text = FormatText("wizardThemeImported", acc ?? "", sec ?? "", _importedSource ?? "");
+        }
+        else
+        {
+            _txtThemeImportStatus.Text = Text("wizardThemeNotFound");
+        }
     }
 
     private void ShowStep(int idx)
     {
         _stepIndex = Math.Clamp(idx, 0, _steps.Length - 1);
-        string[] titles =
+        string[] titleKeys =
         [
-            "STEP 1/4 — LANGUAGE",
-            "STEP 2/4 — ELITE DANGEROUS PATHS",
-            "STEP 3/4 — HUD THEME & WEB HUD",
-            "STEP 4/4 — OPTIONAL AI & UPDATES"
+            "wizardStep1Title",
+            "wizardStep2Title",
+            "wizardStep3Title",
+            "wizardStep4Title"
         ];
-        _txtStepTitle.Text = titles[_stepIndex];
+        _txtStepTitle.Text = Text(titleKeys[_stepIndex]);
         for (int i = 0; i < _steps.Length; i++)
             _steps[i].Visibility = i == _stepIndex ? Visibility.Visible : Visibility.Collapsed;
         _btnBack.IsEnabled = _stepIndex > 0;
-        _btnNext.Content = _stepIndex == _steps.Length - 1 ? "✓ Finish" : "Next →";
+        _btnNext.Content = Text(_stepIndex == _steps.Length - 1 ? "wizardFinish" : "wizardNext");
     }
 
     private void SaveAndClose()
@@ -422,7 +544,7 @@ public sealed class FirstRunWizardWindow : Window
         DialogResult = true;
     }
 
-    private static System.Windows.Controls.CheckBox MakeCheckBox(string label, bool isChecked, Thickness margin)
+    private static (System.Windows.Controls.CheckBox CheckBox, TextBlock Label) MakeCheckBox(string label, bool isChecked, Thickness margin)
     {
         var tb = new TextBlock
         {
@@ -440,15 +562,7 @@ public sealed class FirstRunWizardWindow : Window
         };
         cb.SetResourceReference(StyleProperty, "HudToggleSwitchStyle");
         cb.SetResourceReference(ForegroundProperty, "HudTextBrush");
-        return cb;
-    }
-
-    private static StackPanel BuildStepPanel(string intro, params UIElement[] controls)
-    {
-        var sp = new StackPanel();
-        sp.Children.Add(MakeMutedLabel(intro));
-        foreach (var c in controls) sp.Children.Add(c);
-        return sp;
+        return (cb, tb);
     }
 
     private static TextBlock MakeMutedLabel(string text)
@@ -473,7 +587,7 @@ public sealed class FirstRunWizardWindow : Window
         return tb;
     }
 
-    private Grid BuildFolderPickerRow(System.Windows.Controls.TextBox targetBox, string description, Action onChanged)
+    private (Grid Row, System.Windows.Controls.Button BrowseButton) BuildFolderPickerRow(System.Windows.Controls.TextBox targetBox, Func<string> descriptionGetter, Action onChanged)
     {
         var row = new Grid { Margin = new Thickness(0, 0, 0, 6) };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -485,7 +599,7 @@ public sealed class FirstRunWizardWindow : Window
         var btnBrowse = new System.Windows.Controls.Button
         {
             Content = "📂",
-            ToolTip = description,
+            ToolTip = descriptionGetter(),
             MinWidth = 42,
             MinHeight = 38,
             Padding = new Thickness(8, 4, 8, 4),
@@ -496,7 +610,7 @@ public sealed class FirstRunWizardWindow : Window
         {
             var dialog = new Microsoft.Win32.OpenFolderDialog
             {
-                Title = description,
+                Title = descriptionGetter(),
                 InitialDirectory = Directory.Exists(targetBox.Text.Trim())
                     ? targetBox.Text.Trim()
                     : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
@@ -509,6 +623,6 @@ public sealed class FirstRunWizardWindow : Window
         };
         Grid.SetColumn(btnBrowse, 1);
         row.Children.Add(btnBrowse);
-        return row;
+        return (row, btnBrowse);
     }
 }
